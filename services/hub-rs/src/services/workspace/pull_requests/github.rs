@@ -532,10 +532,11 @@ impl GitProvider for GitHub {
     ) -> Result<Sent> {
         // `commitOID` ties the review to the commit that was read, even when
         // the pull request is pushed to in this very moment.
+        let threads: Vec<Value> = review.comments.iter().map(|c| c.github()).collect();
         let reply = self
             .ask(
                 &pr.repo.host,
-                "mutation($pr:ID!,$commit:GitObjectID!,$event:PullRequestReviewEvent!,$body:String){addPullRequestReview(input:{pullRequestId:$pr,commitOID:$commit,event:$event,body:$body}){pullRequestReview{id}}}",
+                "mutation($pr:ID!,$commit:GitObjectID!,$event:PullRequestReviewEvent!,$body:String,$threads:[DraftPullRequestReviewThread]){addPullRequestReview(input:{pullRequestId:$pr,commitOID:$commit,event:$event,body:$body,threads:$threads}){pullRequestReview{id}}}",
                 json!({
                     "pr": target.id,
                     "commit": target.head,
@@ -545,6 +546,7 @@ impl GitProvider for GitHub {
                         ReviewVerdict::Comment => "COMMENT",
                     },
                     "body": (!review.body.is_empty()).then_some(review.body),
+                    "threads": (!threads.is_empty()).then_some(threads),
                 }),
             )
             .await?;

@@ -133,7 +133,8 @@ async fn a_github_review_names_the_commit_and_is_sent_once() {
     let sent = &writes[0].1["variables"];
     assert_eq!(
         sent,
-        &json!({"pr": "PR_7", "commit": HEAD, "event": "REQUEST_CHANGES", "body": "Fix it"})
+        &json!({"pr": "PR_7", "commit": HEAD, "event": "REQUEST_CHANGES", "body": "Fix it",
+            "threads": null})
     );
 }
 

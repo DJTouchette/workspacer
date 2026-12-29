@@ -194,16 +194,27 @@ impl Azure {
         Ok((nodes.collect(), more))
     }
 
-    async fn thread(&self, pr: &PrRef, body: &str, status: &str) -> Result<Value> {
+    /// `context` says where in the code it goes, if anywhere.
+    pub(super) async fn thread(
+        &self,
+        pr: &PrRef,
+        body: &str,
+        status: &str,
+        context: Value,
+    ) -> Result<Value> {
+        let mut thread = json!({
+            "comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
+            "status": status,
+        });
+        if let (Some(thread), Value::Object(context)) = (thread.as_object_mut(), context) {
+            thread.extend(context);
+        }
         self.send(
             &pr.repo,
             reqwest::Method::POST,
             &format!("/pullrequests/{}/threads", pr.number),
             &[],
-            Some(json!({
-                "comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
-                "status": status,
-            })),
+            Some(thread),
         )
         .await
     }
@@ -430,7 +441,7 @@ impl GitProvider for Azure {
     }
 
     async fn comment(&self, pr: &PrRef, body: &str) -> Result<(String, Comment)> {
-        let value = self.thread(pr, body, "active").await?;
+        let value = self.thread(pr, body, "active", Value::Null).await?;
         let thread = value["id"].as_u64().map(|id| id.to_string());
         Ok((thread.unwrap_or_default(), comment(&value["comments"][0])))
     }
@@ -545,7 +556,7 @@ impl GitProvider for Azure {
                 ReviewVerdict::Approve => "closed",
                 _ => "active",
             };
-            let value = self.thread(pr, review.body, status).await?;
+            let value = self.thread(pr, review.body, status, Value::Null).await?;
             if !value["id"].is_u64() {
                 return Err(http::unanswered("Azure DevOps did not confirm the comment"));
             }

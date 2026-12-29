@@ -48,7 +48,7 @@ impl Gitlab {
         }
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         host: &str,
         method: Method,

@@ -86,7 +86,10 @@ pub(super) async fn diff(service: &Service, pr: &PrRef) -> Result<Value> {
             truncated |= files.len() > MAX_FILES;
             files.truncate(MAX_FILES);
             bound(&mut files);
-            return Ok(json!({"head": at.head, "files": files, "truncated": truncated}));
+            return Ok(
+                json!({"head": at.head, "files": files, "truncated": truncated,
+                "lineComments": true}),
+            );
         }
         at = now;
     }
@@ -114,14 +117,7 @@ async fn commit(service: &Service, pr: &PrRef) -> Result<At> {
             (node, head)
         }
         Kind::AzureDevops => {
-            let mut iterations = service.azure.below(pr, "/iterations", &[]).await?;
-            let last = iterations["value"]
-                .as_array_mut()
-                .and_then(Vec::pop)
-                .unwrap_or_default();
-            let head = last["sourceRefCommit"]["commitId"]
-                .as_str()
-                .map(str::to_owned);
+            let (last, head) = head_of_iteration(&service.azure, pr).await?;
             (last, head)
         }
     };
@@ -129,6 +125,22 @@ async fn commit(service: &Service, pr: &PrRef) -> Result<At> {
         .filter(|head| !head.is_empty())
         .ok_or_else(|| anyhow!("{} did not say which commit it is at", pr.repo.kind.label()))?;
     Ok(At { head, node })
+}
+
+/// The newest iteration of an Azure DevOps pull request, and its commit.
+pub(super) async fn head_of_iteration(
+    azure: &Azure,
+    pr: &PrRef,
+) -> Result<(Value, Option<String>)> {
+    let mut iterations = azure.below(pr, "/iterations", &[]).await?;
+    let last = iterations["value"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .unwrap_or_default();
+    let head = last["sourceRefCommit"]["commitId"]
+        .as_str()
+        .map(str::to_owned);
+    Ok((last, head))
 }
 
 /// Leaves out patches past what one answer may carry.
@@ -309,10 +321,12 @@ async fn gitea(gitea: &Gitea, pr: &PrRef) -> Result<Files> {
     })
 }
 
-async fn azure(azure: &Azure, pr: &PrRef, at: &At) -> Result<Files> {
-    let iteration = at.node["id"]
-        .as_u64()
-        .ok_or_else(|| anyhow!("Azure DevOps did not say what was pushed"))?;
+/// What an iteration changes, and whether there is more.
+pub(super) async fn azure_changes(
+    azure: &Azure,
+    pr: &PrRef,
+    iteration: u64,
+) -> Result<(Vec<Value>, bool)> {
     let path = format!("/iterations/{iteration}/changes");
     let (mut rows, mut skip) = (Vec::new(), 0);
     let mut truncated = false;
@@ -334,6 +348,14 @@ async fn azure(azure: &Azure, pr: &PrRef, at: &At) -> Result<Files> {
         }
         skip = next;
     }
+    Ok((rows, truncated))
+}
+
+async fn azure(azure: &Azure, pr: &PrRef, at: &At) -> Result<Files> {
+    let iteration = at.node["id"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("Azure DevOps did not say what was pushed"))?;
+    let (rows, truncated) = azure_changes(azure, pr, iteration).await?;
     let changes: Vec<Change> = rows.iter().filter_map(change).collect();
     // Owned, or the future is not known to be `Send`.
     let ids: Vec<_> = changes
