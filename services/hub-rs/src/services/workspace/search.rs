@@ -23,7 +23,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use workspacer_kernel::methods;
 
 /// Matches kept when the caller names no `maxResults`.
@@ -35,7 +35,10 @@ const SEARCH_WITHIN: Duration = Duration::from_secs(15);
 const SETTLE_WITHIN: Duration = Duration::from_millis(250);
 /// Searches running at once; more wait their turn. A search holds its place
 /// until its last thread has ended, whoever still waits for it.
-static RUNNING: Semaphore = Semaphore::const_new(4);
+/// A slow pattern in one long line cannot be stopped, so at worst it keeps
+/// its place for minutes after its answer.
+static RUNNING: Semaphore = Semaphore::const_new(PLACES);
+const PLACES: usize = 4;
 /// Threads one search reads files on.
 const MAX_THREADS: usize = 6;
 /// A line longer than this ends the search of its file, which the reply then
@@ -135,31 +138,42 @@ pub async fn search(params: Value) -> Result<Value> {
     let slot = tokio::time::timeout_at(deadline.into(), RUNNING.acquire())
         .await
         .map_err(|_| anyhow!("Other searches are still running. Try again in a moment."))??;
-    let stop = Arc::new(Stop {
-        dropped: AtomicBool::new(false),
-        late: AtomicBool::new(false),
-        deadline,
-    });
-    // Dropped with this future when the caller cancels or disconnects.
+    let stop = Stop::at(deadline);
+    let root = cwd.clone();
+    let found = finish(slot, stop.clone(), move |stop, found| {
+        run(&root, &query, &matcher, stop, found)
+    })
+    .await?;
+    Ok(reply(&cwd, found, stop.late.load(Ordering::Relaxed)))
+}
+
+/// Do `work` and take what it found: all of it, or what there is soon after
+/// the deadline. `slot` is held until the work itself ends, and dropping this
+/// future (the caller cancelled or disconnected) tells the work to stop.
+async fn finish(
+    slot: SemaphorePermit<'static>,
+    stop: Arc<Stop>,
+    work: impl FnOnce(&Stop, &Mutex<Found>) + Send + 'static,
+) -> Result<Found> {
     let _cancel = StopOnDrop(stop.clone());
     let found = Arc::new(Mutex::new(Found::default()));
     let (done, finished) = tokio::sync::oneshot::channel();
-    let (root, results, stopping) = (cwd.clone(), found.clone(), stop.clone());
+    let (results, stopping) = (found.clone(), stop.clone());
     // A thread of its own: the runtime waits for its blocking ones when it
     // shuts down, and this may outlast the answer.
     std::thread::Builder::new()
         .name("project-search".into())
         .spawn(move || {
             let _slot = slot;
-            run(&root, &query, &matcher, &stopping, &results);
+            work(&stopping, &results);
             let _ = done.send(());
         })?;
-    match tokio::time::timeout_at((deadline + SETTLE_WITHIN).into(), finished).await {
+    match tokio::time::timeout_at((stop.deadline + SETTLE_WITHIN).into(), finished).await {
         Ok(ended) => ended.map_err(|_| anyhow!("The search failed."))?,
         Err(_) => stop.late.store(true, Ordering::Relaxed),
     }
     let found = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(reply(&cwd, found, stop.late.load(Ordering::Relaxed)))
+    Ok(found)
 }
 
 /// Why a search ends early.
@@ -172,6 +186,14 @@ struct Stop {
 }
 
 impl Stop {
+    fn at(deadline: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            dropped: AtomicBool::new(false),
+            late: AtomicBool::new(false),
+            deadline,
+        })
+    }
+
     fn now(&self) -> bool {
         if self.dropped.load(Ordering::Relaxed) {
             return true;
@@ -214,9 +236,9 @@ fn matcher(query: &Query) -> Result<RegexMatcher> {
         .line_terminator(Some(b'\n'))
         .ban_byte(Some(0))
         // The library's defaults suit a program of its own, not this one:
-        // the second is a cache per thread.
+        // the second is a cache per thread, of which there may be two dozen.
         .size_limit(PATTERN_SIZE)
-        .dfa_size_limit(32 * 1024 * 1024)
+        .dfa_size_limit(4 * 1024 * 1024)
         .build(&query.text)
         .map_err(|error| anyhow!(refusal(error.kind())))
 }
@@ -483,12 +505,11 @@ impl<'a> Previews<'a> {
 mod tests {
     use super::*;
 
-    fn stop(within: Duration) -> Stop {
-        Stop {
-            dropped: AtomicBool::new(false),
-            late: AtomicBool::new(false),
-            deadline: Instant::now() + within,
-        }
+    /// Far longer than anything here takes, on however busy a machine.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    fn stop(within: Duration) -> Arc<Stop> {
+        Stop::at(Instant::now() + within)
     }
 
     fn query(text: &str) -> Query {
@@ -514,12 +535,77 @@ mod tests {
         let late = run(&stop(Duration::ZERO));
         assert_eq!(late["timedOut"], true);
         assert_eq!(late["truncated"], true);
-        let dropped = Arc::new(stop(Duration::from_secs(60)));
+        let dropped = stop(Duration::from_secs(60));
         drop(StopOnDrop(dropped.clone()));
         let mut read = Stoppable(File::open(dir.path().join("a.txt")).unwrap(), &dropped);
         assert!(read.read(&mut [0; 8]).is_err(), "even inside a file");
         let nothing = run(&dropped);
         assert_eq!(nothing, json!({"results":[],"truncated":false}));
+    }
+
+    #[tokio::test]
+    async fn work_that_outlasts_the_deadline_keeps_its_place_but_not_the_answer() {
+        static PLACE: Semaphore = Semaphore::const_new(1);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (began, begun) = std::sync::mpsc::channel();
+        let slot = PLACE.acquire().await.unwrap();
+        let stop = stop(Duration::from_secs(1));
+        let answer = finish(slot, stop.clone(), move |_, found| {
+            found.lock().unwrap().total = 7;
+            began.send(()).unwrap();
+            // Deep in one line, where nothing asks whether to stop.
+            let _ = released.recv();
+        });
+        // Started first and waited for, so the deadline finds it at work.
+        let mut answer = std::pin::pin!(answer);
+        std::future::poll_fn(|cx| {
+            assert!(answer.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        begun.recv_timeout(PATIENCE).unwrap();
+        let found = tokio::time::timeout(PATIENCE, answer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stop.late.load(Ordering::Relaxed));
+        assert_eq!(found.total, 7, "what it had found is not lost");
+        assert_eq!(PLACE.available_permits(), 0, "its thread still runs");
+        release.send(()).unwrap();
+        let place = tokio::time::timeout(PATIENCE, PLACE.acquire()).await;
+        assert!(place.is_ok(), "and then it makes room");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_call_stops_the_work_and_frees_its_place() {
+        static PLACE: Semaphore = Semaphore::const_new(1);
+        let (began, mut begun) = tokio::sync::mpsc::unbounded_channel();
+        let slot = PLACE.acquire().await.unwrap();
+        let call = tokio::spawn(finish(slot, stop(PATIENCE * 2), move |stop, _| {
+            began.send(()).unwrap();
+            while !stop.now() {
+                std::thread::yield_now();
+            }
+        }));
+        tokio::time::timeout(PATIENCE, begun.recv()).await.unwrap();
+        assert_eq!(PLACE.available_permits(), 0);
+        call.abort();
+        let place = tokio::time::timeout(PATIENCE, PLACE.acquire()).await;
+        assert!(place.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_search_gives_its_place_back_whether_it_succeeds_or_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "needle").unwrap();
+        let ask = |query: &str| search(json!({"cwd":dir.path(),"query":query,"regex":true}));
+        for _ in 0..PLACES + 1 {
+            assert!(ask("needle").await.is_ok());
+            assert!(ask("(").await.is_err());
+        }
+        // Every place at once: other tests here may be using some, briefly.
+        let all = RUNNING.acquire_many(PLACES as u32);
+        assert!(tokio::time::timeout(PATIENCE, all).await.is_ok());
     }
 
     #[test]

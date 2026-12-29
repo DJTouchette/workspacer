@@ -295,121 +295,93 @@ async fn a_pattern_that_cannot_be_searched_says_why() {
     }
 }
 
-/// A line of a and b in no order: a pattern that repeats itself over it has
-/// nothing it can learn from what came before.
-fn mixed(length: usize) -> String {
-    let mut seed = 1u32;
-    (0..length)
-        .map(|_| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            if seed >> 31 == 0 { 'a' } else { 'b' }
-        })
-        .collect()
-}
-
-/// One line no search gets through quickly, in very many files (all links to
-/// a few): it would run into its deadline, and can stop between any two.
-const SLOW: &str = "[ab]*a[ab]{900}c";
-fn slow_project() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let line = mixed(6_000);
-    for folder in 0..60 {
-        let folder = dir.path().join(folder.to_string());
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("0"), &line).unwrap();
-        for n in 1..1_000 {
-            std::fs::hard_link(folder.join("0"), folder.join(n.to_string())).unwrap();
-        }
+/// Says when a handler ends, and whether it was let run to its end.
+struct Ends(&'static str, tokio::sync::mpsc::UnboundedSender<String>);
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.1.send(format!("{} ended", self.0));
     }
-    dir
 }
 
-/// A search that has to wait for its turn, or not.
-async fn has_room(hub: &workspacer_hub::client::Client, dir: &Path, within: u64) -> bool {
-    let request = json!({"cwd":dir,"query":"needle"});
-    let within = Duration::from_secs(within);
-    hub.call_with_timeout("search.project", request, within)
-        .await
-        .is_ok()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_search_nobody_waits_for_stops_and_makes_room_for_others() {
-    use workspacer_hub::{Hub, Options, client::Client};
-    let slow = slow_project();
-    let small = tempfile::tempdir().unwrap();
-    let request = json!({"cwd":slow.path(),"query":SLOW,"regex":true});
+/// A search is stopped with its call; any other work, which may be a write,
+/// is not. The handlers here say when they start and end, so nothing depends
+/// on how fast the machine is.
+#[tokio::test]
+async fn only_a_search_is_stopped_when_nobody_waits_for_it() {
+    use workspacer_hub::{Hub, Options, protocol::Frame};
+    const WRITE: &str = "fixture.write";
     for ending in ["cancelled", "disconnected", "expired"] {
-        let mut options = Options::default().handler("search.project", |_, p| search(p));
+        let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let handler = |name: &'static str| {
+            let (say, release) = (say.clone(), release.clone());
+            move |_, _| {
+                let (say, release) = (say.clone(), release.clone());
+                async move {
+                    let _ends = Ends(name, say.clone());
+                    say.send(format!("{name} began")).unwrap();
+                    release.notified().await;
+                    say.send(format!("{name} finished")).unwrap();
+                    Ok(Value::Null)
+                }
+            }
+        };
+        let mut options = Options::default()
+            .handler("search.project", handler("search"))
+            .handler(WRITE, handler("write"));
         if ending == "expired" {
-            options.call_timeout = Duration::from_secs(4);
+            options.call_timeout = Duration::from_millis(100);
         }
         let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
-        let caller = Arc::new(Client::connect(&hub.handle()).await.unwrap());
-        let other = Client::connect(&hub.handle()).await.unwrap();
-        // As many as may run at once.
-        let mut waiting = tokio::task::JoinSet::new();
-        for _ in 0..4 {
-            let (caller, request) = (caller.clone(), request.clone());
-            waiting.spawn(async move { caller.call("search.project", request).await });
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!has_room(&other, small.path(), 1).await, "all four run");
-        match ending {
-            "cancelled" => waiting.abort_all(),
-            "disconnected" => {
-                // The connection goes with its last user.
-                drop(caller);
-                waiting.abort_all();
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(30), said.recv())
+                .await
+                .expect("a handler said nothing")
+                .unwrap()
+        };
+        let mut client = hub.handle().connect().await.unwrap();
+        let send = |client: &workspacer_hub::Connection, op: &str, method: &str| {
+            let frame = Frame {
+                id: method.into(),
+                method: method.into(),
+                ..Frame::op(op)
+            };
+            client.send(frame).unwrap();
+        };
+        if ending == "expired" {
+            send(&client, "call", "search.project");
+            assert_eq!(next().await, "search began");
+            assert_eq!(next().await, "search ended");
+            loop {
+                let frame = tokio::time::timeout(Duration::from_secs(30), client.recv());
+                let frame = frame.await.unwrap().unwrap();
+                if frame.id == "search.project" {
+                    assert_eq!(frame.op, "error");
+                    break;
+                }
             }
-            _ => {
-                let answer = waiting.join_next().await.unwrap().unwrap();
-                assert!(answer.unwrap_err().to_string().contains("timed out"));
-            }
+            hub.shutdown().unwrap();
+            continue;
         }
-        // Left alone they would hold every place until their fifteen seconds
-        // are over.
-        assert!(has_room(&other, small.path(), 8).await, "{ending}");
+        send(&client, "call", WRITE);
+        assert_eq!(next().await, "write began");
+        send(&client, "call", "search.project");
+        assert_eq!(next().await, "search began");
+        if ending == "cancelled" {
+            // In this order: once the search has ended, the hub has dealt
+            // with the write's cancel too.
+            send(&client, "cancel", WRITE);
+            send(&client, "cancel", "search.project");
+        } else {
+            drop(client);
+        }
+        assert_eq!(next().await, "search ended", "{ending}");
+        release.notify_one();
+        assert_eq!(next().await, "write finished", "{ending}");
+        assert_eq!(next().await, "write ended");
         hub.shutdown().unwrap();
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_search_gives_its_place_back_however_it_ends() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a"), "needle").unwrap();
-    for _ in 0..6 {
-        assert_eq!(
-            matches(&found(dir.path(), json!({"query":"needle"})).await).len(),
-            1
-        );
-        let wrong = json!({"cwd":dir.path(),"query":"(","regex":true});
-        assert!(search(wrong).await.is_err());
-        let gone = json!({"cwd":dir.path().join("gone"),"query":"needle"});
-        assert!(search(gone).await.is_err());
-        let dropped = search(json!({"cwd":dir.path(),"query":"needle"}));
-        let _ = tokio::time::timeout(Duration::from_micros(200), dropped).await;
-    }
-    let again = found(dir.path(), json!({"query":"needle"}));
-    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
-    assert_eq!(matches(&again.unwrap()).len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_slow_pattern_on_one_long_line_does_not_hold_the_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.txt"), "ab ".repeat(50) + "c\n").unwrap();
-    std::fs::write(dir.path().join("long.txt"), mixed(2_000_000)).unwrap();
-    let started = std::time::Instant::now();
-    let request = json!({"query":"[ab]*a[ab]{2000}c|b c$","regex":true});
-    let reply = found(dir.path(), request).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(17),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(files(&reply), ["a.txt"], "what it had found is not lost");
 }
 
 #[tokio::test]
