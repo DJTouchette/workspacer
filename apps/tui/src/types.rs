@@ -450,6 +450,12 @@ pub struct Agent {
     /// daemon.
     #[serde(default, alias = "lastTurn", deserialize_with = "last_turn")]
     pub last_turn: Option<TurnEnd>,
+    /// The provider's own subagents, and the tasks left running when a turn
+    /// ended: what tells one that handed its work on from one that is done.
+    #[serde(default, deserialize_with = "lenient")]
+    pub subagents: Option<Vec<Child>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub background_task_list: Option<Vec<Child>>,
     /// Unix ms since which a turn has shown no sign of life; absent while it
     /// does.
     #[serde(default, alias = "quietSince")]
@@ -516,6 +522,34 @@ pub struct Agent {
     /// `crate::app::LaunchFailure::label`). Set by the fleet fold only.
     #[serde(skip)]
     pub launch_failed: Option<&'static str>,
+}
+
+/// A subagent or background task of a session, as far as it is read here.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Child {
+    #[serde(deserialize_with = "text")]
+    pub status: String,
+    #[serde(deserialize_with = "text")]
+    pub task_type: String,
+}
+
+impl Child {
+    /// A background task that is an agent, and not over.
+    pub fn is_agent_at_work(&self) -> bool {
+        matches!(
+            self.task_type.as_str(),
+            "local_agent" | "in_process_teammate" | "remote_agent" | "local_workflow"
+        ) && !matches!(
+            self.status.trim(),
+            "completed" | "failed" | "killed" | "stopped"
+        )
+    }
+}
+
+/// A text; anything else reads as none.
+fn text<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    Ok(lenient(from)?.unwrap_or_default())
 }
 
 /// Whatever Claude is waiting on, tagged by `kind` (matches claudemon's enum).
@@ -773,13 +807,17 @@ impl Agent {
         }
     }
 
+    /// What the tool waiting for approval would run on.
+    pub fn approval_input(&self) -> Option<&Value> {
+        let (_, raw) = self.approval()?;
+        let input = raw.get("tool_input").or_else(|| raw.get("input"));
+        Some(input.unwrap_or(raw))
+    }
+
     /// The plan waiting for approval (`ExitPlanMode`), as the agent wrote it.
     pub fn waiting_plan(&self) -> Option<&str> {
-        let (tool, raw) = self.approval()?;
-        let input = raw
-            .get("tool_input")
-            .or_else(|| raw.get("input"))
-            .unwrap_or(raw);
+        let (tool, _) = self.approval()?;
+        let input = self.approval_input()?;
         (tool == "ExitPlanMode")
             .then(|| input.get("plan")?.as_str())
             .flatten()

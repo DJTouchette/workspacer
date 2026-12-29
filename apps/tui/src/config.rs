@@ -61,6 +61,7 @@ fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+use crate::alerts::Alerts;
 use crate::keys::{Chord, Context, Keymap};
 use crate::theme::{self, Theme};
 
@@ -106,6 +107,7 @@ pub struct Config {
     pub theme: Theme,
     pub keymap: Keymap,
     pub transport: Transport,
+    pub alerts: Alerts,
     /// Hub bus URL override (`hubUrl`). CLI `--bus`/`WKS_HUB_BUS` wins over it.
     pub hub_url: Option<String>,
     /// Hub bus auth token (`hubToken`). CLI `--bus-token`/`HUB_TOKEN` wins;
@@ -136,6 +138,10 @@ struct RawConfig {
     /// `"pty"`. Existing sessions always keep their own.
     #[serde(default)]
     transport: Option<String>,
+    /// How to say that a session needs you, failed or finished: `"desktop"`
+    /// (default), `"bell"` or `"off"`; `false` is off too.
+    #[serde(default)]
+    alerts: Option<serde_json::Value>,
     /// Hub bus URL, e.g. `"ws://work-box:7895/bus"`. The CLI/env override wins.
     #[serde(default, rename = "hubUrl")]
     hub_url: Option<String>,
@@ -195,10 +201,20 @@ impl RawConfig {
             None => Transport::default(),
         };
 
+        let alerts = match &self.alerts {
+            Some(serde_json::Value::Bool(false)) => Alerts::Off,
+            None | Some(serde_json::Value::Bool(true)) => Alerts::default(),
+            Some(value) => value.as_str().and_then(Alerts::parse).unwrap_or_else(|| {
+                eprintln!("wks-tui: unknown alerts {value} in tui.json — using desktop");
+                Alerts::default()
+            }),
+        };
+
         Config {
             theme,
             keymap,
             transport,
+            alerts,
             hub_url: self.hub_url.filter(|s| !s.trim().is_empty()),
             hub_token: self.hub_token.filter(|s| !s.trim().is_empty()),
         }
@@ -270,6 +286,20 @@ mod tests {
             Transport::Stream
         );
         assert_eq!(resolve(r#"{"transport":""}"#).transport, Transport::Stream);
+    }
+
+    #[test]
+    fn alerts_are_on_until_turned_down() {
+        for (json, alerts) in [
+            ("{}", Alerts::Desktop),
+            (r#"{"alerts":"bell"}"#, Alerts::Bell),
+            (r#"{"alerts":"off"}"#, Alerts::Off),
+            (r#"{"alerts":false}"#, Alerts::Off),
+            (r#"{"alerts":true}"#, Alerts::Desktop),
+            (r#"{"alerts":"loud"}"#, Alerts::Desktop),
+        ] {
+            assert_eq!(resolve(json).alerts, alerts, "{json}");
+        }
     }
 
     #[test]

@@ -13,7 +13,8 @@
 //! conversations, a threshold watch (`fleet.notifyWhen`) whose
 //! notification would be delivered into one, and an agent-written handoff
 //! brief (`launch.handoffAgentBrief`), which sends the session a hub-written
-//! turn asking it to write the brief. (`launch.handoffBrief` and
+//! turn asking it to write the brief. So is showing or driving its browser.
+//! (`launch.handoffBrief` and
 //! `launch.handoffSummaryBrief` stay open: they only read the conversation,
 //! as the feed already lets a Peer, and write a brief file under
 //! `~/.workspacer/handoffs/`; nothing is sent to the session or changed in
@@ -71,6 +72,9 @@ pub(crate) fn guards(method: &str) -> bool {
             | methods::LAUNCH_FORK
             | methods::FLEET_NOTIFY_WHEN
             | methods::LAUNCH_HANDOFF_AGENT_BRIEF
+            | methods::BROWSER_WATCH
+            | methods::BROWSER_NAVIGATE
+            | methods::BROWSER_INPUT
     ) || (method.starts_with("sessions.") && !PEER_READS.contains(&method))
 }
 
@@ -403,6 +407,15 @@ mod tests {
     fn a_peer_may_not_have_the_lookout_write_a_handoff_brief() {
         let rows = rows();
         assert!(guards(methods::LAUNCH_HANDOFF_AGENT_BRIEF));
+        // Nor show or drive its browser.
+        for method in crate::auth::LINKED_BROWSER {
+            let params = serde_json::json!({"sessionId": "lookout-now"});
+            assert_eq!(
+                check(&Hooks, &rows, method, &params).is_err(),
+                method != methods::BROWSER_UNWATCH,
+                "{method}"
+            );
+        }
         assert!(!guards(methods::LAUNCH_HANDOFF_BRIEF));
         assert!(!guards(methods::LAUNCH_HANDOFF_SUMMARY_BRIEF));
         for id in ["lookout-now", "lookout-before", "marked", " marked "] {

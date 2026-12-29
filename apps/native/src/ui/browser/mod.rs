@@ -137,9 +137,6 @@ impl Workspace {
 
     pub(in crate::ui) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.browser_session();
-        if session != browser::OWN && self.refuse_remote(cx) {
-            return;
-        }
         if let Some((handle, _)) = self.popped_browser(&session, cx) {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
             return;
@@ -218,8 +215,7 @@ impl Workspace {
         }
         self.follow_cards(cx);
         let session = self.browser_session();
-        let remote = session != browser::OWN && self.selected_remote();
-        if !self.browser_showing() || self.browser_popped_out(&session, cx) || remote {
+        if !self.browser_showing() || self.browser_popped_out(&session, cx) {
             // Its lease ends with the pane; what it was set to is kept.
             if let Some(pane) = &self.browser.pane
                 && pane.read(cx).showing()

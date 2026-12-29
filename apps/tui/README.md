@@ -148,7 +148,9 @@ analytics and rich browser/editor workflows. See
   change before it keeps the agent planning.
 - **Questions** — `1`–`9` to pick an `AskUserQuestion` option, or type a free
   answer.
-- **Messaging** — send a prompt to an agent that's at an input prompt.
+- **Messaging** — send a prompt to an agent that's at an input prompt. The box
+  grows with the message; edit anywhere in it, paste into it, and add lines with
+  `Alt+Enter` or `Ctrl-J`.
 - **Signals** — `x` interrupt (SIGINT), `X` stop (SIGTERM).
 - **Needs you** — counts approvals and questions; an agent that finished its turn
   is idle. An agent started by another is listed under it.
@@ -217,6 +219,25 @@ only `Ctrl-]` is intercepted.
 | `x` / `X` | interrupt / stop |
 | `esc`/`h` back · `q` quit |
 
+**Composer** (insert mode)
+
+| Key | Action |
+|-----|--------|
+| `enter` | send |
+| `Alt+Enter` / `Ctrl-J` | new line (also `Shift+Enter`, in a terminal that tells it from `enter`) |
+| arrows | move; `↑` / `↓` go by the rows you see |
+| `Ctrl`/`Alt` + `←` / `→`, `Alt-b` / `Alt-f` | move by word |
+| `Home` / `End`, `Ctrl-A` / `Ctrl-E` | start / end of the line (`Ctrl+Home` / `Ctrl+End`: of the message) |
+| `Backspace` / `Delete` | delete a letter; with `Ctrl` or `Alt` a word |
+| `Ctrl-W` / `Ctrl-U` | delete the word / the line before the cursor |
+| `Ctrl-K` | command palette |
+| `esc` | back to normal; the text stays |
+
+Pasted text goes in at the cursor with its line breaks and is never sent or run
+as keys, in every text field. Pasting in a transcript outside insert mode opens
+the composer. In an attached terminal it reaches the program as a paste. A
+console on Windows may hand a paste over as typed keys instead.
+
 **Spawn modal** (`c`)
 
 | Key | Action |
@@ -224,6 +245,7 @@ only `Ctrl-]` is intercepted.
 | (type) | edit the working directory |
 | `tab` | complete the path (longest common prefix; lists candidates when ambiguous) |
 | `↑` / `↓` | cycle the Claude profile |
+| `ctrl-t` | run it in a git worktree of its own: a new branch in a folder apart, so it does not touch your checkout. The hub makes it, so not with `--direct`; a launch it cannot make one for is refused |
 | `enter` | spawn |
 | `esc` | cancel |
 
@@ -239,6 +261,7 @@ the in-app help overlay with `?` to see the active bindings and theme list.
   "theme": "nord",
   "colors": { "accent": "#88c0d0", "warn": "yellow" },
   "transport": "stream",
+  "alerts": "desktop",
   "keys": {
     "list":             { "x": "quit", "q": "none" },
     "agent_transcript": { "ctrl+r": "refresh" },
@@ -263,6 +286,19 @@ transport can't be reinterpreted after the fact.
 A stream session has no PTY, so its chat view is transcript-only and the
 terminal toggle reports "headless session — no terminal". Set `"pty"` if you
 want the terminal view for sessions you start from the TUI.
+
+**Alerts** — when a session needs an approval or an answer, fails, hits a usage
+limit or finishes, the header says so and the terminal's bell rings. While the
+terminal is not in front of you it is also asked for a desktop notification.
+The chat you are looking at stays quiet, and so do agents that report to another
+agent, unless they need you (with `--direct` nothing says who started an agent,
+so all of them ring). `alerts` is `desktop` (default), `bell` for the bell
+alone, or `off`.
+
+Desktop notifications use OSC 9, which Ghostty, kitty, WezTerm, foot and iTerm2
+know. Others, such as Alacritty, only get the bell, which many window managers
+show as an urgent window. In tmux, turn on `allow-passthrough` for the
+notifications and `focus-events` so the TUI knows whether you are looking.
 
 **Keys** — `keys` remaps bindings per context. Contexts: `global` (checked
 everywhere), `list` (sidebar/dashboard), `agent_terminal` (raw PTY / shell
