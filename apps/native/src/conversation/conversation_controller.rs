@@ -749,7 +749,12 @@ impl ControllerLoop {
                 // Reconciling reads re-read the window by size, in one reply:
                 // no more of it than a transcript usually holds.
                 let limit = self.conversation_limit + self.older_limit;
-                self.conversation_limit = limit.min(MAX_ROWS);
+                self.conversation_limit =
+                    if self.view.conversation.transcript.bytes > MAX_TRANSCRIPT_BYTES {
+                        CONVERSATION_PAGE
+                    } else {
+                        limit.min(MAX_ROWS)
+                    };
             }
         }
         true

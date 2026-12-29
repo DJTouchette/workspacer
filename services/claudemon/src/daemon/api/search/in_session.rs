@@ -130,9 +130,10 @@ pub(in crate::daemon::api) async fn get_find(
                     return (StatusCode::INTERNAL_SERVER_ERROR, "find failed").into_response();
                 }
             }
-            // None: nothing came before the last page.
-            if first.is_none_or(|first| first <= oldest) {
-                whole = true;
+            // No first item is an empty conversation, or, once a page before
+            // was asked for, one that could not be read.
+            whole = first.map_or(before.is_none(), |first| first <= oldest);
+            if whole || first.is_none() {
                 break;
             }
             before = first;

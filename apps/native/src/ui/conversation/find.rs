@@ -33,7 +33,8 @@ struct Asked {
 type Painted = Rc<RefCell<Option<Vec<gpui::Pixels>>>>;
 
 /// The call whose output or input holds the match gone to: its details show
-/// the part with the words, and scroll to it.
+/// the part with the words, and scroll to it. It stays when the bar closes,
+/// so that they can still be read.
 #[derive(Clone)]
 pub(in crate::ui) struct FoundTool {
     call: String,
@@ -423,9 +424,6 @@ impl Workspace {
             if cx.has_global::<TextMarks>() {
                 cx.remove_global::<TextMarks>();
             }
-            if cx.has_global::<FoundTool>() {
-                cx.remove_global::<FoundTool>();
-            }
             return;
         }
         let background = gpui::Hsla::from(rgb(self.palette().warning)).opacity(alpha::RULE);
@@ -523,7 +521,11 @@ impl Workspace {
                 };
                 let kept = matches.iter().enumerate().filter(same);
                 let kept = kept.map(|(ix, _)| ix).min_by_key(|ix| away(*ix));
-                (kept.or(matches.len().checked_sub(1)), kept.is_none())
+                let under_way = self.find.aim.is_some() && self.find.spot.is_none();
+                (
+                    kept.or(matches.len().checked_sub(1)),
+                    kept.is_none() || under_way,
+                )
             }
             (None, Some(hit)) => {
                 let hit = matches.iter().rposition(|m| m.is_hit(hit));
@@ -534,12 +536,12 @@ impl Workspace {
         };
         self.find.found = Some(found);
         self.find.current = current;
+        self.find.renumbered = false;
         if current.is_none() {
             self.find.spot = None;
         } else if go {
             self.go_to_match(cx);
         }
-        self.find.renumbered = false;
         let queued = std::mem::take(&mut self.find.queued);
         if queued != 0 {
             self.find_step(queued, cx);
@@ -598,7 +600,9 @@ impl Workspace {
 
     /// Bring the aimed match's row up, once it is loaded.
     fn go_on(&mut self, cx: &mut Context<Self>) {
-        let Some(aim) = self.find.aim.clone().filter(|_| self.find.spot.is_none()) else {
+        // Its place may be another message's in rows numbered anew.
+        let waits = self.find.spot.is_some() || self.find.renumbered;
+        let Some(aim) = self.find.aim.clone().filter(|_| !waits) else {
             return;
         };
         let view = self.view.clone();

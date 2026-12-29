@@ -262,7 +262,7 @@ fn goes_to_words_far_down_an_output(cx: &mut TestAppContext) {
         items.push(Item {
             kind: "tool_result".into(),
             tool_use_id: format!("log{at}"),
-            content: lines.join("\n").into(),
+            content: lines.join("\n"),
             ..Default::default()
         });
         show(&workspace, &mut visual, state("b"));
@@ -372,9 +372,6 @@ fn asks_again_when_the_places_change(cx: &mut TestAppContext) {
         item.origin = Some((7, n as u64 + 1));
     }
     let mut view = conversation(items.clone(), 1);
-    for (n, item) in items.iter().enumerate() {
-        assert_eq!(item.place, Some(n as u64 + 1));
-    }
     view.conversation.find =
         workspace.read_with(&visual, |this, _| this.view.conversation.find.clone());
     show(&workspace, &mut visual, view);
@@ -394,6 +391,39 @@ fn asks_again_when_the_places_change(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| {
         assert!(this.found_row(&this.view.conversation.transcript.rows[2]));
     });
+}
+
+/// The same while a match is being read back to: its old place names another
+/// message now, which must not be shown for it.
+#[gpui::test]
+fn a_read_back_starts_over_when_the_places_change(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, conversation(turns(10), 5_101));
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    type_words(&mut visual, "needle");
+    let old = answer("a", &[(3_000, 2_121, "a needle")]);
+    request_state(&workspace, &mut visual, find("needle"), 9, old);
+
+    let mut items = turns(10);
+    items[2].text = "a needle".into();
+    for (n, item) in items.iter_mut().enumerate() {
+        item.origin = Some((7, n as u64 + 1));
+    }
+    let mut view = conversation(items, 1);
+    view.conversation.find =
+        workspace.read_with(&visual, |this, _| this.view.conversation.find.clone());
+    show(&workspace, &mut visual, view);
+    let found = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            let rows = &this.view.conversation.transcript.rows;
+            rows.iter().position(|row| this.found_row(row))
+        })
+    };
+    assert_eq!(found(&visual), None);
+    let new = answer("a", &[(3, 18, "a needle")]);
+    request_state(&workspace, &mut visual, find("needle"), 10, new);
+    assert_eq!(found(&visual), Some(2));
 }
 
 /// A match in the part from before a provider switch.
