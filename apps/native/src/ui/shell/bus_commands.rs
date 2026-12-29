@@ -216,6 +216,11 @@ impl Workspace {
                 }
                 Effect::Terminal { toggle } => {
                     self.with_chat_in_use(window, cx, |chat, window, cx| {
+                        // Asked for by an agent, maybe: no shell is started on
+                        // another machine for it.
+                        if !chat.terminal.open && chat.refuse_offered_terminal(cx) {
+                            return;
+                        }
                         if toggle || !chat.terminal.open {
                             chat.toggle_terminal(window, cx);
                         }
@@ -331,6 +336,16 @@ impl Workspace {
 
     /// Type `request` in the terminal of this chat's session, which is
     /// `target`. Why it was not run, when it was only typed.
+    /// An agent here may ask for a terminal: it gets none on another machine.
+    fn refuse_offered_terminal(&mut self, cx: &mut Context<Self>) -> bool {
+        let remote = self.selected_remote();
+        if remote {
+            self.extras.notice = "An agent cannot open a terminal on another machine. Open it yourself to run something there.".into();
+            cx.notify();
+        }
+        remote
+    }
+
     fn run_in_terminal(
         &mut self,
         target: String,
@@ -338,7 +353,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<&'static str> {
-        if self.refuse_remote(cx) {
+        if self.refuse_offered_terminal(cx) {
             return None;
         }
         let cwd = self
