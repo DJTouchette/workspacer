@@ -238,6 +238,83 @@ fn a_finished_childs_time_counts_once() {
     assert_eq!(total(&run), 15);
 }
 
+/// A child that was gone when its turn in the read came, after its parent was
+/// read without its time, is not counted again once the parent shows it.
+#[test]
+fn a_child_that_exits_during_a_read_counts_once() {
+    let agents = [agent(200, "a")];
+    let cargo = |waited: u64| {
+        let mut cargo = process(200, ENGINE, 200, "cargo");
+        cargo.waited = waited * SECOND;
+        cargo
+    };
+    let mut rustc = process(210, 200, 200, "rustc");
+    rustc.cpu = 30 * SECOND;
+    let mut run = Run::new();
+    run.at(0, machine(vec![cargo(0), rustc]), &agents);
+    run.at(5, machine(vec![cargo(0)]), &agents);
+    run.at(10, machine(vec![cargo(31)]), &agents);
+    assert_eq!(run.meter.loads[0].cpu_cores, Some(0.1));
+    // One nobody collects hides nothing for longer than that.
+    run.at(15, machine(vec![cargo(36)]), &agents);
+    assert_eq!(run.meter.loads[0].cpu_cores, Some(0.4));
+}
+
+/// Nobody asked for an hour: that hour's mean is not what it uses now.
+#[test]
+fn a_long_pause_starts_the_measuring_again() {
+    let agents = [agent(200, "a")];
+    let busy = |cpu: u64| {
+        let mut claude = process(200, ENGINE, 200, "claude");
+        claude.cpu = cpu * SECOND;
+        machine(vec![claude])
+    };
+    let mut run = Run::new();
+    run.at(0, busy(0), &agents);
+    assert_eq!(run.at(3600, busy(240), &agents)[0].cpu_cores, None);
+    assert_eq!(run.at(3605, busy(260), &agents)[0].cpu_cores, Some(4.0));
+}
+
+/// An agent that starts the app it is developing, or restarts the hub, is not
+/// given the engine and what runs it.
+#[test]
+fn what_runs_the_engine_is_no_sessions() {
+    let mut run = Run::new();
+    run.at(
+        0,
+        vec![
+            process(1, 0, 1, "init"),
+            process(20, 1, 20, "claude"),
+            process(30, 20, 30, "bash"),
+            process(40, 30, 30, "host"),
+            process(ENGINE, 40, 40, "engine"),
+            process(200, ENGINE, 200, "codex"),
+            process(210, 30, 210, "vite"),
+        ],
+        &[agent(20, "outer"), agent(200, "a")],
+    );
+    assert_eq!(run.owned("a"), [200]);
+    assert!(run.owned("outer").is_empty());
+}
+
+/// A shim names its agent's pid also after the agent is gone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_shims_agent_must_be_its_child() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let noted = |session: &str| AGENTS.lock().unwrap().iter().any(|(_, s)| s == session);
+    note_shims_agent("shim-stranger", child.id(), 1);
+    let stranger = noted("shim-stranger");
+    note_shims_agent("shim-own", child.id(), std::process::id());
+    let own = noted("shim-own");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!stranger && own);
+}
+
 /// A process that exited but is not collected holds nothing, and a system
 /// that no longer tells its time does not make it count again.
 #[test]
