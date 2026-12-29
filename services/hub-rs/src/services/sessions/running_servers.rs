@@ -287,6 +287,21 @@ const TAKES_WORD: [&str; 8] = [
     "--config",
 ];
 
+/// The program's own name from the first word of its command line. Some write
+/// a title there instead: `nginx: master process nginx -c /etc/nginx.conf`,
+/// `next-server (v15.1.0)`. A path can hold spaces, a title is its first word.
+fn own_name(first: &str) -> String {
+    let word = first.split_whitespace().next().unwrap_or("");
+    if let Some(titled) = word.strip_suffix(':') {
+        return stem(titled);
+    }
+    if !word.contains(['/', '\\']) {
+        return stem(word);
+    }
+    let path = [" (", " -"].iter().filter_map(|end| first.find(end)).min();
+    stem(first[..path.unwrap_or(first.len())].trim_end())
+}
+
 /// What a person would call the program: the script or module an interpreter
 /// runs, else the program itself. A command line can hold a password, so a
 /// word that may be something else is never used: then it is the interpreter.
@@ -294,9 +309,7 @@ fn program(argv: &[String]) -> String {
     let Some(first) = argv.first() else {
         return String::new();
     };
-    // A program can write its own title there, version and all.
-    let first = stem(first.split(" (").next().unwrap_or(first));
-    let own = first.split_whitespace().next().unwrap_or("").to_owned();
+    let own = own_name(first);
     let Some(options) = options(own.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
     else {
         return own;
@@ -353,7 +366,7 @@ fn is_script(word: &str) -> bool {
     let ends = [
         ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".py", ".rb", ".php",
     ];
-    ends.iter().any(|end| word.ends_with(end)) || word.contains("/bin/") || word.contains("/.bin/")
+    ends.iter().any(|end| word.ends_with(end)) || word.contains("/.bin/")
 }
 
 fn text(path: &Path) -> String {

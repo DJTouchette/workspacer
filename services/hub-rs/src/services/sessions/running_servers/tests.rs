@@ -249,7 +249,15 @@ fn a_program_is_called_what_a_person_calls_it() {
         (&["node", "-pe", "secret/key"], "node"),
         (&["bun", "run", "--port", "3000"], "bun"),
         (&["ruby", "bin/rails", "server"], "rails"),
-        (&["nginx: master process /usr/sbin/nginx -g off;"], "nginx"),
+        (
+            &["nginx: master process nginx -c /etc/nginx/x.conf"],
+            "nginx",
+        ),
+        (&["gunicorn: master [app:app]"], "gunicorn"),
+        (&["srv --db postgres://u:p@h/hunter2"], "srv"),
+        (&["/usr/bin/srv --db postgres://u:p@h/hunter2"], "srv"),
+        (&["/opt/My App/server"], "server"),
+        (&["node", "--token", "a/bin/hunter2"], "node"),
         (&["./target/debug/api", "--token", "hunter2"], "api"),
         (&[], ""),
     ] {
