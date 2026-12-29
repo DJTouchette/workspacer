@@ -49,6 +49,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_yaml = "0.9"
 yaml-rust = "0.4.5"
+sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
