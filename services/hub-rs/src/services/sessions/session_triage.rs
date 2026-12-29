@@ -84,6 +84,9 @@ const MAX_RUNNING: usize = 256;
 pub const MAX_REASON: usize = 200;
 /// The `by` of an entry the Lookout wrote.
 pub const BY_LOOKOUT: &str = "lookout";
+/// The `by` of a Done the hub wrote because the session's pull request was
+/// merged.
+pub const BY_MERGE: &str = "merge";
 
 /// `sessionTriage.pin` / `.unpin` / `.done` / `.restore` parameters.
 #[derive(Deserialize, Default)]
@@ -252,6 +255,8 @@ fn keep_attribution(mut entry: Value, from: &Value) -> Value {
         {
             entry["reason"] = json!(reason);
         }
+    } else if from["by"] == BY_MERGE {
+        entry["by"] = json!(BY_MERGE);
     }
     entry
 }
@@ -462,6 +467,16 @@ pub(crate) enum Hold {
     Unknown,
 }
 
+/// What became of a move to Done after a merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Finish {
+    Moved,
+    /// Not now: ask again.
+    Wait,
+    /// Never for this merge.
+    Leave,
+}
+
 /// What this hub run has seen of each session: its last phase and parent.
 #[derive(Default)]
 struct Observed {
@@ -587,6 +602,28 @@ impl Observed {
             }
         }
         running
+    }
+
+    /// `root` and every session under it.
+    fn lineage(&self, root: &str) -> Vec<String> {
+        let below = self
+            .parents
+            .keys()
+            .filter(|id| *id != root && self.ancestry(id).iter().any(|above| above == root));
+        std::iter::once(root.to_owned())
+            .chain(below.cloned())
+            .collect()
+    }
+
+    /// Nothing under `root` works, waits on the user or failed.
+    fn at_rest(&self, root: &str) -> bool {
+        self.is_known(root)
+            && self.hold(root) == Hold::Clear
+            && !self.running().contains_key(root)
+            && !self
+                .lineage(root)
+                .iter()
+                .any(|id| self.failed(id).is_some())
     }
 
     fn is_known(&self, id: &str) -> bool {
@@ -959,6 +996,94 @@ impl SessionTriage {
         });
         self.tell_lookout(&id, "done", &result, by);
         result
+    }
+
+    /// Whether `id` may move to Done because its pull request was merged:
+    /// its lineage if so. Not where the user has said otherwise (a pin,
+    /// Later or Done stands), and not yet while anything under it works,
+    /// waits on the user or failed.
+    pub(crate) fn may_finish(&self, id: &str) -> std::result::Result<Vec<String>, Finish> {
+        let mut document = self.get();
+        self.finishes(
+            &mut Doc {
+                value: &mut document,
+            },
+            id,
+            now_ms(),
+        )
+    }
+
+    fn finishes(
+        &self,
+        doc: &mut Doc,
+        id: &str,
+        now: i64,
+    ) -> std::result::Result<Vec<String>, Finish> {
+        doc.expire(now);
+        if ["pinned", "later", "done"]
+            .iter()
+            .any(|key| doc.map(key).contains_key(id))
+        {
+            return Err(Finish::Leave);
+        }
+        let observed = self.observed.lock().unwrap();
+        // Triage moves lineages: a worker's merge is its parent's business.
+        if observed.parents.contains_key(id) {
+            return Err(Finish::Leave);
+        }
+        match observed.at_rest(id) {
+            true => Ok(observed.lineage(id)),
+            false => Err(Finish::Wait),
+        }
+    }
+
+    /// Mark `id` Done because its pull request was merged, if it still may
+    /// (see [`Self::may_finish`]) and `ready`, asked inside the write with
+    /// its lineage, agrees.
+    pub(crate) fn finish_merged(
+        &self,
+        id: &str,
+        ready: impl FnOnce(&[String]) -> bool,
+    ) -> Result<Finish> {
+        let lookout = self.lookout.lock().unwrap().clone();
+        let itself = lookout
+            .as_ref()
+            .is_some_and(|lookout| lookout.lineage_root(id, id).is_none());
+        if !valid_id(id) || itself {
+            return Ok(Finish::Leave);
+        }
+        let mut finish = Finish::Leave;
+        self.apply(None, |doc, now| {
+            match self.finishes(doc, id, now) {
+                Ok(lineage) if ready(&lineage) => {}
+                Ok(_) => {
+                    finish = Finish::Wait;
+                    return Ok(false);
+                }
+                Err(not) => {
+                    finish = not;
+                    return Ok(false);
+                }
+            }
+            finish = Finish::Moved;
+            doc.map("done")
+                .insert(id.to_owned(), json!({"at": now, "by": BY_MERGE}));
+            cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
+            Ok(true)
+        })?;
+        Ok(finish)
+    }
+
+    /// The user writes to `id`: a Done that only its merge made ends. (Their
+    /// client ends their own, see `sessionTriage.restore`.)
+    pub(crate) fn user_wrote(&self, id: &str) -> Result<()> {
+        let root = self.root(id);
+        self.change(None, |doc, now| {
+            let merged = |entry: &Value| entry["by"] == BY_MERGE;
+            Ok(doc.map("done").get(&root).is_some_and(merged)
+                && doc.bring_back(&root, false, now, i64::MAX.into()))
+        })?;
+        Ok(())
     }
 
     pub fn restore(&self, params: Target) -> Result<Value> {

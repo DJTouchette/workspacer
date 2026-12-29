@@ -567,12 +567,12 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
-            this.lookout_note("d").as_deref(),
+            this.moved_note("d").as_deref(),
             Some("Pinned by Juno: You asked to keep it close")
         );
-        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Juno"));
-        assert_eq!(this.lookout_note("b"), None, "the user's own mark");
-        assert_eq!(this.lookout_note("c"), None, "not a root");
+        assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Juno"));
+        assert_eq!(this.moved_note("b"), None, "the user's own mark");
+        assert_eq!(this.moved_note("c"), None, "not a root");
         assert_eq!(
             this.row_triage("d", 0, None, false).1.as_deref(),
             Some("by Juno")
@@ -594,9 +594,9 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
     })));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.lookout_note("d"), None);
-        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Juno"));
-        assert_eq!(this.lookout_note("b"), None);
+        assert_eq!(this.moved_note("d"), None);
+        assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Juno"));
+        assert_eq!(this.moved_note("b"), None);
         let set = this.view.sessions.triage_set().unwrap();
         assert_eq!(
             set.by_lookout.later["c"].as_deref().map(str::len),
@@ -607,11 +607,32 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
     // The Status view keeps its own tags and says nothing of the author.
     live(&workspace, &mut visual, view, SidebarView::Status);
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.lookout_note("a"), None);
+        assert_eq!(this.moved_note("a"), None);
         assert_eq!(
             this.row_triage("a", 0, None, false).1.as_deref(),
             Some("Done")
         );
+    });
+}
+
+#[gpui::test]
+fn a_root_its_merge_moved_says_so(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 3,
+        "done": {"a": {"at": 1, "by": "merge"}},
+        "later": {"d": {"until": null, "at": 1, "by": "merge"}},
+    })));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.moved_note("a").as_deref(),
+            Some("Moved to Done: its pull request was merged")
+        );
+        let tag = |root| this.row_triage(root, 0, None, false).1;
+        assert_eq!(tag("a").as_deref(), Some("Merged"));
+        assert_eq!(tag("d"), None, "only Done is the merge's");
     });
 }
 
@@ -631,10 +652,10 @@ fn a_root_the_assistant_placed_carries_its_custom_name(cx: &mut TestAppContext) 
     live(&workspace, &mut visual, view, SidebarView::Triage);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
-            this.lookout_note("d").as_deref(),
+            this.moved_note("d").as_deref(),
             Some("Pinned by Iris: Keep it close")
         );
-        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Iris"));
+        assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Iris"));
         assert_eq!(
             this.row_triage("d", 0, None, false).1.as_deref(),
             Some("by Iris")

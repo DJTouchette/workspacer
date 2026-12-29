@@ -4,7 +4,7 @@
 use super::sidebar::RowTime;
 use super::*;
 use wks_native::sessions::requests::TriageChange;
-use wks_native::sessions::sets::Triage;
+use wks_native::sessions::sets::{MERGED_NOTE, MERGED_TAG, Triage};
 use wks_native::shell::navigation::{SessionSection, SidebarView};
 
 /// How often an open Triage view redraws for its rows' ages.
@@ -217,17 +217,26 @@ impl Workspace {
             .state(root, wks_native::conversation::timing::now_ms())
     }
 
-    /// "Moved by Juno: why" for a root whose place the Lookout decided
-    /// (Triage view only; the user's own marks say nothing).
-    pub(in crate::ui) fn lookout_note(&self, root: &str) -> Option<String> {
+    /// "Moved by Juno: why" for a root whose place the Lookout decided, or
+    /// that its pull request's merge did (Triage view only; the user's own
+    /// marks say nothing).
+    pub(in crate::ui) fn moved_note(&self, root: &str) -> Option<String> {
         if self.settings.sidebar_view != SidebarView::Triage {
             return None;
         }
-        self.view.sessions.triage_set()?.lookout_note(
-            root,
-            wks_native::conversation::timing::now_ms(),
-            &self.assistant_name(),
-        )
+        let now = wks_native::conversation::timing::now_ms();
+        if self.moved_by_merge(root) {
+            return Some(MERGED_NOTE.to_owned());
+        }
+        let set = self.view.sessions.triage_set()?;
+        set.lookout_note(root, now, &self.assistant_name())
+    }
+
+    /// `root` is in Done because its pull request was merged.
+    pub(in crate::ui) fn moved_by_merge(&self, root: &str) -> bool {
+        let now = wks_native::conversation::timing::now_ms();
+        let set = self.view.sessions.triage_set();
+        set.is_some_and(|set| set.merged(root, now))
     }
 
     /// A session row's triage words: line 1's time (Triage view, roots),
@@ -263,8 +272,12 @@ impl Workspace {
             )),
             Some(RowTime::None) | None => None,
         };
-        let tag = (depth == 0 && self.lookout_note(root).is_some())
-            .then(|| lookout_tag(&self.assistant_name()));
+        let tag = (depth == 0 && self.moved_note(root).is_some()).then(|| {
+            match self.moved_by_merge(root) {
+                true => MERGED_TAG.to_owned(),
+                false => lookout_tag(&self.assistant_name()),
+            }
+        });
         let can_done = depth == 0
             && !remote
             && self.triage_available()

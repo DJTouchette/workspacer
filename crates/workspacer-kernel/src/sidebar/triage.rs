@@ -1,7 +1,7 @@
 //! The user's own marks on lineages (pins, Later and Done), as the hub's
 //! `sessionTriage` document keeps them, and what they mean now.
 use crate::SessionId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A pinned lineage: where it sits among the pins, and when it was pinned.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,7 +51,15 @@ pub struct TriageSet {
     /// Entries the Lookout made (`by: "lookout"`), with the reason it gave.
     /// The user's own entries carry no author.
     pub by_lookout: LookoutMarks,
+    /// Roots the hub marked done because their pull request was merged
+    /// (`by: "merge"`).
+    pub by_merge: BTreeSet<SessionId>,
 }
+
+/// Why a session [`TriageSet::merged`] names is in Done.
+pub const MERGED_NOTE: &str = "Moved to Done: its pull request was merged";
+/// The tag on its row.
+pub const MERGED_TAG: &str = "Merged";
 
 /// The pins, Later and Done marks the Lookout made, each with its reason
 /// (`None` when it gave none).
@@ -111,6 +119,11 @@ impl TriageSet {
             Some(reason) => format!("{verb} by {name}: {reason}"),
             None => format!("{verb} by {name}"),
         })
+    }
+
+    /// `root` is in Done because its pull request was merged.
+    pub fn merged(&self, root: &str, now: i64) -> bool {
+        matches!(self.state(root, now), Some(Triage::Done(_))) && self.by_merge.contains(root)
     }
 
     /// The pinned roots in their order (ties by when pinned, then id).
