@@ -8,6 +8,7 @@
 use super::{
     GitProvider, Head, HeadRef, Listed, MergeOrder, NewPullRequest, NewReview, PrQuery,
     ReviewTarget, ReviewVerdict, Sent,
+    check_log::Log,
     credentials::Credentials,
     http,
     model::{
@@ -15,7 +16,7 @@ use super::{
         Mergeable, Outcome, PullRequest, Reading, Review, Scheduled, State, Thread, Threads,
         Verdict, decide,
     },
-    remote::{Kind, PrRef, Repo},
+    remote::{Kind, PrRef, Repo, encode},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -95,6 +96,14 @@ impl GitHub {
         }
     }
 
+    fn rest_base(&self, host: &str) -> String {
+        match &self.api {
+            Some(api) => api.clone(),
+            None if host == "github.com" => "https://api.github.com".into(),
+            None => format!("https://{host}/api/v3"),
+        }
+    }
+
     /// A read of the REST API, for what GraphQL does not have (patches).
     pub(super) async fn rest(
         &self,
@@ -102,16 +111,37 @@ impl GitHub {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Value> {
-        let base = match &self.api {
-            Some(api) => api.clone(),
-            None if host == "github.com" => "https://api.github.com".into(),
-            None => format!("https://{host}/api/v3"),
-        };
-        let url = format!("{base}{path}");
+        let url = format!("{}{path}", self.rest_base(host));
         http::json(&self.credentials, Kind::Github, host, || {
             self.client.get(&url).query(query)
         })
         .await
+    }
+
+    /// The address of a GitHub Actions job in the REST API, which GraphQL has
+    /// no logs or re-runs of.
+    fn job(&self, repo: &Repo, id: &str) -> String {
+        format!(
+            "{}/repos/{}/{}/actions/jobs/{}",
+            self.rest_base(&repo.host),
+            encode(&repo.owner),
+            encode(&repo.name),
+            encode(id)
+        )
+    }
+
+    /// The job itself. A check's page is what whoever made the check says it
+    /// is, so the job has to be one of `commit`, and has to have failed.
+    async fn failed_job(&self, repo: &Repo, id: &str, commit: &str) -> Result<Value> {
+        let url = self.job(repo, id);
+        let job = http::json(&self.credentials, Kind::Github, &repo.host, || {
+            self.client.get(&url)
+        })
+        .await?;
+        if job["head_sha"].as_str() != Some(commit) || job["conclusion"] == "success" {
+            bail!("that check's job is not a failed one of this commit");
+        }
+        Ok(job)
     }
 
     /// The whole answer: a GraphQL answer can carry data and errors both.
@@ -682,6 +712,37 @@ impl GitProvider for GitHub {
         Ok(())
     }
 
+    async fn check_log(&self, pr: &PrRef, id: &str, commit: &str, keep: usize) -> Result<Log> {
+        let job = self.failed_job(&pr.repo, id, commit).await?;
+        let mut steps = job["steps"].as_array().into_iter().flatten();
+        let step = steps.find(|step| step["conclusion"] == "failure");
+        let of = |key: &str| Some(step?[key].as_str()?.to_owned());
+        let url = format!("{}/logs", self.job(&pr.repo, id));
+        let tail = http::tail(
+            &self.credentials,
+            Kind::Github,
+            &pr.repo.host,
+            || self.client.get(&url),
+            keep,
+        )
+        .await?;
+        Ok(Log {
+            tail,
+            step: of("name"),
+            ended: of("completed_at"),
+        })
+    }
+
+    async fn rerun_check(&self, pr: &PrRef, id: &str, commit: &str) -> Result<()> {
+        self.failed_job(&pr.repo, id, commit).await?;
+        let url = format!("{}/rerun", self.job(&pr.repo, id));
+        http::json(&self.credentials, Kind::Github, &pr.repo.host, || {
+            self.client.post(&url)
+        })
+        .await?;
+        Ok(())
+    }
+
     async fn mark_ready(&self, pr: &PrRef, options: &MergeOptions) -> Result<()> {
         let node = self
             .change(
@@ -945,6 +1006,7 @@ fn check(node: &Value) -> (Check, Outcome) {
         let check = Check {
             name: text(node, "context"),
             url: node["targetUrl"].as_str().map(str::to_owned),
+            id: None,
         };
         return (check, outcome);
     }
@@ -961,8 +1023,19 @@ fn check(node: &Value) -> (Check, Outcome) {
             None => name,
         },
         url: node["detailsUrl"].as_str().map(str::to_owned),
+        id: node["detailsUrl"].as_str().and_then(job),
     };
     (check, outcome)
+}
+
+/// The GitHub Actions job a check's page names. Others' checks have a page
+/// elsewhere.
+fn job(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("/actions/runs/")?;
+    let (_, job) = rest.split_once("/job/")?;
+    let id = job.split(['?', '#', '/']).next()?;
+    (!id.is_empty() && id.len() < 20 && id.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| id.to_owned())
 }
 
 fn comment(node: &Value) -> Comment {

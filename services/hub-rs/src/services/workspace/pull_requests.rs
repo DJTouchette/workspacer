@@ -30,6 +30,9 @@
 //!   `pr.markReady {url, commit, requestId}` — merge it, now or when the
 //!   branch's rules are met, and end a draft; the server owner only (see
 //!   `merge`). `pr.get`'s `merge` says what is possible
+//! - `pr.checkLog {url, check?, before?, lines?}` — lines of a failed check's
+//!   log, masked; `pr.rerunCheck {url, check?}` — run it again (see
+//!   `check_log`)
 //!
 //! Linking a session (`sessions.linkPullRequest`,
 //! `sessions.unlinkPullRequest`) lives with the session service, which
@@ -48,6 +51,7 @@ use crate::Registrar;
 use crate::runtime::params::lenient;
 use crate::services::workspace::servers;
 use anyhow::{Result, anyhow, bail};
+use check_log::Log;
 use credentials::Credentials;
 use model::{Comment, MergeMethod, MergeOptions, PullRequest, Reading, Threads};
 use remote::{Kind, PrRef, Repo};
@@ -159,6 +163,28 @@ pub(crate) trait GitProvider: Send + Sync {
         _options: &MergeOptions,
     ) -> impl Future<Output = Result<()>> + Send {
         async { bail!("drafts cannot be marked ready on this provider") }
+    }
+    /// The last `keep` bytes of the log of the failed check `id` (a
+    /// `Check::id`) of `commit`.
+    fn check_log(
+        &self,
+        pr: &PrRef,
+        _id: &str,
+        _commit: &str,
+        _keep: usize,
+    ) -> impl Future<Output = Result<Log>> + Send {
+        let label = pr.repo.kind.label();
+        async move { bail!("logs of checks on {label} are not read here") }
+    }
+    /// Run the failed check `id` of `commit` again.
+    fn rerun_check(
+        &self,
+        pr: &PrRef,
+        _id: &str,
+        _commit: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let label = pr.repo.kind.label();
+        async move { bail!("checks on {label} are not run again from here") }
     }
 }
 
@@ -305,6 +331,9 @@ impl PrQuery {
     }
 }
 
+/// How long `pr.get` waits to hear how the pull request can be merged.
+const MERGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
+
 /// Runs `$body` with `$provider` bound to the implementation for `$kind`.
 macro_rules! with_provider {
     ($service:expr, $kind:expr, |$provider:ident| $body:expr) => {
@@ -330,6 +359,7 @@ macro_rules! with_provider {
 }
 
 // After `with_provider!`, which it uses.
+pub(crate) mod check_log;
 mod checkout;
 pub(crate) mod create;
 mod diff;
@@ -409,6 +439,7 @@ pub(crate) struct Service {
     submissions: once::Once,
     /// Merges, and drafts made ready.
     merges: once::Once,
+    reruns: check_log::Reruns,
 }
 
 pub(crate) type Refreshed = Arc<dyn Fn(String) + Send + Sync>;
@@ -448,6 +479,7 @@ impl Service {
             refreshed: Default::default(),
             submissions: Default::default(),
             merges: Default::default(),
+            reruns: Default::default(),
         }
     }
 
@@ -495,6 +527,7 @@ impl Service {
             refreshed: Default::default(),
             submissions: Default::default(),
             merges: Default::default(),
+            reruns: Default::default(),
         }
     }
 
@@ -756,7 +789,10 @@ impl Service {
     /// to the pull request, ahead of the watch's next read.
     async fn get(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
         let pr = params.pull_request(&self)?;
-        let (details, merge) = tokio::join!(self.pull_request(&pr), self.merge_options(&pr));
+        // A provider that is slow to say must not hold up the page.
+        let merge = tokio::time::timeout(MERGE_READ, self.merge_options(&pr));
+        let (details, merge) = tokio::join!(self.pull_request(&pr), merge);
+        let merge = merge.unwrap_or_else(|_| Err(anyhow!("it took too long to say")));
         let details = details?;
         match self.links.refresh(&pr, &details) {
             Ok(sessions) => {
@@ -813,6 +849,19 @@ impl Service {
         self.set_resolved(&pr, required(&params.thread_id, "threadId")?, resolved)
             .await?;
         Ok(json!({"ok": true}))
+    }
+
+    /// `pr.checkLog`: the log of a failed check of the last commit.
+    async fn check_log(self: Arc<Self>, params: CheckCall) -> Result<Value> {
+        let (pr, check) = params.target(&self)?;
+        self.read_check_log(&pr, check, params.before, params.lines)
+            .await
+    }
+
+    /// `pr.rerunCheck`: run a failed check of the last commit again.
+    async fn rerun_check(self: Arc<Self>, params: CheckCall) -> Result<Value> {
+        let (pr, check) = params.target(&self)?;
+        self.rerun(&pr, check).await
     }
 
     /// `pr.draft {cwd, base?, generate?}`.
@@ -922,6 +971,18 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         Service::comment_on,
     );
     route(registrar, methods::PR_RESOLVE, &service, Service::resolve);
+    route(
+        registrar,
+        methods::PR_CHECK_LOG,
+        &service,
+        Service::check_log,
+    );
+    route(
+        registrar,
+        methods::PR_RERUN_CHECK,
+        &service,
+        Service::rerun_check,
+    );
     route(
         registrar,
         methods::PR_CREATE,
@@ -1035,6 +1096,32 @@ impl PullRequestCall {
     fn pull_request(&self, service: &Service) -> Result<PrRef> {
         let url = required(&self.url, "url")?;
         service.parse(url, provider_hint(self.provider.as_deref())?)
+    }
+}
+
+/// `pr.checkLog` and `pr.rerunCheck`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct CheckCall {
+    #[serde(deserialize_with = "lenient")]
+    url: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    provider: Option<String>,
+    /// The check's id or name; the only failed one when left out.
+    #[serde(deserialize_with = "lenient")]
+    check: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    before: Option<usize>,
+    #[serde(deserialize_with = "lenient")]
+    lines: Option<usize>,
+}
+
+impl CheckCall {
+    fn target(&self, service: &Service) -> Result<(PrRef, Option<&str>)> {
+        let url = required(&self.url, "url")?;
+        let pr = service.parse(url, provider_hint(self.provider.as_deref())?)?;
+        let check = self.check.as_deref().map(str::trim);
+        Ok((pr, check.filter(|check| !check.is_empty())))
     }
 }
 

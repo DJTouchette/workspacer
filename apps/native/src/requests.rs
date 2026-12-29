@@ -24,6 +24,7 @@ pub use crate::launch::requests::Request as LaunchRequest;
 pub use crate::sessions::requests::Request as SessionsRequest;
 pub use crate::shell::requests::Request as ShellRequest;
 pub use crate::topology::requests::Request as TopologyRequest;
+pub use crate::usage::requests::Request as UsageRequest;
 pub use crate::workspace::requests::Request as WorkspaceRequest;
 
 /// How the controller treats one context's requests: which slot each
@@ -154,6 +155,7 @@ context_requests! {
     Workspace(WorkspaceRequest),
     Topology(TopologyRequest),
     Shell(ShellRequest),
+    Usage(UsageRequest),
 }
 
 impl ContextRequest {
@@ -222,7 +224,7 @@ impl ContextRequest {
                 crate::workspace::requests::apply(r, settled, &mut view.workspace)
             }
             Self::Topology(r) => crate::topology::requests::apply(r, settled, &mut view.topology),
-            Self::Conversation(_) | Self::Fleet(_) | Self::Shell(_) => None,
+            Self::Conversation(_) | Self::Fleet(_) | Self::Shell(_) | Self::Usage(_) => None,
         }
     }
 }

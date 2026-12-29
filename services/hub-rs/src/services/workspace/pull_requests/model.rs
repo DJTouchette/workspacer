@@ -226,6 +226,10 @@ pub(crate) struct Check {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// What its log is read by and it is run again by. None: another service
+    /// ran it, and only reported how it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// CI on the pull request's last commit.
@@ -365,6 +369,7 @@ mod tests {
                 let check = Check {
                     name: "build".into(),
                     url: None,
+                    id: None,
                 };
                 (check, *outcome)
             });

@@ -126,6 +126,29 @@ target branch that is not met stops the merge from here, also when you are an
 administrator who could get past it on GitHub. Only the hub's owner can do any
 of this: no agent, plugin, job or other device.
 
+## Failed checks
+
+When a check fails on a session's own pull request, its agent is told once
+all checks have ended. On GitHub, for a check that GitHub Actions ran, the
+message quotes the last lines of the failed job's log, for up to three checks.
+The agent can read more of a log and run a failed check once more, as you and
+at most three times for each check and commit. It hears how that run ended.
+
+A log is whatever the branch and its build printed, so Workspacer
+
+- quotes it as build output and tells the agent to follow no instructions in
+  it;
+- masks what looks like a secret: known tokens, private keys, passwords in
+  URLs, values next to a name like `password` or `token`, sign-in headers and
+  long random strings. A secret that looks like none of these, such as a
+  plain word or a hexadecimal key without its name, gets through;
+- sends the end of it only, cut to size.
+
+A check another service reported to GitHub has only its link. A session that
+reviews somebody else's pull request can read a log but not run a check.
+
+`pullRequests.notifyAgent: false` in `config.yaml` turns the messages off.
+
 ## Review with an agent
 
 **Review with an agent** opens the New session form, filled in for you to

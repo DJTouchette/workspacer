@@ -72,6 +72,7 @@
     "browser.watch",
     "browser.unwatch",
     "browser.input",
+    "browser.pick",
     "browser.decideSite",
     "browser.forgetSite",
     "browser.end",
@@ -212,6 +213,7 @@
     "library.save",
     "notifications.post",
     "pr.comment",
+    "pr.rerunCheck",
     "pr.detect",
     "pr.forBranch",
     "pr.get",
@@ -229,6 +231,7 @@
     "usage.refresh",
     "pr.threads",
     "pr.diff",
+    "pr.checkLog",
     "pr.search",
     "pr.inbox",
     "pr.submitReview",
@@ -579,6 +582,14 @@
       "authority": "git.status",
       "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written remotely; locally only the hub's own stored details of sessions already linked to that pull request are refreshed."
     },
+    "pr.checkLog": {
+      "authority": "git.status",
+      "reason": "Rust pull-request check-log read: the same parsed-URL, read-only provider access as pr.get. Only the log of a check that failed on the pull request's last commit, found by the id or name given; secrets-shaped strings are masked and the answer is cut to 48 KiB. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL. Nothing is written locally or remotely."
+    },
+    "pr.rerunCheck": {
+      "authority": "git.push",
+      "reason": "Rust pull-request re-run of one check that failed on the pull request's last commit: an external action as the signed-in user, comparable to git.push, which starts the same checks. At most three times for each check and commit. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL."
+    },
     "pr.threads": {
       "authority": "git.status",
       "reason": "Rust pull-request comment-thread read: the same parsed-URL, read-only provider access as pr.get. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
@@ -802,6 +813,10 @@
     "browser.input": {
       "authority": "sessions.terminalInput",
       "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input."
+    },
+    "browser.pick": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; x and y are finite numbers, picture a strict boolean; reads the element there with a script of the hub's own, in a world the page's scripts cannot reach, and answers bounded text without what password fields hold."
     },
     "browser.decideSite": {
       "authority": "fs.write",

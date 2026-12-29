@@ -130,6 +130,9 @@ pub(in crate::ui) struct BrowserPane {
     pub(super) pointer: (f32, f32),
     pub(super) composing: Option<String>,
 
+    pub(super) picking: super::pick::Picking,
+    /// Tells the answers wanted now from those asked for before.
+    pub(super) pick_turn: u64,
     menu: bool,
     pub(super) shelf: Option<Shelf>,
 }
@@ -182,6 +185,8 @@ impl BrowserPane {
             pressed: None,
             pointer: (0., 0.),
             composing: None,
+            picking: Default::default(),
+            pick_turn: 0,
             menu: false,
             shelf: None,
         }
@@ -281,6 +286,7 @@ impl BrowserPane {
             self.follow_frames(cx);
         } else {
             self.release_buttons();
+            self.stop_picking();
             self.unwatch();
         }
         cx.notify();
@@ -301,6 +307,7 @@ impl BrowserPane {
         self.unreadable = None;
         self.mark = None;
         self.menu = false;
+        self.stop_picking();
         self.composing = None;
         self.address_shown = String::from("\0");
         self.switched = true;
@@ -466,6 +473,7 @@ impl BrowserPane {
         }
         if self.browser().is_none_or(|b| !b.open) {
             self.drop_shot(cx);
+            self.stop_picking();
         }
         self.notice_step(true);
         self.shelf_synced(cx);
@@ -511,6 +519,8 @@ impl BrowserPane {
         self.address_shown = String::from("\0");
         self.focus_watch = None;
         self.menu = false;
+        // Its field was the other window's.
+        self.stop_picking();
         cx.notify();
     }
 
@@ -676,6 +686,7 @@ impl BrowserPane {
                     .on_action(|_: &gpui_component::input::Enter, _, _| {})
                     .child(Input::new(&self.address).small().disabled(!may)),
             )
+            .child(self.pick_button(ws, open && !shelf, cx))
             .child(act(
                 "browser-new-tab",
                 "New tab",

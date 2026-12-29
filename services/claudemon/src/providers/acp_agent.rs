@@ -351,25 +351,46 @@ pub async fn list_models(def: AcpAgentDef, cwd: String) -> anyhow::Result<Vec<Mo
     if let Some(problem) = command_problem(&def.command) {
         anyhow::bail!(problem);
     }
-    let key = models_cache_key(&def);
-    super::cached_or_refresh(key, async move {
-        let home = crate::harness_bin::home_dir();
-        let mut cmd = Command::new(resolve_command(&def.command, home.as_deref()));
-        cmd.args(&def.args).envs(&def.env);
-        let label = if def.name.trim().is_empty() {
-            def.id.clone()
-        } else {
-            def.name.clone()
-        };
+    super::cached_or_refresh(models_cache_key(&def), async move {
+        let (cmd, label) = probe_command(&def);
         let result = super::acp::driver::probe_session(cmd, &cwd, &label, false, true).await?;
-        let models = acp::parse_acp_models(&result);
-        Ok(if models.is_empty() {
-            default_catalog()
-        } else {
-            models
-        })
+        Ok(offered_models(&result))
     })
     .await
+}
+
+/// Start a configured agent now, whatever is cached, and say what it offers
+/// or why it does not answer, in its own last words where it has any.
+pub async fn test(def: AcpAgentDef, cwd: String) -> anyhow::Result<Vec<ModelInfo>> {
+    if let Some(problem) = command_problem(&def.command) {
+        anyhow::bail!(problem);
+    }
+    let (cmd, label) = probe_command(&def);
+    let result = super::acp::driver::test_session(cmd, &cwd, &label).await?;
+    let models = offered_models(&result);
+    super::models::model_cache_put(&models_cache_key(&def), &models);
+    Ok(models)
+}
+
+fn probe_command(def: &AcpAgentDef) -> (Command, String) {
+    let home = crate::harness_bin::home_dir();
+    let mut cmd = Command::new(resolve_command(&def.command, home.as_deref()));
+    cmd.args(&def.args).envs(&def.env);
+    let label = if def.name.trim().is_empty() {
+        def.id.clone()
+    } else {
+        def.name.clone()
+    };
+    (cmd, label)
+}
+
+fn offered_models(session: &serde_json::Value) -> Vec<ModelInfo> {
+    let models = acp::parse_acp_models(session);
+    if models.is_empty() {
+        default_catalog()
+    } else {
+        models
+    }
 }
 
 /// A configured agent's [`ProviderAdapter`](super::adapter::ProviderAdapter).
@@ -511,5 +532,68 @@ mod tests {
         assert!(!key.contains("secret-value"), "{key}");
         def.env.insert("API_KEY".into(), "other".into());
         assert_ne!(models_cache_key(&def), key);
+    }
+
+    /// A test starts the agent each time, and a failure is in its own words.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn testing_an_agent_starts_it_and_quotes_what_it_said() {
+        let agent = |script: &str| AcpAgentDef {
+            id: format!("test-{}", uuid::Uuid::new_v4()),
+            name: "Shell".into(),
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: HashMap::from([("MODEL".into(), "one".into())]),
+        };
+        let answers = agent(
+            r#"read _; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"currentModelId":"'$MODEL'","availableModels":[{"modelId":"'$MODEL'","name":"One"}]}}}'
+read _"#,
+        );
+        let models = test(answers.clone(), "/".into()).await.unwrap();
+        assert_eq!(models[0].id, "one");
+        // Cached under the same key; a test asks again all the same.
+        assert_eq!(
+            list_models(answers.clone(), "/".into()).await.unwrap(),
+            models
+        );
+        let broken = agent("echo 'please log in' >&2; exit 3");
+        let error = test(broken.clone(), "/".into()).await.unwrap_err();
+        assert!(error.to_string().contains("please log in"), "{error}");
+        // The picker's own question never quotes it.
+        let error = list_models(broken, "/".into()).await.unwrap_err();
+        assert!(!error.to_string().contains("log in"), "{error}");
+        // What a session would refuse is no answer.
+        let no_session = agent(
+            r#"read _; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _; echo '{"jsonrpc":"2.0","id":2,"result":{}}'; read _"#,
+        );
+        let error = test(no_session, "/".into()).await.unwrap_err();
+        assert!(error.to_string().contains("no sessionId"), "{error}");
+        // A wrapper takes the agent it started along.
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("pid");
+        let wrapper = agent(&format!(
+            "sleep 300 & echo $! > '{}'; exit 3",
+            left.display()
+        ));
+        test(wrapper, "/".into()).await.unwrap_err();
+        let pid = std::fs::read_to_string(left).unwrap();
+        let stat = format!("/proc/{}/stat", pid.trim());
+        // Killed, and until something reaps it a zombie.
+        let runs = || std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z "));
+        for _ in 0..100 {
+            if !runs() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!runs(), "the agent was left running");
+        let missing = AcpAgentDef {
+            command: "/no/such/agent".into(),
+            ..answers
+        };
+        let error = format!("{:#}", test(missing, "/".into()).await.unwrap_err());
+        assert!(error.contains("failed to launch Shell"), "{error}");
     }
 }

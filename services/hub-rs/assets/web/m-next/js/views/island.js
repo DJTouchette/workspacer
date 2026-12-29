@@ -86,7 +86,7 @@ export function openMenu(s, { go }) {
         <div class="ctxbar">${c ? `<i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i>` : ''}</div>
         <div class="path muted">${ic('folder', 's12')}<span class="mono">${esc(cur.cwd || '—')}</span>${cur.hub ? `<span class="faint">·</span>${ic('server', 's12')}${esc(cur.hub)}` : ''}</div>
       </div>
-      <div class="stats"><div><div class="k">Cost</div><div class="v">${cost != null ? esc(fmtUSD(cost)) : '—'}</div></div>
+      <div class="stats"><div><div class="k">Cost</div><div class="v">${cost.usd != null ? esc(fmtUSD(cost.usd)) + (cost.unpriced ? ' + unpriced' : '') : cost.unpriced ? 'Unpriced' : '—'}</div></div>
         <div><div class="k">Turns</div><div class="v">${userTurns || '—'}</div></div>
         <div><div class="k">Time</div><div class="v">${first && last && last.timestamp > first.timestamp ? esc(fmtElapsed(last.timestamp - first.timestamp).replace(/ \d+s$/, '')) : '—'}</div></div></div>
       <div class="qa">
@@ -253,15 +253,6 @@ function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes i
     bind(el, close) { if (back) el.querySelector('[data-return]').onclick = () => { close(); back(); }; } });
 }
 
-/** What became of the code a turn pulled, or that commits came or went. */
-function pulledNote(r) {
-  if (!r) return '';
-  if (r.pulledUnknown) return ', with any code it pulled';
-  if (r.mixedFiles) return ', with some of the code it pulled';
-  if (r.pulledFiles) return ', without the code it pulled';
-  return r.headMoved ? ', a commit or another checkout included' : '';
-}
-
 /** A turn's files and their diffs, as the engine recorded them
  *  (`sessions.turnDiff`): committed or not, by a tool or a command. */
 export async function openTurn(s, turn) {
@@ -272,7 +263,7 @@ export async function openTurn(s, turn) {
   if (!up()) return;
   const files = (r && Array.isArray(r.files) && r.files.filter((f) => f && f.path)) || [];
   const show = () => filesSheet({
-    source: 'What this turn changed' + pulledNote(r),
+    source: 'What this turn changed' + (r && r.headMoved ? ', a commit or another checkout included' : ''),
     rows: files.map((f) => ({ path: f.path, status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
       ...(f.binary ? { status: 'binary' } : { added: f.insertions || 0, removed: f.deletions || 0 }) })),
     open(row, i) {
