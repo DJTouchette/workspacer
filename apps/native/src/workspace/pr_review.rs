@@ -186,6 +186,8 @@ pub struct Submit {
     pub comments: Vec<PostedComment>,
     /// New for every press of the button, so one press is one review.
     pub request_id: String,
+    /// Send nothing: ask what became of `request_id`.
+    pub check: bool,
 }
 
 impl Submit {
@@ -204,7 +206,21 @@ impl Submit {
             commit,
             comments,
             request_id: crate::launch::launch_controller::mint_uuid()?,
+            check: false,
         })
+    }
+
+    /// What became of the review sent as `request_id`.
+    pub fn check(pr: Target, request_id: String) -> Self {
+        Self {
+            pr,
+            verdict: Verdict::Comment,
+            body: String::new(),
+            commit: String::new(),
+            comments: Vec::new(),
+            request_id,
+            check: true,
+        }
     }
 
     pub fn params(&self) -> Value {
@@ -218,6 +234,9 @@ impl Submit {
         if !self.comments.is_empty() {
             let comments: Vec<Value> = self.comments.iter().map(PostedComment::wire).collect();
             params["comments"] = json!(comments);
+        }
+        if self.check {
+            params["check"] = json!(true);
         }
         self.pr.params(params)
     }
@@ -240,6 +259,10 @@ pub enum Submitted {
     },
     /// It may or may not have arrived.
     Uncertain(String),
+    /// Answers to [`Submit::check`]: the hub is still at it, or does not know
+    /// of it (it restarted since, or refused it).
+    Sending,
+    Unknown,
 }
 
 impl Reply for Submitted {
@@ -253,6 +276,8 @@ impl Reply for Submitted {
                 uncertain: reply["uncertain"] == true,
             }),
             Some("comment-only") => Some(Self::CommentOnly(message())),
+            Some("sending") => Some(Self::Sending),
+            Some("unknown") => Some(Self::Unknown),
             Some("moved") => Some(Self::Moved(text(reply, "head", 64))),
             // An answer this build does not know is no proof either way.
             _ => Some(Self::Uncertain(message())),

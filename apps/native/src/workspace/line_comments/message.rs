@@ -216,6 +216,7 @@ mod tests {
             view: branch("5dfbc77"),
             body: body.into(),
             sent_at: None,
+            posting: None,
             outdated: false,
             repeated: false,
         }

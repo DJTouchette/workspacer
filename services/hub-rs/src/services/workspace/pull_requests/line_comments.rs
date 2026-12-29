@@ -1,7 +1,6 @@
 //! Comments on a pull request's lines, sent with a review.
 //!
-//! GitHub and Gitea take them inside the review, so all of it arrives or none
-//! does. GitLab and Azure DevOps take one at a time: when one is refused, what
+//! GitHub and Gitea take them inside the review, in one request. GitLab and Azure DevOps take one at a time: when one is refused, what
 //! went before it stays there, and the caller hears how many did.
 use super::{
     Service,
@@ -15,7 +14,7 @@ use crate::services::workspace::servers::plain;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 /// One review's comments.
 const MAX: usize = 100;
@@ -174,12 +173,13 @@ pub(super) fn one_by_one(kind: Kind) -> bool {
 }
 
 /// Posts them to a provider that takes one at a time: how many arrived, and
-/// why the next did not.
+/// why the next did not. Starts none after `until`.
 pub(super) async fn post(
     service: &Service,
     pr: &PrRef,
     commit: &str,
     comments: &[LineComment],
+    until: Instant,
 ) -> (usize, Option<anyhow::Error>) {
     let place = match pr.repo.kind {
         Kind::Gitlab => gitlab_refs(&service.gitlab, pr, commit)
@@ -194,6 +194,9 @@ pub(super) async fn post(
         Err(error) => return (0, Some(anyhow!("{error}"))),
     };
     for (sent, comment) in comments.iter().enumerate() {
+        if Instant::now() >= until {
+            return (sent, Some(anyhow!("it took too long")));
+        }
         let posted = match &place {
             Place::Gitlab(refs) => service.gitlab.comment_on(pr, comment, refs).await,
             Place::Azure(iteration, changes) => {

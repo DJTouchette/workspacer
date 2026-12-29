@@ -195,7 +195,9 @@
     "pr.diff": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the pull request's changed files and patches are read as the signed-in user, whose credentials are sent only to the host parsed from that URL. For Azure DevOps file contents go under hub-chosen numbered names into a temporary folder for one fixed git diff --no-index; names from the pull request are only text in the answer. Read-only",
     "pr.search": "cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it to find the repository; query is reduced by PrQuery::parse to a number or title words with no provider search qualifiers, limit is 1-50; the provider API on the repository's own host is read as the signed-in user with the user's own gh/az CLI credentials for that host alone. Read-only",
     "pr.inbox": "projects is a list of absolute folder strings (non-absolute ones are ignored, at most 300 together with config.yaml's own projects); each only selects a directory in which git runs pr.detect's fixed read-only commands, the same ambient path authority as git.status. The provider queries are hub-built for the signed-in user and hits outside those folders' repositories are dropped; the user's own gh/az CLI credentials are sent only to those remotes' hosts. Read-only",
-    "pr.submitReview": "owner only (ownerMethods, and review::owner checks the caller again): url is parsed into host/owner/repository/number, verdict is the closed enum approve|request-changes|comment, body is inert text of at most 65536 characters, comments are at most 100 line comments whose path must be relative and whose lines are positive numbers, sent to the provider as data and never opened here, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
+    "pr.submitReview": "owner only (ownerMethods, and once::owner checks the caller again): url is parsed into host/owner/repository/number, verdict is the closed enum approve|request-changes|comment, body is inert text of at most 65536 characters, comments are at most 100 line comments whose path must be relative and whose lines are positive numbers, sent to the provider as data and never opened here, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key, and check is a boolean that sends nothing and only looks that key up; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
+    "pr.merge": "owner only (ownerMethods, and once::owner checks the caller again): url is parsed into host/owner/repository/number, action is the closed enum now|when-ready|cancel, method the closed enum merge|squash|rebase checked against what the repository and the target branch allow, overChecks is a boolean, target is a branch name only compared with the one the pull request goes into, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
+    "pr.markReady": "owner only (ownerMethods, and once::owner checks the caller again): url is parsed into host/owner/repository/number, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "tickets.mine": "limit is a bounded integer (1-100); the JQL is hub-built or the user's own configured tickets.jira.jql; Jira is read as the signed-in user over the configured https site or the user's acli sign-in with hub-chosen argv. Read-only",
     "tickets.search": "query is at most 200 characters and becomes a validated Jira key, a number tried in configured project keys, or title words with every JQL/Lucene metacharacter removed inside hub-built JQL; never a path, argv flag or URL. Read-only",
     "tickets.get": "key must match ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$ after upper-casing before it becomes a REST path segment or one acli argv element. Read-only",
@@ -1240,6 +1242,18 @@
       "comments.oldPath": {
         "kind": "path",
         "reason": "a relative path inside the pull request, checked by line_comments::check and sent to the provider as JSON data; the hub never opens it, and it reaches no argv or URL"
+      }
+    },
+    "pr.merge": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "pr.markReady": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
       }
     },
     "pr.inbox": {

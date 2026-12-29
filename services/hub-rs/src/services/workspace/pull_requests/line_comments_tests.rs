@@ -248,3 +248,20 @@ async fn azure_ties_each_to_its_change_and_votes_last() {
         "the head is read again"
     );
 }
+
+/// An answer that comes too late tells nobody how many are there.
+#[tokio::test]
+async fn posting_one_by_one_stops_in_time_to_say_so() {
+    let desk = desk(Kind::Gitlab, |_, _| {
+        json!({"iid": 3, "sha": HEAD, "id": "d",
+            "diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": HEAD}})
+    })
+    .await;
+    let url = format!("{}/team/app/-/merge_requests/3", desk.site);
+    let pr = desk.service.parse(&url, None).unwrap();
+    let mut comments: Vec<LineComment> = serde_json::from_value(three()).unwrap();
+    check(&mut comments).unwrap();
+    let (sent, error) = post(&desk.service, &pr, HEAD, &comments, Instant::now()).await;
+    assert_eq!((sent, posts!(desk.seen).len()), (0, 0));
+    assert!(!http::uncertain(&error.unwrap()));
+}

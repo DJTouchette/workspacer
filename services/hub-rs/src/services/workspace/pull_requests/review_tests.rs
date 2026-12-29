@@ -276,13 +276,7 @@ async fn an_azure_comment_without_its_vote_says_so() {
 async fn two_reviews_of_one_pull_request_are_not_sent_at_once() {
     let (service, _) = fake(Arc::new(|_| (200, target(HEAD)))).await;
     let service = Arc::new(service);
-    service
-        .submissions
-        .0
-        .lock()
-        .unwrap()
-        .sending
-        .push(GITHUB.into());
+    service.submissions.begin(GITHUB);
     let error = submit(
         service.clone(),
         caller(),
@@ -291,6 +285,30 @@ async fn two_reviews_of_one_pull_request_are_not_sent_at_once() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("already being submitted"));
+}
+
+/// Asking what became of a review never sends one.
+#[tokio::test]
+async fn a_review_can_be_asked_after_without_sending_it() {
+    let (service, seen) = fake(Arc::new(|_| (200, target(HEAD)))).await;
+    let service = Arc::new(service);
+    let ask = |id: &str| {
+        let mut params = params(GITHUB, "comment", "", id);
+        params.check = true;
+        submit(service.clone(), caller(), params)
+    };
+    assert_eq!(ask("a").await.unwrap()["status"], "unknown");
+    let sent = submit(
+        service.clone(),
+        caller(),
+        params(GITHUB, "approve", "", "a"),
+    )
+    .await;
+    let count = writes(&seen).len();
+    assert_eq!(ask("a").await.unwrap(), sent.unwrap());
+    service.submissions.begin(GITHUB);
+    assert_eq!(ask("b").await.unwrap()["status"], "sending");
+    assert_eq!(writes(&seen).len(), count);
 }
 
 fn project(dir: &Path, name: &str, remotes: &[(&str, &str)]) -> String {

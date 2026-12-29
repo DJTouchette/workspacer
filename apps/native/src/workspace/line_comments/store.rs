@@ -89,6 +89,16 @@ fn merge(base: &LineComment, mine: &LineComment, theirs: &LineComment) -> LineCo
     } else {
         theirs.sent_at
     };
+    merged.posting = if mine.body == theirs.body {
+        match mine.posting == base.posting {
+            true => theirs.posting.clone(),
+            false => mine.posting.clone(),
+        }
+    } else if merged.body == mine.body {
+        mine.posting.clone()
+    } else {
+        theirs.posting.clone()
+    };
     let found = |c: &LineComment| (c.lines, c.view.clone(), c.outdated, c.repeated);
     if found(mine) != found(base) {
         (merged.lines, merged.view, merged.outdated, merged.repeated) = found(mine);

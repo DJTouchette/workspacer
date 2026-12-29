@@ -91,8 +91,8 @@ request for changes, and your text. It names the commit you are reviewing.
 - If the author pushes meanwhile, nothing is sent. The page asks you to look
   at the new commit first.
 - A review is sent once. If the provider's answer does not arrive, the app
-  says the review *may* have been posted: look there before you submit it
-  again. Your text stays in the box.
+  says the review *may* have been posted, and asks the hub or you before you
+  can submit it again. Your text stays in the box.
 - Only the hub's owner can submit a review. Agents, plugins, jobs and other
   devices you gave a token cannot.
 
@@ -111,7 +111,11 @@ you submit, also after a restart, and listed under **Your review**.
   marked **Outdated** and not sent.
 - GitHub and Gitea take the whole review at once. GitLab and Azure DevOps take
   one comment at a time, before the review's text and verdict. If one is
-  refused, the page says how many were posted and keeps the rest.
+  refused, or it takes longer than 80 seconds, the page says how many were
+  posted and keeps the rest.
+- If no answer comes back, the comments stay and are not offered again, also
+  after a restart. **Check whether it arrived** asks the hub and sends nothing.
+  Only when the hub does not know either are you asked to look.
 - GitHub and Azure DevOps mark several lines. On GitLab and Gitea the comment is
   on the last line and starts with "Lines 3 to 7:".
 - There is no way here to comment on a file without a diff, or on lines the
@@ -119,6 +123,30 @@ you submit, also after a restart, and listed under **Your review**.
 
 What you type in a comment or reply stays in its box until it is posted, and
 each pull request and thread keeps its own.
+
+## Merge, and end a draft
+
+The **Merge** card on a pull request's page works for GitHub. On the other
+providers use **Open in browser**. What it offers is what the repository
+allows and your account may do.
+
+- **Merge now** names the commit and asks once more before it merges. You pick
+  the way (merge commit, squash, rebase) among those the repository and the
+  target branch's rules allow.
+- **Merge when checks pass** turns on GitHub's auto-merge: GitHub merges once
+  the checks and reviews the branch *requires* are in. Commits pushed until
+  then are merged too. It needs auto-merge allowed in the repository's
+  settings, and a branch that requires something. Where the branch has a merge
+  queue, the button adds the pull request to it. **Don't merge by itself**
+  takes either back.
+- **Ready for review** ends a draft.
+
+As with a review, nothing is sent when new commits arrived since the page was
+read, or when the pull request goes into another branch by now. Each press is
+sent once, and an answer that never came is said to be uncertain. A rule of the
+target branch that is not met stops the merge from here, also when you are an
+administrator who could get past it on GitHub. Only the hub's owner can do any
+of this: no agent, plugin, job or other device.
 
 ## Review with an agent
 

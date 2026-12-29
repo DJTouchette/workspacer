@@ -26,6 +26,10 @@
 //!   review, and the user's own, across their projects (see `inbox`)
 //! - `pr.submitReview {url, verdict, body, commit, requestId}` — the user's
 //!   review; the server owner only (see `review`)
+//! - `pr.merge {url, action, method?, overChecks?, commit, requestId}` and
+//!   `pr.markReady {url, commit, requestId}` — merge it, now or when the
+//!   branch's rules are met, and end a draft; the server owner only (see
+//!   `merge`). `pr.get`'s `merge` says what is possible
 //!
 //! Linking a session (`sessions.linkPullRequest`,
 //! `sessions.unlinkPullRequest`) lives with the session service, which
@@ -46,7 +50,7 @@ use crate::services::workspace::servers;
 use anyhow::{Result, anyhow, bail};
 use credentials::Credentials;
 pub(crate) use line_comments::LineComment;
-use model::{Comment, PullRequest, Reading, Threads};
+use model::{Comment, MergeMethod, MergeOptions, PullRequest, Reading, Threads};
 use remote::{Kind, PrRef, Repo};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -122,6 +126,49 @@ pub(crate) trait GitProvider: Send + Sync {
         target: &ReviewTarget,
         review: &NewReview<'_>,
     ) -> impl Future<Output = Result<Sent>> + Send;
+    /// How the signed-in user can finish it right now; `None` where that is
+    /// not supported.
+    fn merge_options(
+        &self,
+        _pr: &PrRef,
+    ) -> impl Future<Output = Result<Option<MergeOptions>>> + Send {
+        async { Ok(None) }
+    }
+    /// Merge `order.commit`, or leave it to the provider to. Asked once, like
+    /// the two below: an error `http::uncertain` accepts may still have gone
+    /// through.
+    fn merge(
+        &self,
+        _pr: &PrRef,
+        _options: &MergeOptions,
+        _order: &MergeOrder<'_>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { bail!("merging is not supported on this provider") }
+    }
+    /// Take back what was left to the provider to merge.
+    fn cancel_merge(
+        &self,
+        _pr: &PrRef,
+        _options: &MergeOptions,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { bail!("merging is not supported on this provider") }
+    }
+    /// End a draft.
+    fn mark_ready(
+        &self,
+        _pr: &PrRef,
+        _options: &MergeOptions,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { bail!("drafts cannot be marked ready on this provider") }
+    }
+}
+
+/// A merge the user asked for.
+pub(crate) struct MergeOrder<'a> {
+    pub commit: &'a str,
+    pub method: MergeMethod,
+    /// Once the branch's rules are met, rather than now.
+    pub later: bool,
 }
 
 /// What one sign-in lists for the inbox, most recently updated first.
@@ -291,6 +338,8 @@ pub(crate) mod create;
 mod diff;
 pub(crate) mod inbox;
 mod line_comments;
+mod merge;
+mod once;
 pub(crate) mod review;
 
 /// A project's `git` settings.
@@ -361,7 +410,9 @@ pub(crate) struct Service {
     /// Republishes a session whose linked pull request `pr.get` found
     /// changed; set by the session service too.
     refreshed: std::sync::OnceLock<Refreshed>,
-    submissions: review::Submissions,
+    submissions: once::Once,
+    /// Merges, and drafts made ready.
+    merges: once::Once,
 }
 
 pub(crate) type Refreshed = Arc<dyn Fn(String) + Send + Sync>;
@@ -400,6 +451,7 @@ impl Service {
             ticket_lookup: Default::default(),
             refreshed: Default::default(),
             submissions: Default::default(),
+            merges: Default::default(),
         }
     }
 
@@ -446,6 +498,7 @@ impl Service {
             ticket_lookup: Default::default(),
             refreshed: Default::default(),
             submissions: Default::default(),
+            merges: Default::default(),
         }
     }
 
@@ -707,7 +760,8 @@ impl Service {
     /// to the pull request, ahead of the watch's next read.
     async fn get(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
         let pr = params.pull_request(&self)?;
-        let details = self.pull_request(&pr).await?;
+        let (details, merge) = tokio::join!(self.pull_request(&pr), self.merge_options(&pr));
+        let details = details?;
         match self.links.refresh(&pr, &details) {
             Ok(sessions) => {
                 if let Some(refreshed) = self.refreshed.get() {
@@ -716,7 +770,14 @@ impl Service {
             }
             Err(error) => tracing::warn!(%error, "pull request details were not persisted"),
         }
-        Ok(json!(details))
+        let mut answer = json!(details);
+        // Like the other parts: missing never costs the rest.
+        match merge {
+            Ok(Some(options)) => answer["merge"] = json!(options),
+            Ok(None) => {}
+            Err(error) => answer["merge"] = json!({"problem": error.to_string()}),
+        }
+        Ok(answer)
     }
 
     /// `pr.threads`: the review threads, with the count still unresolved.
@@ -880,6 +941,14 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
     let reviews = service.clone();
     registrar.typed(methods::PR_SUBMIT_REVIEW, move |caller, params| {
         review::submit(reviews.clone(), caller, params)
+    });
+    let merges = service.clone();
+    registrar.typed(methods::PR_MERGE, move |caller, params| {
+        merge::merge(merges.clone(), caller, params)
+    });
+    let ready = service.clone();
+    registrar.typed(methods::PR_MARK_READY, move |caller, params| {
+        merge::mark_ready(ready.clone(), caller, params)
     });
     // The draft reads the caller: generating one needs create authority.
     let drafts = service.clone();

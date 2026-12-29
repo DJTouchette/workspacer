@@ -187,6 +187,8 @@
     "pr.forBranch",
     "pr.get",
     "pr.inbox",
+    "pr.markReady",
+    "pr.merge",
     "pr.providers",
     "pr.reply",
     "pr.resolve",

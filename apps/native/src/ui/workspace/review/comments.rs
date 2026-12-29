@@ -285,8 +285,15 @@ impl Workspace {
     }
 
     fn save_review_comments(&mut self) {
+        if self.review.comments.all != self.review.comments.saved {
+            self.sync_review_comments();
+        }
+    }
+
+    /// Write what changed here and take in what another window wrote.
+    pub(in crate::ui) fn sync_review_comments(&mut self) {
         let ui = &mut self.review.comments;
-        let Some(path) = ui.path.as_deref().filter(|_| ui.all != ui.saved) else {
+        let Some(path) = ui.path.as_deref() else {
             return;
         };
         match store::save(path, &ui.saved, &ui.all, now_ms()) {
@@ -722,6 +729,7 @@ impl Workspace {
                     view: made_on,
                     body,
                     sent_at: None,
+                    posting: None,
                     outdated: false,
                     repeated,
                 };
@@ -741,6 +749,7 @@ impl Workspace {
                 if comment.body != body {
                     // Rewritten, it has not been sent as it now reads.
                     comment.sent_at = None;
+                    comment.posting = None;
                     comment.body = body;
                 }
             }),

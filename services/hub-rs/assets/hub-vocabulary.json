@@ -242,6 +242,8 @@
     "pr.search",
     "pr.inbox",
     "pr.submitReview",
+    "pr.merge",
+    "pr.markReady",
     "tickets.providers",
     "tickets.mine",
     "tickets.search",

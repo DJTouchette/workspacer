@@ -41,8 +41,9 @@ pub(in crate::ui) struct PrDiffUi {
     read: (u64, Option<Appearance>),
     /// By [`PrFile::key`], once opened.
     pub(super) patches: HashMap<String, Patch>,
-    /// The answer the comments were looked for in.
-    pub(super) checked: u64,
+    /// The same, when the comments were last looked for.
+    pub(super) checked: (u64, Option<Appearance>),
+    pub(super) placed: Option<pr_comments::Placed>,
     /// Files whose row was pressed, by address and key: a lone file starts
     /// open, the others closed.
     toggled: HashSet<(String, String)>,

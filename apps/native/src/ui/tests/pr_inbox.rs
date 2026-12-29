@@ -311,19 +311,33 @@ fn a_review_that_may_have_arrived_is_not_offered_again_unasked(cx: &mut TestAppC
     opened(&workspace, &mut visual, &mut commands);
     write(&workspace, &mut visual, "Looks good.");
     let mut number = 0;
-    for answer in [
-        Ok(json!({"status": "uncertain", "message": "GitHub did not answer"})),
-        Err("Connection lost. Check the result before retrying."),
+    for (answer, asked) in [
+        (
+            Ok(json!({"status": "uncertain", "message": "GitHub did not answer"})),
+            Ok(json!({"status": "unknown"})),
+        ),
+        (
+            Err("Connection lost. Check the result before retrying."),
+            Err("unknown field `check`"),
+        ),
     ] {
-        number += 1;
+        number += 2;
         tap(&mut visual, "pr-review-submit");
         let review = submitted(&mut commands).remove(0);
-        settle(&workspace, &mut visual, number, &review, answer);
+        settle(&workspace, &mut visual, number - 1, &review, answer);
         assert_eq!(typed(&workspace, &visual), "Looks good.", "kept");
         tap(&mut visual, "pr-review-submit");
         assert!(submitted(&mut commands).is_empty(), "not again by itself");
+        assert!(visual.debug_bounds("pr-review-again").is_none());
+        tap(&mut visual, "pr-review-ask");
+        let ask = submitted(&mut commands).remove(0);
+        assert!(ask.check && ask.request_id == review.request_id);
+        visual.update(|window, _| window.clear_debug_bounds());
+        settle(&workspace, &mut visual, number, &ask, asked);
         // The user looked, and it is not there.
         tap(&mut visual, "pr-review-again");
+        visual.update(|window, _| window.clear_debug_bounds());
+        refresh(&mut visual);
     }
     // A refusal is certain: the button stays.
     tap(&mut visual, "pr-review-submit");
@@ -609,4 +623,76 @@ fn line_comments_go_with_the_review(cx: &mut TestAppContext) {
         ["src/lib.rs:6 Rename it (outdated)"],
         "what was not sent stays"
     );
+}
+
+/// Comments whose review was never answered are not offered again, also after
+/// a restart: the hub is asked, and what it says is there goes.
+#[gpui::test]
+fn line_comments_of_an_unanswered_review_are_asked_after(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    opened(&workspace, &mut visual, &mut commands);
+    visual.simulate_resize(size(px(1400.), px(3000.)));
+    refresh(&mut visual);
+    let patch = "@@ -4,2 +5,2 @@\n ctx\n-old\n+new\n";
+    read_diff(&workspace, &mut visual, 20, HEAD, patch);
+    comment(&mut visual, 3, "Why here?");
+    comment(&mut visual, 5, "Rename it");
+    // Other colors parse the diff again; the comments still have their place.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.appearance = match this.appearance {
+                Appearance::Dark => Appearance::Light,
+                _ => Appearance::Dark,
+            };
+            cx.notify();
+        })
+    });
+    visual.update(|window, _| window.clear_debug_bounds());
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("pr-line-comments-unplaced").is_none());
+
+    tap(&mut visual, "pr-review-submit");
+    let review = submitted(&mut commands).remove(0);
+    settle(&workspace, &mut visual, 1, &review, Err("Hub closed"));
+    // All but the comments is forgotten with the app.
+    workspace.update(&mut visual, |this, cx| {
+        this.reviews.forget();
+        cx.notify();
+    });
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("pr-review-unanswered").is_some());
+    tap(&mut visual, "pr-review-submit");
+    assert!(submitted(&mut commands).is_empty());
+
+    for (number, answer, left) in [
+        (2, json!({"status": "sending"}), 2),
+        (
+            3,
+            json!({"status": "partial", "posted": 1, "message": "No", "uncertain": false}),
+            1,
+        ),
+    ] {
+        tap(&mut visual, "pr-review-ask");
+        let ask = submitted(&mut commands).remove(0);
+        assert_eq!(ask.request_id, review.request_id);
+        settle(&workspace, &mut visual, number, &ask, Ok(answer));
+        assert_eq!(waiting(&workspace, &visual).len(), left);
+    }
+    tap(&mut visual, "pr-review-submit");
+    let rest = submitted(&mut commands).remove(0);
+    assert!(!rest.check && rest.request_id != review.request_id);
+    assert_eq!(rest.comments.len(), 1);
+    // Uncertain again, but the user sees it on the pull request.
+    settle(&workspace, &mut visual, 4, &rest, Err("Hub closed"));
+    tap(&mut visual, "pr-review-ask");
+    let ask = submitted(&mut commands).remove(0);
+    settle(
+        &workspace,
+        &mut visual,
+        5,
+        &ask,
+        Ok(json!({"status": "unknown"})),
+    );
+    tap(&mut visual, "pr-review-there");
+    assert!(waiting(&workspace, &visual).is_empty());
 }
