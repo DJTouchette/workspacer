@@ -16,7 +16,9 @@ use super::*;
 /// What the window's connection tells the others.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Window {
-    away: bool,
+    /// Away from a hub that sleeps when idle: hang up. The window's word,
+    /// for a chat may not have heard yet what kind of hub this is.
+    detached: bool,
     /// How often the user asked to reconnect after a power pause.
     resumed: u64,
 }
@@ -101,9 +103,9 @@ impl ControllerLoop {
     }
 
     /// Tell the chats beside this one, if this is the window's.
-    pub(crate) fn tell_beside(&self, away: Option<bool>) {
-        self.window.send_modify(|window| match away {
-            Some(away) => window.away = away,
+    pub(crate) fn tell_beside(&self, detached: Option<bool>) {
+        self.window.send_modify(|window| match detached {
+            Some(detached) => window.detached = detached,
             None => window.resumed += 1,
         });
     }
@@ -117,8 +119,8 @@ impl ControllerLoop {
         let there = beside.window.has_changed().is_ok();
         let window = *beside.window.borrow_and_update();
         let before = std::mem::replace(&mut beside.seen, window);
-        if window.away != before.away {
-            self.set_away(window.away);
+        if window.detached != before.detached {
+            self.backend.set_detached(window.detached);
         }
         if window.resumed != before.resumed {
             self.resume_power_pause();

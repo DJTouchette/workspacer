@@ -6702,6 +6702,8 @@ async fn a_chat_beside_the_window_has_a_connection_of_its_own() {
                 );
             }
             match frame.value["method"].as_str() {
+                // (The first chat polls its own.)
+                Some("sessions.conversation") if frame.value["params"]["sessionId"] == "a" => {}
                 Some("sessions.conversation") => read = Some(frame),
                 Some("sessions.snapshots") => roster = Some(frame),
                 Some(other) => _ = calls.insert(other.to_owned()),
@@ -6772,6 +6774,7 @@ async fn chats_end_with_the_windows_connection() {
     })
     .await
     .expect("the chat's connection ends");
+    assert!(!second.views.borrow().shell.connected);
 }
 
 /// Away from a hub that sleeps when idle, every chat hangs up: one left

@@ -617,18 +617,13 @@ impl ControllerLoop {
                         self.event(event).await
                     }
                     Err(_) => {
-                        if self.view.shell.connected {
-                            self.disconnected("Backend event stream closed".into(), false);
-                        }
-                        if self.fleet_dirty {
-                            self.view.sessions.roster = self.session_list();
-                        }
-                        updates.send_replace(Arc::new(self.view.clone()));
+                        self.last_view("Backend event stream closed", &updates);
                         break;
                     }
                 },
                 _ = beside::window_changed(&mut self.beside) => {
                     if !self.follow_window() {
+                        self.last_view("The window's connection ended", &updates);
                         break;
                     }
                 }
@@ -656,6 +651,17 @@ impl ControllerLoop {
             }
         }
         // Dropping in-flight calls and the bus closes pending calls and releases subscriptions.
+    }
+
+    /// This loop is ending: what it leaves on screen says so.
+    fn last_view(&mut self, reason: &str, updates: &tokio::sync::watch::Sender<Arc<View>>) {
+        if self.view.shell.connected {
+            self.disconnected(reason.into(), false);
+        }
+        if self.fleet_dirty {
+            self.view.sessions.roster = self.session_list();
+        }
+        updates.send_replace(Arc::new(self.view.clone()));
     }
 
     pub(crate) async fn handle_command(&mut self, command: Command) {
@@ -699,8 +705,11 @@ impl ControllerLoop {
                 }
             }
             Command::Away(away) => {
-                self.set_away(away);
-                self.tell_beside(Some(away));
+                let detach = away && self.backend.sleeps_when_idle();
+                if detach || !away {
+                    self.backend.set_detached(detach);
+                }
+                self.tell_beside(Some(detach));
             }
             Command::RefreshUsage => self.fetch_usage(true),
             Command::WatchHosts(watch) => {
@@ -777,14 +786,6 @@ impl ControllerLoop {
         }
         self.dirty = true;
         true
-    }
-
-    fn set_away(&mut self, away: bool) {
-        if !away {
-            self.backend.set_detached(false);
-        } else if self.backend.sleeps_when_idle() {
-            self.backend.set_detached(true);
-        }
     }
 
     /// Queue a backend call whose completion the loop handles. It is spawned
@@ -930,7 +931,8 @@ impl ControllerLoop {
             .view
             .status("jobs")
             .is_some_and(|s| !s.loading && s.error.is_some());
-        if refused || !self.view.may_call(methods::JOBS_LIST) {
+        // A chat beside the window's leaves the jobs to the window's.
+        if refused || self.beside.is_some() || !self.view.may_call(methods::JOBS_LIST) {
             return;
         }
         self.request(FleetRequest::Jobs);
