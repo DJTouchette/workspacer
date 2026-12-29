@@ -585,6 +585,7 @@ async fn an_upstream_fix_picked_early_is_still_upstreams() {
             s.fx.git(&["cherry-pick", "origin/main"]);
             s.teammate(&[("b.txt", Some("up\n"))]);
             s.fx.git(&["pull", "-q", "--rebase"]);
+            s.fx.write("mine.txt", "agent\n");
         })
         .await;
     let a = s.restore(Some(t), None).await;
@@ -759,6 +760,7 @@ async fn a_shallow_clones_own_commits_stay() {
         git_in(&c, &["fetch", "-q", "--depth", "1"]);
         git_in(&c, &["reset", "-q", "--hard", "origin/main"]);
         git_in(&c, &["cherry-pick", "HEAD@{1}"]);
+        std::fs::write(c.join("mine.txt"), "agent\n").unwrap();
     })
     .await;
     let a = store
@@ -766,7 +768,54 @@ async fn a_shallow_clones_own_commits_stay() {
         .restore_previewed(&store, None, "sess-sh", ask(Some(t), None, true))
         .await
         .unwrap();
-    assert_eq!(names(&a["delete"]), Vec::<String>::new(), "{a:#}");
+    assert_eq!(names(&a["delete"]), ["mine.txt"], "{a:#}");
     assert_eq!(std::fs::read_to_string(c.join("a.txt")).unwrap(), "up\n");
     assert!(c.join("before.txt").exists());
+}
+
+/// Renamed here before the turn, edited upstream under the old name: git
+/// carries the edit over.
+#[tokio::test]
+async fn an_upstream_edit_to_a_file_renamed_here_stays() {
+    for how in [&["--no-rebase", "--no-edit"][..], &["--rebase"][..]] {
+        let s = Shared::new();
+        s.fx.git(&["mv", "shared.txt", "moved.txt"]);
+        s.fx.git(&["commit", "-qm", "before the turn"]);
+        let t = s
+            .turn(|| {
+                s.teammate(&[("shared.txt", Some(&numbered(1..=30, &[(3, "upstream")])))]);
+                s.fx.git(&[&["pull", "-q"], how].concat());
+                let text = numbered(1..=30, &[(3, "upstream"), (20, "agent")]);
+                s.fx.write("moved.txt", &text);
+            })
+            .await;
+        let a = s.restore(Some(t), None).await;
+        let text = numbered(1..=30, &[(3, "upstream")]);
+        assert_eq!(s.fx.read("moved.txt").unwrap(), text, "{how:?}: {a:#}");
+        assert_eq!(s.fx.read("shared.txt"), None);
+    }
+}
+
+/// A first pull from a repository made on the host, README and all.
+#[tokio::test]
+async fn an_unrelated_history_pulled_in_takes_nothing_away() {
+    let s = Shared::new();
+    git_in(&s.mate, &["checkout", "-q", "--orphan", "fresh"]);
+    git_in(&s.mate, &["rm", "-qrf", "."]);
+    std::fs::write(s.mate.join("README.md"), "hosted\n").unwrap();
+    git_in(&s.mate, &["add", "README.md"]);
+    git_in(&s.mate, &["commit", "-qm", "hosted first"]);
+    git_in(&s.mate, &["push", "-q", "origin", "fresh"]);
+    let t = s
+        .turn(|| {
+            let pull = ["pull", "-q", "--no-rebase", "--no-edit"];
+            let from = ["--allow-unrelated-histories", "origin", "fresh"];
+            s.fx.git(&[&pull[..], &from[..]].concat());
+            s.fx.write("mine.txt", "agent\n");
+        })
+        .await;
+    let a = s.restore(Some(t), None).await;
+    assert_eq!(names(&a["delete"]), ["mine.txt"], "{a:#}");
+    assert_eq!(a["pulledFiles"], 1);
+    assert_eq!(s.status(), "");
 }

@@ -18,7 +18,7 @@
 //!
 //! **What they changed** is merged file by file, three ways: from where the
 //! checkpoint's HEAD and upstream parted, the checkpoint's files on one side
-//! and upstream's on the other, under its new name when upstream renamed it.
+//! and upstream's on the other, under its new name when either side renamed it.
 //! Upstream can hold the agent's own work (its pull request merged, or
 //! squashed, and pulled again), so the changes of the commits made here are
 //! first taken back out of upstream's side. A file both sides changed in the
@@ -122,7 +122,7 @@ pub(crate) async fn carry(
         let base = match since.head {
             Some(from) => match merge_base(repo, from, &tip, deadline).await? {
                 Some(base) => base,
-                None => oldest(repo, from, deadline).await?,
+                None => oldest(repo, from, head, deadline).await?,
             },
             None => empty_tree(repo, deadline).await?,
         };
@@ -156,6 +156,14 @@ pub(crate) async fn carry(
                 && ours(path).all(|(_, _, after)| after.is_some())
                 && ours(to).all(|(_, before, _)| before.is_some())
         });
+        // And ones the checkpoint has under a name upstream does not know.
+        let moved = theirs.iter().any(|(path, (was, theirs))| {
+            was.is_some() && theirs.is_some() && ours_at(&changed, path, was).is_none()
+        });
+        let local = match moved {
+            true => self::renames(repo, &base, since.tree, deadline).await?,
+            false => HashMap::new(),
+        };
         let renamed: HashSet<&Vec<u8>> = renames.values().collect();
         for (path, (was, upstream)) in &theirs {
             if renamed.contains(path) {
@@ -183,6 +191,20 @@ pub(crate) async fn carry(
                 }
             }
             let ours = ours_at(&changed, path, was);
+            if let (None, Some(to)) = (&ours, local.get(path)) {
+                // git carries upstream's edits into the new name.
+                let ours = ours_at(&changed, to, &None);
+                let merged = match split && !theirs.contains_key(to) {
+                    true => merges.three(was, &ours, &upstream).await?,
+                    false => Merged::Undecided,
+                };
+                match merged {
+                    Merged::Clean(merged) if merged == ours => {}
+                    Merged::Clean(merged) => drop(changed.insert(to.clone(), merged)),
+                    _ => out.overlaps.extend([path.clone(), to.clone()]),
+                }
+                continue;
+            }
             let merged = match split {
                 true => merges.three(was, &ours, &upstream).await?,
                 false => Merged::Undecided,
@@ -707,11 +729,16 @@ async fn merge_base(
     }
 }
 
-/// Where a history that shares nothing with upstream's begins: in a shallow
-/// clone, the commit that was fetched, with the local ones on top of it.
-async fn oldest(repo: &Repo, head: &str, deadline: Instant) -> Result<String, Skip> {
+/// What to compare with when `from` shares no history with upstream. In a
+/// shallow clone whose next fetch replaced it: the commit it began with, the
+/// local ones being on top of that. When `head` holds both histories, one was
+/// merged into the other, and all of upstream's is new.
+async fn oldest(repo: &Repo, from: &str, head: &str, deadline: Instant) -> Result<String, Skip> {
+    if merge_base(repo, from, head, deadline).await?.is_some() {
+        return empty_tree(repo, deadline).await;
+    }
     let mut cmd = repo.git();
-    cmd.args(["rev-list", "--max-parents=0", head, "--"]);
+    cmd.args(["rev-list", "--max-parents=0", from, "--"]);
     let out = run(cmd, None, deadline, SMALL).await?.checked("rev-list")?;
     let roots = lossy(&out.stdout);
     match roots.lines().collect::<Vec<_>>()[..] {
