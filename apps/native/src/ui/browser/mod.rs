@@ -604,6 +604,11 @@ impl Workspace {
         }
     }
 
+    /// Has a window of its own open.
+    pub(in crate::ui) fn browser_in_window(&self) -> bool {
+        self.browser.popout.is_some()
+    }
+
     /// A popped-out browser goes with its owner.
     pub(in crate::ui) fn close_browser_popout(&mut self, cx: &mut App) {
         if let Some((handle, _)) = self.browser.popout.take() {

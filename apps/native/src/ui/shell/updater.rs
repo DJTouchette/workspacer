@@ -98,7 +98,7 @@ impl Workspace {
         self.install_update(window, cx);
     }
 
-    fn has_unsaved_edits(&self, cx: &App) -> bool {
+    pub(in crate::ui) fn has_unsaved_edits(&self, cx: &App) -> bool {
         self.showing_pane()
             .is_some_and(|pane| pane.read(cx).dirty())
     }
@@ -131,6 +131,12 @@ impl Workspace {
     /// through the same unsaved-edits guard as Quit. It installs after this
     /// process exits and relaunches the app; any failure keeps the app open.
     pub(in crate::ui) fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A question about unsaved edits was answered in a chat beside.
+        if self.ask_window(window, cx, |this, window, cx| {
+            this.install_update(window, cx)
+        }) {
+            return;
+        }
         let rolling_back = self.extras.update_rolling_back;
         let plan = if rolling_back {
             self.extras
@@ -152,6 +158,18 @@ impl Workspace {
         // its live process and receipt, never launch another based on a timer.
         if self.extras.update_helper_ready.is_some() {
             self.quit_for_update(&version, window, cx);
+            return;
+        }
+        // Another chat's editor may be off the screen: it comes up to ask, and
+        // its answer goes on from here.
+        if !self.has_unsaved_edits(cx) && !self.confirm_update_close(window, cx) {
+            self.extras.update_notice = if rolling_back {
+                UNSAVED_BEFORE_ROLLBACK
+            } else {
+                UNSAVED_BEFORE_UPDATE
+            }
+            .into();
+            cx.notify();
             return;
         }
         if self.has_unsaved_edits(cx) {
@@ -270,7 +288,18 @@ impl Workspace {
     /// armed swap so a later ordinary quit installs nothing. (The Windows
     /// helper cannot be withdrawn; it installs whenever the app closes.)
     pub(in crate::ui) fn cancel_update(&mut self, cx: &mut Context<Self>) {
+        if let side_chat::Role::SideChat { owner, .. } = &self.role {
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| owner.cancel_update(cx));
+            });
+            return;
+        }
         let Some(helper) = self.extras.update_helper_ready.as_mut() else {
+            // Asked before the helper was started: nothing is armed.
+            if !self.extras.update_handing_off {
+                self.extras.update_rolling_back = false;
+            }
             return;
         };
         if !helper.cancel() {

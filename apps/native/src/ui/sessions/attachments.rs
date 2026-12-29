@@ -77,30 +77,29 @@ impl Workspace {
                     || fresh.iter().any(|other| {
                         other.session == receipt.session && other.action.draft_text().is_some()
                     });
-                if !in_flight {
-                    self.extras.sent_drafts.remove(session);
+                if !in_flight && self.take_sent(session).is_some() {
+                    self.unsent_changed(session, None, window, cx);
                 }
                 continue;
             };
             // Only the draft's own answer settles it: a question card's
             // reply is a send too, and says nothing about the composer.
-            if self
-                .extras
-                .sent_drafts
-                .get(session)
-                .is_none_or(|sent| sent.message != message)
+            let sent = self.unsent().sent_drafts.get(session).cloned();
+            if !self.extras.sent_here.contains(session)
+                || sent.is_none_or(|sent| sent.message != message)
             {
                 continue;
             }
             if receipt.error.is_none() {
-                if let Some(sent) = self.extras.sent_drafts.remove(session) {
+                if let Some(sent) = self.take_sent(session) {
                     self.let_sent_draft_go(session, &sent, window, cx);
                     self.hub_delivered(receipt, sent, cx);
                 }
             } else if !self.resume_after_refusal(next, receipt, window, cx) {
                 // Refused: it stays in the composer, with its attachments,
                 // quotes and references.
-                self.extras.sent_drafts.remove(session);
+                self.take_sent(session);
+                self.unsent_changed(session, None, window, cx);
             }
         }
     }

@@ -311,6 +311,10 @@ impl Workspace {
     /// The work of `from` goes on in session `to`: with its comments, those
     /// attached to its next message, and the one being written.
     pub(in crate::ui) fn carry_comments(&mut self, from: &str, to: &str) {
+        if self.beside_others() {
+            // Another chat may have written some.
+            self.sync_review_comments();
+        }
         let ui = &mut self.review.comments;
         if !ui.writing.contains_key(to)
             && let Some(writing) = ui.writing.remove(from)

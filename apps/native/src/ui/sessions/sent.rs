@@ -11,6 +11,8 @@ use wks_native::workspace::{
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct SentDraft {
+    /// The chat that sent it, and hears what became of it.
+    pub by: Option<gpui::EntityId>,
     /// What the composer held when it went out.
     pub draft: String,
     /// The message made of it (its quotes and attachment markers first), as
@@ -79,6 +81,34 @@ impl SentDraft {
 }
 
 impl Workspace {
+    /// `sent` is out, until its answer.
+    pub(in crate::ui) fn note_sent(
+        &mut self,
+        session: &str,
+        mut sent: SentDraft,
+        cx: &Context<Self>,
+    ) {
+        sent.by = Some(cx.entity_id());
+        self.extras.sent_here.insert(session.to_owned());
+        self.unsent_mut()
+            .sent_drafts
+            .insert(session.to_owned(), sent);
+    }
+
+    /// What this chat sent for `session` was answered, or never went.
+    pub(in crate::ui) fn take_sent(&mut self, session: &str) -> Option<SentDraft> {
+        if !self.extras.sent_here.remove(session) {
+            return None;
+        }
+        self.unsent_mut().sent_drafts.remove(session)
+    }
+
+    /// Another chat of the window waits for the answer to what it sent for
+    /// `session`, before this one showed it.
+    pub(in crate::ui) fn sent_elsewhere(&self, session: &str) -> bool {
+        !self.extras.sent_here.contains(session) && self.unsent().sent_drafts.contains_key(session)
+    }
+
     /// `session`'s composer draft going out as `message`, with everything
     /// attached to it.
     pub(in crate::ui) fn outgoing(
@@ -114,17 +144,23 @@ impl Workspace {
             return;
         };
         let from = self.extras.composer_from;
-        let sent = self.extras.sent_drafts.get_mut(id.as_str());
+        if self.resting {
+            return;
+        }
+        let text = self.composer.read(cx).value();
+        if let Some(sent) = self.unsent_mut().sent_drafts.get_mut(id.as_str()) {
+            sent.edited(&text, from);
+        }
+        let id = id.clone();
         let out = self.extras.resume_out.as_mut();
-        let out = out.filter(|out| out.0 == id.as_str()).map(|out| &mut out.1);
-        for sent in sent.into_iter().chain(out) {
-            sent.edited(self.composer.read(cx).value().as_ref(), from);
+        if let Some((_, sent)) = out.filter(|out| out.0 == id.as_str()) {
+            sent.edited(&text, from);
         }
     }
 
     /// What `session`'s composer holds, shown or saved.
-    fn draft_of(&self, session: &str, cx: &App) -> String {
-        if self.view.is_selected(session) {
+    pub(in crate::ui) fn draft_of(&self, session: &str, cx: &App) -> String {
+        if self.writes_to(session) {
             self.composer.read(cx).value().to_string()
         } else {
             self.unsent()
@@ -142,7 +178,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.view.is_selected(session) {
+        if self.writes_to(session) {
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         } else {

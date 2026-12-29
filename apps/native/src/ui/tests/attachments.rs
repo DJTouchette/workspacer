@@ -176,7 +176,7 @@ fn dropped_files_are_attached_and_each_failure_is_said(cx: &mut TestAppContext) 
         this.composer
             .update(cx, |input, cx| input.set_value("why?", window, cx));
         this.send(&SendMessage, window, cx);
-        assert!(this.extras.sent_drafts.is_empty());
+        assert!(this.unsent().sent_drafts.is_empty());
     });
     let asked = app.uploads(|name| match name {
         "tool.exe" => Err("tool.exe can't be attached".into()),

@@ -812,6 +812,68 @@ fn a_refused_message_comes_back_in_the_chat_that_shows_it(cx: &mut TestAppContex
     }
 }
 
+/// The review comments of a message on its way: they are given back in the
+/// chat that shows the session, and stay sent when the chat that sent them
+/// is closed first.
+#[gpui::test]
+fn comments_on_their_way_are_every_chats(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-sent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (side, mut visual) = side(cx, Some(dir.join("settings.json")), false);
+    let mut comments = wks_native::dev::fixture_hub::review_comments().into_values();
+    let mut one = comments.next().unwrap().remove(0);
+    one.sent_at = None;
+    let mut sent = SentDraft::new("look".into(), "look".into());
+    sent.comments = vec![one.clone()];
+    side.chat.update(&mut visual, |this, _| {
+        this.change_comments("b", |all| all.push(one.clone()));
+        this.comments_sent("b", &sent.comments);
+    });
+    let show = |visual: &mut VisualTestContext, id: &str| {
+        visual.update(|window, cx| {
+            side.owner.update(cx, |this, cx| {
+                this.update_view(Arc::new(state(id)), window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    let attached = |visual: &VisualTestContext| {
+        side.owner
+            .read_with(visual, |this, _| this.draft_comments("b").len())
+    };
+    show(&mut visual, "b");
+    assert_eq!(attached(&visual), 0);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.restore_sent_draft("b", &sent, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(attached(&visual), 1);
+    // Closed with it still out.
+    show(&mut visual, "a");
+    side.chat.update(&mut visual, |this, _| {
+        this.extras.resume_out = Some(("b".into(), sent.clone()));
+    });
+    let chat = side.chat.downgrade();
+    let owner = side.owner.clone();
+    drop(side);
+    visual.update(|window, cx| {
+        let empty = cx.new(|_| Empty);
+        window.replace_root(cx, |window, cx| Root::new(empty, window, cx));
+    });
+    visual.run_until_parked();
+    assert!(chat.upgrade().is_none());
+    visual.update(|window, cx| {
+        owner.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert_eq!(this.draft_comments("b").len(), 0);
+        })
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A question card drawn in one chat and then in another: the answer written
 /// last is the one kept, and the first chat reads it back.
 #[gpui::test]

@@ -220,8 +220,9 @@ pub(in crate::ui) struct Extras {
     /// The list's visible height as last drawn, for scrolling a row into
     /// view (the list draws only the rows near it, so it scrolls itself).
     pub slash_list_height: gpui::Pixels,
-    /// Each session's draft out as a send, until its receipt.
-    pub sent_drafts: HashMap<String, crate::ui::sessions::sent::SentDraft>,
+    /// Sessions whose draft in [`Unsent::sent_drafts`](crate::ui::sessions::unsent::Unsent)
+    /// this chat sent.
+    pub sent_here: std::collections::HashSet<String>,
     /// Where the composer's caret or selection started when last seen
     /// (UTF-16): where the next change to it begins.
     pub composer_from: usize,
@@ -561,7 +562,7 @@ impl Extras {
             slash_scrolled_for: None,
             slash_menu_height: gpui::Pixels::ZERO,
             slash_list_height: gpui::Pixels::ZERO,
-            sent_drafts: HashMap::new(),
+            sent_here: Default::default(),
             composer_from: 0,
             answer_watches: Vec::new(),
             quote_pick: None,

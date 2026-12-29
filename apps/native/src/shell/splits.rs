@@ -1,0 +1,451 @@
+//! Splits: chats kept side by side, several of them for each hub, in a file
+//! of this device beside its settings. Which chats and in what order, how
+//! wide each is and which one was in use; drawing them is the window's
+//! (`ui::conversation::split`).
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Chats in one split at most.
+pub const MOST: usize = 3;
+/// A chat is never drawn narrower than this beside another (unzoomed).
+pub const MIN_WIDTH: f32 = 400.;
+/// Nor shorter than this above another, in a tall window.
+pub const MIN_HEIGHT: f32 = 280.;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Split {
+    pub id: u64,
+    /// What the user called it; else it goes by its chats' names.
+    pub name: Option<String>,
+    /// Session ids, left to right (or top to bottom).
+    pub chats: Vec<String>,
+    /// Each chat's part of the room; together 1.
+    pub shares: Vec<f32>,
+    /// The chat in use, by its place.
+    pub active: usize,
+}
+
+/// A hub's splits, in the order the sidebar lists them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Splits {
+    pub all: Vec<Split>,
+    /// The one on screen; `None` while a chat is open by itself.
+    pub open: Option<u64>,
+}
+
+/// How a split's chats share the room there is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fit {
+    /// Left to right, each this wide.
+    Beside(Vec<f32>),
+    /// Top to bottom, each this tall.
+    Stacked(Vec<f32>),
+    /// No room for all: the one in use alone.
+    One,
+}
+
+/// What came of asking for a chat beside the one shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// It is on screen, added or there already.
+    Shown,
+    /// The split has as many chats as it holds.
+    Full,
+    /// The chat shown by itself is the one asked for.
+    Same,
+}
+
+/// Where this device keeps them. Not in the settings: which chat is in use
+/// changes with every click, and an older version drops what it does not
+/// know from that file.
+pub fn path(settings: &Path) -> PathBuf {
+    settings.with_file_name("native-splits.json")
+}
+
+/// Each hub's by itself: one that cannot be read takes no other with it.
+fn read(path: &Path) -> BTreeMap<String, serde_json::Value> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn load(path: &Path, hub: &str) -> Splits {
+    let kept = read(path).remove(hub);
+    let mut splits: Splits = kept
+        .and_then(|kept| serde_json::from_value(kept).ok())
+        .unwrap_or_default();
+    splits.tidy();
+    splits
+}
+
+/// Write `hub`'s splits; the other hubs' stay as the file has them.
+pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
+    let mut all = read(path);
+    if splits.is_empty() {
+        if all.remove(hub).is_none() {
+            return Ok(());
+        }
+    } else {
+        all.insert(hub.to_owned(), serde_json::to_value(splits)?);
+    }
+    crate::sessions::kept_drafts::write_private(path, &serde_json::to_vec_pretty(&all)?)
+}
+
+impl Split {
+    fn new(id: u64, chats: Vec<String>) -> Self {
+        let mut split = Self {
+            id,
+            chats,
+            ..Default::default()
+        };
+        split.even();
+        split
+    }
+
+    pub fn active(&self) -> Option<&str> {
+        self.chats.get(self.active).map(String::as_str)
+    }
+
+    pub fn place(&self, session: &str) -> Option<usize> {
+        self.chats.iter().position(|chat| chat == session)
+    }
+
+    /// `now` takes the place of `was`. `false` when it has one already.
+    pub fn replace(&mut self, was: &str, now: &str) -> bool {
+        if self.place(now).is_some() {
+            return false;
+        }
+        if let Some(ix) = self.place(was) {
+            self.chats[ix] = now.to_owned();
+        }
+        true
+    }
+
+    /// Every chat gets as much as the others.
+    pub fn even(&mut self) {
+        let count = self.chats.len().max(1);
+        self.shares = vec![1. / count as f32; self.chats.len()];
+    }
+
+    /// The edge after chat `ix` moves by `delta`, a part of the whole room;
+    /// neither neighbour gets less than `least`.
+    pub fn drag(&mut self, ix: usize, delta: f32, least: f32) {
+        if ix + 1 >= self.shares.len() || !delta.is_finite() {
+            return;
+        }
+        let both = self.shares[ix] + self.shares[ix + 1];
+        if both < least * 2. {
+            return;
+        }
+        let first = (self.shares[ix] + delta).clamp(least, both - least);
+        self.shares[ix] = first;
+        self.shares[ix + 1] = both - first;
+    }
+
+    /// `room` handed out by share, none below `least`; `None` when that
+    /// cannot be.
+    fn hand_out(&self, room: f32, least: f32) -> Option<Vec<f32>> {
+        let count = self.chats.len();
+        if count == 0 || room < least * count as f32 {
+            return None;
+        }
+        // Those whose share is too little get the least, and the others
+        // split what is left; at most once per chat.
+        let mut short = vec![false; count];
+        loop {
+            let held = short.iter().filter(|s| **s).count();
+            let left = room - least * held as f32;
+            let shares: f32 = (0..count)
+                .filter(|ix| !short[*ix])
+                .map(|ix| self.shares[ix])
+                .sum();
+            let sizes: Vec<f32> = (0..count)
+                .map(|ix| match short[ix] {
+                    true => least,
+                    false => left * self.shares[ix] / shares,
+                })
+                .collect();
+            let Some(ix) = (0..count).find(|ix| !short[*ix] && sizes[*ix] < least - 0.01) else {
+                return Some(sizes);
+            };
+            short[ix] = true;
+        }
+    }
+
+    pub fn fit(&self, width: f32, height: f32, tall: bool) -> Fit {
+        let beside = || self.hand_out(width, MIN_WIDTH).map(Fit::Beside);
+        let stacked = || self.hand_out(height, MIN_HEIGHT).map(Fit::Stacked);
+        let fit = if tall {
+            stacked().or_else(beside)
+        } else {
+            beside()
+        };
+        fit.unwrap_or(Fit::One)
+    }
+
+    /// Whether what was read can be used, its shares put right.
+    fn tidy(&mut self) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        self.chats
+            .retain(|chat| !chat.is_empty() && seen.insert(chat.clone()));
+        self.chats.truncate(MOST);
+        let whole: f32 = self.shares.iter().sum();
+        if self.shares.len() != self.chats.len()
+            || self.shares.iter().any(|s| !s.is_finite() || *s <= 0.)
+            || (whole - 1.).abs() > 0.01
+        {
+            self.even();
+        }
+        self.active = self.active.min(self.chats.len().saturating_sub(1));
+        self.chats.len() > 1
+    }
+
+    fn remove(&mut self, ix: usize) {
+        self.chats.remove(ix);
+        let gone = self.shares.remove(ix);
+        // The neighbour it was beside grows over its place.
+        if let Some(beside) = self.shares.get_mut(ix.saturating_sub(1)) {
+            *beside += gone;
+        }
+        if self.active > ix || self.active >= self.chats.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+}
+
+impl Splits {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Split> {
+        self.all.iter().find(|split| split.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Split> {
+        self.all.iter_mut().find(|split| split.id == id)
+    }
+
+    /// The split on screen.
+    pub fn shown(&self) -> Option<&Split> {
+        self.get(self.open?)
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut Split> {
+        self.get_mut(self.open?)
+    }
+
+    /// Settings are a file anyone can edit: whatever cannot be drawn goes.
+    pub fn tidy(&mut self) {
+        let mut ids = std::collections::BTreeSet::new();
+        self.all
+            .retain_mut(|split| ids.insert(split.id) && split.tidy());
+        if self.shown().is_none() {
+            self.open = None;
+        }
+    }
+
+    /// Put `session` beside `shown`, the chat in use: into the split on
+    /// screen, else into a new one, and in use from now on. A split of just
+    /// these two that is there already is opened again.
+    pub fn beside(&mut self, shown: &str, session: &str) -> Beside {
+        if let Some(split) = self.shown_mut() {
+            if let Some(ix) = split.place(session) {
+                split.active = ix;
+                return Beside::Shown;
+            }
+            if split.chats.len() >= MOST {
+                return Beside::Full;
+            }
+            let ix = split.active + 1;
+            split.chats.insert(ix, session.to_owned());
+            split.active = ix;
+            split.even();
+            return Beside::Shown;
+        }
+        if shown == session {
+            return Beside::Same;
+        }
+        let same = self.all.iter_mut().find(|split| {
+            split.chats.len() == 2 && split.place(shown).is_some() && split.place(session).is_some()
+        });
+        let id = match same {
+            Some(split) => {
+                split.active = split.place(session).unwrap_or_default();
+                split.id
+            }
+            None => {
+                let id = self.all.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                let mut split = Split::new(id, vec![shown.to_owned(), session.to_owned()]);
+                split.active = 1;
+                self.all.push(split);
+                id
+            }
+        };
+        self.open = Some(id);
+        Beside::Shown
+    }
+
+    /// Take the chat out of split `id`. One chat is no split: it goes with
+    /// the last but one, and the chat left is returned when it was on screen.
+    pub fn take_out(&mut self, id: u64, session: &str) -> Option<String> {
+        let at = self.all.iter().position(|split| split.id == id)?;
+        let split = &mut self.all[at];
+        split.remove(split.place(session)?);
+        if split.chats.len() > 1 {
+            return None;
+        }
+        let split = self.all.remove(at);
+        if self.open != Some(id) {
+            return None;
+        }
+        self.open = None;
+        split.chats.into_iter().next()
+    }
+
+    /// Undo a split: its chats stay, each by itself.
+    pub fn separate(&mut self, id: u64) {
+        self.all.retain(|split| split.id != id);
+        if self.open == Some(id) {
+            self.open = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> Splits {
+        let mut splits = Splits::default();
+        assert_eq!(splits.beside("a", "b"), Beside::Shown);
+        splits
+    }
+
+    #[test]
+    fn several_splits_are_kept_and_the_same_pair_only_once() {
+        let mut splits = pair();
+        assert_eq!(splits.shown().unwrap().chats, ["a", "b"]);
+        assert_eq!(splits.shown().unwrap().active(), Some("b"));
+        splits.open = None;
+        assert_eq!(splits.beside("a", "a"), Beside::Same);
+        splits.beside("a", "c");
+        assert_eq!(splits.all.len(), 2);
+        splits.open = None;
+        // Asked the other way round, it is the first one again.
+        splits.beside("b", "a");
+        assert_eq!(splits.all.len(), 2);
+        assert_eq!(splits.open, Some(1));
+        assert_eq!(splits.shown().unwrap().active(), Some("a"));
+    }
+
+    #[test]
+    fn a_chat_joins_after_the_one_in_use_until_the_split_is_full() {
+        let mut splits = pair();
+        splits.shown_mut().unwrap().active = 0;
+        assert_eq!(splits.beside("a", "c"), Beside::Shown);
+        assert_eq!(splits.shown().unwrap().chats, ["a", "c", "b"]);
+        assert_eq!(splits.beside("c", "d"), Beside::Full);
+        // One that is there is only put in use.
+        assert_eq!(splits.beside("c", "b"), Beside::Shown);
+        assert_eq!(splits.shown().unwrap().active, 2);
+    }
+
+    #[test]
+    fn a_split_ends_with_its_last_but_one_chat() {
+        let mut splits = pair();
+        splits.beside("b", "c");
+        assert_eq!(splits.take_out(1, "a"), None);
+        assert_eq!(splits.shown().unwrap().active(), Some("c"));
+        assert_eq!(splits.shown().unwrap().shares.iter().sum::<f32>(), 1.);
+        assert_eq!(splits.take_out(1, "c").as_deref(), Some("b"));
+        assert!(splits.is_empty() && splits.open.is_none());
+        // One that is not on screen ends without changing what is.
+        let mut splits = pair();
+        splits.open = None;
+        assert_eq!(splits.take_out(1, "a"), None);
+        assert!(splits.is_empty());
+    }
+
+    #[test]
+    fn room_is_shared_and_no_chat_is_too_narrow() {
+        let mut split = Split::new(1, vec!["a".into(), "b".into()]);
+        assert_eq!(split.fit(1000., 700., false), Fit::Beside(vec![500.; 2]));
+        assert_eq!(split.fit(799., 700., false), Fit::One);
+        split.shares = vec![0.9, 0.1];
+        assert_eq!(split.fit(1000., 700., false), Fit::Beside(vec![600., 400.]));
+        // A tall window puts them one above the other, if they fit so.
+        split.even();
+        assert_eq!(split.fit(600., 1000., true), Fit::Stacked(vec![500.; 2]));
+        assert_eq!(split.fit(900., 500., true), Fit::Beside(vec![450.; 2]));
+        assert_eq!(split.fit(600., 500., true), Fit::One);
+    }
+
+    #[test]
+    fn a_divider_moves_between_its_neighbours() {
+        let mut split = Split::new(1, vec!["a".into(), "b".into(), "c".into()]);
+        let last = split.shares[2];
+        split.drag(0, 0.05, 0.25);
+        assert!((split.shares[0] - (1. / 3. + 0.05)).abs() < 0.001);
+        assert_eq!(split.shares[2], last);
+        split.drag(0, 5., 0.25);
+        assert_eq!(split.shares[1], 0.25);
+        split.drag(2, 0.1, 0.25);
+        split.drag(0, f32::NAN, 0.25);
+        assert!((split.shares.iter().sum::<f32>() - 1.).abs() < 0.001);
+    }
+
+    #[test]
+    fn each_hub_keeps_its_own() {
+        let dir = std::env::temp_dir().join(format!("wks-splits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = path(&dir.join("native-settings.json"));
+        assert!(load(&path, "one").is_empty());
+        save(&path, "one", &pair()).unwrap();
+        save(&path, "two", &Splits::default()).unwrap();
+        assert_eq!(load(&path, "one"), pair());
+        assert!(load(&path, "two").is_empty());
+        save(&path, "one", &Splits::default()).unwrap();
+        assert!(load(&path, "one").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_edited_by_hand_is_put_right() {
+        let mut splits: Splits = serde_json::from_value(serde_json::json!({
+            "all": [
+                {"id": 1, "chats": ["a", "a"]},
+                {"id": 2, "chats": ["a", "b"], "shares": [-1.0, 2.0], "active": 9},
+                {"id": 2, "chats": ["c", "d"]},
+                {"id": 3, "chats": ["a", "b", "c", "d"], "shares": [0.2, 0.3, 0.5]},
+            ],
+            "open": 1,
+        }))
+        .unwrap();
+        splits.tidy();
+        assert_eq!(splits.all.iter().map(|s| s.id).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(splits.open, None);
+        assert_eq!(
+            (splits.all[0].active, &splits.all[0].shares[..]),
+            (1, &[0.5; 2][..])
+        );
+        assert_eq!(splits.all[1].shares, [0.2, 0.3, 0.5]);
+    }
+
+    #[test]
+    fn a_hub_that_cannot_be_read_takes_no_other_with_it() {
+        let dir = std::env::temp_dir().join(format!("wks-splits-hubs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("splits.json");
+        std::fs::write(&path, r#"{"old": 7, "one": {"all": 3}}"#).unwrap();
+        assert_eq!(load(&path, "one"), Splits::default());
+        save(&path, "one", &pair()).unwrap();
+        assert_eq!(load(&path, "one"), pair());
+        assert_eq!(read(&path)["old"], 7);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

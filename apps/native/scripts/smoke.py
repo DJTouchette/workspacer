@@ -107,6 +107,8 @@ def main():
     parser.add_argument("--custom-themes", type=Path, help="Seed native-custom-themes.json from this file (custom themes and the active one)")
     parser.add_argument("--setting", action="append", default=[], metavar="KEY=JSON",
                         help="Seed native-settings.json, for example simplified_chat=false; repeatable")
+    parser.add_argument("--split", nargs="+", metavar="SESSION",
+                        help="Open these sessions side by side at startup; requires a fixture --bus and no --session")
     args = parser.parse_args()
     if args.width < 720 or args.height < 480:
         parser.error("The native minimum window size is 720 × 480")
@@ -114,6 +116,8 @@ def main():
         parser.error("--new-session requires a fixture --bus; creation is disabled in demo mode")
     if args.session and not args.bus:
         parser.error("--session requires a fixture --bus")
+    if args.split and (not args.bus or args.session or not 2 <= len(args.split) <= 3):
+        parser.error("--split requires a fixture --bus, no --session, and two or three sessions")
     seeded = {}
     for setting in args.setting:
         key, _, value = setting.partition("=")
@@ -180,6 +184,10 @@ def main():
     (config / "native-theme.json").write_text(json.dumps(args.theme))
     if args.custom_themes:
         (config / "native-custom-themes.json").write_text(args.custom_themes.read_text())
+    if args.split:
+        seeded["side_by_side"] = True
+        split = {"id": 1, "chats": args.split}
+        (config / "native-splits.json").write_text(json.dumps({args.bus: {"all": [split], "open": 1}}))
     if seeded:
         (config / "native-settings.json").write_text(json.dumps(seeded))
     environment = dict(os.environ, XDG_CONFIG_HOME=settings.name)

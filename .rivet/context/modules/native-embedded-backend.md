@@ -111,3 +111,22 @@ service or remote. What only the window's connection does is in that file's tabl
 model alias names, which are one table per process. A chat's connection never picks
 another session when its own is not listed. Away and the reconnect after a power pause
 reach every chat: one socket left open would keep a sleep-on-idle host awake.
+
+## Chats side by side
+
+Behind `Settings.side_by_side` (off, not offered in Settings yet). What is kept is
+`apps/native/src/shell/splits.rs`: per hub a list of splits (up to three chats, their
+shares of the room, the one in use), in `native-splits.json` beside the settings.
+`ui/conversation/split.rs` draws the open one:
+
+- The window's own `Workspace` shows one of the chats (`SplitUi::home`) inside its main
+  view. Every other chat is a side-chat `Workspace` with its own connection, drawn by the
+  window over the slot kept for it. No chat moves between workspaces.
+- A chat that leaves the screen *rests*: it gives its text to the store (`ui/sessions/
+  unsent.rs`), stops writing there, and is dropped once nothing it sent, launched, uploaded
+  or has unsaved in its editor is left (`at_rest`). Another chat may show its session then.
+- `Workspace::on_screen` is what counts as looking at a session (finished-turn marks).
+- `Command::Select` through `Workspace::command` opens a chat by itself and leaves the
+  split; `select_session` does not.
+- To see one: `native-harness serve --rich-transcript --sidebar-mix --sessions 6`, then
+  `scripts/smoke.py --bus ... --no-input --split demo-0000 demo-0002`.

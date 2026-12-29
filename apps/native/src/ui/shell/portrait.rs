@@ -22,6 +22,8 @@ const MIN_CHAT_ABOVE: f32 = 280.;
 /// A panel docked below is never shorter than this; when the window cannot
 /// fit both, the panel is a sheet as in narrow windows.
 const MIN_DOCK_BELOW: f32 = 220.;
+/// One docked at the side is never narrower than this.
+const LEAST_DOCK: f32 = 360.;
 /// The rail, and the gap between it and the flyout.
 pub(in crate::ui) const RAIL_WIDTH: f32 = 56.;
 const FLYOUT_GAP: f32 = 6.;
@@ -129,8 +131,15 @@ impl Workspace {
                 height: (height * share).clamp(MIN_DOCK_BELOW, room),
             });
         }
-        let panel = (available * 0.5).clamp(360., 760.);
-        (available - panel >= file_viewer::MIN_CHAT_BESIDE).then_some(Dock::Side(panel))
+        let chats = self.chats_in_row();
+        if chats == 1 {
+            let panel = (available * 0.5).clamp(LEAST_DOCK, 760.);
+            return (available - panel >= file_viewer::MIN_CHAT_BESIDE)
+                .then_some(Dock::Side(panel));
+        }
+        let chats = file_viewer::MIN_CHAT_BESIDE * chats as f32;
+        let most = (available - chats).min(760.);
+        (most >= LEAST_DOCK).then(|| Dock::Side((available * 0.5).clamp(LEAST_DOCK, most)))
     }
 
     /// The height a docked-below panel takes from the conversation (unzoomed).

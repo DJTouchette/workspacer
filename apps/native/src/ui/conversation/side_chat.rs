@@ -150,6 +150,16 @@ impl Workspace {
             .any(|chat| chat.read(cx).focus.contains_focused(window, cx))
     }
 
+    /// This chat may put the keyboard where it needs it: it is on screen,
+    /// and the user is not in another chat of the window.
+    pub(in crate::ui) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        !self.resting
+            && match self.owns_window() {
+                true => !self.side_chat_focused(window, cx),
+                false => self.focus.contains_focused(window, cx),
+            }
+    }
+
     /// This workspace is the window's own, not a side chat.
     pub(in crate::ui) fn owns_window(&self) -> bool {
         matches!(self.role, Role::Window)
