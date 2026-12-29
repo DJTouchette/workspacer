@@ -184,6 +184,30 @@ pub fn agents_working(id: &str, rows: &[Value]) -> bool {
         .is_some_and(|session| delegated(session, &fleet) == Some(Delegated::Agents))
 }
 
+/// What one engine row says its session is doing.
+pub(in crate::services) struct Activity {
+    /// Producing a turn, with nothing waiting on the user.
+    pub working: bool,
+    /// Provider subagents run, whether or not its own turn does.
+    pub agents: bool,
+    /// It waits on the user's decision or answer.
+    pub blocked: bool,
+    pub stopped: bool,
+}
+
+pub(in crate::services) fn activity(row: &Value) -> Activity {
+    use workspacer_kernel::sidebar::{Row, provider_running};
+    let mut session = Session::new(String::new(), "", None);
+    session.merge(row);
+    let life = session.life();
+    Activity {
+        working: life.working(),
+        agents: session.children.iter().any(|c| provider_running(&c.status)),
+        blocked: life.blocked(),
+        stopped: life.stopped(),
+    }
+}
+
 /// The sessions followed, in the hub's order.
 #[derive(Default)]
 struct Fleet {
