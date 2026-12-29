@@ -8,7 +8,7 @@
 //! day, each opening to its full output; each job row carries a strip of its
 //! last runs so a failing job stands out without opening it.
 use super::*;
-use gpui_component::switch::Switch;
+use gpui_component::{Disableable, switch::Switch};
 use wks_native::conversation::timing::now_ms;
 use wks_native::fleet::jobs::{self, Job, Run};
 use wks_native::fleet::requests::JobAction;
@@ -28,6 +28,7 @@ const UNAVAILABLE: &str =
 const PROPOSAL_NOTE: &str =
     "An agent proposed this. It does nothing until you approve it, so read it first.";
 const CHANGE_NOTE: &str = "An agent proposed this change. The job keeps running as it is until you approve; approving keeps its history and whether it is paused.";
+const WORKTREE_TIP: &str = "The agent gets its own copy of the repository, on a branch of its own, instead of editing the folder you work in. The folder must be in a git repository.";
 const RUNS_UNSUPPORTED: &str =
     "This hub can’t list every job’s runs together. Open a job to see its own.";
 /// Runs a job row's strip shows, oldest to newest.
@@ -724,14 +725,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        // What the card shows and Approve sends: the access the user picked.
-        let picked = self
-            .extras
-            .job_access_picks
-            .get(&job.id)
-            .filter(|picked| job.access_choices().contains(picked))
-            .map(|picked| job.with_access(*picked));
-        let job = picked.as_ref().unwrap_or(job);
+        // What the card shows and Approve sends: what the user picked.
+        let mut picked = job.clone();
+        if let Some(access) = self.extras.job_access_picks.get(&job.id)
+            && job.access_choices().contains(access)
+        {
+            picked = picked.with_access(*access);
+        }
+        if let Some(worktree) = self.extras.job_worktree_picks.get(&job.id)
+            && job.proposal()
+        {
+            picked = picked.with_worktree(*worktree);
+        }
+        let job = &picked;
         let expanded = self.extras.job_expanded.as_deref() == Some(job.id.as_str());
         let target = job
             .change()
@@ -843,6 +849,11 @@ impl Workspace {
             .child(header)
             .child(self.job_access_line(ix, job))
             .children(self.job_access_picker(ix, job, cx))
+            .children(
+                (proposal || expanded)
+                    .then(|| self.job_worktree_switch(ix, job, cx))
+                    .flatten(),
+            )
             .when(expanded, |d| d.child(self.job_detail(job, target)));
         if !proposal {
             return card;
@@ -926,6 +937,49 @@ impl Workspace {
                         ),
                     ),
                 ),
+        )
+    }
+
+    /// Whether the job's session works in a worktree of its own or in the
+    /// folder the user has open. On a proposal it is part of approving it.
+    fn job_worktree_switch(&self, ix: usize, job: &Job, cx: &mut Context<Self>) -> Option<Div> {
+        if !job.starts_session() {
+            return None;
+        }
+        let p = self.palette();
+        let enabled = self.view.shell.connected && !self.demo && !self.job_busy();
+        let (id, proposal, before) = (job.id.clone(), job.proposal(), job.clone());
+        Some(
+            div()
+                .debug_selector(move || format!("job-worktree-{ix}"))
+                .px_4()
+                .pb_3()
+                .pl(px(44.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(chrome::scale::META))
+                .text_color(rgb(p.muted))
+                .child(
+                    div()
+                        .debug_selector(move || format!("job-worktree-switch-{ix}"))
+                        .child(
+                            Switch::new(("job-worktree", ix))
+                                .checked(job.worktree())
+                                .disabled(!enabled)
+                                .tooltip(WORKTREE_TIP)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if proposal {
+                                        this.extras.job_worktree_picks.insert(id.clone(), *checked);
+                                        cx.notify();
+                                    } else {
+                                        let spec = before.with_worktree(*checked).spec;
+                                        this.job_action(JobAction::Save(spec), cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child("Work in a worktree of its own"),
         )
     }
 

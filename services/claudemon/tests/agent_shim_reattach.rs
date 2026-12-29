@@ -1191,11 +1191,12 @@ fn a_journal_read_from_its_file_while_it_grows_loses_and_repeats_nothing() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        // Lines in uneven pieces, for longer than the reattaches take.
+        // Lines in uneven pieces, for longer than the reattaches take: the
+        // pauses make that two seconds on a machine of any speed.
         let mut command = tokio::process::Command::new("sh");
         command
             .arg("-c")
-            .arg("n=0; while [ $n -lt 20000 ]; do printf 'line %s' $n; echo ' end'; n=$((n+1)); done; cat")
+            .arg("n=0; while [ $n -lt 20000 ]; do [ $((n%1000)) -ne 0 ] || sleep 0.1; printf 'line %s' $n; echo ' end'; n=$((n+1)); done; cat")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());

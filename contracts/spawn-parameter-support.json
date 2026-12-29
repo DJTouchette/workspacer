@@ -480,6 +480,18 @@
       }
     },
     {
+      "name": "reuseWorktree",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Job runs only, with worktree: true and a jobId: take again a worktree this hub made for an earlier launch of the same job, when no session is in it and git shows no uncommitted file and no commit that a remote or the new start lacks; otherwise a new worktree is made as without it. It names no path and nothing is removed, so it grants no authority.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|if params[\"reuseWorktree\"]==true"
+        ]
+      }
+    },
+    {
       "name": "reviewPullRequest",
       "rust": {
         "observed": true,
@@ -668,7 +680,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(json!({\"repoCwd\":project,\"name\":worktree_name(&params),\"base\":base}),&report)"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(request,&report)"
         ]
       }
     },
