@@ -4,8 +4,10 @@ tags: [git, review-pane, ipc, hub-bus, diff, containment]
 related_paths:
   - "services/hub/cmd/brain/git.go"
   - "services/hub/cmd/brain/gitactions.go"
+  - "apps/native/src/workspace/line_comments"
+  - "apps/native/src/ui/workspace/review"
 owner: Damien Touchette
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-29
 ---
 
 # Host-side git service and review pane flows
@@ -151,6 +153,28 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   a file over 64 MB, so ask first there.
 - A path from a caller is a pattern to git unless it goes through `literal`:
   `git clean -- 'a[1].txt'` deleted `a1.txt` as well.
+
+## Line comments (native app)
+
+Design: `docs/branch-review.md`, Part 2. Model, message, storage and finding
+lines: `apps/native/src/workspace/line_comments/` (no UI).
+
+- `review/gutter.rs`, `comment_form.rs` and `comment_list.rs` report what was
+  touched and know no session. `review/comments.rs` owns the comments: which
+  session they belong to, saving, attaching, sent.
+- Lines are picked by `diff_pick.rs`. A press on a line picks plain lines (Quote,
+  Copy, Open); a press on **+** picks for a comment, on one side. `DiffSource`'s
+  `comments` says what a comment there is made on; `None` (turn cards) has no
+  gutter.
+- Comments are looked for again in `diff_body`, once per parsed diff, view and
+  change of the comments (`mark_comments`). A diff that was cut short answers
+  `Unknown`, which leaves a comment as it was; only a whole diff outdates one.
+- The old side is removed lines only, so a context line has one side.
+- `message::split` must undo `message::write` for any comment. Everything a
+  person or a file wrote is indented by two spaces; the closing sentence is not.
+  Changing either text stops older messages from drawing as a card.
+- The transcript splits comments off **before** attachments: quoted code can
+  hold something that reads as an attachment marker.
 
 ## Limits, links and drafts (Rust hub and native app)
 

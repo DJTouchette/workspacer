@@ -159,6 +159,10 @@ fn ask_gist(text: &str) -> String {
     if wks_native::sessions::questions::parse_reply(text).is_some() {
         return "Answered the agent’s questions".into();
     }
+    let (comments, text) = wks_native::workspace::line_comments::message::split(text);
+    if !comments.is_empty() && text.trim().is_empty() {
+        return crate::ui::workspace::review::counted(comments.len());
+    }
     let (_, own) = wks_native::conversation::quotes::split(text);
     gist(if own.trim().is_empty() { text } else { own }, ASK_CHARS)
 }

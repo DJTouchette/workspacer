@@ -1,8 +1,7 @@
 # Branch review and line comments
 
-Status: in progress (2026-12-23). The Branch view (steps 1 and
-2 of the work plan) is built; line comments are not. As a first step, lines picked
-in a diff can be quoted in the session's next message.
+Status: built (2026-12-29), all four steps of the work plan. What is left is
+under [Later](#later).
 
 Two additions to the native app's Changes page:
 
@@ -204,7 +203,8 @@ you out of the place you were reading.
 ### Writing one
 
 - Hovering a line shows **+** in the gutter. Click it for one line, or drag
-  (or Shift+click) for a range on one side of the diff.
+  (or Shift+click) for a range on one side of the diff. Lines you picked by
+  clicking them offer **Comment** beside **Quote in message**.
 - A small editor opens next to the line. Ctrl/Cmd+Enter saves, Esc cancels, and
   closing with text in it asks first.
 - A commented line gets a gutter mark. Clicking the mark opens the comment to
@@ -228,18 +228,25 @@ struct LineComment {
     side: Side,               // Old (removed lines) or New
     lines: (u32, u32),        // inclusive
     code: Vec<String>,        // the commented lines, as shown
-    view: View,               // Branch { base, commit } | Changed { staged } | Commit { hash }
+    view: View,               // Branch { head, base, commit } | Changed { staged } | Commit { hash }
     body: String,
     sent_at: Option<i64>,
+    outdated: bool,           // its lines were not found again
 }
 ```
 
-They belong to the session you were reviewing and are saved on this device, per
+At most 200 lines (16 KB) of code are kept with a comment. The old side is one
+run of removed lines: an unchanged line is on the new side.
+
+They belong to the session you were reviewing (or to the folder, when it is
+reviewed without one) and are saved on this device, per
 hub, in a `native-review-comments/` folder named and stored like
-`native-terminals/`. They survive a restart. They are not on the hub: they are
+`native-drafts/`: readable by you alone, and two open windows keep each other's
+comments. They survive a restart. They are not on the hub: they are
 unsent drafts, and no other client can show them yet.
 
-Limits: 50 unsent comments per session, 4,000 characters each. The message
+Limits: 50 unsent comments per session, 4,000 characters each, and the last 200
+sent ones. The message
 quotes at most 10 code lines per comment, with `…` for the rest.
 
 ### Sending
@@ -276,11 +283,15 @@ Line numbers are from when these comments were written. If the code has moved, f
 - Every line inside a comment is indented by two spaces, so nothing you write or
   quote can look like the next entry or the end of the block. The last line is
   fixed text, which is how the transcript finds the end.
+- Comments from Changed read "in uncommitted changes" or "in staged changes",
+  and a commit's "in commit 5dfbc77". When they are from more than one of these,
+  each entry says its own instead of the first line.
 - Order in a message: comments, then chat quotes, then your own words.
 - It does not say "please fix these". A comment may be a question, and in a pull
   request review session the agent must not change the author's code.
 - The message may not pass 64 KiB, the queue's limit for one entry. Over that,
-  the card says so and asks you to send fewer.
+  the card says so and asks you to send fewer. The card opens to take single
+  comments off the message.
 
 When no session is selected, or it has ended and cannot resume, the button reads
 **Copy**.
@@ -317,9 +328,14 @@ Each step is one pull request and is useful by itself.
    while this one weighs every remote's default branch.
 2. **Native: Branch view (done).** `ui/workspace/review/branch.rs`: the segment,
    the base menu and the scroll fix, with fixture data for captures.
-3. **Native: comments.** The model and message format (no UI, fully unit
-   tested), then the gutter, popover, list, composer card and transcript card.
-4. **Native: finding lines again** after a reload, sent and outdated states.
+3. **Native: comments (done).** The model, the message and the storage are in
+   `workspace/line_comments/`, without UI. Under `ui/workspace/review/`, the
+   gutter (`gutter.rs`), the editor (`comment_form.rs`) and the list
+   (`comment_list.rs`) know nothing of sessions, so a pull request can use them;
+   `comments.rs` owns the comments and sends them; the cards in the composer and
+   the transcript are in `comment_cards.rs`.
+4. **Native: finding lines again (done)** after a reload, sent and outdated
+   states: `line_comments/find.rs`.
 
 A new bus method must also be added to `hub-vocabulary.json`,
 `brain-capabilities.json`, `contracts/backend-capabilities.json`,
