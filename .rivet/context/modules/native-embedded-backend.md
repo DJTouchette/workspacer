@@ -100,3 +100,14 @@ Witness leaves some embedded sources unmapped; co-change test selection alone
 is not lifecycle coverage. Performance changes need a named reproducible
 workload and explicit separation between parser/controller timings and actual
 window rendering.
+
+## One connection per chat
+
+`Controller::beside(session)` (`apps/native/src/controller/beside.rs`) opens another
+connection to the same hub for a chat beside the window's first. The window's controller
+loop starts it (`Backend::another`), so it works the same with the hub in process, as a
+service or remote. What only the window's connection does is in that file's table:
+`ui.*` requests, polling usage and installed CLIs (the others copy them), jobs, and the
+model alias names, which are one table per process. A chat's connection never picks
+another session when its own is not listed. Away and the reconnect after a power pause
+reach every chat: one socket left open would keep a sleep-on-idle host awake.

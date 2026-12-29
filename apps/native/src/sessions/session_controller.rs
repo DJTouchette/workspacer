@@ -873,13 +873,16 @@ impl ControllerLoop {
                 self.fleet_dirty = true;
                 // Pick a first session only when none is open, or
                 // the selected id never had a row here. A held one
-                // was retained above, so this never moves away from it.
-                if self
-                    .view
-                    .sessions
-                    .selected
-                    .as_ref()
-                    .is_none_or(|id| !self.sessions.contains_key(id))
+                // was retained above, so this never moves away from it. A
+                // chat beside the window's was opened on one session, and
+                // stays on it when it is gone.
+                if self.beside.is_none()
+                    && self
+                        .view
+                        .sessions
+                        .selected
+                        .as_ref()
+                        .is_none_or(|id| !self.sessions.contains_key(id))
                 {
                     // This machine's first, when it has any.
                     let first = self
