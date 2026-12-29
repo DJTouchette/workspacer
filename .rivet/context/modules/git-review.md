@@ -450,9 +450,12 @@ request service or a ticket service.
   never an error, which would invite sending them twice. GitLab names an
   unchanged line by both sides' numbers (`otherLine`); Azure DevOps wants the
   file's `changeTrackingId` in the newest iteration.
-- `pr.submitReview` (`pull_requests/review.rs`) is owner only: an
-  authenticated host connection, trusted, operator scope, no plugin. A session
-  token is operator scope too, so scope alone never decides. It is one of
+- `pr.submitReview` (`pull_requests/review.rs`) is for the user in
+  person: an authenticated host connection, or a paired device with Full control
+  (`auth.rs::PULL_REQUEST_WRITES`; the broker reads its stored record for every
+  call and names it in `Caller::decider`), trusted, operator scope, no plugin. A
+  session token is operator scope too, so scope alone never decides. No switch
+  per device, unlike tickets and sites: Full control can push already. It is one of
   `auth.rs::PERSONAL_METHODS`, with the three ticket writes: the hub's own
   services hold the owner's authority and act for agents, so the broker refuses
   these methods on their connections, and `jobs.rs::refuse_personal` refuses

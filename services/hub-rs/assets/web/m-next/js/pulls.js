@@ -164,6 +164,7 @@ export const forBranch = (s) => call(there(s, 'pr.forBranch'), { cwd: s.cwd }, R
 export const create = (s, { branch, title, body, base, draft }) =>
   call(there(s, 'pr.create'), { cwd: s.cwd, branch, title, body, ...(base ? { base } : {}), ...(draft ? { draft: true } : {}), sessionId: s.sessionId }, CREATE_MS);
 
-export const pageOf = (pr, sessionId = '') => `#/pr?u=${encodeURIComponent(pr.url)}${pr.provider ? `&p=${encodeURIComponent(pr.provider)}` : ''}${sessionId ? `&s=${encodeURIComponent(sessionId)}` : ''}`;
+/** `review`: it waits for the user's review, or is another's. */
+export const pageOf = (pr, sessionId = '', review = false) => `#/pr?u=${encodeURIComponent(pr.url)}${pr.provider ? `&p=${encodeURIComponent(pr.provider)}` : ''}${sessionId ? `&s=${encodeURIComponent(sessionId)}` : ''}${review ? '&r=1' : ''}`;
 export const newPageOf = (sessionId) => `#/pr/new?s=${encodeURIComponent(sessionId)}`;
 export const linkOf = (sessionId, url) => { const pr = (sessions.get(sessionId) || {}).pullRequest; return pr && sameUrl(pr.url, url) ? pr : null; };

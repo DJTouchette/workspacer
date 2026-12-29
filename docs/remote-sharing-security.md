@@ -178,6 +178,13 @@ so an answer never lands on a later one. A device learns whether it has the
 right from `decidesSites` in `remote.pairingInfo`. A linked hub's sessions are
 answered on that hub's computer.
 
+**Pull requests.** Full control itself lets a paired device review, merge and end a
+draft (`pr.submitReview`, `pr.merge`, `pr.markReady`), with no switch of its own: it
+can already push and start agents as you. The broker reads the stored record for each
+call, as above. These three stay closed to session tokens, other tokens of operator
+scope, plugins, jobs, federated peers, and view or triage devices. The page reads
+`finishesPullRequests` in `remote.pairingInfo`.
+
 **Old links.** A `?token=` link (from before pairing codes, or `serve`'s old
 banner) still works by default: the hub logs a warning that names the route
 but never the token, trades the token for a device session cookie, and

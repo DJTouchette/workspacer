@@ -96,6 +96,66 @@ check('the newest read is shown', p.details.title === 'New' && !p.error && !p.lo
 const { renderMarkdown } = await load('markdown.js');
 check('quotes in quotes end somewhere', renderMarkdown('>'.repeat(20000) + ' deep').includes('deep') && renderMarkdown('> > two').split('<blockquote>').length === 3);
 
+// ── finishing one ─────────────────────────────────────────────────────────
+const fin = await load('finish.js');
+const merge = { head: 'a'.repeat(40), target: 'main', state: 'ready', methods: ['squash', 'merge'], canSchedule: false, queue: false };
+const whole = { ...pr, headCommit: 'a'.repeat(40), merge };
+replies.set('pr.get', () => JSON.parse(JSON.stringify(whole)));
+const m = pulls.pullOf('https://github.com/o/r/pull/8', 'github');
+await pulls.load(m);
+const f = fin.finishOf(m);
+f.asked = fin.mergeNow(m);
+check('a merge is asked about first', fin.askedStill(m).method === 'squash' && fin.askedStill(m).target === 'main');
+for (const [what, change] of [['commit', { headCommit: 'b'.repeat(40) }], ['target', { merge: { ...merge, target: 'next' } }], ['checks', { merge: { ...merge, state: 'checks' } }], ['obstacle', { merge: { ...merge, state: 'conflicts' } }]]) {
+  const was = m.details; m.details = { ...was, ...change };
+  check(`the question goes when its ${what} changed`, !fin.askedStill(m));
+  m.details = was;
+}
+calls.length = 0; replies.set('pr.merge', () => ({ status: 'merged' }));
+await Promise.all([fin.finish(m, fin.askedStill(m)), fin.finish(m, fin.mergeNow(m))]);
+const sent = of('pr.merge');
+check('two taps are one merge, of the commit shown', sent.length === 1 && sent[0].commit === 'a'.repeat(40) && sent[0].method === 'squash' && sent[0].target === 'main' && sent[0].overChecks === false && sent[0].action === 'now' && /^[0-9a-f-]{36}$/.test(sent[0].requestId), sent);
+check('and it is read again', f.note[1] === 'Merged.' && of('pr.get').length === 1 && !f.busy);
+replies.set('pr.merge', () => ({ status: 'moved', head: 'c'.repeat(40) }));
+await fin.finish(m, fin.mergeNow(m));
+check('a commit pushed meanwhile stops it', /Nothing was done: new commits arrived, and its head is ccccccc now/.test(f.note[1]) && !f.unsure, f.note);
+for (const [what, answer] of [['a lost answer', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); }], ['one this page does not know', () => ({ status: 'other' })]]) {
+  replies.set('pr.merge', answer); calls.length = 0;
+  await fin.finish(m, fin.mergeNow(m));
+  check(`${what} is not called a failure`, f.unsure && /not certain/.test(f.note[1]) && !fin.mayAct(m), f.note);
+  await fin.finish(m, fin.mergeNow(m));
+  check('and nothing more is sent until somebody looks', of('pr.merge').length === 1);
+  await fin.lookAgain(m);
+  check('looking again gives the buttons back', !f.unsure && !f.note && fin.mayAct(m));
+}
+replies.set('pr.merge', () => { throw new Error('the branch is protected'); });
+await fin.finish(m, fin.mergeNow(m));
+check('a refusal says why', f.note[0] === 'error' && /Nothing was done: the branch is protected/.test(f.note[1]));
+check('a queue is not merged past', !fin.mergeNow({ ...m, details: { ...whole, merge: { ...merge, queue: true } } }) && !fin.offers({ ...whole, state: 'merged' }));
+
+const r = fin.reviewOf(m), rkey = fin.reviewDraft(m);
+check('a comment needs words, an approval none', !fin.maySubmit(m) && ((r.verdict = 'approve'), fin.maySubmit(m)));
+r.verdict = 'request-changes'; drafts.set(rkey, 'One leak');
+m.details = { ...m.details, headCommit: 'b'.repeat(40) };
+check('new commits have to be looked at first', !fin.maySubmit(m) && fin.movedTo(m) === 'b'.repeat(40));
+whole.headCommit = 'b'.repeat(40);
+fin.reviewNewest(m);
+calls.length = 0; replies.set('pr.submitReview', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); });
+await fin.submitReview(m);
+const review = of('pr.submitReview')[0];
+check('a review names the commit it is for', review.commit === 'b'.repeat(40) && review.verdict === 'request-changes' && review.body === 'One leak');
+check('one without an answer is kept, and not sent again', fin.unanswered(m) === review.requestId && drafts.get(rkey) === 'One leak' && !fin.maySubmit(m) && kept.get('wks.m-next.reviews-sent').includes(review.requestId));
+await fin.submitReview(m);
+check('not by another tap either', of('pr.submitReview').length === 1);
+replies.set('pr.submitReview', () => ({ status: 'unknown' }));
+await fin.checkReview(m);
+check('the hub is asked about that one', of('pr.submitReview')[1].check === true && of('pr.submitReview')[1].requestId === review.requestId && r.ask && !!fin.unanswered(m));
+replies.set('pr.submitReview', () => ({ status: 'submitted' }));
+await fin.checkReview(m);
+check('and once it is there the words go', !fin.unanswered(m) && !drafts.has(rkey) && r.note[0] === 'success');
+drafts.set(rkey, 'Again'); replies.set('pr.submitReview', () => ({ status: 'moved', head: 'd'.repeat(40) }));
+await fin.submitReview(m);
+check('a review of an older commit is not submitted', !fin.unanswered(m) && drafts.get(rkey) === 'Again' && fin.movedTo(m) === 'd'.repeat(40));
 const spaces = ' '.repeat(60000), wide = 20000;
 for (const [what, words] of [['a heading', `# a${spaces}b`], ['a heading of #s', `# ${'#'.repeat(30000)} ${'#'.repeat(30000)}x`], ['a table', `${'|'.repeat(wide)}\n|${'-|'.repeat(wide - 2)}\n${'|\n'.repeat(wide)}`], ['a line under a bar', `a|\n${spaces}x`], ['a line under a bar, with a dash', `a|\n-${spaces}x`],
   ['a rule', `- -${spaces}x`], ['stars', '**a '.repeat(16000)], ['brackets', '[a]('.repeat(16000)], ['ticks', '`a '.repeat(2700) + '\n\n' + '~~a_*'.repeat(1600)], ['lists', Array.from({ length: 340 }, (_, i) => `${' '.repeat(i)}- x`).join('\n')]]) {
