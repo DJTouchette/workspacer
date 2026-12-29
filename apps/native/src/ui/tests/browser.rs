@@ -288,6 +288,30 @@ fn a_board_goes_by_its_title(cx: &mut TestAppContext) {
     assert_eq!(pane.address(), "Board: Why the cart total is wrong");
 }
 
+/// The agent hears which board it is, by the id its tools take: only on the
+/// machine that has the board.
+#[gpui::test]
+fn an_element_of_a_board_names_the_board(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let board = Some(("0123abcd".to_owned(), "The total".to_owned()));
+    let workspace = pane.workspace.clone();
+    for (session, id) in [("a", true), ("hub:peer/a", false)] {
+        let picked = Picked {
+            board: board.clone(),
+            ..element()
+        };
+        let quote = pane.visual.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.hold_picked(session.into(), picked, "Shorter", false, window, cx);
+                ws.extras.quotes[session][0].clone()
+            })
+        });
+        assert!(quote.starts_with("About an element on a board: Shorter"));
+        assert!(quote.contains("Board: `The total`") && !quote.contains("Page: "));
+        assert_eq!(quote.contains("read_board: `0123abcd`"), id, "{session}");
+    }
+}
+
 #[gpui::test]
 fn shortcuts_outlive_the_button_that_was_pressed(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);

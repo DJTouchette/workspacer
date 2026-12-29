@@ -116,6 +116,11 @@ one was opened. An open page shows the new theme when reloaded.
 The pane's address field shows `Board: ` and the title of a page from where the
 last one was opened, and its address while the field is in use.
 
+An element picked on a board (`browser.md`, "Pointing at an element") names the
+board by its title and id, so the agent can read it with `read_board`. An agent
+on another machine gets the title only. The key in the address of the user's own
+pages is left out.
+
 ## Limits
 
 - Content 2 MiB, a picture 16 MiB, boards 2 GiB in all.
