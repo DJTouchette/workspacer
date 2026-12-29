@@ -67,10 +67,15 @@ pub fn token_at(draft: &str, cursor: usize) -> Option<Token> {
 }
 
 /// Where the token the cursor is in ends: past the rest of its word when the
-/// cursor stands inside it, or past the closing quote of `@"…"`.
-pub fn token_end(draft: &str, token: &Token, cursor: usize) -> usize {
-    let Some(rest) = draft.get(cursor..) else {
-        return draft.len();
+/// cursor stands inside it (but not past the punctuation after it), or past
+/// the closing quote of `@"…"`. `after` is the text that stood behind the
+/// token when it was begun, which is never part of it.
+pub fn token_end(draft: &str, token: &Token, cursor: usize, after: Option<&str>) -> usize {
+    let own = after
+        .and_then(|after| draft.strip_suffix(after))
+        .map_or(draft.len(), str::len);
+    let Some(rest) = draft.get(cursor..own) else {
+        return cursor.min(draft.len());
     };
     if draft[token.start..].starts_with("@\"") {
         let line = rest.split('\n').next().unwrap_or_default();
@@ -81,7 +86,26 @@ pub fn token_end(draft: &str, token: &Token, cursor: usize) -> usize {
             return cursor + at + 1;
         }
     }
-    cursor + rest.find(char::is_whitespace).unwrap_or(rest.len())
+    let word = rest.split(char::is_whitespace).next().unwrap_or_default();
+    let mut end = cursor + word.len();
+    while end > cursor
+        && let Some(last) = draft[token.start..end].chars().next_back()
+    {
+        let name = &draft[token.start..end];
+        // `copy(1)` keeps the bracket it opened.
+        let unopened = |open: char| name.matches(last).count() > name.matches(open).count();
+        let ends = match last {
+            ',' | ';' | ':' | '!' | '?' => true,
+            ')' => unopened('('),
+            ']' => unopened('['),
+            _ => false,
+        };
+        if !ends {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    end
 }
 
 /// Whether Enter alone may turn `query` into `path`: the path has it in one
@@ -185,7 +209,7 @@ mod tests {
             let cursor = draft.find('|').unwrap();
             let draft = draft.replacen('|', "", 1);
             let token = token_at(&draft, cursor).unwrap();
-            draft[token.start..token_end(&draft, &token, cursor)].to_owned()
+            draft[token.start..token_end(&draft, &token, cursor, None)].to_owned()
         };
         assert_eq!(replaced("see @src/ma|in.rs now"), "@src/main.rs");
         assert_eq!(replaced("see @src/main.rs|"), "@src/main.rs");
@@ -196,6 +220,24 @@ mod tests {
         );
         assert_eq!(replaced("@\"my do|cs and \"that\""), "@\"my docs");
         assert_eq!(replaced("@\"my é|té\nx\""), "@\"my été");
+        assert_eq!(replaced("(@src/ma|in.rs), then"), "@src/main.rs");
+        assert_eq!(replaced("@app/(gr|oup)?!"), "@app/(group)");
+        assert_eq!(replaced("@app/[i|d]]"), "@app/[id]");
+    }
+
+    #[test]
+    fn a_pick_leaves_what_stood_behind_it() {
+        let end = |draft: &str, after: &str| {
+            let cursor = draft.find('|').unwrap();
+            let draft = draft.replacen('|', "", 1);
+            let token = token_at(&draft, cursor).unwrap();
+            let end = token_end(&draft, &token, cursor, Some(after));
+            draft[end..].to_owned()
+        };
+        assert_eq!(end("at @main|this file", "this file"), "this file");
+        assert_eq!(end("@ma|in.rs é", " é"), " é", "typed on, then back");
+        assert_eq!(end("@ma|in x", "gone"), " x");
+        assert_eq!(end("@\"my do|the \"x\"", "the \"x\""), "the \"x\"");
     }
 
     #[test]

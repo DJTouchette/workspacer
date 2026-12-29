@@ -1,5 +1,6 @@
 //! Files by name: the composer's `@` menu and the palette's Files.
 use super::*;
+use gpui::EntityInputHandler as _;
 use serde_json::json;
 use wks_native::kernel::Provider;
 
@@ -384,58 +385,224 @@ fn enter_sends_a_word_and_leaves_loose_matches_to_tab(cx: &mut TestAppContext) {
     assert_eq!(draft(&workspace, &visual), "ask @src/data_name.rs ");
 }
 
-/// Enter before the answer waits for it, with older rows on screen or none.
-#[gpui::test]
-fn enter_waits_for_the_name_just_typed(cx: &mut TestAppContext) {
-    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
-    workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
-    for (n, text) in ["@ma", "@mai"].into_iter().enumerate() {
-        visual.simulate_input(text);
-        visual.simulate_keystrokes("enter");
-        visual.run_until_parked();
-        assert_eq!(draft(&workspace, &visual), text);
-        assert_eq!(asked(&mut commands).len(), 1, "asked at once");
-        let number = 20 + n as u64;
-        request_state(
-            &workspace,
-            &mut visual,
-            search(&text[1..], false),
-            number,
-            files(&["main.rs"]),
-        );
-        visual
-            .executor()
-            .advance_clock(std::time::Duration::from_millis(30));
-        visual.run_until_parked();
-        assert_eq!(draft(&workspace, &visual), "@main.rs ");
-        assert_eq!(sent(&mut commands), 0);
-        visual.update(|window, cx| {
-            workspace.update(cx, |this, cx| {
-                this.composer
-                    .update(cx, |input, cx| input.set_value("", window, cx))
-            })
-        });
-    }
+fn answer(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    number: u64,
+    query: &str,
+    paths: &[&str],
+) {
+    pause(visual);
+    request_state(
+        workspace,
+        visual,
+        search(query, false),
+        number,
+        files(paths),
+    );
+    refresh(visual);
 }
 
-/// No answer in time: Enter does its ordinary job, once.
+fn clear(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            })
+        })
+    });
+    visual.run_until_parked();
+}
+
+/// Enter before the answer does its ordinary job at once, and typing on is
+/// never undone by the answer.
 #[gpui::test]
-fn enter_goes_ahead_when_the_answer_is_late(cx: &mut TestAppContext) {
+fn enter_never_waits_for_an_answer(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     ready(&workspace, &mut visual, &mut commands, Provider::Claude);
     visual.simulate_input("@ma");
     visual.simulate_keystrokes("enter");
-    pause(&mut visual);
-    assert_eq!(draft(&workspace, &visual), "@ma\n", "a new line by default");
+    assert_eq!(draft(&workspace, &visual), "@ma\n", "a new line at once");
+    visual.simulate_input("and more");
+    answer(&workspace, &mut visual, 20, "ma", &["main.rs"]);
+    assert_eq!(draft(&workspace, &visual), "@ma\nand more");
+
+    // Rows for what was typed before are not picked either.
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@ma");
+    answer(&workspace, &mut visual, 21, "ma", &["main.rs"]);
+    visual.simulate_input("i");
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("mention-item-main.rs").is_some());
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "@mai\n");
+
+    clear(&workspace, &mut visual);
     workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
     visual.simulate_input("@mo");
     effects(&mut commands);
-    visual.simulate_keystrokes("enter enter");
+    visual.simulate_keystrokes("enter");
     visual.run_until_parked();
-    assert_eq!(sent(&mut commands), 0, "not before");
-    pause(&mut visual);
+    assert_eq!(sent(&mut commands), 1, "sent at once");
+    answer(&workspace, &mut visual, 22, "mo", &["mod.rs"]);
+    assert_eq!(sent(&mut commands), 0, "and once");
+}
+
+/// Ctrl+Enter sends what is typed, whether or not the answer is there.
+#[gpui::test]
+fn ctrl_enter_sends_the_draft_as_typed(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("@ma");
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
     assert_eq!(sent(&mut commands), 1);
+    answer(&workspace, &mut visual, 20, "ma", &["main.rs"]);
+    assert_eq!(draft(&workspace, &visual), "@ma");
+}
+
+/// An answer that comes after Esc, in another session or on the New Agent
+/// page changes nothing there.
+#[gpui::test]
+fn a_late_answer_changes_nothing_elsewhere(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("@ma");
+    visual.simulate_keystrokes("escape");
+    answer(&workspace, &mut visual, 20, "ma", &["main.rs"]);
+    assert!(!open(&workspace, &visual), "Esc closed it for this draft");
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "@ma");
+
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@mai");
+    visual.simulate_keystrokes("enter");
+    let mut other = state("b");
+    Arc::make_mut(&mut other.sessions.roster)[0].cwd = "/repo".into();
+    other.workspace.file_mentions =
+        workspace.read_with(&visual, |this, _| this.view.workspace.file_mentions.clone());
+    show(&workspace, &mut visual, other);
+    answer(&workspace, &mut visual, 21, "mai", &["main.rs"]);
+    assert_eq!(draft(&workspace, &visual), "");
+    let kept = workspace.read_with(&visual, |this, _| this.drafts.get("a").cloned());
+    assert_eq!(kept.as_deref(), Some("@mai\n"));
+
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("@mod");
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("ctrl-n");
+    visual.run_until_parked();
+    effects(&mut commands);
+    answer(&workspace, &mut visual, 22, "mod", &["mod.rs"]);
+    assert!(!open(&workspace, &visual));
+    assert_eq!(sent(&mut commands), 0, "no agent is started");
+}
+
+/// While an input method composes, its keys are its own.
+#[gpui::test]
+fn a_composition_keeps_its_keys(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("@");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "に", None, window, cx)
+            })
+        })
+    });
+    visual.run_until_parked();
+    answer(&workspace, &mut visual, 20, "に", &["に.md"]);
+    for key in ["enter", "tab", "down", "escape"] {
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+        let draft = draft(&workspace, &visual);
+        assert!(!draft.contains(".md"), "{key}: {draft}");
+    }
+    assert_eq!(sent(&mut commands), 0);
+}
+
+/// A draft on its way stays as it was sent.
+#[gpui::test]
+fn a_pick_never_rewrites_a_draft_on_its_way(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("see @ma");
+    answer(&workspace, &mut visual, 20, "ma", &["main.rs"]);
+    let sending = |visual: &mut VisualTestContext, on: bool| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                view.sessions.sending.clear();
+                if on {
+                    view.sessions.sending.push((1, "a".into()));
+                }
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        refresh(visual);
+    };
+    sending(&mut visual, true);
+    assert!(workspace.read_with(&visual, |this, _| this.composer_held()));
+    visual.simulate_keystrokes("tab");
+    click(&mut visual, "mention-item-main.rs");
+    assert_eq!(draft(&workspace, &visual), "see @ma");
+    sending(&mut visual, false);
+    click(&mut visual, "mention-item-main.rs");
+    assert_eq!(draft(&workspace, &visual), "see @main.rs ");
+}
+
+/// A path typed in full still gets the quotes it needs.
+#[gpui::test]
+fn enter_closes_the_quotes_of_a_path_typed_in_full(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let cases = [
+        ("@\"my docs/a.txt", "my docs/a.txt", "@\"my docs/a.txt\" "),
+        ("@copy(1)", "copy(1)", "@\"copy(1)\" "),
+        ("@main.rs", "main.rs", "@main.rs\n"),
+    ];
+    for (n, (typed, path, after)) in cases.into_iter().enumerate() {
+        clear(&workspace, &mut visual);
+        visual.simulate_input(typed);
+        answer(&workspace, &mut visual, 20 + n as u64, path, &[path]);
+        visual.simulate_keystrokes("enter");
+        assert_eq!(draft(&workspace, &visual), after);
+    }
+}
+
+/// A name typed in front of a word leaves that word alone, with one space
+/// between them; punctuation after a name stays too.
+#[gpui::test]
+fn a_pick_leaves_the_text_after_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("look at this file");
+    visual.simulate_keystrokes("left left left left left left left left left");
+    for letter in ["@", "m", "a", "in"] {
+        visual.simulate_input(letter);
+    }
+    answer(&workspace, &mut visual, 20, "main", &["src/main.rs"]);
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "look at @src/main.rs this file");
+    clear(&workspace, &mut visual);
+    visual.simulate_input("see  now");
+    visual.simulate_keystrokes("left left left left");
+    visual.simulate_input("@ma");
+    answer(&workspace, &mut visual, 21, "ma", &["main.rs"]);
+    visual.simulate_keystrokes("tab");
+    visual.simulate_input("x");
+    assert_eq!(draft(&workspace, &visual), "see @main.rs xnow");
+    clear(&workspace, &mut visual);
+    visual.simulate_input("(see )");
+    visual.simulate_keystrokes("left");
+    visual.simulate_input("@ma");
+    answer(&workspace, &mut visual, 22, "ma", &["main.rs"]);
+    visual.simulate_keystrokes("tab");
+    refresh(&mut visual);
+    assert_eq!(draft(&workspace, &visual), "(see @main.rs)");
+    assert!(!open(&workspace, &visual));
 }
 
 /// A pick with the cursor inside a name takes the rest of it along.

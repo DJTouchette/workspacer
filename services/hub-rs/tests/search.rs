@@ -308,7 +308,8 @@ async fn the_finder_refuses_what_it_cannot_use() {
     write(directory.path(), "a.txt", "x");
     for params in [
         json!({}),
-        json!({"cwd": "relative"}),
+        // There from here, but not a full path.
+        json!({"cwd": "src"}),
         json!({"cwd": directory.path().join("missing")}),
         json!({"cwd": directory.path().join("a.txt")}),
         json!({"cwd": directory.path(), "query": 3}),

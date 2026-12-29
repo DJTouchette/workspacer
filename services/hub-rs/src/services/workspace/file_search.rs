@@ -37,8 +37,12 @@ use workspacer_kernel::methods;
 const MAX_FILES: usize = 400_000;
 const REPOSITORY_TIME: Duration = Duration::from_secs(8);
 const FOLDER_TIME: Duration = Duration::from_secs(4);
-/// A walk that has not ended by then is stuck on a disk that does not
-/// answer (a dead network mount): others go on without it.
+/// What a walk past its time gets to end by itself. After that it is stuck on
+/// a disk that does not answer (a dead mount or link in the folder), and what
+/// it found so far is the list.
+const LATE: Duration = Duration::from_millis(250);
+/// A folder that gave no list by then does not answer at all: others go on
+/// without it.
 const LIST_TIME: Duration = Duration::from_secs(10);
 /// How long an answer may take: a walk, after one for another folder.
 const PATIENCE: Duration = Duration::from_secs(9);
@@ -114,6 +118,8 @@ struct Shared {
 
 pub struct Finder {
     shared: Arc<Shared>,
+    /// [`REPOSITORY_TIME`] and [`FOLDER_TIME`]; tests take less.
+    times: (Duration, Duration),
     /// Ends a walk still running when the hub goes.
     stop: Arc<AtomicBool>,
 }
@@ -126,6 +132,7 @@ impl Default for Finder {
                 walks: Semaphore::new(2),
                 lookups: Default::default(),
             }),
+            times: (REPOSITORY_TIME, FOLDER_TIME),
             stop: Default::default(),
         }
     }
@@ -175,6 +182,8 @@ impl Finder {
         if reply["files"].as_array().is_some_and(Vec::is_empty)
             && !query.trim().is_empty()
             && listing.stale(2)
+            // No newer one comes while the disk does not answer.
+            && !root.stuck()
         {
             self.walk(&folder, &root);
             let again = async {
@@ -191,6 +200,10 @@ impl Finder {
     /// The folder `cwd` names. A disk that does not answer holds the thread
     /// asking it, so one that has not for a while is not asked again.
     async fn folder(&self, cwd: PathBuf) -> Result<PathBuf> {
+        // One from the hub's own folder would name some other place.
+        if !cwd.is_absolute() {
+            bail!("cwd must be a full path");
+        }
         {
             let mut lookups = self.shared.lookups.lock().unwrap();
             let since = lookups.entry(cwd.clone()).or_insert_with(Instant::now);
@@ -238,7 +251,7 @@ impl Finder {
     async fn listing(&self, folder: &Path, root: &Arc<Root>) -> Result<Arc<Listing>> {
         let held = root.listing.borrow().clone();
         match held {
-            Some(held) if !held.stale(FRESH_WALKS) => Ok(held),
+            Some(held) if !held.stale(FRESH_WALKS) || root.stuck() => Ok(held),
             Some(held) => {
                 self.walk(folder, root);
                 let newer = tokio::time::timeout(GRACE, self.wait(root, Some(&held))).await;
@@ -270,7 +283,12 @@ impl Finder {
         if root.stuck() || root.walking.swap(true, Ordering::AcqRel) {
             return;
         }
-        let list = list(folder.to_owned(), self.stop.clone(), root.thread.clone());
+        let list = list(
+            folder.to_owned(),
+            self.stop.clone(),
+            root.thread.clone(),
+            self.times,
+        );
         self.keep(folder, root, list, LIST_TIME);
     }
 
@@ -347,8 +365,14 @@ async fn answer(
     .await?)
 }
 
-/// `thread` is held by whichever thread reads the disk.
-async fn list(folder: PathBuf, stop: Arc<AtomicBool>, thread: Arc<()>) -> Option<Listing> {
+/// `thread` is held by whichever thread reads the disk. `times` are how long
+/// a repository and any other folder may take.
+async fn list(
+    folder: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Arc<()>,
+    times: (Duration, Duration),
+) -> Option<Listing> {
     let started = Instant::now();
     let in_repository = {
         let (folder, thread) = (folder.clone(), thread.clone());
@@ -359,36 +383,37 @@ async fn list(folder: PathBuf, stop: Arc<AtomicBool>, thread: Arc<()>) -> Option
         .await
         .ok()?
     };
+    let time = if in_repository { times.0 } else { times.1 };
+    let found = Arc::new(Found::default());
     let walk = {
-        let folder = folder.clone();
+        let (folder, found, thread) = (folder.clone(), found.clone(), thread.clone());
         tokio::task::spawn_blocking(move || {
             let _thread = thread;
-            let time = if in_repository {
-                REPOSITORY_TIME
-            } else {
-                FOLDER_TIME
-            };
-            let walked = walked(&folder, in_repository, MAX_FILES, time, &stop);
+            walk(&folder, in_repository, MAX_FILES, time, &stop, &found);
             // A folder its own repository ignores (dotfiles kept in the home
             // directory, say) is still what was asked about.
-            if in_repository && walked.0.is_empty() {
-                let time = FOLDER_TIME.min(REPOSITORY_TIME.saturating_sub(started.elapsed()));
-                self::walked(&folder, false, MAX_FILES, time, &stop)
-            } else {
-                walked
+            if in_repository && found.is_empty() {
+                let time = times.1.min(times.0.saturating_sub(started.elapsed()));
+                self::walk(&folder, false, MAX_FILES, time, &stop, &found);
             }
         })
     };
-    let (walk, tracked) = tokio::join!(walk, async {
+    let (walk, tracked) = tokio::join!(tokio::time::timeout(time + LATE, walk), async {
         if in_repository {
             tracked_though_ignored(&folder).await
         } else {
             Vec::new()
         }
     });
-    let (mut files, truncated) = walk.ok()?;
+    if let Ok(ended) = walk {
+        ended.ok()?;
+    } else {
+        found.truncated.store(true, Ordering::Relaxed);
+    }
+    let mut files = found.take();
     if !tracked.is_empty() {
         let extra = tokio::task::spawn_blocking(move || {
+            let _thread = thread;
             tracked
                 .into_iter()
                 .filter_map(|path| {
@@ -397,27 +422,61 @@ async fn list(folder: PathBuf, stop: Arc<AtomicBool>, thread: Arc<()>) -> Option
                 })
                 .collect::<Vec<_>>()
         });
-        files.extend(extra.await.unwrap_or_default());
+        let left = time.saturating_sub(started.elapsed()).max(LATE);
+        match tokio::time::timeout(left, extra).await {
+            Ok(extra) => files.extend(extra.unwrap_or_default()),
+            Err(_) => found.truncated.store(true, Ordering::Relaxed),
+        }
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     Some(Listing {
         files,
-        truncated,
+        truncated: found.truncated.load(Ordering::Relaxed),
         made: Instant::now(),
         took: started.elapsed(),
     })
 }
 
-/// Every file under `folder` that is not ignored, and whether a limit cut
-/// the walk short. Links to folders are not followed.
-fn walked(
+/// What a walk has found so far. Each of its threads adds to a list of its
+/// own, which can be taken while that thread hangs on a dead disk.
+#[derive(Default)]
+struct Found {
+    lists: Mutex<Vec<Arc<Mutex<Vec<File>>>>>,
+    count: AtomicUsize,
+    /// A limit cut the walk short.
+    truncated: AtomicBool,
+}
+
+impl Found {
+    fn is_empty(&self) -> bool {
+        self.count.load(Ordering::Relaxed) == 0
+    }
+    fn list(&self) -> Arc<Mutex<Vec<File>>> {
+        let list = Arc::default();
+        self.lists.lock().unwrap().push(Arc::clone(&list));
+        list
+    }
+    fn take(&self) -> Vec<File> {
+        let lists = std::mem::take(&mut *self.lists.lock().unwrap());
+        let mut files = Vec::new();
+        for list in lists {
+            files.append(&mut list.lock().unwrap());
+        }
+        files
+    }
+}
+
+/// Find every file under `folder` that is not ignored. Links to folders are
+/// not followed.
+fn walk(
     folder: &Path,
     in_repository: bool,
     max_files: usize,
     time: Duration,
     stop: &AtomicBool,
-) -> (Vec<File>, bool) {
+    found: &Found,
+) {
     let deadline = Instant::now() + time;
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
     let mut builder = WalkBuilder::new(folder);
@@ -437,16 +496,9 @@ fn walked(
             };
             !HIDDEN.contains(&name) && (in_repository || !GENERATED.contains(&name))
         });
-    let count = AtomicUsize::new(0);
-    let truncated = AtomicBool::new(false);
-    let files = Mutex::new(Vec::new());
     builder.build_parallel().run(|| {
-        // Each thread hands its files over when it ends.
-        let mut own = Batch {
-            files: Vec::new(),
-            all: &files,
-        };
-        let (count, truncated) = (&count, &truncated);
+        let own = found.list();
+        let (count, truncated) = (&found.count, &found.truncated);
         Box::new(move |entry| {
             if stop.load(Ordering::Relaxed) {
                 return WalkState::Quit;
@@ -479,24 +531,10 @@ fn walked(
                 truncated.store(true, Ordering::Relaxed);
                 return WalkState::Quit;
             }
-            own.files.push(File::new(path, modified));
+            own.lock().unwrap().push(File::new(path, modified));
             WalkState::Continue
         })
     });
-    (files.into_inner().unwrap(), truncated.into_inner())
-}
-
-struct Batch<'a> {
-    files: Vec<File>,
-    all: &'a Mutex<Vec<File>>,
-}
-
-impl Drop for Batch<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut all) = self.all.lock() {
-            all.append(&mut self.files);
-        }
-    }
 }
 
 /// When a regular file last changed; `None` for anything else.
@@ -569,10 +607,16 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    fn walk(root: &Path, in_repository: bool, max: usize, time: Duration) -> (Vec<String>, bool) {
+    fn walked(root: &Path, in_repository: bool, max: usize, time: Duration) -> (Vec<String>, bool) {
         let stop = AtomicBool::new(false);
-        let (files, truncated) = walked(root, in_repository, max, time, &stop);
-        let mut paths: Vec<_> = files.into_iter().map(|f| f.path.to_string()).collect();
+        let found = Found::default();
+        super::walk(root, in_repository, max, time, &stop, &found);
+        let truncated = found.truncated.load(Ordering::Relaxed);
+        let mut paths: Vec<_> = found
+            .take()
+            .into_iter()
+            .map(|f| f.path.to_string())
+            .collect();
         paths.sort();
         (paths, truncated)
     }
@@ -584,11 +628,11 @@ mod tests {
             write(root.path(), &format!("d{}/{n}.txt", n % 4), "");
         }
         let time = Duration::from_secs(60);
-        let (paths, truncated) = walk(root.path(), false, 10, time);
+        let (paths, truncated) = walked(root.path(), false, 10, time);
         assert_eq!((paths.len(), truncated), (10, true));
-        let (paths, truncated) = walk(root.path(), false, 40, time);
+        let (paths, truncated) = walked(root.path(), false, 40, time);
         assert_eq!((paths.len(), truncated), (40, false));
-        let (_, truncated) = walk(root.path(), false, 40, Duration::ZERO);
+        let (_, truncated) = walked(root.path(), false, 40, Duration::ZERO);
         assert!(truncated, "out of time");
     }
 
@@ -599,7 +643,7 @@ mod tests {
         write(root.path(), "a.log", "");
         write(root.path(), "a.txt", "");
         write(root.path(), "web/node_modules/x/index.js", "");
-        let (paths, _) = walk(root.path(), false, 100, Duration::from_secs(60));
+        let (paths, _) = walked(root.path(), false, 100, Duration::from_secs(60));
         assert_eq!(paths, [".gitignore", "a.txt"]);
     }
 
@@ -681,6 +725,45 @@ mod tests {
             while root.stuck() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
+        }
+    }
+
+    /// One folder inside that does not answer (here its `.gitignore` is a pipe
+    /// nobody writes to) does not hide the rest, and typing on does not wait
+    /// for it again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dead_place_inside_a_folder_does_not_hide_the_rest() {
+        let folder = tempfile::tempdir().unwrap();
+        for n in 0..30 {
+            write(folder.path(), &format!("d{}/{n}.txt", n % 3), "");
+        }
+        write(folder.path(), "dead/in.txt", "");
+        let pipe = folder.path().join("dead/.gitignore");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let mut finder = Finder::default();
+        finder.times = (Duration::from_millis(400), Duration::from_millis(400));
+        let ask = |query: &str| finder.find(json!({"cwd": folder.path(), "query": query}));
+        let reply = ask("txt").await.unwrap();
+        assert_eq!(reply["files"].as_array().unwrap().len(), 30);
+        assert_eq!(reply["truncated"], true);
+
+        let root = finder.root(&paths::canonicalize(folder.path()).unwrap());
+        assert!(root.stuck());
+        root.listing.send_modify(|listing| {
+            let held = Arc::get_mut(listing.as_mut().unwrap()).unwrap();
+            held.made = Instant::now() - Duration::from_secs(60);
+        });
+        let asked = Instant::now();
+        let reply = ask("nowhere").await.unwrap();
+        assert!(reply["files"].as_array().unwrap().is_empty());
+        assert!(asked.elapsed() < GRACE, "{:?}", asked.elapsed());
+
+        // Someone writes: the walk ends, and the folder is walked anew.
+        std::fs::write(&pipe, "").unwrap();
+        while root.stuck() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
