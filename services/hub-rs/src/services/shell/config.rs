@@ -74,6 +74,9 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
             ("editor", "terminalCommand"),
             // A host the hub itself calls, for as long as it is awake.
             ("server", "heartbeatUrl"),
+            // How long a quiet agent keeps its process: the user's call, not
+            // the agent's.
+            ("sessions", "idleShutdownMinutes"),
         ] {
             match root.get_mut(section) {
                 Some(Value::Object(map)) => {

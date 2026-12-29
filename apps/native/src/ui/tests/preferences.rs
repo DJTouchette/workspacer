@@ -1180,6 +1180,15 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     visual.run_until_parked();
     assert!(visual.debug_bounds("rollback-update").is_some());
     assert!(visual.debug_bounds("rollback-caption").is_some());
+    // The kept version knows no `workspacer service`, which has its data open.
+    workspace.update(&mut visual, |this, _| this.extras.hub_service = true);
+    click(&mut visual, "rollback-update");
+    visual.run_until_parked();
+    assert!(started.lock().unwrap().is_empty());
+    workspace.update(&mut visual, |this, _| {
+        assert!(this.extras.update_notice.contains("service remove"));
+        this.extras.hub_service = false;
+    });
     click(&mut visual, "rollback-update");
     visual.run_until_parked();
     {

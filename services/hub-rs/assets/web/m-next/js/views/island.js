@@ -444,6 +444,7 @@ export async function openHandoff(s, { fresh, go }) {
     el.querySelector('[data-go]').onclick = async () => {
       if (st.busy) return;
       st.busy = true; draw();
+      const from = location.hash;
       const r = await act.handoff(s.sessionId, {
         provider: st.target, brief: st.brief, model: st.model && st.model.legacy, contextWindow: st.model && st.model.contextWindow,
         effort: st.effort, mode: st.mode,
@@ -451,6 +452,8 @@ export async function openHandoff(s, { fresh, go }) {
       st.busy = false;
       if (!r) { draw(); return; }
       drafts.set(r.sessionId, r.prompt);
+      // Not off a screen gone to since: its first message waits there as a draft.
+      if (!el.isConnected || location.hash !== from) return;
       closeSheet();
       go('#/s/' + encodeURIComponent(r.sessionId));
     };
