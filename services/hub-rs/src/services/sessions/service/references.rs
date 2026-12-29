@@ -10,7 +10,7 @@ use super::Sessions;
 use super::handlers::{Target, session};
 use crate::runtime::params::lenient;
 use crate::services::sessions::session_references::{
-    Attached, Detached, Draft, Kind, SessionReferences, Source, admit, shown,
+    Attached, Detached, Draft, Kind, SessionReferences, Source, admit,
 };
 use crate::services::workspace::{
     pull_requests::links::Source as LinkSource, tickets::write::owner,
@@ -84,7 +84,7 @@ impl Sessions {
     /// `sessions.references`.
     pub(super) async fn references(self: Arc<Self>, params: Target) -> Result<Value> {
         let (store, id) = self.references_session(&params.session_id)?;
-        Ok(json!({"sessionId": id, "references": shown(&store.get(&id))}))
+        Ok(json!({"sessionId": id, "references": store.shown(&store.get(&id))}))
     }
 
     /// `sessions.attachReference`. `user` when the caller is known to be the
@@ -143,7 +143,7 @@ impl Sessions {
         let stored = references
             .iter()
             .position(|r| r.kind == reference.kind && r.key.eq_ignore_ascii_case(&reference.key));
-        let references = shown(&references);
+        let references = store.shown(&references);
         Ok(json!({
             "ok": true,
             "outcome": match outcome {
@@ -177,7 +177,7 @@ impl Sessions {
         let removed = match outcome {
             Detached::Refused(error) => {
                 return Ok(
-                    json!({"ok": false, "error": error, "references": shown(&store.get(&id))}),
+                    json!({"ok": false, "error": error, "references": store.shown(&store.get(&id))}),
                 );
             }
             Detached::Removed => true,
@@ -186,7 +186,7 @@ impl Sessions {
         if removed {
             self.pull_request_changed(&id).await;
         }
-        Ok(json!({"ok": true, "removed": removed, "references": shown(&store.get(&id))}))
+        Ok(json!({"ok": true, "removed": removed, "references": store.shown(&store.get(&id))}))
     }
 
     /// `sessions.setReferenceNotify`.
@@ -205,6 +205,6 @@ impl Sessions {
         if changed {
             self.pull_request_changed(&id).await;
         }
-        Ok(json!({"ok": true, "references": shown(&store.get(&id))}))
+        Ok(json!({"ok": true, "references": store.shown(&store.get(&id))}))
     }
 }

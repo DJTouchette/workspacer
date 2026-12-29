@@ -385,7 +385,8 @@ request service or a ticket service.
   not know, so a refused batch is halved until the bad keys stand alone. Any
   other error, and 429 with its Retry-After, waits and is never news.
 - What an agent knows of a ticket is in `<config>/ticket-watch.json`
-  (`ticket-watch-gitlab.json`, `ticket-watch-gitea.json`): status,
+  (`ticket-watch-gitlab.json`, `ticket-watch-gitea.json`,
+  `ticket-watch-github.json`): status,
   a fingerprint of the description, the newest comment ids. It moves only on
   a delivered message. Muting or detaching drops it, so unmuting starts afresh
   instead of sending everything missed.
@@ -420,6 +421,24 @@ request service or a ticket service.
   search matches whole words only; `/issues/N` also answers with pull requests;
   its `updated_at` has whole seconds. GitLab links an issue as
   `/-/work_items/N`, and `/-/issues/N` still works.
+- GitHub's issues (`tickets/github.rs`) use pull requests' sign-in: one
+  `Credentials` for both services, so a `gh` account switch reaches both. Reads
+  are GraphQL, changes REST. REST's `/issues` lists pull requests too, which
+  crowd the issues out of a page; GraphQL answers for every listed repository
+  at once, but errors arrive with a 200 and a path. A path into a repository
+  costs that one only (`List::problem`); a partial answer is never read as an
+  empty list or as an issue without comments.
+- GitHub traps: a transferred issue answers from its new repository, so the
+  answer's repository is compared with the one asked for; a comment on a pull
+  request is the same REST call, so an issue is read before one is sent; an
+  assignee is dropped without a word when the user has only read access;
+  `databaseId` is too small for today's comment ids (the id is taken from the
+  comment's URL); a rate limit can be a 403, or a 200 with `RATE_LIMITED`. The
+  tests' stand-in was written from the docs and the published schema, not from
+  a live server.
+- A session can carry links to issues of repositories nobody listed. They have
+  no `updates` and take none of the five places: `SessionReferences::follow`
+  asks `tickets::Service::follows`.
 - `pull_requests/live_tests.rs` says how to run the ignored `live_*` tests
   against real servers. The stand-in tests were written from their answers.
 

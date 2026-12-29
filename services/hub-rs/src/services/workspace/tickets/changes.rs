@@ -133,7 +133,7 @@ impl Service {
     pub(crate) async fn through_acli(&self, on: TrackerId) -> Result<bool> {
         Ok(match self.tracker(on).await? {
             Tracker::Jira(jira) => matches!(*jira.transport, Transport::Acli(_)),
-            Tracker::Forge(_) => false,
+            Tracker::Forge(_) | Tracker::Github(_) => false,
         })
     }
 
