@@ -161,15 +161,19 @@ impl Hub {
 }
 
 async fn serve_connection(stream: tokio::net::TcpStream, send: mpsc::Sender<Frame>) {
+    serve_saying(
+        stream,
+        send,
+        json!({"op":"hello","hubProtocol":HUB_PROTOCOL}),
+    )
+    .await
+}
+
+async fn serve_saying(stream: tokio::net::TcpStream, send: mpsc::Sender<Frame>, hello: Value) {
     let Ok(mut socket) = accept_async(stream).await else {
         return;
     };
-    socket
-        .send(Message::Text(
-            json!({"op":"hello","hubProtocol":HUB_PROTOCOL}).to_string(),
-        ))
-        .await
-        .unwrap();
+    socket.send(Message::Text(hello.to_string())).await.unwrap();
     let (tx, mut rx) = mpsc::channel(128);
     loop {
         tokio::select! {
@@ -6662,4 +6666,164 @@ mod browser {
         })
         .await;
     }
+}
+
+/// A second chat's connection: it opens on its own session and stays there,
+/// and leaves the app's requests and the process's model names to the first.
+#[tokio::test]
+async fn a_chat_beside_the_window_has_a_connection_of_its_own() {
+    let mut hub = Hub::shared().await;
+    let first = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet
+        .result(json!([session("a"), session("b"), session("c")]))
+        .await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(snapshot(1, "First")).await;
+    view(&first, |v| v.conversation.transcript.rows.len() == 1).await;
+    while hub.frames.try_recv().is_ok() {}
+
+    let second = first.beside("b".into()).unwrap();
+    assert_eq!(second.views.borrow().selected_id(), Some("b"));
+    let mut read = None;
+    let mut roster = None;
+    let mut calls = BTreeSet::new();
+    let mut topics = BTreeSet::new();
+    timeout(DEADLINE, async {
+        while read.is_none() || roster.is_none() || topics.is_empty() {
+            let frame = hub.frames.recv().await.unwrap();
+            if frame.value["op"] == "subscribe" {
+                topics.extend(
+                    frame.value["topics"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| t.as_str().unwrap().to_owned()),
+                );
+            }
+            match frame.value["method"].as_str() {
+                Some("sessions.conversation") => read = Some(frame),
+                Some("sessions.snapshots") => roster = Some(frame),
+                Some(other) => _ = calls.insert(other.to_owned()),
+                None => {}
+            }
+        }
+    })
+    .await
+    .expect("the second chat reads its session");
+    let read = read.unwrap();
+    assert_eq!(read.value["params"]["sessionId"], "b");
+    assert!(topics.contains("sessions.conversation.b"), "{topics:?}");
+    for topic in wks_native::shell::ui_requests::TOPICS {
+        assert!(!topics.contains(*topic), "{topic} is the window's");
+    }
+    read.result(snapshot(1, "Second")).await;
+    // Its session is not among those listed: it stays on it.
+    let roster = roster.unwrap();
+    roster.result(json!([session("a"), session("c")])).await;
+    let shown = view(&second, |v| {
+        !v.sessions.loading && v.conversation.transcript.rows.len() == 1
+    })
+    .await;
+    assert_eq!(shown.selected_id(), Some("b"));
+    assert_eq!(first.views.borrow().selected_id(), Some("a"));
+    while let Ok(frame) = hub.frames.try_recv() {
+        if let Some(method) = frame.value["method"].as_str() {
+            calls.insert(method.to_owned());
+        }
+    }
+    for method in [
+        "usage.report",
+        "launch.providers",
+        "launch.models",
+        "jobs.list",
+    ] {
+        assert!(!calls.contains(method), "{method} is the window's");
+    }
+
+    // Its own events reach it; dropped, its connection closes.
+    roster
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"d","label":"New","mode":"idle"}),
+        )
+        .await;
+    view(&second, |v| v.sessions.roster.iter().any(|s| s.id == "d")).await;
+    drop(second);
+    timeout(DEADLINE, roster.send.closed())
+        .await
+        .expect("its socket closes");
+    assert!(first.views.borrow().shell.connected);
+}
+
+/// The window's connection ends: so do the ones beside it, whose views say so.
+#[tokio::test]
+async fn chats_end_with_the_windows_connection() {
+    let mut hub = Hub::shared().await;
+    let first = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    view(&first, |v| !v.sessions.loading).await;
+    let mut second = first.beside("a".into()).unwrap();
+    view(&second, |v| v.shell.connected).await;
+    drop(first);
+    timeout(DEADLINE, async {
+        while second.views.changed().await.is_ok() {}
+    })
+    .await
+    .expect("the chat's connection ends");
+}
+
+/// Away from a hub that sleeps when idle, every chat hangs up: one left
+/// connected would keep it awake. And the window's reconnect after a power
+/// pause is every chat's.
+#[tokio::test]
+async fn chats_leave_and_come_back_with_the_window() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let _aliases = alias_turn(false).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
+    let (send, mut frames) = mpsc::channel(1024);
+    let hub = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let hello = json!({"op":"hello","hubProtocol":HUB_PROTOCOL,"sleepsWhenIdle":true});
+            tokio::spawn(serve_saying(stream, send.clone(), hello));
+        }
+    });
+    let first = Controller::start(config);
+    let second = first.beside("b".into()).unwrap();
+    let both = async |connected: bool| {
+        view(&first, |v| v.shell.connected == connected).await;
+        view(&second, |v| v.shell.connected == connected).await;
+    };
+    both(true).await;
+    first.command(Command::Away(true)).unwrap();
+    both(false).await;
+    first.command(Command::Away(false)).unwrap();
+    both(true).await;
+
+    let mut sockets: Vec<mpsc::Sender<Message>> = vec![];
+    timeout(DEADLINE, async {
+        while sockets.len() < 2 {
+            let frame = frames.recv().await.unwrap();
+            sockets.retain(|socket| !socket.is_closed());
+            if !frame.send.is_closed() && !sockets.iter().any(|s| s.same_channel(&frame.send)) {
+                sockets.push(frame.send);
+            }
+        }
+    })
+    .await
+    .expect("both connect again");
+    for socket in sockets {
+        let close = Message::Close(Some(CloseFrame {
+            code: CloseCode::Library(4001),
+            reason: "pause".into(),
+        }));
+        socket.send(close).await.unwrap();
+    }
+    view(&first, |v| v.shell.power_paused).await;
+    view(&second, |v| v.shell.power_paused).await;
+    first.command(Command::Refresh).unwrap();
+    both(true).await;
+    hub.abort();
 }

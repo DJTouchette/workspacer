@@ -123,6 +123,11 @@ pub(crate) const STILL_STARTING: &str =
 pub(crate) const STILL_STARTING_READ: &str =
     "This session is still starting; this shows once it is up.";
 
+/// Commands waiting at most.
+const COMMANDS: usize = 32;
+
+pub mod beside;
+
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
@@ -169,6 +174,8 @@ pub enum Command {
     /// `queue.*` events are watched and folded into `TopologyState::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
     WatchHosts(bool),
+    /// Open another connection to this hub; see [`Controller::beside`].
+    OpenBeside(Box<beside::Opening>),
 }
 
 #[derive(Clone)]
@@ -183,7 +190,7 @@ impl Controller {
         tokio::sync::mpsc::Receiver<Command>,
         tokio::sync::watch::Sender<Arc<View>>,
     ) {
-        let (commands, incoming) = tokio::sync::mpsc::channel(32);
+        let (commands, incoming) = tokio::sync::mpsc::channel(COMMANDS);
         let (updates, views) = tokio::sync::watch::channel(Arc::new(View::default()));
         (Self { commands, views }, incoming, updates)
     }
@@ -461,6 +468,10 @@ pub(crate) struct ControllerLoop {
     pub(crate) connected_at: Instant,
     pub(crate) first_replies: BTreeSet<&'static str>,
     pub(crate) prewarm: crate::launch::prewarm::Prewarm,
+    /// What the chats beside this one follow.
+    pub(crate) window: tokio::sync::watch::Sender<beside::Window>,
+    /// Set when this is a chat's connection beside the window's.
+    pub(crate) beside: Option<beside::Beside>,
 }
 
 impl ControllerLoop {
@@ -554,6 +565,8 @@ impl ControllerLoop {
             connected_at: Instant::now(),
             first_replies: BTreeSet::new(),
             prewarm: Default::default(),
+            window: Default::default(),
+            beside: None,
         }
     }
 
@@ -589,6 +602,9 @@ impl ControllerLoop {
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
+                    Some(Command::OpenBeside(opening)) => {
+                        self.open_beside(*opening, updates.subscribe())
+                    }
                     Some(command) => {
                         let _timer = crate::shell::perf::COMMAND.time();
                         self.handle_command(command).await
@@ -611,6 +627,11 @@ impl ControllerLoop {
                         break;
                     }
                 },
+                _ = beside::window_changed(&mut self.beside) => {
+                    if !self.follow_window() {
+                        break;
+                    }
+                }
                 Some(result) = self.in_flight.next(), if !self.in_flight.is_empty() => {
                     let _timer = crate::shell::perf::COMPLETION.time();
                     self.complete(result).await
@@ -672,25 +693,14 @@ impl ControllerLoop {
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::PrefetchModels(keys) => self.prefetch_models(keys),
             Command::ResumePowerPause(generation) => {
-                if self.view.shell.power_paused
-                    && self.view.shell.power_pause_generation == generation
+                if self.view.shell.power_pause_generation == generation && self.resume_power_pause()
                 {
-                    match self.backend.resume_power_pause() {
-                        Ok(()) => {
-                            self.view.shell.power_paused = false;
-                            self.view.shell.notice = "Reconnecting at your request…".into();
-                        }
-                        Err(error) => self.view.shell.notice = error.to_string(),
-                    }
-                    self.dirty = true;
+                    self.tell_beside(None);
                 }
             }
             Command::Away(away) => {
-                if !away {
-                    self.backend.set_detached(false);
-                } else if self.backend.sleeps_when_idle() {
-                    self.backend.set_detached(true);
-                }
+                self.set_away(away);
+                self.tell_beside(Some(away));
             }
             Command::RefreshUsage => self.fetch_usage(true),
             Command::WatchHosts(watch) => {
@@ -750,6 +760,30 @@ impl ControllerLoop {
                 self.dirty = true;
             }
             _ => {}
+        }
+    }
+
+    /// Reconnect after a power pause. False when there is none.
+    fn resume_power_pause(&mut self) -> bool {
+        if !self.view.shell.power_paused {
+            return false;
+        }
+        match self.backend.resume_power_pause() {
+            Ok(()) => {
+                self.view.shell.power_paused = false;
+                self.view.shell.notice = "Reconnecting at your request…".into();
+            }
+            Err(error) => self.view.shell.notice = error.to_string(),
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn set_away(&mut self, away: bool) {
+        if !away {
+            self.backend.set_detached(false);
+        } else if self.backend.sleeps_when_idle() {
+            self.backend.set_detached(true);
         }
     }
 
@@ -930,16 +964,18 @@ impl ControllerLoop {
         if !self.view.shell.connected {
             return;
         }
+        self.copy_window_reads();
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
             self.fetch_fleet();
         }
         // The hub caches its report for 60s; polling at a quarter of that
         // picks up each new report within 15s instead of up to a minute late.
-        if self.last_usage.elapsed() >= Duration::from_secs(15) {
+        let own = self.beside.is_none();
+        if own && self.last_usage.elapsed() >= Duration::from_secs(15) {
             self.fetch_usage(false);
         }
         // Installs change rarely; this catches one made while the app runs.
-        if self.last_installed.elapsed() >= Duration::from_secs(10 * 60) {
+        if own && self.last_installed.elapsed() >= Duration::from_secs(10 * 60) {
             self.fetch_installed();
         }
         self.keep_terminals_alive();
@@ -1265,7 +1301,10 @@ impl ControllerLoop {
         // Their answers carry the old epoch and are dropped: ask again later.
         self.prefetching.clear();
         // The hub that guessed the alias versions is gone; its guesses go too.
-        crate::launch::model_catalog::forget_alias_guesses();
+        // (A chat beside the window's leaves that to the window's.)
+        if self.beside.is_none() {
+            crate::launch::model_catalog::forget_alias_guesses();
+        }
         self.view.shell.connected = false;
         self.view.shell.ui_requests.clear();
         const LOST: &str = "Connection lost. Check the result before retrying.";
@@ -1315,8 +1354,11 @@ impl ControllerLoop {
                 // Everything is read anew below.
                 self.missed = false;
                 self.view.shell.connection = self.epoch;
+                let own = self.beside.is_none();
                 // Only this hub's own seed (fetched below) names the aliases.
-                crate::launch::model_catalog::forget_alias_guesses();
+                if own {
+                    crate::launch::model_catalog::forget_alias_guesses();
+                }
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
                 // Whatever is connected now speaks for itself.
@@ -1335,11 +1377,13 @@ impl ControllerLoop {
                 self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
                 self.fetch_fleet();
-                self.fetch_usage(false);
+                if own {
+                    self.fetch_usage(false);
+                    self.fetch_installed();
+                    self.fetch_model_seed();
+                }
                 // Settle what this client left warm, or still wants.
                 self.drive_prewarm();
-                self.fetch_installed();
-                self.fetch_model_seed();
                 // The Lookout's status: never one held from another hub or
                 // from before this connection.
                 self.view.sessions.set_lookout(None);
@@ -1358,10 +1402,12 @@ impl ControllerLoop {
                 }
                 // Where a launch could run: the New Agent host picker shows
                 // only when this hub answers (older hubs have no queue).
-                self.request(TopologyRequest::QueueTargets {
-                    provider: None,
-                    cwd: None,
-                });
+                if own {
+                    self.request(TopologyRequest::QueueTargets {
+                        provider: None,
+                        cwd: None,
+                    });
+                }
                 if self.hosts_watch {
                     self.request(TopologyRequest::Hosts);
                     self.request(WorkspaceRequest::ProjectLinks);
@@ -1375,7 +1421,7 @@ impl ControllerLoop {
                 self.rewatch_browsers();
                 // Last, being the least pressing: agents' proposed jobs wait
                 // for the owner too, and the menu counts them.
-                if self.view.may_call(methods::JOBS_LIST) {
+                if own && self.view.may_call(methods::JOBS_LIST) {
                     self.request(FleetRequest::Jobs);
                 }
             }
@@ -1733,11 +1779,17 @@ impl ControllerLoop {
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);
-        topics.extend(
-            crate::shell::ui_requests::TOPICS
-                .iter()
-                .map(|s| s.to_string()),
-        );
+        // One answer per app: the window's connection takes the hub's
+        // requests, and shows the jobs.
+        if self.beside.is_some() {
+            topics.remove(events::JOBS_CHANGED);
+        } else {
+            topics.extend(
+                crate::shell::ui_requests::TOPICS
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
+        }
         if self.groups_watch {
             topics.insert(events::PROJECT_GROUPS_CHANGED.into());
         }
