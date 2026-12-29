@@ -738,3 +738,40 @@ fn only_the_comment_in_doubt_goes_when_it_is_there(cx: &mut TestAppContext) {
     }
     assert_eq!(waiting(&workspace, &visual), ["src/lib.rs:6 Three"]);
 }
+
+/// Another chat settled the review this one asks about, and sent the rest
+/// again: an answer given here is not about that newer review.
+#[gpui::test]
+fn an_old_question_does_not_settle_a_newer_review(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    opened(&workspace, &mut visual, &mut commands);
+    visual.simulate_resize(size(px(1400.), px(3000.)));
+    refresh(&mut visual);
+    let patch = "@@ -4,2 +5,2 @@\n ctx\n-old\n+new\n";
+    read_diff(&workspace, &mut visual, 20, HEAD, patch);
+    comment(&mut visual, 3, "One");
+    comment(&mut visual, 5, "Two");
+    tap(&mut visual, "pr-review-submit");
+    let review = submitted(&mut commands).remove(0);
+    let answer = json!({"status": "partial", "posted": 0, "total": 2, "message": "No answer",
+        "uncertain": true});
+    settle(&workspace, &mut visual, 1, &review, Ok(answer));
+    assert!(visual.debug_bounds("pr-review-there").is_some());
+    visual.update(|window, cx| {
+        window.clear_debug_bounds();
+        workspace.update(cx, |this, cx| {
+            this.change_comments(&format!("pr:{URL}"), |all| {
+                for comment in all {
+                    comment.posting.as_mut().unwrap().request = "newer".into();
+                }
+            });
+            // Pressed before it was drawn again.
+            this.settle_review(URL, true, window, cx);
+        })
+    });
+    refresh(&mut visual);
+    assert_eq!(waiting(&workspace, &visual).len(), 2);
+    assert!(visual.debug_bounds("pr-review-there").is_none());
+    tap(&mut visual, "pr-review-ask");
+    assert_eq!(submitted(&mut commands).remove(0).request_id, "newer");
+}

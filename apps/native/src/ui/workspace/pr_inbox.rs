@@ -37,8 +37,9 @@ struct Draft {
     unsure: bool,
     /// That review's id and text, to ask the hub what became of it.
     request: Option<(String, String)>,
-    /// The hub was asked and does not know either: only the user can say.
-    asked: bool,
+    /// The review the hub does not know the end of either: only the user can
+    /// say. By its id, since another chat may settle it and send the next.
+    asked: Option<String>,
     /// Only the line comment with this place in the review is in doubt: those
     /// before it are there, and nothing after it was sent.
     doubt: Option<usize>,
@@ -514,9 +515,13 @@ impl Workspace {
         };
         let doubt = draft.doubt.is_some();
         let unsure = !sending && (draft.unsure || unanswered.is_some());
+        let asked = draft
+            .asked
+            .as_ref()
+            .is_some_and(|asked| unanswered.as_ref().is_none_or(|now| now == asked));
         let ask = unanswered
             .or_else(|| draft.request.as_ref().map(|(id, _)| id.clone()))
-            .filter(|_| !draft.asked);
+            .filter(|_| !asked);
         // Line comments say enough by themselves; asking for changes does not.
         let alone = going > 0 && verdict == Verdict::Comment;
         let ready = self.view.shell.connected
@@ -721,7 +726,7 @@ impl Workspace {
     }
 
     /// The user looked at the pull request: the review is `there`, or not.
-    fn settle_review(
+    pub(in crate::ui) fn settle_review(
         &mut self,
         url: &str,
         there: bool,
@@ -729,8 +734,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.sync_review_comments();
-        let doubt = self.reviews.drafts.get(url).and_then(|d| d.doubt);
-        if let Some(id) = self.unanswered_review(url) {
+        let now = self.unanswered_review(url);
+        // Another chat settled it and sent the next one, which is also
+        // unanswered: this answer says nothing about that.
+        let draft = self.reviews.drafts.get(url);
+        let (asked, doubt) = draft.map_or((None, None), |d| (d.asked.clone(), d.doubt));
+        let other = now.is_some() && now != asked;
+        let there = there && !other;
+        if let Some(id) = now.filter(|_| !other) {
             let there = match (there, doubt) {
                 (true, Some(nth)) => nth + 1,
                 (true, None) => usize::MAX,
@@ -743,7 +754,7 @@ impl Workspace {
             self.review_arrived(url, window, cx);
         }
         let draft = self.reviews.drafts.entry(url.to_owned()).or_default();
-        (draft.unsure, draft.asked, draft.doubt) = (false, false, None);
+        (draft.unsure, draft.asked, draft.doubt) = (false, None, None);
         (draft.request, draft.note) = (None, None);
         cx.notify();
     }
@@ -846,7 +857,7 @@ impl Workspace {
         };
         let id = review.request_id.clone();
         draft.request = Some((id.clone(), body));
-        draft.asked = false;
+        draft.asked = None;
         self.line_comments_sent(&url, &ids, &id);
         if let Err(error) = self.send_review(&url, review) {
             self.line_comments_arrived(&url, &id, 0, true);
@@ -906,7 +917,7 @@ impl Workspace {
         let mut there = 0;
         // Whether that is all there is to know.
         let mut sure = true;
-        (draft.asked, draft.doubt) = (false, None);
+        (draft.asked, draft.doubt) = (None, None);
         draft.note = match outcome {
             Ok(Submitted::Done) => {
                 arrived = true;
@@ -940,7 +951,7 @@ impl Workspace {
                 there = posted;
                 sure = !uncertain;
                 // Asked again, the hub would say the same.
-                draft.asked = uncertain;
+                draft.asked = uncertain.then(|| review.clone());
                 draft.doubt = (uncertain && posted < total).then_some(posted);
                 Some((
                     chrome::Tone::Warning,
@@ -977,7 +988,7 @@ impl Workspace {
             }
             Ok(Submitted::Unknown) => {
                 sure = false;
-                draft.asked = true;
+                draft.asked = Some(review.clone());
                 Some((
                     chrome::Tone::Warning,
                     format!(
@@ -987,7 +998,7 @@ impl Workspace {
             }
             Ok(Submitted::Uncertain(message)) => {
                 sure = false;
-                draft.asked = check;
+                draft.asked = check.then(|| review.clone());
                 Some((
                     chrome::Tone::Warning,
                     format!(
@@ -1009,7 +1020,8 @@ impl Workspace {
                 sure = false;
                 // A hub that cannot be asked leaves it to the user; one that
                 // is not there can be asked later.
-                draft.asked = next.shell.connected && !may_have_arrived(&error);
+                let final_word = next.shell.connected && !may_have_arrived(&error);
+                draft.asked = final_word.then(|| review.clone());
                 Some((
                     chrome::Tone::Error,
                     format!("Could not check whether your review arrived: {error}"),
