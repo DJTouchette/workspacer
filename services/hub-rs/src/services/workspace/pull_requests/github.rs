@@ -39,9 +39,13 @@ const ROW_FIELDS: &str = "reviewDecision \
 /// What merging a pull request depends on.
 const MERGE_REPOSITORY: &str = "mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
      autoMergeAllowed viewerDefaultMergeMethod viewerPermission";
-const MERGE_FIELDS: &str = "id state isDraft headRefOid mergeStateStatus viewerCanUpdate \
+const MERGE_FIELDS: &str = "id state isDraft headRefOid baseRefName mergeStateStatus viewerCanUpdate \
      viewerCanEnableAutoMerge isMergeQueueEnabled isInMergeQueue \
      autoMergeRequest{mergeMethod enabledBy{login}}";
+/// Which methods the target branch takes. Read apart from the rest: a GitHub
+/// Enterprise server from before branches had rulesets does not know them.
+const MERGE_RULES: &str = "baseRef{refUpdateRule{requiresLinearHistory} \
+     rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}";
 /// Pages of 100 pull requests read for each inbox list.
 const INBOX_PAGES: usize = 3;
 /// Pages of 100 checks read before giving up on seeing them all.
@@ -558,13 +562,20 @@ impl GitProvider for GitHub {
     /// Asked on its own: a server that does not know one of the fields
     /// refuses all of them.
     async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
-        let data = self
-            .query(
-                &pr.repo.host,
-                &format!("query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{{MERGE_REPOSITORY} pullRequest(number:$number){{{MERGE_FIELDS}}}}}}}"),
-                json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number}),
+        let variables = json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number});
+        let query = |fields: &str| {
+            format!(
+                "query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{{MERGE_REPOSITORY} pullRequest(number:$number){{{fields}}}}}}}"
             )
-            .await?;
+        };
+        let full = query(&format!("{MERGE_FIELDS} {MERGE_RULES}"));
+        let mut reply = self.ask(&pr.repo.host, &full, variables.clone()).await?;
+        let data = if reply["data"]["repository"]["pullRequest"].is_null() {
+            self.query(&pr.repo.host, &query(MERGE_FIELDS), variables)
+                .await?
+        } else {
+            reply["data"].take()
+        };
         let repository = &data["repository"];
         merge_options(repository, &repository["pullRequest"])
             .map(Some)
@@ -698,6 +709,16 @@ fn merge_options(repository: &Value, node: &Value) -> Option<MergeOptions> {
     .into_iter()
     .filter(|(allowed, _)| may_merge && repository[*allowed] == true)
     .map(|(_, method)| method)
+    .filter(|wanted| {
+        let base = &node["baseRef"];
+        let rules = || base["rules"]["nodes"].as_array().into_iter().flatten();
+        let linear = base["refUpdateRule"]["requiresLinearHistory"] == true
+            || rules().any(|rule| rule["type"] == "REQUIRED_LINEAR_HISTORY");
+        !(linear && *wanted == MergeMethod::Merge)
+            && rules()
+                .filter_map(|rule| rule["parameters"]["allowedMergeMethods"].as_array())
+                .all(|allowed| allowed.iter().any(|a| method(a) == Some(*wanted)))
+    })
     .collect();
     methods.sort_by_key(|method| Some(*method) != usual);
     let auto = &node["autoMergeRequest"];
@@ -728,6 +749,7 @@ fn merge_options(repository: &Value, node: &Value) -> Option<MergeOptions> {
     Some(MergeOptions {
         id: node["id"].as_str()?.to_owned(),
         head: node["headRefOid"].as_str()?.to_owned(),
+        target: node["baseRefName"].as_str()?.to_owned(),
         state,
         merged: node["state"] == "MERGED",
         can_schedule,

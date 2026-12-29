@@ -21,7 +21,10 @@ fn target() -> Target {
 }
 
 fn refresh(visual: &mut VisualTestContext) {
-    visual.update(|window, _| window.refresh());
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
     visual.run_until_parked();
 }
 
@@ -58,6 +61,9 @@ fn read(
     let mut details = row();
     details["headCommit"] = json!(head);
     details["merge"] = merge;
+    if details["merge"].is_object() && details["merge"]["target"].is_null() {
+        details["merge"]["target"] = json!("main");
+    }
     request_state(
         workspace,
         visual,
@@ -183,6 +189,52 @@ fn a_question_about_another_commit_is_asked_anew(cx: &mut TestAppContext) {
     read(&workspace, &mut visual, 12, HEAD, ready());
     tap(&mut visual, "pr-merge-now");
     assert!(visual.debug_bounds("pr-merge-question").is_some());
+}
+
+#[gpui::test]
+fn a_question_goes_when_it_is_no_longer_the_one_to_ask(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    opened(&workspace, &mut visual, &mut commands, ready());
+    let changed = |key: &str, value: Value| {
+        let mut merge = ready();
+        merge[key] = value;
+        merge
+    };
+    for (number, merge) in (11u64..).step_by(2).zip([
+        changed("target", json!("release")),
+        changed("state", json!("checks")),
+        changed("state", json!("blocked")),
+        changed("scheduled", json!({"method": "squash", "by": "sam"})),
+        changed("methods", json!(["squash"])),
+    ]) {
+        if visual.debug_bounds("pr-merge-question").is_none() {
+            tap(&mut visual, "pr-merge-now");
+        }
+        assert!(visual.debug_bounds("pr-merge-question").is_some());
+        read(&workspace, &mut visual, number, HEAD, merge.clone());
+        assert!(
+            visual.debug_bounds("pr-merge-question").is_none(),
+            "{merge}"
+        );
+        read(&workspace, &mut visual, number + 1, HEAD, ready());
+    }
+}
+
+#[gpui::test]
+fn a_note_goes_with_the_next_look(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let blocked = json!({"state": "blocked", "methods": ["squash"], "canSchedule": true});
+    opened(&workspace, &mut visual, &mut commands, blocked.clone());
+    tap(&mut visual, "pr-merge-later");
+    let order = orders(&mut commands).remove(0);
+    assert_eq!(order.target, "main");
+    let answer = Ok(json!({"status": "scheduled"}));
+    settle(&workspace, &mut visual, 1, &order, answer);
+    read(&workspace, &mut visual, 11, HEAD, blocked.clone());
+    assert!(visual.debug_bounds("pr-merge-note").is_some());
+    // Somebody took it back on GitHub.
+    read(&workspace, &mut visual, 12, HEAD, blocked);
+    assert!(visual.debug_bounds("pr-merge-note").is_none());
 }
 
 #[gpui::test]

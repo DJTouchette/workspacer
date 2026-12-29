@@ -11,7 +11,7 @@ const GITHUB: &str = "https://github.com/o/r/pull/7";
 /// A pull request that is ready to merge, with `more` on it.
 fn node(more: Value) -> Value {
     let mut node = json!({"id": "PR_7", "state": "OPEN", "isDraft": false, "headRefOid": HEAD,
-        "mergeStateStatus": "CLEAN", "viewerCanUpdate": true, "viewerCanEnableAutoMerge": false,
+        "baseRefName": "main", "mergeStateStatus": "CLEAN", "viewerCanUpdate": true, "viewerCanEnableAutoMerge": false,
         "isMergeQueueEnabled": false, "isInMergeQueue": false, "autoMergeRequest": null});
     for (key, value) in more.as_object().unwrap() {
         node[key] = value.clone();
@@ -27,7 +27,7 @@ fn repository(node: Value) -> Value {
 
 fn order(action: &str, id: &str) -> Merge {
     serde_json::from_value(json!({"url": GITHUB, "action": action, "commit": HEAD,
-        "requestId": id}))
+        "target": "main", "requestId": id}))
     .unwrap()
 }
 
@@ -153,6 +153,8 @@ async fn nothing_is_sent_for_another_commit_or_past_the_branch_rules() {
         (json!({"mergeStateStatus": "UNKNOWN"}), "blocked"),
         (json!({"mergeStateStatus": "NEW_ONE"}), "blocked"),
         (json!({"isDraft": true}), "blocked"),
+        // The branch it was stacked on is gone: same commit, another target.
+        (json!({"baseRefName": "release"}), "blocked"),
         (json!({"isMergeQueueEnabled": true}), "blocked"),
         (json!({"mergeStateStatus": "UNSTABLE"}), "blocked"),
     ] {
@@ -172,6 +174,54 @@ async fn nothing_is_sent_for_another_commit_or_past_the_branch_rules() {
     let mut short = order("now", "c");
     short.commit = "1111111".into();
     merge(service, caller(), short).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn a_merge_needs_the_target_the_user_saw() {
+    let waiting = json!({"baseRefName": "release", "mergeStateStatus": "BLOCKED",
+        "viewerCanEnableAutoMerge": true});
+    let (service, seen) = github(vec![waiting], merged()).await;
+    let result = merge(service.clone(), caller(), order("when-ready", "a")).await;
+    let message = result.unwrap()["message"].to_string();
+    assert!(message.contains("release now, not into main"), "{message}");
+    for action in ["now", "when-ready"] {
+        let mut unsaid = order(action, action);
+        unsaid.target = None;
+        merge(service.clone(), caller(), unsaid).await.unwrap_err();
+    }
+    assert!(mutations(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn only_ways_the_target_branch_takes_are_offered() {
+    let linear = json!({"refUpdateRule": {"requiresLinearHistory": true}, "rules": {"nodes": []}});
+    let ruled = json!({"refUpdateRule": null, "rules": {"nodes": [
+        {"type": "REQUIRED_LINEAR_HISTORY", "parameters": null}]}});
+    let squash = json!({"rules": {"nodes": [{"type": "PULL_REQUEST",
+        "parameters": {"allowedMergeMethods": ["SQUASH", "REBASE"]}}]}});
+    let merge_only = json!({"rules": {"nodes": [{"type": "PULL_REQUEST",
+        "parameters": {"allowedMergeMethods": ["MERGE"]}}, {"type": "DELETION", "parameters": {}}]}});
+    for (base, methods) in [
+        (Value::Null, json!(["merge", "squash"])),
+        (linear, json!(["squash"])),
+        (ruled, json!(["squash"])),
+        (squash, json!(["squash"])),
+        (merge_only, json!(["merge"])),
+    ] {
+        let (service, _) = github(vec![json!({"baseRef": base})], merged()).await;
+        let pr = service.parse(GITHUB, None).unwrap();
+        let options = service.merge_options(&pr).await.unwrap().unwrap();
+        assert_eq!(json!(options.methods), methods, "{base}");
+    }
+}
+
+#[tokio::test]
+async fn github_is_asked_again_while_it_works_it_out() {
+    let working = || json!({"mergeStateStatus": "UNKNOWN"});
+    let (service, seen) = github(vec![working(), json!({})], merged()).await;
+    let result = merge(service, caller(), order("now", "a")).await.unwrap();
+    assert_eq!(result["status"], "merged");
+    assert_eq!(mutations(&seen).len(), 1);
 }
 
 #[tokio::test]
@@ -314,6 +364,21 @@ async fn pr_get_says_what_can_be_done() {
             .contains("requires")
     );
     assert!(merge.get("id").is_none() && merge.get("scheduled").is_none());
+
+    // A server without rulesets is asked again without them.
+    let (service, _) = fake(Arc::new(|request| {
+        if query_text(request).contains("rules(") {
+            return (
+                200,
+                json!({"errors": [{"message": "Field 'rules' doesn't exist"}]}),
+            );
+        }
+        (200, repository(node(json!({}))))
+    }))
+    .await;
+    let pr = service.parse(GITHUB, None).unwrap();
+    let options = service.merge_options(&pr).await.unwrap().unwrap();
+    assert_eq!(options.state, MergeState::Ready);
 
     // An older server does not know the fields: the rest is still there.
     let (service, _) = fake(Arc::new(|request| {

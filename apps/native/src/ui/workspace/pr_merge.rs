@@ -17,9 +17,9 @@ use wks_native::{
 #[derive(Default)]
 struct Card {
     method: Option<Method>,
-    /// The merge the user is asked to confirm: the commit and the order they
-    /// were shown.
-    asked: Option<(String, Action)>,
+    /// The merge the user is asked to confirm: the commit, the branch it goes
+    /// into and the order they were shown.
+    asked: Option<(String, String, Action)>,
     note: Option<(chrome::Tone, String)>,
     /// Something was sent and nobody knows whether it was done.
     unsure: bool,
@@ -63,7 +63,7 @@ impl Workspace {
             && card
                 .outdated
                 .is_none_or(|then| reads.number > then && !reads.loading);
-        let target = match link.target_branch.as_str() {
+        let target = match options.target.as_str() {
             "" => "its target branch",
             branch => branch,
         };
@@ -112,18 +112,23 @@ impl Workspace {
                 p,
             ));
         }
-        // What was asked about another commit is asked anew.
+        // What was asked about something else than is there now is asked anew.
         let asked = card
             .asked
             .as_ref()
-            .filter(|(commit, _)| *commit == details.head)
-            .map(|(_, action)| *action);
+            .filter(|(commit, into, action)| {
+                *commit == details.head && *into == options.target && options.still(*action)
+            })
+            .map(|(_, _, action)| *action);
         shown = if let Some(action) = asked {
             shown.child(self.render_merge_question(link, details, action, target, ready, cx))
         } else {
             self.render_merge_choices(shown, link, details, options, card, ready, cx)
         };
-        if let Some((tone, note)) = &card.note {
+        // Read again since the read that followed the answer: what the note
+        // says may no longer be so.
+        let old = card.outdated.is_some_and(|then| reads.number > then + 1);
+        if let Some((tone, note)) = card.note.as_ref().filter(|_| card.unsure || !old) {
             shown = shown.child(
                 chrome::notice_line(note.clone(), *tone, p)
                     .debug_selector(|| "pr-merge-note".into()),
@@ -183,11 +188,12 @@ impl Workspace {
                     action: Action,
                     cx: &mut Context<Self>| {
             let (pr, commit) = (Target::from(link), details.head.clone());
+            let target = options.target.clone();
             self.button_style(id, label, ready, primary)
                 .debug_selector(move || id.into())
                 .when(ready, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send_merge(pr.clone(), action, commit.clone(), cx)
+                        this.send_merge(pr.clone(), action, commit.clone(), target.clone(), cx)
                     }))
                 })
         };
@@ -280,13 +286,14 @@ impl Workspace {
                     over_checks: options.state == MergeState::Checks,
                 };
                 let (url, commit) = (link.url.clone(), details.head.clone());
+                let target = options.target.clone();
                 buttons.push(
                     self.button_style("pr-merge-now", "Merge now…", ready, true)
                         .debug_selector(|| "pr-merge-now".into())
                         .when(ready, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 let card = this.merges.cards.entry(url.clone()).or_default();
-                                card.asked = Some((commit.clone(), action));
+                                card.asked = Some((commit.clone(), target.clone(), action));
                                 card.note = None;
                                 cx.notify();
                             }))
@@ -347,6 +354,7 @@ impl Workspace {
         };
         let url = link.url.clone();
         let (pr, commit) = (Target::from(link), details.head.clone());
+        let into = target.to_owned();
         div()
             .debug_selector(|| "pr-merge-question".into())
             .flex()
@@ -371,14 +379,22 @@ impl Workspace {
                             .debug_selector(|| "pr-merge-confirm".into())
                             .when(ready, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send_merge(pr.clone(), action, commit.clone(), cx)
+                                    let into = into.clone();
+                                    this.send_merge(pr.clone(), action, commit.clone(), into, cx)
                                 }))
                             }),
                     ),
             )
     }
 
-    fn send_merge(&mut self, pr: Target, action: Action, commit: String, cx: &mut Context<Self>) {
+    fn send_merge(
+        &mut self,
+        pr: Target,
+        action: Action,
+        commit: String,
+        target: String,
+        cx: &mut Context<Self>,
+    ) {
         // A second click can land before the first one's request shows.
         if self.merges.sent.is_some() {
             return;
@@ -386,7 +402,8 @@ impl Workspace {
         let url = pr.url.clone();
         let card = self.merges.cards.entry(url.clone()).or_default();
         card.asked = None;
-        let Some(order) = Order::new(pr, action, commit) else {
+        card.outdated = None;
+        let Some(order) = Order::new(pr, action, commit, target) else {
             card.note = Some((
                 chrome::Tone::Error,
                 "Nothing was sent: this machine could not make an id for it.".into(),

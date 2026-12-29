@@ -2087,7 +2087,7 @@ fn fixture_inbox_pull_request(url: &str) -> Option<Value> {
     pr["headCommit"] = json!(FIXTURE_HEAD);
     pr["mergeable"] = json!("clean");
     let draft = pr["state"] == "draft";
-    pr["merge"] = json!({"head": FIXTURE_HEAD, "state": if draft { "draft" } else { "ready" },
+    pr["merge"] = json!({"head": FIXTURE_HEAD, "target": "main", "state": if draft { "draft" } else { "ready" },
         "methods": ["squash", "merge", "rebase"], "canSchedule": false, "queue": false,
         "canMarkReady": draft});
     pr["body"] = json!(

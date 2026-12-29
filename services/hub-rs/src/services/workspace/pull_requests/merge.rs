@@ -31,7 +31,14 @@ enum Action {
     Cancel,
 }
 
-/// `{ url, provider?, action, method?, overChecks?, commit, requestId }`.
+/// How often, and how long apart, a provider that is still working out whether
+/// it can be merged is asked again. Asking is what makes GitHub start.
+const ASK_AGAIN: usize = 2;
+const ASK_AGAIN_AFTER: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 1_500 });
+
+/// `{ url, provider?, action, method?, overChecks?, commit, target?,
+/// requestId }`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Merge {
@@ -46,6 +53,9 @@ pub(super) struct Merge {
     over_checks: bool,
     /// The head commit the user had in front of them.
     commit: String,
+    /// The branch the user was told it goes into; to merge, now or later.
+    #[serde(default)]
+    target: Option<String>,
     request_id: String,
 }
 
@@ -68,11 +78,12 @@ pub(super) async fn merge(service: Arc<Service>, caller: Caller, params: Merge) 
     )?;
     let commit = once::commit(&params.commit)?;
     let (sends, url) = (service.merges.clone(), pr.url());
+    let id = params.request_id.clone();
     sends
-        .run(&params.request_id, &url, BUSY, async move {
+        .run(&id, &url, BUSY, async move {
             match params.action {
-                Action::Now => now(&service, &pr, &commit, params.method, params.over_checks).await,
-                Action::WhenReady => schedule(&service, &pr, &commit, params.method).await,
+                Action::Now => now(&service, &pr, &commit, &params).await,
+                Action::WhenReady => schedule(&service, &pr, &commit, &params).await,
                 Action::Cancel => cancel(&service, &pr).await,
             }
         })
@@ -137,6 +148,20 @@ fn blocked(message: &str) -> Value {
     json!({"status": "blocked", "message": message})
 }
 
+/// Its target can change without a push, as when the branch it was stacked on
+/// is merged: then it is not what the user agreed to.
+fn retargeted(options: &MergeOptions, asked: &Merge) -> Result<Option<Value>> {
+    let Some(target) = asked.target.as_deref().filter(|t| !t.is_empty()) else {
+        bail!("target is required");
+    };
+    Ok((target != options.target).then(|| {
+        blocked(&format!(
+            "It goes into {} now, not into {target}.",
+            options.target
+        ))
+    }))
+}
+
 /// The method to merge with: the one asked for when it is allowed.
 fn method(options: &MergeOptions, asked: Option<MergeMethod>) -> Result<MergeMethod> {
     let Some(usual) = options.methods.first() else {
@@ -145,28 +170,22 @@ fn method(options: &MergeOptions, asked: Option<MergeMethod>) -> Result<MergeMet
     match asked {
         None => Ok(*usual),
         Some(asked) if options.methods.contains(&asked) => Ok(asked),
-        Some(_) => bail!("this repository does not allow that way of merging"),
+        Some(_) => bail!("the repository or the target branch does not allow that way of merging"),
     }
 }
 
-async fn now(
-    service: &Service,
-    pr: &PrRef,
-    commit: &str,
-    asked: Option<MergeMethod>,
-    over_checks: bool,
-) -> Result<Value> {
+async fn now(service: &Service, pr: &PrRef, commit: &str, asked: &Merge) -> Result<Value> {
     let options = options(service, pr).await?;
-    if let Some(answer) = settled(&options, commit) {
+    if let Some(answer) = settled(&options, commit).or(retargeted(&options, asked)?) {
         return Ok(answer);
     }
-    let method = method(&options, asked)?;
+    let method = method(&options, asked.method)?;
     // GitHub lets an administrator's merge past the branch's rules without
     // a word, so what it says of them is held to here.
     let refusal = match options.state {
         _ if options.queue => "The target branch merges through a queue.",
         MergeState::Ready | MergeState::Ended => "",
-        MergeState::Checks if over_checks => "",
+        MergeState::Checks if asked.over_checks => "",
         MergeState::Checks => "Not every check has passed.",
         MergeState::Blocked => {
             "A rule of the target branch is not met yet: a required check or review."
@@ -191,17 +210,12 @@ async fn now(
     finish(service, pr, commit, sent, "merged", |after| after.merged).await
 }
 
-async fn schedule(
-    service: &Service,
-    pr: &PrRef,
-    commit: &str,
-    asked: Option<MergeMethod>,
-) -> Result<Value> {
+async fn schedule(service: &Service, pr: &PrRef, commit: &str, asked: &Merge) -> Result<Value> {
     let options = options(service, pr).await?;
-    if let Some(answer) = settled(&options, commit) {
+    if let Some(answer) = settled(&options, commit).or(retargeted(&options, asked)?) {
         return Ok(answer);
     }
-    let method = method(&options, asked)?;
+    let method = method(&options, asked.method)?;
     if options.scheduled.is_some() {
         return Ok(json!({"status": "scheduled"}));
     }
@@ -278,7 +292,16 @@ impl Service {
     /// How the signed-in user can finish `pr`; `None` where this hub cannot.
     pub(super) async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
         use super::GitProvider;
-        with_provider!(self, pr.repo.kind, |p| p.merge_options(pr).await)
+        let mut asked = 0;
+        loop {
+            let options = with_provider!(self, pr.repo.kind, |p| p.merge_options(pr).await)?;
+            let working = matches!(&options, Some(o) if o.state == MergeState::Unknown);
+            if !working || asked == ASK_AGAIN {
+                return Ok(options);
+            }
+            asked += 1;
+            tokio::time::sleep(ASK_AGAIN_AFTER).await;
+        }
     }
 }
 

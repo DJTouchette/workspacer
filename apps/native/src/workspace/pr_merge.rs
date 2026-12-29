@@ -74,6 +74,8 @@ pub enum MergeState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MergeOptions {
     pub state: MergeState,
+    /// The branch it goes into.
+    pub target: String,
     /// The ways allowed, the usual one first; empty when the user may not
     /// merge it.
     pub methods: Vec<Method>,
@@ -105,6 +107,7 @@ impl MergeOptions {
                 Some("ended") => MergeState::Ended,
                 _ => MergeState::Unknown,
             },
+            target: text(value, "target", 500),
             methods: value["methods"]
                 .as_array()
                 .into_iter()
@@ -132,6 +135,23 @@ impl MergeOptions {
             || self.can_mark_ready
             || self.scheduled.is_some()
             || self.problem.is_some()
+    }
+
+    /// Whether `action`, asked about earlier, is still what would be offered.
+    pub fn still(&self, action: Action) -> bool {
+        match action {
+            Action::Merge {
+                method,
+                over_checks,
+            } => {
+                self.methods.contains(&method)
+                    && self.obstacle().is_none()
+                    && self.scheduled.is_none()
+                    && !self.queue
+                    && over_checks == (self.state == MergeState::Checks)
+            }
+            _ => false,
+        }
     }
 
     /// Why it cannot be merged right now; `None` when it can.
@@ -176,17 +196,20 @@ pub struct Order {
     /// The commit the user had on screen: the hub refuses when the head
     /// moved.
     pub commit: String,
+    /// The branch they were told it goes into; it refuses for another too.
+    pub target: String,
     /// New for every press of a button.
     pub request_id: String,
 }
 
 impl Order {
     /// `None` when this machine gives out no random numbers to name it by.
-    pub fn new(pr: Target, action: Action, commit: String) -> Option<Self> {
+    pub fn new(pr: Target, action: Action, commit: String, target: String) -> Option<Self> {
         Some(Self {
             pr,
             action,
             commit,
+            target,
             request_id: crate::launch::launch_controller::mint_uuid()?,
         })
     }
@@ -208,10 +231,12 @@ impl Order {
                 params["action"] = json!("now");
                 params["method"] = json!(method.wire());
                 params["overChecks"] = json!(over_checks);
+                params["target"] = json!(self.target);
             }
             Action::WhenReady(method) => {
                 params["action"] = json!("when-ready");
                 params["method"] = json!(method.wire());
+                params["target"] = json!(self.target);
             }
             Action::Cancel => params["action"] = json!("cancel"),
             Action::MarkReady => {}
@@ -281,6 +306,7 @@ mod tests {
             },
             action,
             commit: "abc".into(),
+            target: "main".into(),
             request_id: "id".into(),
         };
         let merge = order(Action::Merge {
@@ -291,7 +317,8 @@ mod tests {
         assert_eq!(
             merge.params(),
             json!({"url": "https://github.com/o/r/pull/7", "provider": "github", "commit": "abc",
-                "requestId": "id", "action": "now", "method": "rebase", "overChecks": true})
+                "requestId": "id", "action": "now", "method": "rebase", "overChecks": true,
+                "target": "main"})
         );
         let ready = order(Action::MarkReady);
         assert_eq!(ready.method(), "pr.markReady");

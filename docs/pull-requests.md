@@ -93,7 +93,8 @@ providers use **Open in browser**. What it offers is what the repository
 allows and your account may do.
 
 - **Merge now** names the commit and asks once more before it merges. You pick
-  the way (merge commit, squash, rebase) among those the repository allows.
+  the way (merge commit, squash, rebase) among those the repository and the
+  target branch's rules allow.
 - **Merge when checks pass** turns on GitHub's auto-merge: GitHub merges once
   the checks and reviews the branch *requires* are in. Commits pushed until
   then are merged too. It needs auto-merge allowed in the repository's
@@ -103,10 +104,11 @@ allows and your account may do.
 - **Ready for review** ends a draft.
 
 As with a review, nothing is sent when new commits arrived since the page was
-read, each press is sent once, and an answer that never came is said to be
-uncertain. A rule of the target branch that is not met stops the merge from
-here, also when you are an administrator who could get past it on GitHub. Only
-the hub's owner can do any of this: no agent, plugin, job or other device.
+read, or when the pull request goes into another branch by now. Each press is
+sent once, and an answer that never came is said to be uncertain. A rule of the
+target branch that is not met stops the merge from here, also when you are an
+administrator who could get past it on GitHub. Only the hub's owner can do any
+of this: no agent, plugin, job or other device.
 
 ## Review with an agent
 

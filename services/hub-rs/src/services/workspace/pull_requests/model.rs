@@ -174,10 +174,13 @@ pub(crate) struct MergeOptions {
     pub id: String,
     /// The commit at its head.
     pub head: String,
+    /// The branch it goes into.
+    pub target: String,
     pub state: MergeState,
     /// Whether it was merged, when `state` is `Ended`.
     pub merged: bool,
-    /// The methods allowed, the user's usual one first; empty when the user
+    /// The methods the repository and the target branch's rules allow, the
+    /// user's usual one first; empty when the user
     /// may not merge it.
     pub methods: Vec<MergeMethod>,
     /// It can be left to the provider to merge once the branch's rules are
