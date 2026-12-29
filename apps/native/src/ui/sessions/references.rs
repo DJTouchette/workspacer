@@ -44,9 +44,6 @@ pub(in crate::ui) struct RefsUi {
     pub scrolled_for: Option<(String, String)>,
     /// The list's height in the last frame, to scroll a row into view.
     pub list_height: gpui::Pixels,
-    /// References picked into each session's draft (shown as icon chips above
-    /// the composer while their token stays in the draft).
-    pub picked: HashMap<String, Vec<Choice>>,
 }
 
 /// What the open menu shows.
@@ -407,7 +404,8 @@ impl Workspace {
         if session.is_empty() {
             return;
         }
-        let list = self.refs.picked.entry(session).or_default();
+        let mut unsent = self.unsent_mut();
+        let list = unsent.picked.entry(session).or_default();
         let id = choice.id();
         if let Some(existing) = list.iter_mut().find(|c| c.id() == id) {
             *existing = choice;
@@ -424,7 +422,8 @@ impl Workspace {
 
     /// References picked for `session` that `draft` still names.
     pub(in crate::ui) fn refs_in(&self, session: &str, draft: &str) -> Vec<Choice> {
-        let picked = self.refs.picked.get(session).into_iter().flatten();
+        let unsent = self.unsent();
+        let picked = unsent.picked.get(session).into_iter().flatten();
         picked
             .filter(|c| references::draft_contains_ref(draft, &c.insert))
             .cloned()
@@ -439,7 +438,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let session = self.ref_session();
-        let removed = self.refs.picked.get_mut(&session).and_then(|list| {
+        let removed = self.unsent_mut().picked.get_mut(&session).and_then(|list| {
             let pos = list.iter().position(|c| c.id() == id)?;
             Some(list.remove(pos))
         });

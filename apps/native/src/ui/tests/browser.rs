@@ -304,7 +304,7 @@ fn an_element_of_a_board_names_the_board(cx: &mut TestAppContext) {
         let quote = pane.visual.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
                 ws.hold_picked(session.into(), picked, "Shorter", false, window, cx);
-                ws.extras.quotes[session][0].clone()
+                ws.unsent().quotes[session][0].clone()
             })
         });
         assert!(quote.starts_with("About an element on a board: Shorter"));
@@ -674,8 +674,8 @@ fn an_element_of_ones_own_page_goes_to_the_open_chat(cx: &mut TestAppContext) {
     pane.pick(60., 60., withheld);
     pane.click("browser-pick-add");
     pane.workspace.read_with(&pane.visual, |ws, _| {
-        assert_eq!(ws.extras.quotes["a"].len(), 1);
-        assert!(ws.extras.quotes["a"][0].ends_with("Picture: none, it could show a password"));
+        assert_eq!(ws.unsent().quotes["a"].len(), 1);
+        assert!(ws.unsent().quotes["a"][0].ends_with("Picture: none, it could show a password"));
         assert!(!ws.uploading());
     });
 
@@ -719,7 +719,7 @@ fn uploads_wait_for_each_other(cx: &mut TestAppContext) {
     }
     workspace.read_with(&pane.visual, |ws, _| {
         assert!(!ws.uploading());
-        assert_eq!(ws.extras.attachments["a"].len(), 2);
+        assert_eq!(ws.unsent().attachments["a"].len(), 2);
     });
 }
 

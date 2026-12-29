@@ -1,6 +1,7 @@
 //! A chat beside the window's first one: what it does itself, what it leaves
 //! to the window's workspace.
 use super::*;
+use crate::ui::sessions::sent::SentDraft;
 use std::collections::BTreeSet;
 use wks_native::shell::ui_requests::{Intent, Request};
 
@@ -62,7 +63,7 @@ fn side(
         let shared = owner.read(cx).shared();
         let chat =
             cx.new(|cx| Workspace::new_side_chat(&owner, shared, controller, false, window, cx));
-        owner.update(cx, |owner, _| owner.adopt_side_chat(&chat));
+        owner.update(cx, |owner, cx| owner.adopt_side_chat(&chat, cx));
         for (workspace, id) in [(&owner, "a"), (&chat, "b")] {
             workspace.update(cx, |this, cx| {
                 this.update_view(Arc::new(state(id)), window, cx)
@@ -292,7 +293,7 @@ fn a_side_chat_names_sessions_in_its_own_draft(cx: &mut TestAppContext) {
     });
     side.owner.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "");
-        assert!(this.refs.picked.is_empty());
+        assert!(!this.unsent().picked.contains_key("a"));
     });
 }
 
@@ -475,6 +476,30 @@ fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
     assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
 }
 
+/// The comments a session's next message carries go with it to another chat.
+#[gpui::test]
+fn attached_comments_follow_their_session(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-attached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (side, mut visual) = side(cx, Some(dir.join("settings.json")), false);
+    let mut comments = wks_native::dev::fixture_hub::review_comments().into_values();
+    let mut one = comments.next().unwrap().remove(0);
+    one.sent_at = None;
+    side.chat.update(&mut visual, |this, _| {
+        this.change_comments("b", |all| all.push(one.clone()));
+        this.comments_back("b", std::slice::from_ref(&one));
+        assert_eq!(this.draft_comments("b").len(), 1);
+    });
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert_eq!(this.draft_comments("b").len(), 1);
+        })
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Comments on a diff are kept in one place for every chat of the window, so
 /// what one sent the other does not offer again.
 #[gpui::test]
@@ -646,4 +671,257 @@ fn the_window_records_the_folder_a_side_chat_started_in(cx: &mut TestAppContext)
     visual.run_until_parked();
     assert_eq!(touches(&mut side.owner_commands), 1);
     assert_eq!(touches(&mut side.chat_commands), 0);
+}
+
+/// The unsent words, quotes and files of a session are the same in every
+/// chat: one opened beside shows them, and they are there again after it.
+#[gpui::test]
+fn what_is_typed_follows_the_session_from_chat_to_chat(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let text = |chat: &Entity<Workspace>, visual: &VisualTestContext| {
+        chat.read_with(visual, |this, cx| {
+            this.composer.read(cx).value().to_string()
+        })
+    };
+    let type_in =
+        |chat: &Entity<Workspace>, visual: &mut VisualTestContext, words: &'static str| {
+            visual.update(|window, cx| {
+                chat.update(cx, |this, cx| {
+                    this.composer
+                        .update(cx, |input, cx| input.set_value(words, window, cx));
+                    this.keep_drafts_soon(cx);
+                })
+            });
+            visual.run_until_parked();
+        };
+    let show = |chat: &Entity<Workspace>, visual: &mut VisualTestContext, id: &str| {
+        let view = Arc::new(state(id));
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    type_in(&side.owner, &mut visual, "for a");
+    side.owner.update(&mut visual, |this, cx| {
+        this.hold_quote("a", "a passage".into(), cx)
+    });
+    show(&side.owner, &mut visual, "c");
+    show(&side.chat, &mut visual, "a");
+    assert_eq!(text(&side.chat, &visual), "for a");
+    side.chat.read_with(&visual, |this, _| {
+        assert_eq!(this.draft_quotes(), ["a passage"]);
+    });
+    type_in(&side.chat, &mut visual, "for a, more");
+    // A send the first chat made of it is answered only now: the composer
+    // that still holds the words lets them go, and one with others does not.
+    let answer = |was: &'static str, visual: &mut VisualTestContext| {
+        let sent = SentDraft::new(was.into(), was.into());
+        visual.update(|window, cx| {
+            side.owner.update(cx, |this, cx| {
+                this.let_sent_draft_go("a", &sent, window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    answer("something else", &mut visual);
+    assert_eq!(text(&side.chat, &visual), "for a, more");
+    answer("for a, more", &mut visual);
+    assert_eq!(text(&side.chat, &visual), "");
+    type_in(&side.chat, &mut visual, "next");
+    show(&side.chat, &mut visual, "b");
+    show(&side.owner, &mut visual, "a");
+    assert_eq!(text(&side.owner, &visual), "next");
+}
+
+/// The window writes down what is typed in every chat, a closed one's too.
+#[gpui::test]
+fn the_window_keeps_what_is_typed_beside_it(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-drafts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("native-settings.json");
+    let (side, mut visual) = side(cx, Some(path.clone()), false);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("typed beside", window, cx));
+            this.keep_drafts_soon(cx);
+        })
+    });
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    use wks_native::sessions::kept_drafts as disk;
+    let saved = || {
+        disk::load(&disk::path(&path, "hub"))
+            .get(&disk::draft_key("b"))
+            .map(|kept| kept.text.clone())
+    };
+    assert_eq!(saved().as_deref(), Some("typed beside"));
+    // Written at once when the window writes on its way out.
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("and more", window, cx));
+        })
+    });
+    side.owner
+        .update(&mut visual, |this, cx| this.save_kept_drafts(cx));
+    assert_eq!(saved().as_deref(), Some("and more"));
+    // Closed together, in whichever order they go: what was typed last is
+    // written on the way out.
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("the last", window, cx));
+        })
+    });
+    visual.update(|window, _| {
+        drop(side);
+        window.remove_window();
+    });
+    visual.run_until_parked();
+    assert_eq!(saved().as_deref(), Some("the last"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A resume refused after its session went to another chat: its message comes
+/// back there, ahead of what was typed since.
+#[gpui::test]
+fn a_refused_message_comes_back_in_the_chat_that_shows_it(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    for (from, to, session) in [
+        (&side.owner, &side.chat, "b"),
+        (&side.chat, &side.owner, "a"),
+    ] {
+        visual.update(|window, cx| {
+            to.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value("new", window, cx));
+            })
+        });
+        let sent = SentDraft::new("refused".into(), "refused".into());
+        visual.update(|window, cx| {
+            from.update(cx, |this, cx| {
+                this.restore_sent_draft(session, &sent, window, cx)
+            })
+        });
+        visual.run_until_parked();
+        to.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value().as_ref(), "refused\nnew");
+            assert_eq!(this.unsent().drafts[session], "refused\nnew");
+        });
+    }
+}
+
+/// A question card drawn in one chat and then in another: the answer written
+/// last is the one kept, and the first chat reads it back.
+#[gpui::test]
+fn a_half_written_answer_is_the_same_in_every_chat(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let card = |chat: &Entity<Workspace>, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            chat.update(cx, |this, cx| {
+                this.async_input("a\0item", 0, false, window, cx)
+            })
+        })
+    };
+    let show = |chat: &Entity<Workspace>, visual: &mut VisualTestContext, id: &str| {
+        let view = Arc::new(state(id));
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    let write = |input: Entity<InputState>, visual: &mut VisualTestContext, text: &'static str| {
+        visual.update(|window, cx| {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        visual.run_until_parked();
+    };
+    let input = card(&side.owner, &mut visual);
+    write(input, &mut visual, "first");
+    show(&side.owner, &mut visual, "c");
+    show(&side.chat, &mut visual, "a");
+    let input = card(&side.chat, &mut visual);
+    assert_eq!(
+        input.read_with(&visual, |i, _| i.value().to_string()),
+        "first"
+    );
+    write(input, &mut visual, "second");
+    // The first chat saves, and changes: what it held is not put back.
+    side.owner.update(&mut visual, |this, cx| {
+        this.keep_drafts_soon(cx);
+        this.save_kept_drafts(cx);
+    });
+    visual.run_until_parked();
+    show(&side.chat, &mut visual, "b");
+    show(&side.owner, &mut visual, "a");
+    let input = card(&side.owner, &mut visual);
+    assert_eq!(
+        input.read_with(&visual, |i, _| i.value().to_string()),
+        "second"
+    );
+}
+
+/// Text typed on after a message that is refused, and then resumed with,
+/// is still that session's draft once the chat shows another.
+#[gpui::test]
+fn what_is_typed_after_a_refused_message_is_kept(cx: &mut TestAppContext) {
+    use super::kept_sessions::{ENDED, fleet, open_set, refused, session, type_on};
+    let (mut side, mut visual) = side(cx, None, false);
+    let mut view = fleet(vec![session("b", "stopped"), session("c", "idle")], "b");
+    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+    let show = |visual: &mut VisualTestContext, chat: &Entity<Workspace>, view: &View| {
+        let view = Arc::new(view.clone());
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    let chat = side.chat.clone();
+    show(&mut visual, &chat, &view);
+    super::kept_sessions::send_text(&chat, &mut visual, "hi");
+    type_on(&chat, &mut visual, " and more");
+    show(&mut visual, &chat, &refused(&view, 1, "b", "hi", ENDED));
+    let (_, creates) = super::kept_sessions::sent(&mut side.chat_commands);
+    assert_eq!(creates.len(), 1, "resumed with the message");
+    let mut other = view.clone();
+    other.sessions.selected = Some("c".into());
+    show(&mut visual, &chat, &other);
+    chat.read_with(&visual, |this, _| {
+        assert_eq!(this.unsent().drafts["b"], "hi and more");
+    });
+}
+
+/// The message of a launch the window let go of comes back in the chat that
+/// shows its session, ahead of what is typed there.
+#[gpui::test]
+fn a_late_launchs_message_comes_back_beside(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("then this", window, cx));
+        })
+    });
+    let mut view = state("a");
+    view.launch
+        .late
+        .push(wks_native::launch::state::LateLaunch {
+            number: 7,
+            session: "b".into(),
+            error: None,
+            unsent_message: Some("first this".into()),
+            cwd: "/work/project".into(),
+            label: String::new(),
+        });
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            this.extras.background.insert(7);
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    side.chat.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.composer.read(cx).value().as_ref(),
+            "first this\nthen this"
+        );
+    });
 }

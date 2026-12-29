@@ -90,14 +90,19 @@ impl Workspace {
         let carried = |map: &HashMap<String, Vec<String>>| map.get(session).cloned();
         SentDraft {
             attachments: self
-                .extras
+                .unsent()
                 .attachments
                 .get(session)
                 .cloned()
                 .unwrap_or_default(),
             comments: self.draft_comments(session),
-            quotes: carried(&self.extras.quotes).unwrap_or_default(),
-            refs: self.refs.picked.get(session).cloned().unwrap_or_default(),
+            quotes: carried(&self.unsent().quotes).unwrap_or_default(),
+            refs: self
+                .unsent()
+                .picked
+                .get(session)
+                .cloned()
+                .unwrap_or_default(),
             ..SentDraft::new(draft, message)
         }
     }
@@ -122,7 +127,11 @@ impl Workspace {
         if self.view.is_selected(session) {
             self.composer.read(cx).value().to_string()
         } else {
-            self.drafts.get(session).cloned().unwrap_or_default()
+            self.unsent()
+                .drafts
+                .get(session)
+                .cloned()
+                .unwrap_or_default()
         }
     }
 
@@ -136,10 +145,16 @@ impl Workspace {
         if self.view.is_selected(session) {
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));
-        } else if text.is_empty() {
-            self.drafts.remove(session);
         } else {
-            self.drafts.insert(session.to_owned(), text);
+            let mut unsent = self.unsent_mut();
+            let old = if text.is_empty() {
+                unsent.drafts.remove(session)
+            } else {
+                unsent.drafts.insert(session.to_owned(), text.clone())
+            };
+            drop(unsent);
+            let words = (old.unwrap_or_default(), text);
+            self.unsent_changed(session, Some(words), window, cx);
         }
     }
 
@@ -158,17 +173,20 @@ impl Workspace {
         if let Some(added) = sent.added(&held) {
             self.set_draft_of(session, added.to_owned(), window, cx);
         }
-        if let Some(files) = self.extras.attachments.get_mut(session) {
+        if let Some(files) = self.unsent_mut().attachments.get_mut(session) {
             files.retain(|item| !sent.attachments.contains(item));
+        }
+        if !sent.attachments.is_empty() {
             self.keep_drafts_soon(cx);
         }
         self.comments_sent(session, &sent.comments);
-        if let Some(quotes) = self.extras.quotes.get_mut(session) {
+        if let Some(quotes) = self.unsent_mut().quotes.get_mut(session) {
             quotes.retain(|quote| !sent.quotes.contains(quote));
         }
-        if let Some(picked) = self.refs.picked.get_mut(session) {
+        if let Some(picked) = self.unsent_mut().picked.get_mut(session) {
             picked.retain(|item| !sent.refs.iter().any(|s| s.id() == item.id()));
         }
+        self.unsent_changed(session, None, window, cx);
         // What the message was about stays on the session.
         for choice in &sent.refs {
             if draft_contains_ref(&sent.draft, &choice.insert)
@@ -209,16 +227,20 @@ impl Workspace {
         }
         let eq = |a: &String, b: &String| a == b;
         put_back(
-            &mut self.extras.attachments,
+            &mut self.unsent_mut().attachments,
             session,
             &sent.attachments,
             |a, b| a == b,
         );
         self.comments_back(session, &sent.comments);
-        put_back(&mut self.extras.quotes, session, &sent.quotes, eq);
-        put_back(&mut self.refs.picked, session, &sent.refs, |a, b| {
-            a.id() == b.id()
-        });
+        put_back(&mut self.unsent_mut().quotes, session, &sent.quotes, eq);
+        put_back(
+            &mut self.unsent_mut().picked,
+            session,
+            &sent.refs,
+            |a, b| a.id() == b.id(),
+        );
+        self.unsent_changed(session, None, window, cx);
         let typed = self.draft_of(session, cx);
         if sent.draft.is_empty() || sent.added(&typed).is_some() || typed == sent.draft {
             return;

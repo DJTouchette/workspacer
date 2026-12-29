@@ -485,7 +485,7 @@ fn a_late_answer_changes_nothing_elsewhere(cx: &mut TestAppContext) {
     show(&workspace, &mut visual, other);
     answer(&workspace, &mut visual, 21, "mai", &["main.rs"]);
     assert_eq!(draft(&workspace, &visual), "");
-    let kept = workspace.read_with(&visual, |this, _| this.drafts.get("a").cloned());
+    let kept = workspace.read_with(&visual, |this, _| this.unsent().drafts.get("a").cloned());
     assert_eq!(kept.as_deref(), Some("@mai\n"));
 
     ready(&workspace, &mut visual, &mut commands, Provider::Claude);

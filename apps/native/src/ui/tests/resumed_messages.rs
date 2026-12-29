@@ -471,7 +471,11 @@ impl App {
             if this.view.is_selected(session) {
                 this.composer.read(cx).value().to_string()
             } else {
-                this.drafts.get(session).cloned().unwrap_or_default()
+                this.unsent()
+                    .drafts
+                    .get(session)
+                    .cloned()
+                    .unwrap_or_default()
             }
         })
     }
@@ -949,10 +953,12 @@ fn what_a_message_without_words_carried_comes_back(cx: &mut TestAppContext) {
             show(&workspace, &mut visual, view.clone());
             workspace.update(&mut visual, |this, _| {
                 if part == "quote" {
-                    this.extras.quotes.insert("a".into(), vec!["this".into()]);
+                    this.unsent_mut()
+                        .quotes
+                        .insert("a".into(), vec!["this".into()]);
                 } else {
                     let file = ("plan.pdf".into(), "/remote/plan.pdf".into());
-                    this.extras.attachments.insert("a".into(), vec![file]);
+                    this.unsent_mut().attachments.insert("a".into(), vec![file]);
                 }
             });
             send_text(&workspace, &mut visual, "");
@@ -965,8 +971,8 @@ fn what_a_message_without_words_carried_comes_back(cx: &mut TestAppContext) {
             }
             show(&workspace, &mut visual, answered.clone());
             let held = |this: &Workspace| {
-                let files = this.extras.attachments.get("a").map_or(0, Vec::len);
-                files + this.extras.quotes.get("a").map_or(0, Vec::len)
+                let files = this.unsent().attachments.get("a").map_or(0, Vec::len);
+                files + this.unsent().quotes.get("a").map_or(0, Vec::len)
             };
             if !unsent {
                 workspace.read_with(&visual, |this, _| assert_eq!(held(this), 0, "sent"));
@@ -1089,7 +1095,9 @@ fn a_switch_reads_no_addition_into_a_waiting_draft(cx: &mut TestAppContext) {
     show(&workspace, &mut visual, on("b"));
     type_on(&workspace, &mut visual, "something longer");
     workspace.update(&mut visual, |this, _| {
-        this.drafts.insert("a".into(), "google it".into());
+        this.unsent_mut()
+            .drafts
+            .insert("a".into(), "google it".into());
     });
     show(&workspace, &mut visual, on("a"));
     let mut answer = refused(&on("a"), 1, "a", "go", "");

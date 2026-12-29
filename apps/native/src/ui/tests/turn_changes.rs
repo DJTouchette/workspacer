@@ -966,7 +966,7 @@ fn lines_of_a_turns_diff_are_quoted_copied_and_opened(cx: &mut TestAppContext) {
     tap(&mut visual, "diff-pick-quote");
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
-            this.extras.quotes["a"],
+            this.unsent().quotes["a"],
             ["src/a.txt:8-10\ntwo\nthree\nfour"]
         );
     });
