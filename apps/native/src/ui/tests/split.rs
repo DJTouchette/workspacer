@@ -935,7 +935,11 @@ fn a_split_is_renamed_in_its_row(cx: &mut TestAppContext) {
         right_click(&mut f, "split-segment-1-0");
         click(&mut f.visual, "split-menu-rename");
         f.settle();
-        press(&mut f.visual, "ctrl-a");
+        let whole = match cfg!(target_os = "macos") {
+            true => "cmd-a",
+            false => "ctrl-a",
+        };
+        press(&mut f.visual, whole);
         match typed.is_empty() {
             true => press(&mut f.visual, "backspace"),
             false => f.visual.simulate_input(typed),
