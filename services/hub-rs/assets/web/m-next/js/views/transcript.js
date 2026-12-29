@@ -196,17 +196,17 @@ function assistantHtml(text, ctx) {
 }
 
 // ── decisions (native conversation/decision.rs) ───────────────────────────
-const denied = (d) => !!d && (d.outcome === 'denied' || d.outcome === 'declined');
+const denied = (d) => !!d && ['denied', 'declined', 'blocked'].includes(d.outcome);
 /** A question set or a plan reads as a card of its own; a permission belongs
  *  to the call it let through. */
 const isReceipt = (d) => !!d && (d.subject === 'plan' || (d.subject === 'question' && d.questions.length > 0));
 function verdict(d) {
   if (d.subject === 'plan') return denied(d) ? 'Kept planning' : 'Plan approved';
   if (d.subject === 'question') return d.questions.length > 1 ? `${d.questions.length} questions answered` : 'Question answered';
-  return { allowed_always: 'Allowed this session', allowed: 'Allowed once', answered: 'Answered', declined: 'Declined' }[d.outcome] || 'Denied';
+  return { allowed_always: 'Allowed this session', allowed: 'Allowed once', answered: 'Answered', declined: 'Declined', blocked: 'Blocked' }[d.outcome] || 'Denied';
 }
 const decisionChip = (d) => (d ? `<span class="dchip${denied(d) ? ' no' : ''}"${d.rule ? ` title="${esc(d.rule)}"` : ''}>${ic(denied(d) ? 'x' : 'shield-check', 's12')}${esc(verdict(d))}</span>` : '');
-const noteHtml = (d) => (d && d.note ? `<div class="dnote"><span class="muted">Note</span><span>${esc(d.note)}</span></div>` : '');
+const noteHtml = (d) => (d && d.note ? `<div class="dnote"><span class="muted">${d.outcome === 'blocked' ? 'Why' : 'Note'}</span><span>${esc(d.note)}</span></div>` : '');
 /** One line: a decision no call in view names, or a denial inside closed work. */
 function decisionLine(d, tc) {
   const info = tc && toolInfo(tc);

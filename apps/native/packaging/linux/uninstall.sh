@@ -11,6 +11,12 @@ manifest=$lib/installed-files
 }
 while IFS= read -r path; do
     [ -n "$path" ] || continue
+    # A command somebody else put there since stays theirs.
+    case $path in
+    */bin/workspacer | */bin/wks-tui)
+        [ "$(readlink -m -- "$path")" = "$lib/$(basename -- "$path")" ] || continue
+        ;;
+    esac
     rm -f -- "$path"
     # Leave any directory that still holds something else.
     rmdir -p -- "$(dirname -- "$path")" 2>/dev/null || true

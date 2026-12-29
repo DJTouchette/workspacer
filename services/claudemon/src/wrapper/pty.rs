@@ -195,7 +195,7 @@ fn spawn_shim(
     command.args(&argv[1..]).current_dir(cwd);
     // The same environment `spawn` builds: the daemon's own, what terminal
     // this is, the caller's overrides on top, never a host authority key.
-    command.envs(TERMINAL_ENV);
+    command.envs(terminal_env(extra_env));
     if let Some(path) = crate::child_env::grown_path() {
         command.env("PATH", path);
     }
@@ -229,6 +229,46 @@ fn spawn_shim(
 /// complain), and from a terminal it names that one.
 const TERMINAL_ENV: [(&str, &str); 2] = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
 
+/// [`TERMINAL_ENV`] and [`missing_locale`], for either way of spawning.
+fn terminal_env(
+    extra_env: &std::collections::HashMap<String, String>,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    TERMINAL_ENV.into_iter().chain(missing_locale(extra_env))
+}
+
+/// A UTF-8 character set for a program that would start without any: a
+/// desktop launcher or a container often sets no locale, and programs then
+/// print `?` for what the clients' screens, which read UTF-8, could show.
+/// Whatever is set, by the daemon's environment or `extra_env`, is the
+/// user's own and stays, UTF-8 or not. Only `LC_CTYPE`: a shell's profile
+/// that reads the user's `LANG` when there is none still does, and nothing
+/// here picks a language.
+#[cfg(unix)]
+fn missing_locale(
+    extra_env: &std::collections::HashMap<String, String>,
+) -> Option<(&'static str, &'static str)> {
+    // An empty one counts as unset (POSIX).
+    let set = |key: &str| match extra_env.get(key) {
+        Some(value) => !value.is_empty(),
+        None => std::env::var_os(key).is_some_and(|value| !value.is_empty()),
+    };
+    // macOS had no C.UTF-8 for a long time, and always had this one.
+    let utf8 = if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
+    };
+    (!["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(set)).then_some(("LC_CTYPE", utf8))
+}
+
+/// Windows consoles have a code page, not a locale variable.
+#[cfg(not(unix))]
+fn missing_locale(
+    _: &std::collections::HashMap<String, String>,
+) -> Option<(&'static str, &'static str)> {
+    None
+}
+
 /// Spawn a command in a new PTY.
 ///
 /// `extra_env` is merged on top of the daemon's current environment.  The
@@ -260,7 +300,7 @@ pub fn spawn(
             cmd.env(k, v);
         }
     }
-    for (k, v) in TERMINAL_ENV {
+    for (k, v) in terminal_env(extra_env) {
         cmd.env(k, v);
     }
     if let Some(path) = crate::child_env::grown_path() {

@@ -198,7 +198,7 @@ Jobs and what they publish:
 - `build` (Windows x64, macOS arm64, Linux x64): the web client, the Rust
   backend and claudemon; `workspacer-server-<os>-<arch>` and
   `workspacer-claudemon-<os>-<arch>` bundles. The server bundle holds
-  `workspacer-rust` (and a `workspacer` copy), `claudemon`, `wks-tui`,
+  `workspacer-rust` (and a `workspacer` copy), `claudemon`, `wks-tui`, `wks-shim`,
   `examples/`, a README and a build stamp. No Electron installer is built.
 - `native-windows-build` then `native-windows-package`:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to

@@ -106,6 +106,7 @@ fn unfinished(life: Life, turn: Option<TurnOutcome>) -> Option<Word<'static>> {
         TurnOutcome::Failed | TurnOutcome::SignIn => Some(word("Failed", Tone::Error)),
         TurnOutcome::Limit => Some(word("Limit", Tone::Muted)),
         TurnOutcome::Interrupted => Some(word("Interrupted", Tone::Warning)),
+        TurnOutcome::Blocked => Some(word("Blocked", Tone::Warning)),
         TurnOutcome::Stopped | TurnOutcome::Finished => None,
     }
 }

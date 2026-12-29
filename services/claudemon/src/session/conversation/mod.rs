@@ -445,6 +445,9 @@ impl TailLog {
     }
 }
 
+/// Stores a decision made on a session.
+type KeepDecision = Box<dyn Fn(&str, &Decision) + Send + Sync>;
+
 /// Shared handle: the tailer task writes, API handlers read/subscribe.
 #[derive(Clone)]
 pub struct ConversationStore {
@@ -459,6 +462,8 @@ pub struct ConversationStore {
     /// Per session, what was decided on its pending requests, so a log that
     /// starts over from the provider's transcript gets them back.
     decisions: Arc<DashMap<String, Vec<Decision>>>,
+    /// See [`Self::set_decision_store`].
+    decision_store: Arc<std::sync::OnceLock<KeepDecision>>,
     /// Per session, the reactions on its messages: all the store holds, so
     /// they are known for a session with no live log too.
     reactions: Arc<DashMap<String, Vec<Reaction>>>,
@@ -478,6 +483,7 @@ impl ConversationStore {
             searches: Arc::new(DashMap::new()),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
+            decision_store: Default::default(),
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
