@@ -359,7 +359,8 @@ pub(super) async fn run(
             _ = tokio::time::sleep_until(core.next_sweep().into()) => core.sweep(),
             Some(completed) = core.jobs.join_next() => {
                 if let Ok((key, result)) = completed { core.finish(key, result); }
-                // A panicked handler's caller expires at the bounded deadline.
+                // A panicked handler's caller expires at the bounded deadline;
+                // an aborted one's call was already answered or let go.
             }
             server_result = async { server.as_mut().unwrap().await }, if server.is_some() => {
                 result = match server_result { Ok(Ok(())) => Err(anyhow!("hub listener stopped unexpectedly")),

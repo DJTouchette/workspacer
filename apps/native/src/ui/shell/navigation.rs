@@ -554,6 +554,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.can_find() && self.close_find(window, cx) {
+            return;
+        }
         if self.extras.diff_pick.take().is_some() {
             cx.notify();
             return;
@@ -844,6 +847,11 @@ impl Workspace {
             .on_action(chat_action(cx, Self::ref_accept))
             .on_action(chat_action(cx, Self::ref_enter))
             .on_action(chat_action(cx, Self::ref_close))
+            .on_action(chat_action(cx, Self::mention_up))
+            .on_action(chat_action(cx, Self::mention_down))
+            .on_action(chat_action(cx, Self::mention_accept))
+            .on_action(chat_action(cx, Self::mention_enter))
+            .on_action(chat_action(cx, Self::mention_close))
             .on_action(chat_action(cx, Self::composer_enter))
             .on_action(chat_action(cx, |this, _: &NormalMode, window, cx| {
                 this.normal_mode(window, cx)
@@ -882,8 +890,24 @@ impl Workspace {
             .on_action(chat_action(cx, |this, _: &OpenEditor, window, cx| {
                 this.open_selected_editor(window, cx)
             }))
+            .on_action(chat_action(cx, |this, _: &SearchProject, window, cx| {
+                this.open_project_search(window, cx)
+            }))
             .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FindInChat, window, cx| {
+                if this.can_find() {
+                    this.open_find(window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(chat_action(cx, |this, _: &FindOlder, _, cx| {
+                this.find_step(-1, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FindNewer, _, cx| {
+                this.find_step(1, cx)
             }))
     }
 
@@ -1507,7 +1531,7 @@ impl Workspace {
             .child(
                 self.icon_button(
                     SharedString::from(format!("edit-project-{ix}")),
-                    "Folder settings: name, icon and pull requests",
+                    "Folder settings: name, icon, pull requests and new worktrees",
                     IconName::Settings,
                     can_write,
                 )

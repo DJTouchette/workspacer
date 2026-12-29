@@ -141,6 +141,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::REMOTE_TOKEN_GET_OR_CREATE,
     methods::REMOTE_TOKEN_REVOKE,
     methods::REMOTE_TOKENS_LIST,
+    methods::SEARCH_FILES,
     methods::SEARCH_PROJECT,
     methods::SESSION_ARCHIVE_GET,
     methods::SESSION_ARCHIVE_SET,
@@ -191,6 +192,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_FORGET,
     methods::SESSIONS_HISTORY,
     methods::SESSIONS_SEARCH,
+    methods::SESSIONS_FIND,
     methods::SESSIONS_RECENT,
     methods::SESSIONS_RENAME,
     methods::SESSIONS_REPARENT,
@@ -290,6 +292,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BROWSER_WATCH,
     methods::BROWSER_UNWATCH,
     methods::BROWSER_INPUT,
+    methods::BROWSER_PICK,
     methods::BROWSER_DECIDE_SITE,
     methods::BROWSER_FORGET_SITE,
     methods::BROWSER_END,
@@ -631,6 +634,8 @@ pub mod methods {
     pub const REMOTE_TOKEN_REVOKE: &str = "remote.tokenRevoke";
     /// `remote.tokensList`
     pub const REMOTE_TOKENS_LIST: &str = "remote.tokensList";
+    /// `search.files`
+    pub const SEARCH_FILES: &str = "search.files";
     /// `search.project`
     pub const SEARCH_PROJECT: &str = "search.project";
     /// `sessionArchive.get`
@@ -731,6 +736,8 @@ pub mod methods {
     pub const SESSIONS_HISTORY: &str = "sessions.history";
     /// `sessions.search`
     pub const SESSIONS_SEARCH: &str = "sessions.search";
+    /// `sessions.find`
+    pub const SESSIONS_FIND: &str = "sessions.find";
     /// `sessions.recent`
     pub const SESSIONS_RECENT: &str = "sessions.recent";
     /// `sessions.rename`
@@ -929,6 +936,8 @@ pub mod methods {
     pub const BROWSER_UNWATCH: &str = "browser.unwatch";
     /// `browser.input`
     pub const BROWSER_INPUT: &str = "browser.input";
+    /// `browser.pick`
+    pub const BROWSER_PICK: &str = "browser.pick";
     /// `browser.decideSite`
     pub const BROWSER_DECIDE_SITE: &str = "browser.decideSite";
     /// `browser.forgetSite`

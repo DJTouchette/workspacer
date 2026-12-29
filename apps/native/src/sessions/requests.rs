@@ -909,6 +909,7 @@ impl Request {
                 })
                 .await??;
                 validate_attachment(&name, bytes.len())?;
+                let size = bytes.len();
                 let response = backend.call(methods::FILES_UPLOAD, json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
                 let path = crate::sessions::state::Uploaded::parse(&response)
                     .map(|uploaded| uploaded.path)
@@ -918,7 +919,7 @@ impl Request {
                     !path.contains(['\n', '\r', ']']),
                     "Upload returned an invalid path"
                 );
-                Ok(json!({"name":name,"path":path}))
+                Ok(json!({"name":name,"path":path,"size":size}))
             }
             Self::Previews { paths } => {
                 let mut previews = serde_json::Map::new();

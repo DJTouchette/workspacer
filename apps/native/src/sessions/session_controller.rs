@@ -718,7 +718,7 @@ impl ControllerLoop {
     }
 
     pub(crate) fn is_shell(&self, id: &str) -> bool {
-        self.retired_shells.contains(id)
+        self.view.sessions.ended_shells.contains(id)
             || self.shells.values().any(|s| s.id.as_deref() == Some(id))
     }
 

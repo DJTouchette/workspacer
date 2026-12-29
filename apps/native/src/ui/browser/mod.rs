@@ -3,12 +3,13 @@
 //! (`docs/architecture/browser.md`).
 //!
 //! `card` is the chat's word on a run, `pane` is the pane itself, `page` the live page and the user's input to
-//! it, `recordings` the list and the player. This file is what the
+//! it, `pick` pointing at an element for the agent, `recordings` the list and the player. This file is what the
 //! workspace does with them: open, follow the selected session, pop out,
 //! tell the user about a site the agent waits on.
 mod card;
 mod page;
 mod pane;
+mod pick;
 mod recordings;
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,7 @@ pub(in crate::ui) const PAGE_SIZE: &str = "lucide/monitor-smartphone.svg";
 pub(in crate::ui) const TRASH: &str = "lucide/trash-2.svg";
 pub(in crate::ui) const ELLIPSIS: &str = "lucide/ellipsis.svg";
 pub(in crate::ui) const POINTER: &str = "lucide/mouse-pointer-2.svg";
+pub(in crate::ui) const PICK: &str = "lucide/square-dashed-mouse-pointer.svg";
 pub(in crate::ui) const RECORDINGS: &str = "lucide/history.svg";
 
 pub(in crate::ui) fn icon(path: &'static str) -> Icon {

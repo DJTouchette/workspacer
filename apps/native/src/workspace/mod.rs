@@ -1,6 +1,7 @@
 //! Workspace: Projects, Project groups, Project links, pull requests and
 //! tickets.
 pub mod asks;
+pub mod file_mentions;
 pub mod files;
 pub mod git;
 pub mod pr_merge;
@@ -12,6 +13,7 @@ pub mod projects;
 pub mod pull_requests;
 pub mod references;
 pub mod requests;
+pub mod search;
 pub mod state;
 pub mod ticket_proposals;
 pub mod ticket_writes;

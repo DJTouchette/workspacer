@@ -29,8 +29,8 @@ use maintenance::*;
 use output::*;
 use pending::*;
 use reactions::*;
+use search::in_session::get_find;
 use search::*;
-pub use search::{find_match, needle_of};
 use sessions::*;
 use streams::*;
 use tasks::*;
@@ -329,6 +329,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/stream", get(stream_bytes))
         .route("/sessions/:id/transcript", get(get_transcript))
         .route("/sessions/:id/conversation", get(get_conversation))
+        .route("/sessions/:id/find", get(get_find))
         .route(
             "/sessions/:id/subagents/:agent_id/conversation",
             get(get_subagent_conversation),

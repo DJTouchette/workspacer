@@ -56,6 +56,7 @@ pub(crate) const PEER_READS: [&str; 18] = [
     methods::SESSIONS_RECENT,
     methods::SESSIONS_HISTORY,
     methods::SESSIONS_SEARCH,
+    methods::SESSIONS_FIND,
     methods::SESSIONS_KEPT,
     methods::SESSIONS_ORPHANS,
     methods::SESSIONS_FOR_DIRECTORY,

@@ -108,6 +108,42 @@ Caller cancellation or lost acknowledgement is not proof a mutation was rolled
 back and is not authorization to replay it. The spawn coordinator retains
 accepted work beyond its caller, and actual engine observations fence teardown.
 
+## Search in a project's files
+
+`search.project` (`workspace/search.rs`) runs ripgrep's libraries (`ignore`,
+`grep-*`) in the hub, so no `rg` has to be installed. The broker lets a local
+handler run to its end when its caller cancels, disconnects or times out,
+because a write must; only the reads in `STOPS_WITH_ITS_CALL`
+(`runtime/broker.rs`), so far this one, are aborted. That stops a search at the
+next file, read or match. Nothing can stop a pattern inside one line, so lines
+(2 MiB) and patterns are bounded, and after 15 seconds the call answers with
+what it has, `truncated` and `timedOut`, while the search keeps its permit
+until its last thread ends. A file with a longer line, or that cannot be read,
+is searched up to there and counted in `skipped`. A match's
+`column` counts bytes in the untrimmed line and `text` is cut at 300
+characters, so neither can place the match in the text shown: ask for
+`preview`, whose `start`/`end` are characters of the cut it returns. `.git` is
+skipped by the walk itself, never left to ignore rules, which a project file
+can override. Hidden and ignored files, and matching capitals regardless of
+the query's, are opt-in (`includeHidden`, `includeIgnored`, `ignoreCase`), so
+agents' `search_project` keeps ripgrep's defaults.
+
+## Files by name (`search.files`)
+
+`services/workspace/file_search.rs` keeps each folder's list in memory and matches
+there, so a client may ask on every pause in typing. The walk is the `ignore`
+crate, with no `rg` or Git needed: Git's own rules in a repository, `.gitignore`
+plus a short list of generated folders elsewhere. It stops at a file count and a
+time and then answers `truncated`. A query with no hit on an old list walks again
+before it says so.
+A disk that never answers (a dead network mount) keeps the
+thread that asked it, so each such folder gets one thread, not one per key typed,
+and gives its walk's turn back.
+
+What the composer inserts was tried against Claude Code 2.1: `@path` is attached
+only when it starts a word, and needs `@"…"` when the path has a space or does
+not end in an ASCII letter, digit or `_`.
+
 ## Persistence and retirement
 
 Current configuration has a Rust writer and, in the deprecated Electron app, a

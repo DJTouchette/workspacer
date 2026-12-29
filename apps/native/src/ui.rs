@@ -156,6 +156,7 @@ bundled_icons!(
     "lucide/trash-2.svg",
     "lucide/mouse-pointer-2.svg",
     "lucide/ellipsis.svg",
+    "lucide/square-dashed-mouse-pointer.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -444,6 +445,7 @@ actions!(
         RefEnter,
         RefClose,
         ModelMenuClose,
+        PickCancel,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -487,8 +489,12 @@ actions!(
         ViewerTab,
         ViewerToggleSource,
         ViewerFind,
+        FindInChat,
+        FindOlder,
+        FindNewer,
         ViewerSave,
         OpenEditor,
+        SearchProject,
         ToggleTerminal,
         ToggleBrowser,
         SwitchSession,
@@ -604,7 +610,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SlashEnter, Some("SlashMenu > Input")),
         KeyBinding::new("tab", SlashAccept, Some("SlashMenu > Input")),
         KeyBinding::new("escape", SlashClose, Some("SlashMenu > Input")),
-        // The open `#` menu, the same way.
+        // The open `#` or `@` menu, the same way.
         KeyBinding::new("up", RefUp, Some("RefMenu > Input")),
         KeyBinding::new("down", RefDown, Some("RefMenu > Input")),
         KeyBinding::new("enter", RefEnter, Some("RefMenu > Input")),
@@ -614,6 +620,9 @@ pub fn bind_keys(cx: &mut App) {
         // in it, ahead of the search field's own Escape.
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu > Input")),
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu")),
+        // The comment on a picked element, the same way.
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick > Input")),
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
@@ -659,11 +668,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-v", ViewerToggleSource, Some("FileViewer")),
         KeyBinding::new("ctrl-f", ViewerFind, Some("FileViewer")),
         KeyBinding::new("cmd-f", ViewerFind, Some("FileViewer")),
+        // Find in the chat. A terminal and a web page keep the key.
+        KeyBinding::new("ctrl-f", FindInChat, Some("Workspace")),
+        KeyBinding::new("cmd-f", FindInChat, Some("Workspace")),
+        KeyBinding::new("ctrl-f", FindInChat, Some("Workspace > Input")),
+        KeyBinding::new("cmd-f", FindInChat, Some("Workspace > Input")),
+        KeyBinding::new("ctrl-f", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("ctrl-f", gpui::NoAction, Some("BrowserPage")),
+        KeyBinding::new("cmd-f", gpui::NoAction, Some("BrowserPage")),
+        // Actions, so the key never reaches the field as text.
+        KeyBinding::new("enter", FindOlder, Some("ChatFind > Input")),
+        KeyBinding::new("shift-enter", FindNewer, Some("ChatFind > Input")),
         KeyBinding::new("ctrl-s", ViewerSave, Some("FileViewer")),
         KeyBinding::new("cmd-s", ViewerSave, Some("FileViewer")),
         // The editor on the selected session's folder, and its terminal.
         KeyBinding::new("ctrl-shift-e", OpenEditor, Some("Workspace")),
         KeyBinding::new("cmd-shift-e", OpenEditor, Some("Workspace")),
+        // Text search in that folder's files, from the chat or the editor.
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("FileViewer")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("FileViewer")),
         KeyBinding::new("g f", OpenEditor, Some("VimNormal")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("cmd-`", ToggleTerminal, Some("Workspace")),
@@ -726,7 +751,8 @@ type Groups = std::cell::RefCell<(std::sync::Weak<View>, Vec<Option<std::ops::Ra
 pub struct Workspace {
     /// The window's own workspace, or a chat beside it.
     role: side_chat::Role,
-    /// The side chats in this window.
+    /// The side chats in this window. Read while this workspace updates, so
+    /// never update it from inside an update of one of them.
     side_chats: Vec<gpui::WeakEntity<Workspace>>,
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
@@ -738,12 +764,15 @@ pub struct Workspace {
     merges: workspace::pr_merge::MergeUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
+    mentions: sessions::file_mentions::MentionsUi,
     /// Session details' Tickets & links card.
     session_refs: sessions::session_refs::SessionRefsUi,
     omni: shell::palette::OmniUi,
+    find: conversation::find::FindUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
+    shells: sessions::shells::Shells,
     browser: browser::BrowserUi,
     boards: shell::boards::BoardsUi,
     /// Everything but the docked terminal, as a view of its own; see
@@ -1060,7 +1089,7 @@ impl Workspace {
                 }
             },
         )];
-        // The `#` menu follows what is typed.
+        // The `#` and `@` menus follow what is typed.
         focus_watch.push(cx.subscribe_in(
             &composer,
             window,
@@ -1068,6 +1097,7 @@ impl Workspace {
                 match event {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
+                        this.follow_mention(cx);
                         this.follow_sent_draft(cx);
                         this.keep_drafts_soon(cx);
                         this.dismiss_suggestion_on_typing(cx);
@@ -1320,6 +1350,7 @@ impl Workspace {
         let model_menu = launch::model_menu::ModelMenuUi::new(window, cx);
         let queue = message_queue::QueueUi::new(window, cx);
         let omni = shell::palette::OmniUi::new(window, cx);
+        let find = conversation::find::FindUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
@@ -1340,10 +1371,13 @@ impl Workspace {
             merges: Default::default(),
             tickets: Default::default(),
             refs: Default::default(),
+            mentions: Default::default(),
             omni,
+            find,
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
+            shells: Default::default(),
             browser: Default::default(),
             boards: Default::default(),
             remote: Default::default(),
@@ -1648,6 +1682,25 @@ impl Workspace {
         }
     }
 
+    /// Record a launch's folder as recently used. One connection writes the
+    /// registry for the whole window, so its writes stay in order.
+    fn touch_project(&mut self, path: String, window: &Window, cx: &mut Context<Self>) {
+        let asked = path.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.touch_project(asked, window, cx)
+        }) {
+            return;
+        }
+        let _ = self.controller.command(Command::Request(
+            wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::TouchProject {
+                    path,
+                    at: timing::now_ms(),
+                },
+            ),
+        ));
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1882,14 +1935,7 @@ impl Workspace {
                     self.drop_review_start(window, cx);
                 }
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
-                    let _ = self.controller.command(Command::Request(
-                        wks_native::requests::ContextRequest::Workspace(
-                            wks_native::requests::WorkspaceRequest::TouchProject {
-                                path: launched,
-                                at: timing::now_ms(),
-                            },
-                        ),
-                    ));
+                    self.touch_project(launched, window, cx);
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
@@ -2278,6 +2324,7 @@ impl Workspace {
         }
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
+        self.sync_find(cx);
         if self.open_wait.1.pending() {
             let settled = !self.view.conversation.loading
                 && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref();
@@ -3255,6 +3302,7 @@ impl Render for Workspace {
             self.follow_browser(window, cx);
         }
         self.sync_chat_lines(window, cx);
+        self.sync_marks(cx);
         let terminal = self.render_terminal_overlay(window, cx);
         let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());

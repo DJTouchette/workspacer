@@ -23,9 +23,9 @@ had is listed under [What is not here](#what-is-not-here).
 | ACP agents | Any agent that speaks the Agent Client Protocol over stdio, added in `config.yaml`. It gets Workspacer's tools only if it accepts HTTP MCP servers. See [acp-agents.md](acp-agents.md) | Partial |
 | Access levels | Ask to approve (the default), Accept edits, Auto, Plan mode, Full access. Codex has only the first and the last. Copilot never asks for approval | Working |
 | Agents that start agents | `spawn_agent` starts a child on any provider above, in its own worktree if asked. The child sits under its parent, which is woken when it finishes, is blocked or is stopped | Working |
-| Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
+| Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree; set them in the folder's settings on the Projects page (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
 | Continue with another provider | "Continue with Codex…" and "Continue with Claude…" start the other agent in the same folder from a written summary | Working |
-| Pause and resume | A quiet Claude or Codex session pauses after 30 minutes and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
+| Pause and resume | A quiet Claude or Codex session pauses after 30 minutes, or what you choose under Settings → Background, and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
 | Agents that outlive the app | Each agent runs under `wks-shim`, so an update or a crash of the app does not stop it. The server download has it too, for a crash of the hub | Working |
 | Claude accounts | Two or more launch profiles can be chosen per session. Claude only | Working |
 
@@ -39,6 +39,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Changes per turn | Each turn that changed files in a git repository has a card with its files and diffs. "Restore files to before this turn" puts them back, with a preview and Undo; on Claude, "Rewind files to here" on a message opens it too. When another session worked in the folder, the card says so. Codex also has "Undo from here", which shortens the conversation and restores no files | Solid (not yet tried against every live provider) |
 | Background tasks | Claude's background shells and agents, each with a live log and a Stop button. See [background-tasks.md](features/background-tasks.md) | Working |
 | Usage | Limits per account in the sidebar, a context meter in the composer, and a note when a cold prompt cache will cost more. Costs are estimates, and newer GPT models show none | Working |
+| Name a file | Type `@` in the message box to find a file of the session's folder by name, on a linked machine too. The palette (`Ctrl/Cmd+K`) opens one. Files Git ignores are left out. App only | Working |
 | Attachments | Images and PDFs in the app, images from the phone | Working |
 | Codex Persistent mode | On models that offer it, `/persistent` keeps Codex working toward a goal within the turn | Partial (not yet tried on a live model that has it) |
 

@@ -61,8 +61,8 @@ pub fn token_at(draft: &str, cursor: usize) -> Option<Token> {
     })
 }
 
-/// An odd number of backticks before: the `#` is inside inline code.
-fn inside_code(before: &str) -> bool {
+/// An odd number of backticks before: the `#` (or `@`) is inside inline code.
+pub(super) fn inside_code(before: &str) -> bool {
     before.matches('`').count() % 2 == 1
 }
 

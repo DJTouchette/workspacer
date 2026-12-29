@@ -292,6 +292,15 @@ impl BlockHeights {
         self.0.borrow_mut().known.truncate(count);
     }
 
+    /// The room the blocks before `ix` take, as far as it is known.
+    pub fn above(&self, ix: usize) -> Pixels {
+        let heights = self.0.borrow();
+        let before = heights.known.iter().take(ix);
+        before
+            .filter_map(|known| known.height())
+            .fold(px(0.), |sum, height| sum + height)
+    }
+
     /// How many blocks have been measured.
     pub fn known(&self) -> usize {
         let heights = self.0.borrow();

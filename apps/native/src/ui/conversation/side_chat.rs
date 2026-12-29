@@ -43,6 +43,7 @@ pub(in crate::ui) struct Shared {
     appearance: Appearance,
     palette: Option<Palette>,
     saves: timing::SaveQueue,
+    shells: sessions::shells::Known,
 }
 
 impl Screen {
@@ -117,7 +118,11 @@ impl Workspace {
             .side_chats
             .iter()
             .filter_map(|chat| chat.upgrade())
-            .any(|chat| chat.read(cx).view.is_selected(session))
+            .any(|chat| {
+                let view = &chat.read(cx).view;
+                // One whose connection is down does not see the turn end.
+                view.shell.connected && view.is_selected(session)
+            })
     }
 
     /// The keyboard is in one of this window's side chats.
@@ -142,6 +147,7 @@ impl Workspace {
             appearance: self.appearance,
             palette: self.palette_override,
             saves: self.timing_saves.clone(),
+            shells: self.known_shells().clone(),
         }
     }
 
@@ -153,6 +159,7 @@ impl Workspace {
             && self.settings == chat.settings
             && self.settings_path == chat.settings_path
             && self.project_scope == chat.project_scope
+            && self.known_shells() == chat.known_shells()
     }
 
     fn follow_window(&mut self, shared: Shared, cx: &mut Context<Self>) {
@@ -161,6 +168,7 @@ impl Workspace {
         self.project_scope = shared.project_scope;
         self.appearance = shared.appearance;
         self.palette_override = shared.palette;
+        self.follow_shells(shared.shells, cx);
         // Text size, fonts and folding all change the height of rows.
         self.remeasure_chat();
         // A popped-out file or terminal draws in a window of its own.
@@ -212,6 +220,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        self.sync_marks(cx);
         let content = match self.screen {
             Screen::Changes => self.render_review(window, cx).into_any_element(),
             Screen::Conversation => {

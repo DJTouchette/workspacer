@@ -297,6 +297,15 @@ pub enum Request {
         cwd: String,
         query: String,
     },
+    /// Files of `cwd` matching a name (`search.files`), for the composer's
+    /// `@` menu or the palette; each has its own slot. `host` is the linked
+    /// machine the folder is on.
+    FileSearch {
+        host: Option<String>,
+        cwd: String,
+        query: String,
+        palette: bool,
+    },
     /// Tickets matching a key, number or title words (`tickets.search`), for
     /// the composer's `#` menu.
     TicketSearch {
@@ -466,6 +475,10 @@ pub enum Request {
         path: String,
         include_ignored: bool,
     },
+    /// Text search in a project's files on the session's machine. A newer
+    /// one takes its place, which cancels the call, and the hub then stops
+    /// searching (an older hub goes on to its end).
+    SearchProject(crate::workspace::search::Query),
     /// The pictures a previewed Markdown document shows, read on the
     /// session's machine by `fs.readImage` (bounded in number and size) and
     /// returned by path as PNGs no wider than the reading column needs.
@@ -511,6 +524,7 @@ impl Policy for Request {
             | Self::PrDetect { .. }
             | Self::PrProviders
             | Self::PrSearch { .. }
+            | Self::FileSearch { .. }
             | Self::TicketSearch { .. }
             | Self::TicketProviders
             | Self::GitServers
@@ -542,6 +556,7 @@ impl Policy for Request {
             | Self::BranchDiff { .. }
             | Self::Git(_)
             | Self::ListDir { .. }
+            | Self::SearchProject(_)
             | Self::DocumentImages { .. } => Vec::new(),
         }
     }
@@ -577,6 +592,8 @@ impl Policy for Request {
             Self::PrDetect { .. } => "pr-detect",
             Self::PrProviders => "pr-providers",
             Self::PrSearch { .. } => "pr-search",
+            Self::FileSearch { palette: false, .. } => "file-mentions",
+            Self::FileSearch { palette: true, .. } => "file-search",
             Self::TicketSearch { .. } => "ticket-search",
             Self::TicketProviders => "ticket-providers",
             Self::GitServers => "git-servers",
@@ -612,6 +629,7 @@ impl Policy for Request {
             Self::FilePreview { .. } => "file-preview",
             Self::SaveFile { .. } => "file-save",
             Self::ListDir { .. } => "file-tree",
+            Self::SearchProject(_) => "project-search",
             Self::DocumentImages { .. } => "document-images",
         }
     }
@@ -667,8 +685,11 @@ impl Policy for Request {
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
             Self::PrDetect { .. } => Some(methods::PR_DETECT),
+            Self::SearchProject(_) => Some(methods::SEARCH_PROJECT),
             Self::PrProviders => Some(methods::PR_PROVIDERS),
             Self::PrSearch { .. } => Some(methods::PR_SEARCH),
+            // A linked machine's own hub says whether it can.
+            Self::FileSearch { host, .. } => host.is_none().then_some(methods::SEARCH_FILES),
             Self::TicketSearch { .. } => Some(methods::TICKETS_SEARCH),
             Self::TicketProviders | Self::GitServers => Some(methods::TICKETS_PROVIDERS),
             Self::ProjectMemory => Some(methods::MEMORY_LIST),
@@ -715,6 +736,13 @@ impl Policy for Request {
             (Self::WorktreeBases { cwd, .. }, Self::WorktreeBases { cwd: was, .. }) => {
                 cwd == was && !before_failed
             }
+            // The menu narrows what it shows as the name is typed.
+            (
+                Self::FileSearch { host, cwd, .. },
+                Self::FileSearch {
+                    host: on, cwd: was, ..
+                },
+            ) => host == on && cwd == was && !before_failed,
             // Looking again keeps what was found.
             (Self::Worktrees { cwd }, Self::Worktrees { cwd: was })
             | (Self::WorktreeCheck { cwd, .. }, Self::WorktreeCheck { cwd: was, .. }) => {
@@ -973,6 +1001,18 @@ impl Request {
                     )
                     .await
             }
+            Self::FileSearch {
+                host, cwd, query, ..
+            } => {
+                let method = match host {
+                    Some(host) => format!("hub:{host}/{}", methods::SEARCH_FILES),
+                    None => methods::SEARCH_FILES.to_owned(),
+                };
+                let limit = crate::workspace::file_mentions::MENU_FILES;
+                backend
+                    .call(&method, json!({"cwd":cwd,"query":query,"limit":limit}))
+                    .await
+            }
             Self::TicketSearch { query } => {
                 backend
                     .call(methods::TICKETS_SEARCH, json!({"query":query,"limit":8}))
@@ -1226,6 +1266,16 @@ impl Request {
                 );
                 Ok(value)
             }
+            Self::SearchProject(query) => {
+                let value = backend
+                    .call(methods::SEARCH_PROJECT, query.params())
+                    .await?;
+                ensure!(
+                    lists(&value, "results"),
+                    "The hub returned no search results."
+                );
+                Ok(value)
+            }
             Self::DocumentImages { paths } => {
                 let mut pictures = serde_json::Map::new();
                 for path in paths.iter().take(crate::conversation::document::MAX_IMAGES) {
@@ -1340,40 +1390,53 @@ async fn save_project(
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
     // registry transaction, so a slow host never holds the write lock and a
     // failed download saves nothing rather than a half-applied identity.
-    let resolved;
-    let change = match change {
-        crate::workspace::projects::Patch::Identity(identity) => {
-            let mut identity = identity.normalized()?;
-            if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
-                let stored = backend
-                    .call(
-                        methods::UI_DOWNLOAD_PROJECT_ICON,
-                        json!({"url":identity.favicon}),
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
-                let ack = Ack::parse(&stored);
-                ensure!(
-                    !ack.refused(),
-                    "Couldn't download the icon: {}",
-                    ack.error().unwrap_or("refused")
-                );
-                identity.icon_file = StoredIcon::parse(&stored)
-                    .file
-                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
-                identity = identity.normalized()?;
-            }
-            resolved = crate::workspace::projects::Patch::Identity(identity);
-            &resolved
-        }
-        other => other,
-    };
+    let change = &with_icon(backend, change).await?;
     let mut revision = backend.project_write().await;
     let current = backend.call(methods::CONFIG_GET, json!({})).await?;
     let partial = crate::workspace::projects::patch(&current, path, change)?;
     let saved = backend.call(methods::CONFIG_SAVE, partial).await?;
     crate::workspace::projects::verify(&saved, path, change)?;
     Ok(project_snapshot(&saved, &mut revision))
+}
+
+/// `change` with a new icon URL downloaded by the hub.
+async fn with_icon(
+    backend: &Backend,
+    change: &crate::workspace::projects::Patch,
+) -> Result<crate::workspace::projects::Patch> {
+    use crate::workspace::projects::Patch;
+    let identity = match change {
+        Patch::Identity(identity) => identity,
+        Patch::Settings(changes) => {
+            let mut done = Vec::new();
+            for change in changes {
+                done.push(Box::pin(with_icon(backend, change)).await?);
+            }
+            return Ok(Patch::Settings(done));
+        }
+        other => return Ok(other.clone()),
+    };
+    let mut identity = identity.normalized()?;
+    if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
+        let stored = backend
+            .call(
+                methods::UI_DOWNLOAD_PROJECT_ICON,
+                json!({"url":identity.favicon}),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
+        let ack = Ack::parse(&stored);
+        ensure!(
+            !ack.refused(),
+            "Couldn't download the icon: {}",
+            ack.error().unwrap_or("refused")
+        );
+        identity.icon_file = StoredIcon::parse(&stored)
+            .file
+            .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
+        identity = identity.normalized()?;
+    }
+    Ok(Patch::Identity(identity))
 }
 
 /// Compare and write under the owning host's file lock. The distinct method
