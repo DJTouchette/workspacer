@@ -129,7 +129,10 @@ async fn build(
     let packing = packing.config(&["pack.packSizeLimit=0"]);
     let name = paths::git_argument(&made.join("objects"))?;
     let args = ["pack-objects", "--revs", "--quiet", &name];
-    let id = packing.text(&args, Some(wanted.as_bytes())).await?;
+    let id = match packing.text(&args, Some(wanted.as_bytes())).await {
+        Err(_) if repo.partial().await? => return Err(MoveError::PartialSource),
+        id => id?,
+    };
     let file = scratch.join(DATA_FILE);
     std::fs::rename(made.join(format!("objects-{id}.pack")), &file)?;
     let data = blocking(|| describe(&file))?;
@@ -362,6 +365,7 @@ async fn not_sent(repo: &Repo, scan: &Scan, sending: &Sending) -> Result<NotSent
         lfs_contents: Names::of(lfs.contents),
         lfs_unchecked: lfs.unchecked,
         submodules: Names::of(submodules.map(|(path, _)| path.clone()).collect()),
+        submodules_unproven: Names::of(scan.unproven.clone()),
         empty_folders: Names::of(scan.empty_folders.clone()),
         unmarked_files: scan.marked,
         line_endings: scan.line_endings,

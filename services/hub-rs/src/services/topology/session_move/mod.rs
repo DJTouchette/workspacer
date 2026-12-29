@@ -122,6 +122,10 @@ pub struct NotSent {
     pub lfs_unchecked: bool,
     /// Submodules, of which only the commit id is sent.
     pub submodules: Names,
+    /// Those of them, and of the ones inside them, whose commit is only known
+    /// by a tag and so may be on no remote.
+    #[serde(default)]
+    pub submodules_unproven: Names,
     pub empty_folders: Names,
     /// Unchanged files marked assume-unchanged or skip-worktree. They are
     /// there, but without the mark.

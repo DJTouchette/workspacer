@@ -48,6 +48,8 @@ pub enum MoveError {
     MissingCommits(Vec<String>),
     /// The project here leaves objects out, and some of them are needed.
     PartialClone,
+    /// The same of the project that is packed.
+    PartialSource,
     Collision(Vec<String>),
     LinksUnsupported(String),
     NoFreeName,
@@ -161,6 +163,10 @@ impl std::fmt::Display for MoveError {
             PartialClone => write!(
                 f,
                 "This project is a partial clone, and it lacks files that the work builds on. Run git fetch --refetch --no-filter in it first."
+            ),
+            PartialSource => write!(
+                f,
+                "This project is a partial clone, and it lacks files that have to be sent. Run git fetch --refetch --no-filter in it first."
             ),
             Collision(paths) => write!(
                 f,

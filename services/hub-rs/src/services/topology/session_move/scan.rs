@@ -72,6 +72,8 @@ pub(super) struct Scan {
     pub empty_folders: Vec<String>,
     /// Entries with an assume-unchanged or skip-worktree mark.
     pub marked: u64,
+    /// See [`super::NotSent::submodules_unproven`].
+    pub unproven: Vec<String>,
     /// See [`super::NotSent::line_endings`].
     pub line_endings: u64,
 }
@@ -158,6 +160,13 @@ impl Repo {
             name.strip_prefix("refs/heads/")
                 .map_or(name.clone(), str::to_owned)
         }))
+    }
+
+    /// Whether this copy may leave out objects its history has.
+    pub async fn partial(&self) -> Result<bool> {
+        let key = r"^(extensions\.partialclone|remote\..*\.promisor)$";
+        let set = self.git.ask(&["config", "--get-regexp", key]).await?;
+        Ok(set.is_some())
     }
 
     pub async fn object_store(&self) -> Result<PathBuf> {
@@ -325,13 +334,13 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
             .filter(|e| e.item.kind == FileKind::Submodule)
             .map(|e| e.path.as_str());
         let walk = Walk {
-            repo,
+            root: &repo.root,
             known: known.chain(ignored.iter().map(String::as_str)).collect(),
             skipped: submodules
                 .chain(ignored.iter().filter_map(|path| path.strip_suffix('/')))
                 .collect(),
         };
-        let walked = blocking(|| walk.run())?;
+        let walked = blocking(|| walk.run(|path| identity(repo, path)))?;
         refuse_special(&git, walked.special).await?;
         if !walked.unknown.is_empty() {
             return Err(MoveError::Overlooked(walked.unknown));
@@ -340,12 +349,14 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
     };
 
     let mut working = BTreeMap::new();
+    let mut unproven = Vec::new();
     let mut wanted = Vec::new();
     for entry in &entries {
         if entry.item.kind == FileKind::Submodule
             && std::fs::symlink_metadata(repo.root.join(&entry.path)).is_ok_and(|m| m.is_dir())
         {
-            submodule::check(repo, &entry.path, &entry.item.id, scratch).await?;
+            let checked = submodule::check(repo, &entry.path, &entry.item.id, scratch);
+            unproven.extend(checked.await?);
             let found = Found {
                 kind: FileKind::Submodule,
                 id: entry.item.id.clone(),
@@ -399,6 +410,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
         working,
         ignored,
         empty_folders,
+        unproven,
         marked: entries
             .iter()
             .filter(|e| e.skip_worktree || e.assume_unchanged)
@@ -528,7 +540,7 @@ async fn refuse_special(git: &Git, mut special: Vec<String>) -> Result<()> {
 /// without a word: repositories inside this one, special files, folders it
 /// may not read, and anything else it does not list.
 struct Walk<'a> {
-    repo: &'a Repo,
+    root: &'a Path,
     known: HashSet<&'a str>,
     skipped: HashSet<&'a str>,
 }
@@ -539,15 +551,33 @@ struct Walked {
     empty: Vec<String>,
 }
 impl Walk<'_> {
-    fn run(&self) -> Result<Walked> {
+    /// `identity`: which file or folder a name leads to here, as [`unmatched`]
+    /// wants it.
+    fn run<Id: Eq + std::hash::Hash>(
+        &self,
+        identity: impl Fn(&str) -> Option<Id>,
+    ) -> Result<Walked> {
         let mut walked = Walked::default();
         let mut listed = HashSet::new();
+        let mut skipped: HashSet<_> = self.skipped.iter().copied().filter_map(&identity).collect();
+        let mut maybe_skipped = Vec::new();
         let mut folders = vec![String::new()];
-        while let Some(folder) = folders.pop() {
+        loop {
+            let Some(folder) = folders.pop() else {
+                if maybe_skipped.is_empty() {
+                    break;
+                }
+                // Now that every name is seen: which are not to be skipped?
+                let unseen = self.skipped.iter().filter(|path| !listed.contains(**path));
+                let found = std::mem::take(&mut maybe_skipped);
+                folders = unmatched(found, unseen.copied(), &identity);
+                skipped.clear();
+                continue;
+            };
             let read =
                 |error| MoveError::reading(if folder.is_empty() { "." } else { &folder }, error);
             let mut empty = true;
-            for entry in std::fs::read_dir(self.repo.root.join(&folder)).map_err(read)? {
+            for entry in std::fs::read_dir(self.root.join(&folder)).map_err(read)? {
                 let entry = entry.map_err(read)?;
                 empty = false;
                 let name = entry.file_name();
@@ -568,9 +598,12 @@ impl Walk<'_> {
                 };
                 let kind = entry.file_type().map_err(read)?;
                 if self.skipped.contains(path.as_str()) {
+                    listed.insert(path);
                     continue;
                 }
-                if kind.is_dir() {
+                if kind.is_dir() && identity(&path).is_some_and(|id| skipped.contains(&id)) {
+                    maybe_skipped.push(path);
+                } else if kind.is_dir() {
                     folders.push(path);
                 } else if !kind.is_file() && !kind.is_symlink() {
                     walked.special.push(path);
@@ -588,15 +621,14 @@ impl Walk<'_> {
         // names than git keeps.
         if !walked.unknown.is_empty() {
             let unseen = self.known.iter().filter(|path| !listed.contains(**path));
-            let identity = |path: &str| identity(self.repo, path);
-            walked.unknown = unmatched(walked.unknown, unseen.copied(), identity);
+            walked.unknown = unmatched(walked.unknown, unseen.copied(), &identity);
         }
         walked.empty.sort();
         Ok(walked)
     }
 }
 
-/// Those of `on_disk` that are none of the `known` files under another
+/// Those of `on_disk` that are none of the `known` names under another
 /// spelling. `known`: names git has that no folder lists. `identity`: which
 /// file a name leads to here. Two that lead to one known name are both in the
 /// answer: git speaks of one of them only.
@@ -909,6 +941,30 @@ mod tests {
         assert_eq!(left(&["Dir/A", "new"], &["dir/a", "gone"]), ["new"]);
         // Two in a folder that does tell them apart.
         assert_eq!(left(&["a.TXT", "A.txt"], &["a.txt"]), ["A.txt", "a.TXT"]);
+    }
+
+    #[test]
+    fn a_skipped_folder_is_not_entered_under_another_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        // As a disk may list `caf\u{e9}/lib`, which git speaks of.
+        let listed = "cafe\u{301}/lib";
+        std::fs::create_dir_all(dir.path().join(listed).join("nested/.git")).unwrap();
+        let walk = Walk {
+            root: dir.path(),
+            known: HashSet::new(),
+            skipped: HashSet::from(["caf\u{e9}/lib"]),
+        };
+        let composed = |path: &str| Some(path.replace("e\u{301}", "\u{e9}"));
+        let walked = walk.run(composed).unwrap();
+        assert_eq!((walked.unknown, walked.empty), (vec![], vec![]));
+        // Another folder than the skipped one is.
+        let nested = MoveError::NestedRepositories(vec![format!("{listed}/nested")]);
+        let apart = |path: &str| Some(path.to_owned());
+        assert_eq!(walk.run(apart).err(), Some(nested.clone()));
+        // One of two that claim to be it may hold work.
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        let same = |path: &str| (path != "cafe\u{301}").then_some(());
+        assert_eq!(walk.run(same).err(), Some(nested));
     }
 
     #[test]
