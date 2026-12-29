@@ -265,7 +265,7 @@ impl Workspace {
                 "Check its site, token file and projects in Settings. They are saved on the hub's machine."
             }
             "github" => {
-                "Sign in on the hub's machine with `gh auth login`, as for pull requests, and check the projects in Settings."
+                "Sign in on the hub's machine with `gh auth login`, as for pull requests, and check the repositories in Settings."
             }
             _ => SETUP,
         };
@@ -490,10 +490,27 @@ impl Workspace {
         // hundreds of comments. A refresh keeps it on screen.
         let ticket = mine.then(|| slot.value.clone()).flatten();
         let Some(ticket) = ticket else {
-            return page.child(match slot.failure().filter(|_| mine) {
-                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
-                None => chrome::notice_line(format!("Loading {key}…"), chrome::Tone::Loading, p),
+            let Some(error) = slot.failure().filter(|_| mine) else {
+                let loading = format!("Loading {key}…");
+                return page.child(chrome::notice_line(loading, chrome::Tone::Loading, p));
+            };
+            // On GitHub `owner/repo#12` may be a pull request, which its page
+            // leads to.
+            let trackers = self.view.workspace.ticket_providers.value.as_ref();
+            let tracker = trackers.and_then(|all| all.of(key));
+            let label = tracker.map_or("Jira", |tracker| tickets::tracker_label(&tracker.id));
+            let open = self.ticket_url(key).map(|url| {
+                self.button("ticket-open-unread", tickets::open_label(label), true)
+                    .debug_selector(|| "ticket-open-unread".into())
+                    .on_click(move |_, _, cx| cx.open_url(&url))
             });
+            return page
+                .child(chrome::notice_line(
+                    error.to_owned(),
+                    chrome::Tone::Error,
+                    p,
+                ))
+                .child(div().flex().children(open));
         };
         let mut page = page
             .child(self.render_ticket_header(&ticket, cx))

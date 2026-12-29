@@ -253,6 +253,20 @@ fn github_needs_only_its_repositories(cx: &mut TestAppContext) {
         15,
         hub(json!(null)),
     );
+    // An Enterprise site alone has no issues to show or to test.
+    page.answer(
+        ShellRequest::HubSettings { set: None },
+        16,
+        hub(json!({"site": "https://github.acme.com"})),
+    );
+    effects(&mut page.commands);
+    tap(&mut page.visual, "github-server-test");
+    assert_eq!(page.tests_asked(), 0);
+    page.answer(
+        ShellRequest::HubSettings { set: None },
+        17,
+        hub(json!(null)),
+    );
     let bounds = |page: &mut Opened, id| page.visual.debug_bounds(id).is_some();
     assert!(bounds(&mut page, "setting-github-issues"));
     assert!(bounds(&mut page, "github-projects-input"));
@@ -276,7 +290,7 @@ fn github_needs_only_its_repositories(cx: &mut TestAppContext) {
     // Saved: tested without another click.
     page.answer(
         ShellRequest::HubSettings { set: Some(change) },
-        16,
+        18,
         hub(kept),
     );
     assert_eq!(page.tests_asked(), 1);
@@ -284,7 +298,7 @@ fn github_needs_only_its_repositories(cx: &mut TestAppContext) {
         &page.workspace,
         &mut page.visual,
         ContextRequest::Workspace(WorkspaceRequest::GitServers),
-        17,
+        19,
         json!([{"id": "github", "label": "GitHub", "site": "https://github.com",
             "available": true, "signedIn": true, "user": "dana", "transport": "gh",
             "projects": ["acme/web", "acme/api"], "problems": []}]),
