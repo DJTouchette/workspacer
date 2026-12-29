@@ -10,7 +10,7 @@ impl Workspace {
         self.view.shell.connected
             && !self.demo
             && self.selected_session().is_some_and(|s| {
-                s.cwd.as_str() == cwd
+                s.folder() == cwd
                     && s.read_only_notice().is_none()
                     && !self.nothing_to_resume(s)
                     && (!s.stopped() || self.resumable(s))
