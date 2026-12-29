@@ -1518,6 +1518,44 @@ async fn a_move_ends_when_its_source_can_never_be_marked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_allows_it_again_is_still_marked() {
+    let world = World::new().await;
+    world.session(&world.there);
+    let target = &world.here.fake;
+    target.hold.send_replace("started");
+    let id = world.begin(json!({"from": "box"})).await;
+    target.wait_at("started").await;
+    let tokens = std::fs::read_to_string(world.there.tokens()).unwrap();
+    let less = tokens.replace("\"operator\"", "\"triage\"");
+    assert_ne!(less, tokens);
+    std::fs::write(world.there.tokens(), less).unwrap();
+    // The open link still has what it began with until this is noticed.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    target.hold.send_replace("");
+    let row = world.settles(&id, "stopped").await;
+    assert_eq!(row["reached"], "started");
+    assert!(row["why"].as_str().unwrap().contains("Full control"));
+
+    std::fs::write(world.there.tokens(), tokens).unwrap();
+    // The link connects again with the access it has now.
+    let mut row = Value::Null;
+    for _ in 0..100 {
+        row = world.row(&id).await;
+        match row["state"].as_str() {
+            Some("done") => break,
+            Some("stopped") => world.go("sessions.moveResume", &id).await,
+            _ => (),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(row["state"], "done", "{row:#}");
+    assert!(!row["notes"].to_string().contains("could not be marked"));
+    let marked = &world.there.journal("source")[0]["released"]["continuedOn"];
+    assert_eq!(marked["sessionId"], row["newSessionId"]);
+    assert_eq!(target.launches().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn notes_that_did_not_arrive_are_kept_and_nothing_starts_again() {
     // Also when it is a cancel that finds out that the session started.
     for cancelled in [false, true] {

@@ -449,7 +449,7 @@ impl Driver {
         let mut notes = Vec::new();
         if ask.brief == Brief::Agent {
             notes.push(format!(
-                "The agent on {} writes the notes for the new session. That adds a turn to its conversation and uses tokens, and the agent could change files while it does.",
+                "If it is still running, the agent on {} writes the notes for the new session. That adds a turn to its conversation and uses tokens, and the agent could change files while it does.",
                 named(&ask.from)
             ));
         }
@@ -1041,12 +1041,13 @@ impl Driver {
         let released = self
             .ask::<Release>(&row.from, methods::MOVES_RELEASE, params, None, STEP)
             .await;
-        // Asking again would not help; the work goes on over there.
+        // Asking again would not help; the work goes on over there. A link
+        // that has too little access can be put right, and then it is asked.
         let unmarked = match &released {
             Ok(released) if released.unknown => {
                 Some("That computer does not know this move any more.")
             }
-            Err(Fail::Shut(why)) => Some(why.as_str()),
+            Err(Fail::Shut(why)) if !self.routes.has_peer(&row.from) => Some(why.as_str()),
             _ => None,
         };
         if let Some(why) = unmarked {
