@@ -685,6 +685,44 @@ fn a_linked_machines_paused_session_is_resumed_on_that_machine(cx: &mut TestAppC
     assert_eq!(routed.params["message"], "carry on");
 }
 
+/// A bus request may be an agent's: it starts no shell on another machine.
+#[gpui::test]
+fn a_bus_request_opens_no_terminal_on_a_linked_machine(cx: &mut TestAppContext) {
+    use wks_native::shell::ui_requests::{Request, parse};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    let asked = [
+        (
+            "command.open_pane",
+            serde_json::json!({"paneType":"terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"toggle-terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"new-terminal"}),
+        ),
+    ];
+    for (number, (topic, data)) in asked.into_iter().enumerate() {
+        let (intent, payload) = parse(topic, &data).unwrap().unwrap();
+        let mut view = linked(REMOTE, true);
+        view.shell.ui_requests.push(Request {
+            number: number as u64 + 1,
+            intent,
+            payload,
+        });
+        show(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| {
+            assert!(!this.terminal.open, "{topic} {data}");
+            assert!(this.extras.notice.contains("another machine"));
+        });
+        let sent = effects(&mut commands);
+        assert!(!sent.iter().any(|c| matches!(c, Command::Terminal(_))));
+    }
+}
+
 #[gpui::test]
 fn a_linked_machines_terminal_opens_in_the_sessions_folder_there(cx: &mut TestAppContext) {
     use wks_native::sessions::terminal::Command as T;

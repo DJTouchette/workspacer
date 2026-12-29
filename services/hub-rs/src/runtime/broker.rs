@@ -284,14 +284,16 @@ impl Core {
             {
                 continue;
             }
-            // A link carries everything of this hub, so a noisy terminal shown
-            // over it leaves half the room to the sessions.
-            let crowds = peer.identity.federated
-                && event.topic.starts_with("pty.bytes.")
-                && peer.events.capacity() <= peer.events.max_capacity() / 2;
             // Marked under the lock the reader drains its backlog under, so
             // what is told in place of this event comes after every older one.
             let mut marks = peer.desynced.lock().unwrap();
+            // A link carries everything of this hub, so a noisy terminal shown
+            // over it leaves half the room to the sessions. What follows a gap
+            // is of no use: it is told to start over once the rest is out.
+            let crowds = peer.identity.federated
+                && event.topic.starts_with("pty.bytes.")
+                && (peer.events.capacity() <= peer.events.max_capacity() / 2
+                    || marks.contains(&event.topic));
             if crowds || peer.events.try_send(shared.clone()).is_err() {
                 let repaired = event.topic.starts_with("pty.bytes.")
                     || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation."));

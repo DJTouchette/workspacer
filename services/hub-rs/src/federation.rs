@@ -646,10 +646,9 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
             }
         };
         let mut events = client.events();
-        // The peer dropped the leases with the last link: who still shows a
-        // terminal there attaches again when a keepalive says so.
-        link.watched.clear();
-        if link.watched.ask(&client).await.is_err() {
+        // Who still shows a terminal there attaches again when a keepalive
+        // says so.
+        if link.watched.begin(&client).await.is_err() {
             let reason = client.disconnected_reason().await;
             if reason.is_power_paused() {
                 if !pause(&hub, &link).await {

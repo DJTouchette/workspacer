@@ -502,6 +502,10 @@ async fn a_linked_machines_shell_is_driven_from_here_and_only_while_it_is_shown(
         .await
         .unwrap();
     while second_events.try_recv().is_ok() {}
+    // Nor is it sent: that hub has output to publish only while attached.
+    let there = Client::connect(&studio.handle()).await.unwrap();
+    let mut sent = there.events();
+    there.topics(["pty.bytes.*".into()].into()).await.unwrap();
     second
         .call(
             "hub:studio/sessions.terminalInput",
@@ -519,6 +523,30 @@ async fn a_linked_machines_shell_is_driven_from_here_and_only_while_it_is_shown(
     })
     .await;
     assert!(quiet.is_err(), "{:?}", quiet.map(|event| event.topic));
+    assert!(sent.try_recv().is_err());
+
+    // One window goes as another comes: whoever is last keeps its stream.
+    for _ in 0..20 {
+        let attach = |client: &Client| {
+            let (client, target) = (client.clone(), target.clone());
+            async move {
+                client
+                    .call("hub:studio/sessions.attachTerminal", target)
+                    .await
+            }
+        };
+        attach(&first).await.unwrap();
+        let gone = first.call("hub:studio/sessions.detachTerminal", target.clone());
+        let (gone, came) = tokio::join!(gone, attach(&second));
+        gone.unwrap();
+        came.unwrap();
+        assert_eq!(keep(second.clone()).await["ok"], true);
+        second
+            .call("hub:studio/sessions.detachTerminal", target.clone())
+            .await
+            .unwrap();
+    }
+    while second_events.try_recv().is_ok() {}
 
     // Attached again, the screen is replayed, and its end is told.
     second

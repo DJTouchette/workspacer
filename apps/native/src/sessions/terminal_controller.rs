@@ -278,6 +278,10 @@ impl ControllerLoop {
                 let Some(shell) = self.shells.get_mut(&agent) else {
                     return;
                 };
+                // Its screen stands still: nothing is typed unseen.
+                if shell.wanted && shell.id.is_some() && !shell.attached {
+                    return;
+                }
                 if shell.input.len() + bytes.len() > MAX_TERMINAL_INPUT {
                     self.set_terminal(&agent, |t| {
                         t.error = Some(
@@ -764,6 +768,22 @@ impl ControllerLoop {
             {
                 self.create_shell(&agent);
             }
+        }
+    }
+
+    /// A linked machine is back: what is shown of it and could not be
+    /// attached is tried again.
+    pub(crate) async fn reattach_terminals_on(&mut self, host: &str) {
+        let shown: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(agent, s)| {
+                s.wanted && !s.attached && federation::host_of(agent) == Some(host)
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in shown {
+            self.attach_shell(&agent).await;
         }
     }
 

@@ -22,9 +22,10 @@ pub(super) struct Watched {
     /// By the id they have there: the connections here that show one, and
     /// when each lease ends.
     viewers: Mutex<BTreeMap<String, BTreeMap<u64, Instant>>>,
-    /// Held while the link's topics change, so the last change is what the
-    /// peer is left with.
-    asking: tokio::sync::Mutex<()>,
+    /// Held from a change of the viewers until the peer has answered for it.
+    /// The peer has one lease for all of them, so one viewer's goodbye must
+    /// not arrive after the next one's hello.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl Watched {
@@ -60,6 +61,13 @@ impl Watched {
         }
         last
     }
+    fn lapses(&self, now: Instant) -> bool {
+        let viewers = self.viewers.lock().unwrap();
+        viewers
+            .values()
+            .flat_map(|held| held.values())
+            .any(|deadline| *deadline < now)
+    }
     /// Drops the viewers whose lease ended; the terminals left with none.
     fn lapse(&self, now: Instant) -> Vec<String> {
         let mut over = Vec::new();
@@ -71,9 +79,6 @@ impl Watched {
             !held.is_empty()
         });
         over
-    }
-    pub(super) fn clear(&self) {
-        self.viewers.lock().unwrap().clear();
     }
     fn terminals(&self) -> Vec<String> {
         self.viewers.lock().unwrap().keys().cloned().collect()
@@ -92,10 +97,38 @@ impl Watched {
             .chain(shown.iter().map(|id| format!("{PTY_BYTES_PREFIX}{id}")))
             .collect()
     }
-    /// Ask `client`'s hub for what is shown now.
-    pub(super) async fn ask(&self, client: &Client) -> Result<()> {
-        let _asking = self.asking.lock().await;
+    /// A new link: the peer dropped the leases with the last one.
+    pub(super) async fn begin(&self, client: &Client) -> Result<()> {
+        let _turn = self.turn.lock().await;
+        self.viewers.lock().unwrap().clear();
+        self.ask(client).await
+    }
+    /// Ask `client`'s hub for what is shown now. In a turn.
+    async fn ask(&self, client: &Client) -> Result<()> {
         client.topics(self.topics()).await
+    }
+    async fn attach(&self, client: &Client, terminal: &str, viewer: u64) -> Result<Value> {
+        let _turn = self.turn.lock().await;
+        self.add(terminal, viewer)?;
+        // Asked for first: the peer sends the screen as it attaches.
+        let attached = match self.ask(client).await {
+            Ok(()) => call(client, methods::SESSIONS_ATTACH_TERMINAL, terminal).await,
+            Err(error) => Err(error),
+        };
+        if attached.is_err() {
+            self.remove(terminal, viewer);
+            let _ = self.ask(client).await;
+        }
+        attached
+    }
+    async fn detach(&self, client: &Client, terminal: &str, viewer: u64) -> Result<Value> {
+        let _turn = self.turn.lock().await;
+        if !self.remove(terminal, viewer) {
+            return Ok(json!({"ok": true}));
+        }
+        let detached = call(client, methods::SESSIONS_DETACH_TERMINAL, terminal).await;
+        self.ask(client).await?;
+        detached
     }
     /// An event about a terminal, as it is published here: only of one that
     /// is shown, and under the key it has here.
@@ -133,26 +166,25 @@ impl Watched {
     }
 }
 
+async fn call(client: &Client, method: &str, terminal: &str) -> Result<Value> {
+    let params = json!({"sessionId": terminal});
+    client
+        .call_with_timeout(method, params, forwarding_budget(method))
+        .await
+}
+
 /// End what no viewer holds any more. The peer's own lease ends it as well,
 /// so an unanswered call is let go.
 pub(super) fn sweep(link: &Link, client: &Client) {
-    let over = link.watched.lapse(Instant::now());
-    if over.is_empty() {
+    if !link.watched.lapses(Instant::now()) {
         return;
     }
     let watched = link.watched.clone();
     let client = client.clone();
     tokio::spawn(async move {
-        for terminal in over {
-            // Shown again meanwhile.
-            if !watched.shows(&terminal) {
-                let _ = client
-                    .call(
-                        methods::SESSIONS_DETACH_TERMINAL,
-                        json!({"sessionId": terminal}),
-                    )
-                    .await;
-            }
+        let _turn = watched.turn.lock().await;
+        for terminal in watched.lapse(Instant::now()) {
+            let _ = call(&client, methods::SESSIONS_DETACH_TERMINAL, &terminal).await;
         }
         let _ = watched.ask(&client).await;
     });
@@ -178,36 +210,23 @@ impl Routes {
         }
         let terminal = terminal_id(params["sessionId"].as_str().unwrap_or_default())?.to_owned();
         let (watched, client) = self.linked(peer)?;
-        let params = json!({"sessionId": terminal});
-        match method {
-            methods::SESSIONS_ATTACH_TERMINAL => {
-                watched.add(&terminal, viewer)?;
-                // Asked for first: the peer sends the screen as it attaches.
-                let attached = match watched.ask(&client).await {
-                    Ok(()) => self.forward(peer, method, params).await,
-                    Err(error) => Err(error),
-                };
-                if attached.is_err() {
-                    watched.remove(&terminal, viewer);
-                    let _ = watched.ask(&client).await;
-                }
-                attached
+        if method == methods::SESSIONS_TERMINAL_KEEPALIVE {
+            if !watched.renew(&terminal, viewer) {
+                return Ok(json!({"ok": false}));
             }
-            methods::SESSIONS_TERMINAL_KEEPALIVE => {
-                if !watched.renew(&terminal, viewer) {
-                    return Ok(json!({"ok": false}));
-                }
-                self.forward(peer, method, params).await
-            }
-            _ => {
-                if !watched.remove(&terminal, viewer) {
-                    return Ok(json!({"ok": true}));
-                }
-                let detached = self.forward(peer, method, params).await;
-                watched.ask(&client).await?;
-                detached
-            }
+            return self
+                .forward(peer, method, json!({"sessionId": terminal}))
+                .await;
         }
+        // Carried through even if the connection that asked goes meanwhile.
+        let attach = method == methods::SESSIONS_ATTACH_TERMINAL;
+        tokio::spawn(async move {
+            match attach {
+                true => watched.attach(&client, &terminal, viewer).await,
+                false => watched.detach(&client, &terminal, viewer).await,
+            }
+        })
+        .await?
     }
     fn linked(&self, peer: &str) -> Result<(Arc<Watched>, Client)> {
         let links = self.links.lock().unwrap();

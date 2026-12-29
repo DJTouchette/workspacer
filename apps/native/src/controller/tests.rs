@@ -3704,6 +3704,39 @@ mod federation_tests {
     }
 
     #[tokio::test]
+    async fn a_shown_terminal_there_is_attached_when_its_machine_is_back() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        ctl.adopt_shell(key.clone(), qualify("studio", "t1").to_string());
+        let shell = ctl.shells.get_mut(&key).unwrap();
+        shell.wanted = true;
+        let generation = shell.generation;
+        let down = Err(anyhow::anyhow!("federation peer disconnected"));
+        ctl.terminal_done(key.clone(), generation, ShellStep::Attached(down))
+            .await;
+        // Its screen stands still, so nothing is typed into it.
+        let typed = T::Input {
+            agent: key.clone(),
+            bytes: b"rm".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert!(ctl.shells[&key].input.is_empty() && !ctl.shells[&key].input_busy);
+        let back = |peer: &str| Event::Data {
+            topic: events::HUB_PEER_CONNECTED.into(),
+            data: json!({"peer": peer}),
+            hub: None,
+        };
+        ctl.event(back("pc")).await;
+        assert!(!ctl.shells[&key].attached);
+        ctl.event(back("studio")).await;
+        assert!(ctl.shells[&key].attached);
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Attaching);
+    }
+
+    #[tokio::test]
     async fn a_peer_only_speaks_for_its_own_terminals() {
         use crate::sessions::terminal::Status;
         let mut ctl = controller_loop();

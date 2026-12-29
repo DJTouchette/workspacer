@@ -1524,6 +1524,11 @@ impl ControllerLoop {
                 if topic == events::HUB_PEER_CONNECTED || topic == events::HUB_PEER_DISCONNECTED {
                     if hub.as_deref().is_none_or(str::is_empty) {
                         self.peer_event(&topic, &data);
+                        if topic == events::HUB_PEER_CONNECTED
+                            && let Some(host) = data["peer"].as_str()
+                        {
+                            self.reattach_terminals_on(host).await;
+                        }
                     }
                     return;
                 }
