@@ -1,6 +1,6 @@
 //! What the user typed and has not sent, kept on this device so a quit, a
-//! crash or an update does not lose it: each session's composer draft, the
-//! half-typed answers to an agent's questions, and the first message of a
+//! crash or an update does not lose it: each session's composer draft with the
+//! quotes above it, the half-typed answers to an agent's questions, and the first message of a
 //! new session. One private file per hub, beside the settings.
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,16 @@ const ANSWERS: &str = "answers:";
 /// deleted from another client never says so here.
 const MAX_ENTRIES: usize = 256;
 
-/// One kept draft: `text`, or a question card's answers by question.
+/// One kept draft: `text` and its `quotes`, or a question card's answers by
+/// question.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// The quotes waiting above the text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<String>,
     /// The typed answer per question ("" = none). Never a secret one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub typed: Vec<String>,
@@ -39,6 +43,7 @@ impl Kept {
 
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
+            && self.quotes.is_empty()
             && self.typed.iter().all(|t| t.trim().is_empty())
             && self.picks.iter().all(Vec::is_empty)
     }

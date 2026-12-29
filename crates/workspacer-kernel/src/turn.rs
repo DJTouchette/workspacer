@@ -23,17 +23,21 @@ pub enum TurnOutcome {
     Stopped,
     /// Workspacer or the machine went down under it.
     Interrupted,
+    /// A tool call was refused without asking anybody (Claude's Auto mode, a
+    /// deny rule), and nothing the agent did after it worked.
+    Blocked,
 }
 
 impl TurnOutcome {
     /// Every outcome.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Finished,
         Self::Failed,
         Self::Limit,
         Self::SignIn,
         Self::Stopped,
         Self::Interrupted,
+        Self::Blocked,
     ];
 
     /// Its name on the wire.
@@ -45,6 +49,7 @@ impl TurnOutcome {
             Self::SignIn => "sign_in",
             Self::Stopped => "stopped",
             Self::Interrupted => "interrupted",
+            Self::Blocked => "blocked",
         }
     }
 
@@ -91,9 +96,19 @@ impl TurnOutcome {
     }
 
     /// The session needs you until somebody goes on with it or ends it: it
-    /// failed, or was cut off. A limit lifts by itself.
+    /// failed, was cut off, or was refused what it had to do. A limit lifts
+    /// by itself.
     pub fn needs_you(self) -> bool {
-        matches!(self, Self::Failed | Self::SignIn | Self::Interrupted)
+        matches!(
+            self,
+            Self::Failed | Self::SignIn | Self::Interrupted | Self::Blocked
+        )
+    }
+
+    /// The work it was given is not done: an error ended it, or it was
+    /// refused what it had to do.
+    pub fn fell_short(self) -> bool {
+        self.errored() || self == Self::Blocked
     }
 
     /// The turn did what it was asked or somebody stopped it: nothing is
@@ -136,6 +151,7 @@ impl TurnEnd {
                 TurnOutcome::SignIn => "its provider needs a sign-in",
                 TurnOutcome::Stopped => "it was stopped before it finished",
                 TurnOutcome::Interrupted => "it was cut off before it finished",
+                TurnOutcome::Blocked => "it was refused a permission it needed",
             },
         }
     }

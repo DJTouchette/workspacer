@@ -241,6 +241,8 @@ async fn run_controlled(
     // revokes the credentials of every session it does not see live.
     let conv = ConversationStore::new();
     conv.restore_reactions(db.reactions());
+    let kept = db.clone();
+    conv.set_decision_store(move |id, decision| kept.record_decision(id, decision));
     if let Some(control) = &control {
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }

@@ -599,6 +599,11 @@ fn a_turn_that_did_not_finish_never_landed() {
             ("failed", "API Error: 529", "api failed"),
             ("limit", "You've hit your limit", "api hit a usage limit"),
             ("sign_in", "401 token=abc123", "api needs a sign-in"),
+            (
+                "blocked",
+                "Auto mode blocked Bash: git push (Skips review)",
+                "api was blocked",
+            ),
         ] {
             let event = ended(outcome, reason, last).unwrap();
             assert_eq!((event.kind, event.title.as_str()), (Kind::Failed, title));
