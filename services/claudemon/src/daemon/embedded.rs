@@ -82,6 +82,12 @@ fn command_timeout(command: &Command) -> std::time::Duration {
         {
             crate::providers::acp::driver::HANDSHAKE_TIMEOUT + COMMAND_TIMEOUT
         }
+        // Copies a whole conversation.
+        Command::Request { path, .. }
+            if path.starts_with("/sessions/") && path.ends_with("/account") =>
+        {
+            COMMAND_TIMEOUT * 4
+        }
         // Bounds itself by the `timeout_secs` it was asked with.
         Command::Request { path, .. } if path == "/oneshot" => {
             super::oneshot::MAX_TIMEOUT + COMMAND_TIMEOUT

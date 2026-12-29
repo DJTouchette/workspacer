@@ -290,6 +290,25 @@ pub struct AtReset {
     pub at: i64,
     /// The end of the turn that hit it (`lastTurn.at`).
     pub turn: i64,
+    /// Its agent started again since, which forgets that turn
+    /// ([`Queues::keep_limit`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarted: bool,
+}
+
+impl AtReset {
+    /// Whether nothing went on since the turn it was asked for.
+    pub fn stands(&self, row: &Value) -> bool {
+        match row["lastTurn"]["at"].as_i64() {
+            Some(at) => at == self.turn,
+            None => self.restarted && matches!(row["mode"].as_str(), Some("input" | "stopped")),
+        }
+    }
+    /// Whether the user went on by themselves since it started again. For
+    /// good: ending that turn's agent would forget that one too.
+    pub fn overtaken(&self, row: &Value) -> bool {
+        self.restarted && matches!(readiness(row), Readiness::Busy | Readiness::Blocked)
+    }
 }
 
 impl Queue {
@@ -513,9 +532,7 @@ impl Queues {
         let held = queue.held(&row);
         // Once another turn ended after the one it was asked for, nothing is
         // sent at the reset (see `carry_on`): the row does not say it is.
-        let at_reset = queue
-            .at_reset
-            .filter(|reset| row["lastTurn"]["at"].as_i64() == Some(reset.turn));
+        let at_reset = queue.at_reset.filter(|reset| reset.stands(&row));
         if let Some(object) = row.as_object_mut() {
             object.insert("queuedMessages".into(), queue.wire());
             // A client that knows no hold shows a pause, which it can lift.
@@ -576,7 +593,8 @@ impl Queues {
         }
         drop(known);
         // The worker settles a confirmable report under the session lock.
-        if confirmable || self.wants_flush(id, row) {
+        let overtaken = self.at_reset(id).is_some_and(|reset| reset.overtaken(row));
+        if confirmable || overtaken || self.wants_flush(id, row) {
             self.kick(id);
         }
     }
@@ -851,6 +869,29 @@ impl Queues {
             Ok(head)
         })
         .await
+    }
+    /// Keep what is queued until someone releases it. For a session about to
+    /// start again elsewhere: what held its queue (the limited turn) is gone
+    /// from its new row.
+    pub async fn hold(&self, id: &str) -> Result<()> {
+        if self.list(id).as_array().is_none_or(Vec::is_empty) {
+            return Ok(());
+        }
+        self.transact(id, |queue, _| {
+            queue.paused = true;
+            Ok(())
+        })
+        .await
+    }
+    /// A session a limit stopped started again after all: `reset`, if it was
+    /// asked for, still comes, and what is queued waits.
+    pub async fn keep_limit(&self, id: &str, reset: Option<AtReset>) -> Result<()> {
+        self.hold(id).await?;
+        let reset = reset.map(|reset| AtReset {
+            restarted: true,
+            ..reset
+        });
+        self.set_at_reset(id, reset).await
     }
     pub async fn move_to(&self, id: &str, entry: &str, index: usize) -> Result<()> {
         self.transact(id, |queue, _| {
@@ -2010,11 +2051,43 @@ mod tests {
         assert_eq!(left["queuedMessages"], json!([]));
     }
 
+    /// A reset kept over a restart stands while the session rests, and not
+    /// once the user went on.
+    #[test]
+    fn a_kept_reset_ends_when_the_user_goes_on() {
+        let kept = AtReset {
+            at: 500,
+            turn: 7,
+            restarted: true,
+        };
+        let row = |mode: &str| json!({"sessionId":"s1","mode":mode});
+        for (mode, stands, overtaken) in [
+            ("input", true, false),
+            ("stopped", true, false),
+            ("responding", false, true),
+            ("approval", false, true),
+            ("question", false, true),
+        ] {
+            assert_eq!(kept.stands(&row(mode)), stands, "{mode}");
+            assert_eq!(kept.overtaken(&row(mode)), overtaken, "{mode}");
+        }
+        let plain = AtReset {
+            restarted: false,
+            ..kept
+        };
+        assert!(!plain.stands(&row("input")) && !plain.overtaken(&row("responding")));
+        let ended = |at: i64| json!({"mode":"input","lastTurn":{"at":at}});
+        assert!(kept.stands(&ended(7)) && !kept.stands(&ended(8)));
+    }
     #[tokio::test]
     async fn a_reset_asked_for_outlives_the_hub_and_is_taken_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("queues.json");
-        let reset = AtReset { at: 500, turn: 7 };
+        let reset = AtReset {
+            at: 500,
+            turn: 7,
+            restarted: false,
+        };
         {
             let queues = Queues::open(path.clone());
             queues.set_at_reset("s1", Some(reset)).await.unwrap();

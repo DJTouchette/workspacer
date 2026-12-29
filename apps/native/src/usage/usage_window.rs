@@ -67,6 +67,26 @@ mod tests {
     use crate::sessions::session::Session;
     use serde_json::json;
 
+    /// Going on on another account, the old one's reading must not come back
+    /// with a row sent while the session was changing over.
+    #[test]
+    fn a_session_on_another_account_forgets_the_last_ones_limits() {
+        let mut s = Session::default();
+        let row = |profile: &str, pct: f64| {
+            json!({"settings":{"profileId":profile},
+            "statusLine":{"fiveHourPct":pct,"fiveHourResetsAt":1_800_000_000}})
+        };
+        let now = 1_700_000_000;
+        s.merge(&row("home", 100.));
+        assert!(s.limits.exhausted(now).is_some());
+        s.merge(&row("work", 100.));
+        assert_eq!(s.limits.exhausted(now), None, "still the last account's");
+        s.merge(&row("work", 12.));
+        assert_eq!(s.limits.five_hour_pct, Some(12.));
+        s.merge(&row("work", 100.));
+        assert!(s.limits.exhausted(now).is_some(), "its own, spent too");
+    }
+
     #[test]
     fn status_line_limits_say_which_window_stops_work() {
         let mut s = Session::default();

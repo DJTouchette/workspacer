@@ -271,6 +271,19 @@ pub fn root_to_store(key: &str) -> String {
     }
 }
 
+/// A profile's `configDir` as a launch gets it: `~` is the home folder, as the
+/// hub reads it (`accounts::profiles::config_root`).
+fn expand_home(dir: &str) -> String {
+    let dir = dir.trim();
+    match (dir.strip_prefix('~'), dirs_home()) {
+        (Some(rest), Some(home)) => home
+            .join(rest.trim_start_matches(['/', '\\']))
+            .to_string_lossy()
+            .into_owned(),
+        _ => dir.to_owned(),
+    }
+}
+
 /// The config root a SPAWN env selects: its `CLAUDE_CONFIG_DIR` if it set one,
 /// otherwise the daemon's own default. Normalized, so `""` means "the default
 /// account" whichever way the env spelled it.
@@ -728,6 +741,18 @@ fn profiles_file() -> Option<std::path::PathBuf> {
     })
 }
 
+/// Whether an account is signed in to under config folder `root`. macOS keeps
+/// the login in the `keychain`; the CLI then still names whose it is in
+/// `.claude.json`.
+fn signed_in(root: &std::path::Path, keychain: bool) -> bool {
+    let named = || {
+        let raw = std::fs::read(root.join(".claude.json")).ok()?;
+        let state: Value = serde_json::from_slice(&raw).ok()?;
+        Some(state["oauthAccount"].is_object())
+    };
+    root.join(".credentials.json").is_file() || (keychain && named() == Some(true))
+}
+
 /// Every Claude config root the daemon should poll, whether or not a session
 /// is running on it. Normalized keys, `""` first (the default account).
 ///
@@ -744,7 +769,7 @@ fn profiles_file() -> Option<std::path::PathBuf> {
 ///   3. `<default>/accounts/*` on disk, so a daemon running without the desktop
 ///      (`workspacer serve`, a headless node) still finds second logins.
 ///
-/// A named root is only included if it actually has a `.credentials.json` —
+/// A named root is only included if it holds a login ([`signed_in`]):
 /// polling a root that cannot possibly answer just manufactures failures.
 pub fn configured_config_roots() -> Vec<String> {
     let mut roots: Vec<String> = vec![String::new()];
@@ -753,10 +778,7 @@ pub fn configured_config_roots() -> Vec<String> {
         if key.is_empty() {
             return; // already covered by the default entry
         }
-        if !std::path::Path::new(&key)
-            .join(".credentials.json")
-            .is_file()
-        {
+        if !signed_in(std::path::Path::new(&key), cfg!(target_os = "macos")) {
             return;
         }
         if !roots.contains(&key) {
@@ -770,7 +792,7 @@ pub fn configured_config_roots() -> Vec<String> {
                 if let Some(list) = doc.get("profiles").and_then(Value::as_array) {
                     for p in list {
                         if let Some(dir) = p.get("configDir").and_then(Value::as_str) {
-                            push(dir);
+                            push(&expand_home(dir));
                         }
                     }
                 }
@@ -1750,7 +1772,13 @@ mod tests {
         let logged_out = claude.join("accounts").join("never-logged-in");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&logged_out).unwrap();
+        let state = |text: &str| std::fs::write(work.join(".claude.json"), text).unwrap();
+        state(r#"{"oauthAccount":{"accountUuid":"u"}}"#);
+        assert!(signed_in(&work, true) && !signed_in(&work, false));
+        state("{}");
+        assert!(!signed_in(&work, true));
         std::fs::write(work.join(".credentials.json"), "{}").unwrap();
+        assert!(signed_in(&work, true) && signed_in(&work, false));
 
         // `default_config_root` reads CLAUDE_CONFIG_DIR, which is also what
         // scopes the accounts scan — so pointing it at the fixture is enough.

@@ -248,7 +248,13 @@ pub async fn discover_parent_within(state: &SessionState, everywhere: bool) -> O
     {
         transcript::allow_root(PathBuf::from(root).join("projects"));
     }
-    let roots = transcript::allowed_roots();
+    let mut roots = transcript::allowed_roots();
+    // Its own account's first: one that changed account left a copy behind,
+    // which ends where it left.
+    if let Some(root) = &state.config_root {
+        let own = super::account_usage::root_projects_dir(root.trim());
+        roots.sort_by_key(|root| *root != own);
+    }
     // The folder Claude names for the cwd. Claude Code replaces every
     // character but ASCII letters and digits; older layouts (and the other
     // encoder here) replace only separators and `:`, so try both.
