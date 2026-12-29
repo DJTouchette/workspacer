@@ -161,6 +161,7 @@ impl Workspace {
         self.project_scope = shared.project_scope;
         self.appearance = shared.appearance;
         self.palette_override = shared.palette;
+        self.load_review_comments();
         // Text size, fonts and folding all change the height of rows.
         self.remeasure_chat();
         // A popped-out file or terminal draws in a window of its own.
