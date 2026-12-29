@@ -195,7 +195,7 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     show(&workspace, &mut visual, linked(REMOTE, true));
     reveal_title(&workspace, &mut visual);
-    for selector in ["open-terminal", "open-browser", "attach-file"] {
+    for selector in ["open-browser", "attach-file"] {
         if let Some(bounds) = visual.debug_bounds(selector) {
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             visual.run_until_parked();
@@ -212,8 +212,6 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     // Shortcuts and features refuse with a reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_terminal(window, cx);
-            assert!(!this.terminal.open);
             for screen in [Screen::Handoff, Screen::PullRequest] {
                 this.extras.notice.clear();
                 this.open_feature(screen, window, cx);
@@ -679,4 +677,22 @@ fn a_linked_machines_paused_session_is_resumed_on_that_machine(cx: &mut TestAppC
     assert_eq!(routed.params["resumeSessionId"], "s1");
     assert_eq!(routed.params["cwd"], "/studio/repo");
     assert_eq!(routed.params["message"], "carry on");
+}
+
+#[gpui::test]
+fn a_linked_machines_terminal_opens_in_the_sessions_folder_there(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    reveal_title(&workspace, &mut visual);
+    let button = visual.debug_bounds("open-terminal").expect("the button");
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let opened = effects(&mut commands).into_iter().find_map(|c| match c {
+        Command::Terminal(T::Open { agent, cwd, .. }) => Some((agent, cwd)),
+        _ => None,
+    });
+    let folder = fed::place(REMOTE, "/studio/repo");
+    assert_eq!(opened, Some((REMOTE.to_owned(), folder)));
+    assert!(visual.debug_bounds("terminal-machine").is_some());
 }

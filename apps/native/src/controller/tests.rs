@@ -3681,20 +3681,53 @@ mod federation_tests {
     }
 
     #[tokio::test]
-    async fn a_peers_session_has_no_terminal_here() {
+    async fn a_peers_session_never_gets_a_shell_on_this_machine() {
+        use crate::sessions::terminal::{Command as T, Status};
         let mut ctl = controller_loop();
         ctl.view.shell.connected = true;
         let key = qualify("studio", "s1").to_string();
-        ctl.terminal(crate::sessions::terminal::Command::Open {
+        let open = |cwd: &str| T::Open {
             agent: key.clone(),
-            cwd: "/studio/repo".into(),
+            cwd: cwd.into(),
             cols: 80,
             rows: 24,
-        })
-        .await;
+        };
+        ctl.terminal(open("/studio/repo")).await;
         let terminal = &ctl.view.sessions.terminals[key.as_str()];
-        assert_eq!(terminal.status, crate::sessions::terminal::Status::Failed);
-        assert!(ctl.shells.is_empty());
+        assert_eq!(terminal.status, Status::Failed);
+        // Its folder there: asked for, and shown by the path it has there.
+        ctl.shells.clear();
+        ctl.terminal(open("hub:studio//studio/repo")).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Starting);
+        assert_eq!(terminal.cwd, "/studio/repo");
+    }
+
+    #[tokio::test]
+    async fn a_peer_only_speaks_for_its_own_terminals() {
+        use crate::sessions::terminal::Status;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        let shell = qualify("studio", "t1").to_string();
+        ctl.adopt_shell(key.clone(), shell.clone());
+        ctl.shells.get_mut(&key).unwrap().attached = true;
+        let said = |host: &str, topic: &str, data| Event::Data {
+            topic: topic.into(),
+            data,
+            hub: Some(host.into()),
+        };
+        let exit = json!({"sessionId": shell});
+        let bytes = format!("pty.bytes.{shell}");
+        ctl.event(said("other", &bytes, json!("aGk="))).await;
+        ctl.event(said("other", "pty.exit", exit.clone())).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_none());
+        assert_eq!(ctl.shells[&key].id.as_deref(), Some(shell.as_str()));
+        ctl.event(said("studio", &bytes, json!("aGk="))).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_some());
+        ctl.event(said("studio", "pty.exit", exit)).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Exited);
     }
 
     #[tokio::test]

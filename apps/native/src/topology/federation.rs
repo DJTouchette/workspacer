@@ -29,8 +29,8 @@ use crate::kernel::{SessionId, methods};
 
 const PREFIX: &str = "hub:";
 
-/// Why a control is off for a session on another machine: its files, its
-/// terminal and its repository are there, not here.
+/// Why a control is off for a session on another machine: its files and its
+/// repository are there, not here.
 pub const REMOTE_ONLY_THERE: &str =
     "Runs on the session's own machine: not available for a session on another machine";
 
@@ -143,11 +143,19 @@ pub fn explain_refusal(host: &str, error: &str) -> Option<String> {
     if !error.contains("not authorized: method ") {
         return None;
     }
+    let what = match error.contains(methods::TERMINALS_CREATE) {
+        true => ("open a terminal on", "open a terminal"),
+        false => ("read files on", "read its files"),
+    };
     Some(if error.contains(&format!("\"{PREFIX}{host}/")) {
-        format!("This connection may not read files on {host}. It needs Full control of the hub.")
+        format!(
+            "This connection may not {} {host}. It needs Full control of the hub.",
+            what.0
+        )
     } else {
         format!(
-            "{host} does not let this hub read its files. Link it again with a token that has Full control there."
+            "{host} does not let this hub {}. Link it again with a token that has Full control there.",
+            what.1
         )
     })
 }
@@ -283,19 +291,13 @@ pub const SESSION_KEYS: [&str; 5] = [
 ];
 
 /// Whether a call about a peer's session may go to that peer: its own
-/// session controls and reads. Not its terminal (shell output is not
-/// forwarded), and not pull-request links (they read a local checkout).
+/// session controls and reads, and a shell there. Not pull-request links (they
+/// read a local checkout).
 pub fn remote_method(method: &str) -> bool {
     method.starts_with("sessions.")
         && !matches!(
             method,
-            methods::SESSIONS_ATTACH_TERMINAL
-                | methods::SESSIONS_DETACH_TERMINAL
-                | methods::SESSIONS_TERMINAL_INPUT
-                | methods::SESSIONS_TERMINAL_RESIZE
-                | methods::SESSIONS_TERMINAL_KEEPALIVE
-                | methods::SESSIONS_LINK_PULL_REQUEST
-                | methods::SESSIONS_UNLINK_PULL_REQUEST
+            methods::SESSIONS_LINK_PULL_REQUEST | methods::SESSIONS_UNLINK_PULL_REQUEST
         )
 }
 
@@ -333,6 +335,9 @@ impl Routed {
     /// The answer as this client names things.
     pub fn answered(self, reply: Value) -> Value {
         match (self.host, self.place) {
+            (Some(host), Some(method)) if method == methods::TERMINALS_CREATE => {
+                requalify(&host, reply)
+            }
             (Some(host), Some(method)) => keyed_places(&host, &method, reply),
             (Some(host), None) => requalify(&host, reply),
             (None, _) => reply,
@@ -357,7 +362,7 @@ impl Routed {
 /// take (see [`remote_method`]; resuming it is the one launch it can).
 ///
 /// One naming a peer's place goes to that peer with the bare path, and only to
-/// read it: anything that would write there, or run on this machine with a
+/// read it or to open a shell there: anything else that would write there, or run on this machine with a
 /// path that is not its own, is refused.
 pub fn route(method: &str, mut params: Value) -> Result<Routed> {
     // Where the reader is in a chat is kept by the hub they are connected to,
@@ -432,7 +437,7 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
 
 /// [`route`] for a call naming a place on `host`.
 fn route_place(method: &str, mut params: Value, host: String) -> Result<Routed> {
-    if !reads_a_place(method) {
+    if !reads_a_place(method) && method != methods::TERMINALS_CREATE {
         bail!("Files on {host} can only be read from here; nothing was sent");
     }
     if let Some(object) = params.as_object_mut() {
@@ -833,7 +838,7 @@ mod tests {
             ),
             (methods::LAUNCH_FORK, json!({"sessionId":"hub:box/s"})),
             (
-                methods::SESSIONS_ATTACH_TERMINAL,
+                methods::SESSIONS_LINK_PULL_REQUEST,
                 json!({"sessionId":"hub:box/s"}),
             ),
             (
@@ -852,6 +857,33 @@ mod tests {
         ] {
             assert!(route(method, params.clone()).is_err(), "{method} {params}");
         }
+    }
+
+    #[test]
+    fn a_shell_starts_and_is_driven_on_the_machine_of_its_folder() {
+        let params = json!({"cwd":"hub:box//w","cols":80,"shell":"/bin/zsh"});
+        let start = route(methods::TERMINALS_CREATE, params).unwrap();
+        assert_eq!(start.method, "hub:box/terminals.create");
+        assert_eq!(
+            start.params,
+            json!({"cwd":"/w","cols":80,"shell":"/bin/zsh"})
+        );
+        let refused = start.clone().failed(anyhow!(
+            "not authorized: method \"terminals.create\" is outside this token's \"triage\" scope"
+        ));
+        assert!(
+            refused
+                .to_string()
+                .starts_with("box does not let this hub open a terminal.")
+        );
+        assert_eq!(
+            start.answered(json!({"sessionId":"t1"})),
+            json!({"sessionId":"hub:box/t1"})
+        );
+        let input = json!({"sessionId":"hub:box/t1","data":"ls"});
+        let input = route(methods::SESSIONS_TERMINAL_INPUT, input).unwrap();
+        assert_eq!(input.method, "hub:box/sessions.terminalInput");
+        assert_eq!(input.params, json!({"sessionId":"t1","data":"ls"}));
     }
 
     #[test]
