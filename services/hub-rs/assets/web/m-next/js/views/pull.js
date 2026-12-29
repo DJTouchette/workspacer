@@ -43,7 +43,7 @@ export function mount(root, ctx, params) {
       <span data-busy></span><button class="ibtn" data-refresh aria-label="Refresh">${ic('refresh-cw', 's18')}</button></div>
     <div class="page scrolly"><div data-head></div><div data-merge></div><div data-about></div><div data-reviews></div><div data-threads></div><div data-say></div>
       <div class="card prcard" data-review data-tk-key="review" hidden><div data-rtop></div>
-        <textarea class="input" data-rbody rows="5" maxlength="60000" placeholder="What you think of it" aria-label="Your review"></textarea><div data-runder></div></div></div>
+        <textarea class="input" data-rbody rows="5" maxlength="20000" placeholder="What you think of it" aria-label="Your review"></textarea><div data-runder></div></div></div>
   </div>`;
   const $ = (s) => root.querySelector(s);
   $('[data-back]').onclick = () => ctx.back();

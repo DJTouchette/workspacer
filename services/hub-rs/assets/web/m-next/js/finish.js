@@ -11,7 +11,7 @@ import { bus, call } from './bus.js';
 import { drafts } from './store.js';
 import { newId } from './outbox.js';
 import { errText } from './util.js';
-import { named, load, lost, over } from './pulls.js';
+import { named, load, lost, over, keyOf } from './pulls.js';
 
 /** What the hub allows each (protocol.rs), and a little more. */
 const FINISH_MS = 125000, REVIEW_MS = 185000, DIFF_MS = 125000;
@@ -32,11 +32,14 @@ export const methodsOf = (m) => (Array.isArray(m.methods) ? m.methods.filter((x)
 export const offers = (pr) => !!pr && !!pr.merge && !over(pr) && (methodsOf(pr.merge).length > 0 || !!pr.merge.canMarkReady || !!pr.merge.scheduled || !!pr.merge.problem);
 
 /** `method`: the way picked; `asked`: the merge waiting for its second press;
- *  `busy`: what is being sent; `note`: [tone, words] about the last thing sent;
+ *  `busy`: what is being sent; `note`: [tone, words] about the last thing sent,
+ *  and `reads`: the reads there were then, as a later one knows better;
  *  `unsure`: it may have been done, and nobody has looked since. */
 export function finishOf(p) {
-  if (!p.finish) p.finish = { method: '', asked: null, busy: '', note: null, unsure: false };
-  return p.finish;
+  if (!p.finish) p.finish = { method: '', asked: null, busy: '', note: null, reads: 0, unsure: false };
+  const f = p.finish;
+  if (f.note && !f.busy && !f.unsure && p.reads > f.reads) f.note = null;
+  return f;
 }
 /** What the merge button would do with it as it is known now. */
 export function mergeNow(p) {
@@ -74,7 +77,7 @@ export async function finish(p, order) {
     if (lost(e)) doubt(f, ''); else f.note = ['error', `Nothing was done: ${errText(e)}`];
   }
   await load(p);
-  f.busy = '';
+  f.reads = p.reads; f.busy = '';
   p.redraw();
 }
 function doubt(f, message) {
@@ -90,15 +93,15 @@ export async function lookAgain(p) {
 
 // ── the review ──────────────────────────────────────────────────────────
 export const VERDICT = { comment: ['Comment', 'Submit comment'], approve: ['Approve', 'Submit approval'], 'request-changes': ['Request changes', 'Submit change request'] };
-export const reviewDraft = (p) => `prreview:${p.url}`;
+export const reviewDraft = (p) => `prreview:${keyOf(p.url)}`;
 const SENT_KEY = 'wks.m-next.reviews-sent';
 const readSent = () => { try { const v = JSON.parse(localStorage.getItem(SENT_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 /** The id of a review of `p` that was sent and not answered; '' if none. */
-export const unanswered = (p) => { const e = readSent()[p.url]; return e && typeof e.id === 'string' ? e.id : ''; };
-function remember(p, id) {
-  const all = readSent();
-  delete all[p.url];
-  if (id) all[p.url] = { id, at: Date.now() };
+export const unanswered = (p) => { const e = readSent()[keyOf(p.url)]; return e && typeof e.id === 'string' ? e.id : ''; };
+function remember(p, id, body = '') {
+  const all = readSent(), key = keyOf(p.url);
+  delete all[key];
+  if (id) all[key] = { id, body, at: Date.now() };
   try { localStorage.setItem(SENT_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-30)))); return true; } catch { return false; }
 }
 /** `commit`: the one being reviewed, the head when the page was first read;
@@ -123,31 +126,37 @@ export async function submitReview(p) {
   const r = reviewOf(p), id = newId(), body = (drafts.get(reviewDraft(p)) || '').trim();
   r.ask = false; r.note = null;
   // Written down first: the page may be gone when the answer comes.
-  if (!remember(p, id)) { r.note = ['error', 'Not submitted: this phone cannot store what it sends.']; p.redraw(); return; }
-  await settle(p, 'submit', body, { verdict: r.verdict, body, commit: r.commit, requestId: id });
+  if (!remember(p, id, body)) { r.note = ['error', 'Not submitted: this phone cannot store what it sends.']; p.redraw(); return; }
+  await settle(p, 'submit', { verdict: r.verdict, body, commit: r.commit, requestId: id });
 }
 /** Send nothing: ask the hub what became of the last one. */
 export async function checkReview(p) {
   const id = unanswered(p);
-  if (id && !reviewOf(p).busy) await settle(p, 'check', null, { verdict: 'comment', body: '', commit: '', requestId: id, check: true });
+  if (id && !reviewOf(p).busy) await settle(p, 'check', { verdict: 'comment', body: '', commit: '', requestId: id, check: true });
+}
+/** It is there: its words go, unless the user wrote others since, and the next
+ *  review starts anew, so that one more tap is not a second approval. */
+function arrived(p) {
+  const key = reviewDraft(p), sent = readSent()[keyOf(p.url)] || {};
+  if ((drafts.get(key) || '').trim() === (sent.body || '')) drafts.delete(key);
+  remember(p, '');
+  Object.assign(p.review, { verdict: 'comment', commit: '', head: '', ask: false });
 }
 /** The user looked: it is `there`, or it is not and may be sent again. */
 export function settledByUser(p, there) {
   const r = reviewOf(p);
-  remember(p, '');
-  if (there) drafts.delete(reviewDraft(p));
+  if (there) arrived(p); else remember(p, '');
   Object.assign(r, { ask: false, note: null });
   p.redraw();
 }
-async function settle(p, kind, body, params) {
-  const r = reviewOf(p), key = reviewDraft(p);
-  const arrived = () => { remember(p, ''); r.ask = false; if (body === null || (drafts.get(key) || '').trim() === body) drafts.delete(key); };
+async function settle(p, kind, params) {
+  const r = reviewOf(p);
   r.busy = kind;
   p.redraw();
   try {
     const a = (await call('pr.submitReview', named(p, params), REVIEW_MS)) || {};
-    if (a.status === 'submitted') { arrived(); r.note = ['success', 'Your review was submitted.']; }
-    else if (a.status === 'comment-only') { arrived(); r.note = ['warning', a.message || 'Your comment was posted, but not the verdict.']; }
+    if (a.status === 'submitted') { arrived(p); r.note = ['success', 'Your review was submitted.']; }
+    else if (a.status === 'comment-only') { arrived(p); r.note = ['warning', a.message || 'Your comment was posted, but not the verdict.']; }
     else if (a.status === 'moved') { remember(p, ''); r.ask = false; r.head = String(a.head || ''); r.note = ['muted', 'Nothing was submitted; your text is still here.']; }
     else if (a.status === 'sending') r.note = ['muted', 'It is still being sent. Check again in a moment.'];
     else if (a.status === 'unknown') { r.ask = true; r.note = ['warning', 'The hub does not know whether your review arrived. Look at the pull request.']; }

@@ -164,6 +164,21 @@ for (const [what, words] of [['a heading', `# a${spaces}b`], ['a heading of #s',
 }
 check('headings and tables still are', renderMarkdown('## One ##') === '<h2>One</h2>' && renderMarkdown('# C#') === '<h1>C#</h1>' && (renderMarkdown('|a|b|\n|-|:-:|\n|1|').match(/<td/g) || []).length === 2 && !renderMarkdown('a|b\n-').includes('<table'));
 
+// ── after a review or a merge ─────────────────────────────────────────────
+// Said once it is there, by the hub or the user.
+r.verdict = 'approve'; r.commit = ''; r.head = ''; drafts.set(rkey, 'First'); replies.set('pr.submitReview', () => { throw new Error('timeout'); });
+await fin.submitReview(m);
+check('one lost is known by any spelling of its address', !!fin.unanswered({ url: m.url.toUpperCase().replace('HTTPS', 'https') + '/' }));
+drafts.set(rkey, 'Second thoughts'); fin.settledByUser(m, true);
+check('what was written since is kept', drafts.get(rkey) === 'Second thoughts' && !fin.unanswered(m));
+drafts.delete(rkey); replies.set('pr.submitReview', () => ({ status: 'submitted' })); r.verdict = 'approve'; calls.length = 0;
+fin.reviewOf(m); await fin.submitReview(m); await fin.submitReview(m);
+check('one more tap is not a second approval', of('pr.submitReview').length === 1 && r.verdict === 'comment' && !fin.maySubmit(m), of('pr.submitReview'));
+replies.set('pr.merge', () => ({ status: 'scheduled' })); await fin.finish(m, { ...fin.mergeNow(m), action: 'when-ready' });
+check('what came of an order is said', !!fin.finishOf(m).note);
+await pulls.load(m);
+check('until it is read again', !fin.finishOf(m).note);
+
 // ── words ─────────────────────────────────────────────────────────────────
 const stand = (more) => pulls.standing({ ...pr, ...more }).map((r) => r[1]).join('; ');
 check('how it stands', stand({ checks: { state: 'failing', failed: 1, total: 2, pending: 1 }, reviewDecision: 'approved', mergeable: 'clean' }) === '1 of 2 checks failed, 1 still running; Approved; No conflicts with main');

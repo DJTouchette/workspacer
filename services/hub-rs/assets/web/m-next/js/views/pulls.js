@@ -39,13 +39,16 @@ export function mount(root, ctx) {
   const list = (title, rows, r, none) => `<div class="glabel">${title}</div>${rows.length ? `<div class="group">${rows.map((pr) => row(pr, r)).join('')}</div>` : `<div class="muted small">${none}</div>`}`;
   function draw() {
     const off = bus.connected && (!can('pr.inbox') || !pulls.mayRead()), of = (key) => ((last && last[key]) || []).filter((pr) => pr && pulls.web(pr.url));
+    // What could not be read is not called empty.
+    const all = (last && last.sources) || [], unread = all.filter((s) => s.error || s.problem).length;
+    const none = (words) => (!unread ? words : unread === all.length ? 'Not known: nothing could be read.' : 'None in the projects that could be read.');
     const problems = ((last && last.sources) || []).flatMap((s) => [s.error && `${s.name}: ${s.error}`, s.problem && `${s.name}: ${s.problem}`, s.truncated && `${s.name} has more than are listed.`]).filter(Boolean);
     setHtml($('[data-busy]'), busy ? spinner() : '');
     $('[data-refresh]').hidden = off;
     setHtml($('[data-state]'), off ? `<div class="empty">${ic('git-pull-request', 's20 muted')}<b>Pull requests need Full control</b><p>Pair this phone again with Full control, or see them on your computer.</p></div>`
       : `${error ? `<div class="small t-error says" role="alert">Couldn’t read them: ${esc(error)}</div>` : ''}
-        ${!last ? (error ? '' : `<div class="muted small">${bus.connected ? 'Asking your providers…' : 'Offline'}</div>`) : `
-        ${list('Waiting for your review', of('review'), true, 'Nothing waits for you.')}${list('Yours', of('mine'), false, 'None open.')}
+        ${last && !all.length ? '<div class="muted small">None of your projects has a remote on a pull request provider.</div>' : !last ? (error ? '' : `<div class="muted small">${bus.connected ? 'Asking your providers…' : 'Offline'}</div>`) : `
+        ${list('Waiting for your review', of('review'), true, none('Nothing waits for you.'))}${list('Yours', of('mine'), false, none('None open.'))}
         ${problems.map((x) => `<div class="small t-warning says">${esc(x)}</div>`).join('')}`}`);
   }
   $('[data-back]').onclick = () => ctx.back();
