@@ -213,7 +213,7 @@ impl Workspace {
     }
 
     /// Ask for what the open tab shows.
-    pub(super) fn refresh_usage_window(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn refresh_usage_window(&mut self, cx: &mut Context<Self>) {
         if self.usage_pane.history {
             let days = self.usage_pane.days;
             self.request(UsageRequest::History { days }, cx);
