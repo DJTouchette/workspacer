@@ -8,6 +8,7 @@ use crate::workspace::git::{
     BranchChanges, CardDiff, DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus,
     TurnChanges, Worktree, WorktreeBases, Worktrees,
 };
+use crate::workspace::pr_merge::Outcome as Merged;
 use crate::workspace::pr_review::{Inbox, Submitted};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
@@ -41,6 +42,8 @@ pub struct WorkspaceState {
     pub pr_inbox: Slot<Inbox, WorkspaceRequest>,
     /// The user's review of one; its request names it.
     pub pr_submit_review: Slot<Submitted, WorkspaceRequest>,
+    /// A merge, or the end of a draft; its request names it.
+    pub pr_merge: Slot<Merged, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
     pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// `git.status` for Review; its request names the folder.
@@ -170,6 +173,7 @@ crate::typed_slots!(WorkspaceState {
     "pr-details" => pr_details,
     "pr-inbox" => pr_inbox,
     "pr-submit-review" => pr_submit_review,
+    "pr-merge" => pr_merge,
     "pr-action" => pr_action,
     "changes" => changes,
     "git-fetch" => git_fetch,

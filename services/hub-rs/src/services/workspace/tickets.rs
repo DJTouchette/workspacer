@@ -391,6 +391,12 @@ impl Service {
         value
     }
 
+    /// The trackers [`Self::mine`] asks, as a ticket's `provider` names them.
+    pub(crate) fn tracker_ids(&self) -> Vec<String> {
+        let trackers = self.trackers().into_iter();
+        trackers.map(|on| on.id().to_owned()).collect()
+    }
+
     pub(crate) async fn mine(&self, limit: usize) -> Result<List> {
         self.gather(limit, None).await
     }
@@ -460,7 +466,7 @@ impl Service {
         Ok(all)
     }
 
-    async fn get(&self, key: &str) -> Result<model::Ticket> {
+    pub(crate) async fn get(&self, key: &str) -> Result<model::Ticket> {
         let (tracker, key) = self.on(key).await?;
         with_tracker!(&tracker, |t| t.get(&key).await)
     }

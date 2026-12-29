@@ -242,6 +242,8 @@ async fn no_job_is_saved_that_speaks_for_the_user() {
     let (service, _receiver) = Service::open(directory.path().join("jobs.json"), hub.handle());
     for method in [
         "pr.submitReview",
+        "pr.merge",
+        "pr.markReady",
         "tickets.comment",
         "tickets.transition",
         "tickets.create",
