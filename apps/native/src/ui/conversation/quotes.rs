@@ -155,17 +155,23 @@ impl Workspace {
         else {
             return;
         };
-        self.hold_quote(id.as_str(), text);
+        self.hold_quote(id.as_str(), text, cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
     /// Put `text` above `session`'s draft, once.
-    pub(in crate::ui) fn hold_quote(&mut self, session: &str, text: String) {
+    pub(in crate::ui) fn hold_quote(
+        &mut self,
+        session: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let quotes = self.extras.quotes.entry(session.to_owned()).or_default();
         if !quotes.contains(&text) {
             quotes.push(text);
+            self.keep_drafts_soon(cx);
         }
     }
 
@@ -306,6 +312,7 @@ impl Workspace {
                                     && ix < quotes.len()
                                 {
                                     quotes.remove(ix);
+                                    this.keep_drafts_soon(cx);
                                 }
                                 cx.notify();
                             }))

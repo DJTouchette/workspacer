@@ -78,6 +78,35 @@ mod tests {
             Some(&"http://127.0.0.1/mcp?t=session-scoped")
         );
     }
+    /// The locale variables a program in a PTY sees.
+    fn terminal_locale(extra: &HashMap<String, String>) -> Vec<String> {
+        let handle = crate::wrapper::pty::spawn(
+            &["/bin/sh".into(), "-c".into(), "env".into()],
+            std::env::temp_dir().to_str().unwrap(),
+            portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            extra,
+        )
+        .unwrap();
+        let local = handle.local().unwrap();
+        let mut reader = local.master.lock().unwrap().try_clone_reader().unwrap();
+        let mut bytes = Vec::new();
+        let _ = reader.by_ref().take(1024 * 1024).read_to_end(&mut bytes);
+        local.child.lock().unwrap().wait().unwrap();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .filter(|line| {
+                ["LANG=", "LC_ALL=", "LC_CTYPE="]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            })
+            .collect()
+    }
     #[test]
     fn isolated_environment_fixture() {
         if std::env::var("WKS_CHILD_ENV_FIXTURE").as_deref() != Ok("1") {
@@ -149,11 +178,59 @@ mod tests {
                 "{line}"
             );
         }
+        // Nor a locale (this process has none here): text is UTF-8.
+        let locale = |own: &[(&str, &str)]| {
+            let extra = own
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            terminal_locale(&extra)
+        };
+        let shown = locale(&[]);
+        assert!(
+            matches!(&shown[..], [line] if line.starts_with("LC_CTYPE=") && line.ends_with("UTF-8")),
+            "{shown:?}"
+        );
+        // One that is set is the user's own, UTF-8 or not.
+        for own in [
+            ("LANG", "de_DE.ISO-8859-1"),
+            ("LC_CTYPE", "ja_JP.eucJP"),
+            ("LC_ALL", "C"),
+        ] {
+            assert_eq!(locale(&[own]), [format!("{}={}", own.0, own.1)]);
+        }
         assert_eq!(std::env::var("HUB_TOKEN").unwrap(), "parent-owner");
         assert_eq!(std::env::var("WKS_MCP_TOKEN").unwrap(), "parent-mcp-owner");
         assert_eq!(
             std::env::var("WKS_MCP_HUB_TOKEN").unwrap(),
             "parent-upstream-facade"
+        );
+    }
+    #[test]
+    fn inherited_locale_fixture() {
+        if std::env::var("WKS_CHILD_LOCALE_FIXTURE").as_deref() == Ok("1") {
+            assert_eq!(terminal_locale(&HashMap::new()), ["LANG=C"]);
+        }
+    }
+    /// A locale Workspacer itself was started with stays, UTF-8 or not.
+    #[test]
+    fn a_terminal_keeps_the_locale_workspacer_started_with() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "child_env::tests::inherited_locale_fixture",
+                "--nocapture",
+            ])
+            .env("WKS_CHILD_LOCALE_FIXTURE", "1")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env("LANG", "C")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
         );
     }
     #[test]
@@ -166,6 +243,9 @@ mod tests {
             ])
             .env("WKS_CHILD_ENV_FIXTURE", "1")
             .env_remove("SHELL")
+            .env_remove("LANG")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
             .env("HUB_TOKEN", "parent-owner")
             .env("WKS_MCP_TOKEN", "parent-mcp-owner")
             .env("WKS_MCP_HUB_TOKEN", "parent-upstream-facade")
