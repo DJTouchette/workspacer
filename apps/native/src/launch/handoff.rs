@@ -15,7 +15,7 @@
 //! session, its private context or a Fleet Manager's role, and it never stops
 //! or rewrites the source.
 use crate::kernel::methods;
-use crate::kernel::{Provider, SessionId};
+use crate::kernel::{CodexAccess, Provider, SessionId};
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
@@ -116,6 +116,24 @@ pub fn source_mode(session: &Session) -> &str {
         "plan"
     } else {
         session.access_mode()
+    }
+}
+
+/// The sandboxed level a Codex session runs at: nothing that goes on from it
+/// in Codex may have more. A level nobody here knows is the least one.
+pub fn sandboxed(session: &Session) -> Option<CodexAccess> {
+    (session.provider == Provider::Codex)
+        .then(|| CodexAccess::read(session.access_mode().trim()))
+        .filter(|level| level.is_sandboxed())
+}
+
+/// The access a successor of `source` starts with on `target`: a sandboxed
+/// Codex session's own level in Codex, asking anywhere else.
+pub fn carried_access(source: &Session, target: &Provider) -> Permission {
+    match sandboxed(source) {
+        Some(level) if *target == Provider::Codex => level.into(),
+        // Its plan mode has a twin there, which changes nothing either.
+        _ => carry_permission(target, source_mode(source)),
     }
 }
 
@@ -246,7 +264,7 @@ pub fn limited(source: &Session, now: i64) -> bool {
 pub fn switch(source: &Session, mut successor: NewSession) -> Request {
     successor.cwd = source.cwd.to_string();
     successor.label = source.label.trim().to_owned();
-    successor.permission = carry_permission(&successor.provider, source_mode(source));
+    successor.permission = carried_access(source, &successor.provider);
     successor.continues_from = Some(source.id.to_string());
     Request {
         source: source.id.clone(),
@@ -275,6 +293,17 @@ impl Request {
                 || !source.project_cwd.is_empty() && self.successor.cwd == source.project_cwd,
             "The new session must start in the same folder as this one, or in its project"
         );
+        // The hub holds it to that too; an older one would not.
+        if let (Provider::Codex, Some(level)) = (&self.successor.provider, sandboxed(source)) {
+            ensure!(
+                self.successor
+                    .permission
+                    .sandboxed()
+                    .is_some_and(|asked| asked <= level),
+                "This session is {}; the new one cannot have more access",
+                Permission::from(level).label().to_lowercase()
+            );
+        }
         ensure!(
             self.successor.message.trim().is_empty() && self.successor.resume_session_id.is_none(),
             "A handoff starts a fresh session and stages its first message for review"
@@ -526,6 +555,51 @@ mod tests {
         );
         codex.merge(&json!({"collaborationMode":"default"}));
         assert_eq!(source_mode(&codex), "ask");
+    }
+
+    #[test]
+    fn a_sandboxed_codex_session_never_widens_in_codex_and_asks_elsewhere() {
+        let codex = |mode: &str, collaboration: &str| {
+            let mut s = session("codex");
+            s.merge(&json!({"livePermissionMode":mode,"compacting":false,
+                "collaborationMode":collaboration}));
+            s
+        };
+        for (mode, kept) in [
+            ("read-only", Permission::ReadOnly),
+            ("workspace", Permission::Workspace),
+            // From a newer release: the least access.
+            ("network", Permission::ReadOnly),
+        ] {
+            // Plan mode rides beside the level and does not replace it.
+            for collaboration in ["default", "plan"] {
+                let source = codex(mode, collaboration);
+                assert_eq!(carried_access(&source, &Provider::Codex), kept);
+                let mut request = request(&source, "codex");
+                for wider in [Permission::Ask, Permission::FullAccess] {
+                    request.successor.permission = wider;
+                    assert!(request.validate(&source).is_err());
+                }
+                request.successor.permission = kept;
+                request.validate(&source).unwrap();
+                request.successor.permission = Permission::ReadOnly;
+                request.validate(&source).unwrap();
+            }
+            let source = codex(mode, "default");
+            for target in [Provider::Claude, Provider::Antigravity] {
+                assert_eq!(carried_access(&source, &target), Permission::Ask);
+            }
+        }
+        // The other levels hand over as before, and any may be chosen.
+        assert_eq!(
+            carried_access(&codex("yolo", "default"), &Provider::Claude),
+            Permission::FullAccess
+        );
+        let ask = codex("ask", "default");
+        assert_eq!(carried_access(&ask, &Provider::Codex), Permission::Ask);
+        let mut wider = request(&ask, "codex");
+        wider.successor.permission = Permission::FullAccess;
+        wider.validate(&ask).unwrap();
     }
 
     #[test]

@@ -530,7 +530,7 @@ impl ControllerLoop {
                                 && crate::sessions::session_controls::usable_uuid(uuid)
                         }
                         Action::SetPlanMode { posture, .. } => {
-                            s.plan_mode_available() && matches!(posture.as_str(), "ask" | "yolo")
+                            s.plan_mode_available() && offers(&s.provider, posture)
                         }
                         Action::Review(target) => {
                             s.provider == Provider::Codex && target.wire().is_ok()
@@ -594,9 +594,7 @@ impl ControllerLoop {
                                 && effort.as_deref().is_none_or(crate::launch::valid_effort)
                         }
                         Action::SetEffort(effort) => crate::launch::valid_effort(effort),
-                        Action::SetPermission { mode, .. } => {
-                            Permission::from_wire(&s.provider, mode).is_some()
-                        }
+                        Action::SetPermission { mode, .. } => offers(&s.provider, mode),
                     }
             });
         if !valid {
@@ -1171,6 +1169,14 @@ impl ControllerLoop {
 
 /// A call whose outcome is unknown: the hub's timeout ("call timed out;
 /// outcome is unknown, …") or this app's own wait running out.
+/// Whether `mode` is the exact wire id of a mode this client switches
+/// `provider` to; an unknown one is never sent.
+fn offers(provider: &Provider, mode: &str) -> bool {
+    Permission::choices(provider)
+        .iter()
+        .any(|choice| choice.wire(provider).is_ok_and(|wire| wire == mode))
+}
+
 fn outcome_unknown(error: &str) -> bool {
     error.contains("outcome is unknown") || error.contains("outcome unknown")
 }

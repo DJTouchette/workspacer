@@ -168,6 +168,24 @@ pub fn profile_skips_permissions(profile: &Profile) -> bool {
         .any(|a| a == "--dangerously-skip-permissions")
 }
 
+/// The profile without the flags that give an agent more than asking.
+pub fn asking(profile: &Profile) -> Profile {
+    const BARE: [&str; 2] = [
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+    ];
+    let mut kept = profile.clone();
+    let mut mode_follows = false;
+    kept.extra_args.retain(|arg| {
+        if std::mem::take(&mut mode_follows) {
+            return false;
+        }
+        mode_follows = arg == "--permission-mode";
+        !mode_follows && !arg.starts_with("--permission-mode=") && !BARE.contains(&arg.as_str())
+    });
+    kept
+}
+
 /// Last executable model pinned by a profile. The profile argv wins over the
 /// ordinary spawn model, so callers use this for the typed pair as well as argv.
 pub fn profile_model(profile: &Profile) -> Option<&str> {
@@ -287,6 +305,20 @@ mod tests {
             extra_args: extra.iter().map(|s| s.to_string()).collect(),
             ..Profile::default_profile()
         }
+    }
+
+    #[test]
+    fn an_asking_profile_keeps_everything_but_its_access() {
+        let p = profile_with(&[
+            "--permission-mode",
+            "bypassPermissions",
+            "--model",
+            "opus",
+            "--dangerously-skip-permissions",
+            "--permission-mode=auto",
+            "--verbose",
+        ]);
+        assert_eq!(asking(&p).extra_args, ["--model", "opus", "--verbose"]);
     }
 
     /// On the stream transport claudemon builds the headless argv itself and

@@ -134,7 +134,7 @@ as given (including `bypassPermissions` / `yolo`), and `contextWindow`
 (positive integer, optional) is passed as `contextWindow`, so a queued launch
 matches a direct one. `fullAccess: true` launches with `skipPermissions: true`
 and drops `permissionMode` — the mapping inline jobs apply for
-`agents.jobFullAccess`. Only the owner, or a peer presenting the destination's
+`agents.jobFullAccess`. A Codex item's `read-only` or `workspace` wins over it. Only the owner, or a peer presenting the destination's
 host credential, may set it. `worktree: true` starts the agent on a branch of
 its own in a new worktree, made on the machine that runs the item when its turn
 comes. It is sent as `worktree` with `requireWorktree`: an item that cannot get

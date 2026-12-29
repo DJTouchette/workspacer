@@ -731,8 +731,10 @@ impl Workspace {
         let p = self.palette();
         // What the card shows and Approve sends: what the user picked.
         let mut picked = job.clone();
+        // What the job itself allows, not what was picked for it.
+        let choices = job.access_choices(&self.view.launch.codex_access);
         if let Some(access) = self.extras.job_access_picks.get(&job.id)
-            && job.access_choices().contains(access)
+            && choices.contains(access)
         {
             picked = picked.with_access(*access);
         }
@@ -852,7 +854,7 @@ impl Workspace {
             .flex_col()
             .child(header)
             .child(self.job_access_line(ix, job))
-            .children(self.job_access_picker(ix, job, cx))
+            .children(self.job_access_picker(ix, job, choices, cx))
             .children(
                 (proposal || expanded)
                     .then(|| self.job_worktree_switch(ix, job, cx))
@@ -895,8 +897,13 @@ impl Workspace {
     }
 
     /// The user's own choice of access before approving a proposal.
-    fn job_access_picker(&self, ix: usize, job: &Job, cx: &mut Context<Self>) -> Option<Div> {
-        let choices = job.access_choices();
+    fn job_access_picker(
+        &self,
+        ix: usize,
+        job: &Job,
+        choices: Vec<Permission>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if choices.is_empty() {
             return None;
         }

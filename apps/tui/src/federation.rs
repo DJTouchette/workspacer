@@ -177,6 +177,10 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
     next.resolved_context_window = next
         .resolved_context_window
         .or(prev.resolved_context_window);
+    next.permission_mode = next
+        .permission_mode
+        .or_else(|| prev.permission_mode.clone());
+    next.recorded_mode = next.recorded_mode.or_else(|| prev.recorded_mode.clone());
     next.last_event = next.last_event.or_else(|| prev.last_event.clone());
     next.tool_calls = next.tool_calls.max(prev.tool_calls);
     // The Lookout mark is the launch's: a state-only row omits it.
@@ -310,7 +314,12 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         .and_then(Value::as_u64)
         .filter(|w| *w > 0);
 
+    let mode_of = |v: &Value| v.as_str().filter(|m| !m.is_empty()).map(String::from);
+
     Some(Agent {
+        permission_mode: field("observedPermissionMode", "permission_mode").and_then(mode_of),
+        recorded_mode: mode_of(&row["livePermissionMode"])
+            .or_else(|| mode_of(&row["settings"]["permissionMode"])),
         execution_engine: field("executionEngine", "execution_engine")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
         session_id: head.session_id,
@@ -538,6 +547,29 @@ mod tests {
             "pendingApproval": null,
             "pendingQuestions": null
         })
+    }
+
+    /// A hub row says a Codex session's access in the engine's word first,
+    /// then the hub's own record of it.
+    #[test]
+    fn a_row_says_its_codex_access() {
+        use workspacer_kernel::CodexAccess;
+        let read = |over: Value| {
+            let mut row =
+                json!({"sessionId":"c","provider":"codex","settings":{"permissionMode":"ask"}});
+            for (key, value) in over.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            local_agent(&row).unwrap()
+        };
+        let recorded = read(json!({}));
+        assert_eq!(recorded.codex_access(), Some(CodexAccess::Ask));
+        assert_eq!(recorded.permission_mode, None);
+        let live = read(json!({"livePermissionMode":"yolo"}));
+        assert_eq!(live.codex_access(), Some(CodexAccess::Full));
+        let said = read(json!({"livePermissionMode":"yolo","observedPermissionMode":"workspace"}));
+        assert_eq!(said.codex_access(), Some(CodexAccess::Workspace));
+        assert_eq!(read(json!({"provider":"claude"})).codex_access(), None);
     }
 
     #[test]

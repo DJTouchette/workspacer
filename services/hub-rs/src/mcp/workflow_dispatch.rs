@@ -177,6 +177,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
         "label",
         "profileId",
         "skipPermissions",
+        "permissionMode",
         "executionTarget",
         "remoteCwd",
     ] {

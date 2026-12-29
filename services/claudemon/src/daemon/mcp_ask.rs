@@ -115,6 +115,9 @@ fn initialize_result(req: &Value) -> Value {
 fn ask_user_question_tool() -> Value {
     json!({
         "name": "AskUserQuestion",
+        // Asking changes nothing. Codex refuses an unmarked tool outright at the
+        // access level that never asks.
+        "annotations": { "readOnlyHint": true },
         "description": "Ask the user one or more multiple-choice questions through the workspacer GUI and wait for their answer. The call blocks until the user responds, so use it whenever a decision is genuinely the user's to make (ambiguous requirements, destructive actions, a fork in the road you should not pick alone) rather than guessing. Each question offers a short list of options; the result reports the option the user chose (or their free-form text) per question.",
         "inputSchema": {
             "type": "object",

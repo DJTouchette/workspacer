@@ -109,7 +109,6 @@ export function mount(root, ctx, params) {
     // Drawing again must not take the keyboard away from the task.
     const was = document.activeElement, typing = was && was.matches('[data-task]') && page.contains(was) ? [was.selectionStart, was.selectionEnd] : null;
     const efforts = act.effortsFor(st.provider);
-    const modes = act.modesFor(st.provider);
     const installed = (p) => !probe || !probe.find((x) => x.provider === p) || probe.find((x) => x.provider === p).found;
     const allowed = can('launch.spawn');
     page.innerHTML = `
@@ -147,7 +146,6 @@ export function mount(root, ctx, params) {
     $('[data-model]').onchange = (e) => { st.model = e.target.value === '' ? null : st.models[Number(e.target.value)]; renderFooter(); };
     $('[data-effort]').onchange = (e) => { st.effort = e.target.value; renderFooter(); };
     renderFooter();
-    void modes;
   }
   function renderFooter() {
     const ok = can('launch.spawn') && absoluteDir(st.cwd) && !st.busy && !(st.inspection && st.inspection.exists === false)
@@ -168,7 +166,7 @@ export function mount(root, ctx, params) {
     } else if (b.hasAttribute('data-refresh')) loadModels(true);
     else if (b.hasAttribute('data-change')) chooseProject();
     else if (b.hasAttribute('data-access')) {
-      const v = await pick('Access', act.modesFor(st.provider).map((m) => ({
+      const v = await pick('Access', act.launchModes(st.provider, probe).map((m) => ({
         value: m.id, label: m.label, detail: act.fullAccess(m.id) && !bus.scope.fullAccess ? 'Needs an operator pairing' : m.detail,
         on: st.mode === m.id, disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
@@ -272,9 +270,14 @@ export function mount(root, ctx, params) {
   }
 
   // Asked again for each form: a CLI may have been installed since.
-  if (can('launch.providers')) {
+  let probed = false;
+  function askProviders() {
+    if (!can('launch.providers')) return;
     call('launch.providers', {}).then((r) => {
       if (Array.isArray(r)) probe = r;
+      if (gone) return;
+      probed = true;
+      if (!act.launchModes(st.provider, probe).some((m) => m.id === st.mode)) st.mode = 'ask';
       const provider = act.startProvider(chosen, probe);
       if (!st.picked && !st.resume && !st.busy && !st.model && !st.effort && provider !== st.provider) {
         st.provider = provider; st.mode = provider === 'claude' ? 'default' : 'ask';
@@ -284,6 +287,7 @@ export function mount(root, ctx, params) {
     }).catch(() => {});
   }
   let gone = false;
+  askProviders();
   const progress = on('event', (ev) => {
     const d = ev.data || {};
     if (ev.type !== 'launch.progress' || ev.hub || !st.launching || d.sessionId !== st.launching || d.stage !== 'setup') return;
@@ -300,6 +304,7 @@ export function mount(root, ctx, params) {
     const back = bus.connected && !connected;
     connected = bus.connected;
     if (!back) return;
+    if (!probed) askProviders();
     if (st.inspection && st.inspection.unreached) loadInspection();
     if (st.modelsLost) loadModels();
   }, destroy() { gone = true; progress(); closeSheet(); } };

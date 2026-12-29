@@ -243,6 +243,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
 pub struct Capabilities {
     pub protocol: u32,
     pub exact_model: bool,
+    /// The Codex access levels a worker can be started at. An older peer
+    /// lists none (see `launch::codex_access`).
+    #[serde(default)]
+    pub codex_access: Vec<String>,
     pub executes: bool,
     pub scope: String,
     pub providers: Vec<Provider>,

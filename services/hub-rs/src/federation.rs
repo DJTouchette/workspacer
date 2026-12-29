@@ -4,6 +4,7 @@ use crate::{
     Handle,
     client::{Client, DisconnectReason, EVENTS_MISSED},
     protocol::{CALL_BUDGET, Event, forwarded_timeout, matches},
+    services::launch::codex_access,
     socket::Patience,
 };
 use anyhow::{Result, anyhow, bail};
@@ -16,6 +17,9 @@ use std::{
 };
 use tokio::task::JoinSet;
 use workspacer_kernel::{events, methods};
+
+/// How long a peer may take to say which Codex access levels it knows.
+const ACCESS_CHECK_BUDGET: Duration = Duration::from_secs(10);
 
 /// The session feed, hub-to-hub dispatch results, workflows and the host
 /// work queue. `agent.dispatch.*` keeps its name: older peers publish it.
@@ -340,6 +344,22 @@ impl Routes {
                 .clone()
                 .ok_or_else(|| anyhow!("federation peer disconnected; call was not submitted"))?
         };
+        // A peer that does not know the level would start the agent with more.
+        if let Some(level) = codex_access::needs(method, &params) {
+            let answer = client
+                .call_with_timeout(
+                    methods::FLEET_DISPATCH_CAPABILITIES,
+                    json!({}),
+                    ACCESS_CHECK_BUDGET,
+                )
+                .await
+                .map_err(|error| {
+                    anyhow!(
+                        "could not check that machine knows the Codex access level {level} ({error}); nothing was started"
+                    )
+                })?;
+            codex_access::admits(&answer, level)?;
+        }
         client
             .call_with_timeout(method, params, forwarding_budget(method))
             .await

@@ -52,8 +52,10 @@ pub(crate) enum Checks {
     Unknown,
 }
 
+/// Codex's `workspace` stays inside its sandbox, but it runs there without
+/// asking, which is what these methods are held back for.
 fn bypasses(mode: &str) -> bool {
-    matches!(mode, "bypassPermissions" | "yolo")
+    matches!(mode, "bypassPermissions" | "yolo" | "workspace")
 }
 
 /// What a session row says of its permission checks. The live mode wins over
@@ -229,6 +231,8 @@ mod tests {
                 Checks::Off,
             ),
             (json!({"settings":{"permissionMode":"ask"}}), Checks::On),
+            (json!({"livePermissionMode":"workspace"}), Checks::Off),
+            (json!({"livePermissionMode":"read-only"}), Checks::On),
             (json!({"permission_mode":"acceptEdits"}), Checks::On),
             (json!({"sessionId":"s"}), Checks::Unknown),
             (json!({"livePermissionMode":" "}), Checks::Unknown),

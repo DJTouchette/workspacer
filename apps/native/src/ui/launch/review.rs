@@ -69,7 +69,7 @@ impl Workspace {
         if !wks_native::launch::new_session::reviews(&self.provider) {
             self.choose_provider(Provider::Claude, window, cx);
         }
-        self.permission = Permission::Ask;
+        self.permission = self.settings.review_access(&self.provider);
         let name = name(item);
         self.label
             .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
@@ -137,7 +137,7 @@ impl Workspace {
         let p = self.palette();
         let warning = self
             .review_refusal()
-            .or((self.permission == Permission::FullAccess).then_some(FULL_ACCESS));
+            .or((self.launch_access() == Permission::FullAccess).then_some(FULL_ACCESS));
         // A row, so the card's height is measured at the width it gets: under
         // a maximum width the text below would be measured too wide.
         Some(

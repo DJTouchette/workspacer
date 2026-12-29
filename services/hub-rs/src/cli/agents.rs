@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{CodexAccess, methods};
 
 /// Characters of an id shown, as many as tell the listed sessions apart.
 const SHORT: usize = 8;
@@ -158,6 +158,12 @@ pub enum PermissionMode {
     Plan,
     /// Let the provider judge what needs asking
     Auto,
+    /// Codex: read and run what changes nothing, ask for the rest
+    ReadOnly,
+    /// Codex: never ask; change files in the agent's own folder (and the temp
+    /// folder), refuse the rest
+    #[value(alias = "workspace")]
+    OwnFolder,
     /// Never ask
     #[value(alias = "bypassPermissions", alias = "yolo")]
     FullAccess,
@@ -168,16 +174,25 @@ impl PermissionMode {
             .map(|value| value.get_name().to_owned())
             .unwrap_or_default()
     }
-    /// How `launch.spawn` is told. Codex and Copilot know only two of them.
+    /// How `launch.spawn` is told. Codex and Copilot lack the middle ones, and
+    /// only Codex has the sandboxed two.
     fn apply(self, provider: &str, params: &mut Value) -> Result<()> {
-        if matches!(provider, "codex" | "copilot") && !matches!(self, Self::Ask | Self::FullAccess)
-        {
+        let sandboxed = matches!(self, Self::ReadOnly | Self::OwnFolder);
+        let (has, instead) = match provider {
+            "codex" => (
+                sandboxed || matches!(self, Self::Ask | Self::FullAccess),
+                "read-only, own-folder, ask or full-access",
+            ),
+            "copilot" => (
+                matches!(self, Self::Ask | Self::FullAccess),
+                "ask or full-access",
+            ),
+            _ => (!sandboxed, "ask or another mode it has"),
+        };
+        if !has {
             return Err(stop(
                 exit::USAGE,
-                format!(
-                    "{provider} has no {} mode; use ask or full-access",
-                    self.name()
-                ),
+                format!("{provider} has no {} mode; use {instead}", self.name()),
             ));
         }
         params["skipPermissions"] = (self == Self::FullAccess).into();
@@ -186,6 +201,8 @@ impl PermissionMode {
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
             Self::Auto => "auto",
+            Self::ReadOnly => CodexAccess::ReadOnly.as_str(),
+            Self::OwnFolder => CodexAccess::Workspace.as_str(),
             Self::FullAccess => "bypassPermissions",
         }
         .into();
@@ -202,6 +219,7 @@ fn permission(row: &Value) -> &str {
         "default" => "ask",
         "acceptEdits" => "accept-edits",
         "bypassPermissions" | "yolo" => "full-access",
+        "workspace" => "own-folder",
         other => other,
     }
 }
@@ -1772,6 +1790,22 @@ mod tests {
             .apply("codex", &mut params)
             .unwrap_err();
         assert_eq!(code(&refused), exit::USAGE);
+        // Codex's own two, which nothing else has.
+        for (mode, wire) in [
+            (PermissionMode::ReadOnly, "read-only"),
+            (PermissionMode::OwnFolder, "workspace"),
+        ] {
+            mode.apply("codex", &mut params).unwrap();
+            assert_eq!(
+                params,
+                json!({"skipPermissions":false,"permissionMode":wire})
+            );
+            assert!(mode.apply("claude", &mut params).is_err());
+            assert_eq!(
+                permission(&json!({"observedPermissionMode":wire})),
+                mode.name()
+            );
+        }
     }
     #[test]
     fn a_number_picks_an_option_only_where_there_are_options() {

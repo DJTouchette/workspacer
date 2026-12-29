@@ -24,6 +24,7 @@ use std::time::Duration;
 use directories::BaseDirs;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use workspacer_kernel::CodexAccess;
 
 use super::{apply_updates, AgentUpdate, UsageAcc};
 use crate::session::conversation::ConversationItem;
@@ -459,21 +460,85 @@ fn threads_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// What this session's sidecar says; empty when there is none.
+fn read_sidecar(session_id: &str) -> serde_json::Map<String, Value> {
+    threads_dir_path()
+        .and_then(|dir| std::fs::read_to_string(dir.join(format!("{session_id}.json"))).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Set (or with `None` drop) one field of a session's sidecar. The driver
+/// records the thread while an HTTP request records an access switch, so the
+/// read and the write are one step.
+fn write_sidecar(session_id: &str, key: &str, value: Option<&str>) {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut sidecar = read_sidecar(session_id);
+    if sidecar.get(key).and_then(Value::as_str) == value {
+        return;
+    }
+    match value {
+        Some(value) => sidecar.insert(key.into(), value.into()),
+        None => sidecar.remove(key),
+    };
+    let Some(dir) = threads_dir() else { return };
+    let written = std::fs::write(
+        dir.join(format!("{session_id}.json")),
+        Value::Object(sidecar).to_string(),
+    );
+    if let Err(error) = written {
+        tracing::warn!(session = %session_id, key, %error, "codex sidecar not written");
+    }
+}
+
 /// Persist which app-server thread backs this session (idempotent).
 pub fn record_thread(session_id: &str, thread_id: &str) {
-    let Some(dir) = threads_dir() else { return };
-    let _ = std::fs::write(
-        dir.join(format!("{session_id}.json")),
-        serde_json::json!({ "thread_id": thread_id }).to_string(),
-    );
+    write_sidecar(session_id, "thread_id", Some(thread_id));
+}
+
+/// Persist the access level this session is at, or forget it (`None`) for one
+/// that is at whatever its launch says.
+pub fn record_access(session_id: &str, access: Option<CodexAccess>) {
+    write_sidecar(session_id, "access", access.map(CodexAccess::as_str));
+}
+
+/// The access level recorded for a (possibly prior-life) session id. `None`
+/// for one that was at `ask` all along.
+pub fn access_for(session_id: &str) -> Option<CodexAccess> {
+    let recorded = read_sidecar(session_id);
+    Some(CodexAccess::read(recorded.get("access")?.as_str()?))
+}
+
+/// The access a thread's last turn ran at, by its rollout's `turn_context`.
+/// Codex gives a thread it resumes or forks that sandbox again.
+pub fn last_turn_access(thread: &str) -> Option<CodexAccess> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 8 * 1024 * 1024;
+    let mut file = std::fs::File::open(rollout_for_thread(thread)?).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    text.split(|byte| *byte == b'\n').rev().find_map(|line| {
+        let row: Value = serde_json::from_slice(line).ok()?;
+        if row.get("type")?.as_str()? != "turn_context" {
+            return None;
+        }
+        let sandbox = row.pointer("/payload/sandbox_policy/type")?.as_str()?;
+        let asks = row.pointer("/payload/approval_policy")?.as_str()? != "never";
+        Some(match (sandbox, asks) {
+            ("read-only", _) => CodexAccess::ReadOnly,
+            ("workspace-write", false) => CodexAccess::Workspace,
+            ("workspace-write", true) => CodexAccess::Ask,
+            _ => CodexAccess::Full,
+        })
+    })
 }
 
 /// The thread recorded for a (possibly prior-life) session id.
 pub fn thread_for(session_id: &str) -> Option<String> {
-    let path = threads_dir_path()?.join(format!("{session_id}.json"));
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Value>(&text)
-        .ok()?
+    read_sidecar(session_id)
         .get("thread_id")
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -1349,6 +1414,17 @@ mod tests {
         std::fs::write(dir.join(format!("{sid_bad}.json")), "not json {").unwrap();
         assert!(thread_for(&sid_bad).is_none(), "malformed sidecar is None");
 
+        // The access level shares the file: neither write drops the other.
+        assert_eq!(access_for(&sid), None);
+        record_access(&sid, Some(CodexAccess::Workspace));
+        assert_eq!(access_for(&sid), Some(CodexAccess::Workspace));
+        record_thread(&sid, "th-1b");
+        assert_eq!(access_for(&sid), Some(CodexAccess::Workspace));
+        assert_eq!(thread_for(&sid).as_deref(), Some("th-1b"));
+        record_access(&sid, None);
+        assert_eq!(access_for(&sid), None);
+        assert_eq!(thread_for(&sid).as_deref(), Some("th-1b"));
+
         // rollout_for_thread under a temp CODEX_HOME (the env seam at
         // `codex_home`): the filename suffix `-<thread>.jsonl` is the lookup key.
         let home =
@@ -1373,6 +1449,25 @@ mod tests {
         let moved = newer.join("rollout-2026-07-11-th-1.jsonl");
         std::fs::write(&moved, "").unwrap();
         assert_eq!(rollout_for_thread("th-1").as_deref(), Some(moved.as_path()));
+
+        // What the thread's last turn ran at.
+        assert_eq!(last_turn_access("th-1"), None);
+        let turn = |sandbox: &str, approval: &str| {
+            json!({"type":"turn_context","payload":{"approval_policy":approval,
+                "sandbox_policy":{"type":sandbox}}})
+            .to_string()
+        };
+        let mut rows = String::new();
+        for (sandbox, approval, level) in [
+            ("read-only", "on-request", CodexAccess::ReadOnly),
+            ("workspace-write", "on-request", CodexAccess::Ask),
+            ("workspace-write", "never", CodexAccess::Workspace),
+            ("danger-full-access", "never", CodexAccess::Full),
+        ] {
+            rows += &format!("{}\n{{\"type\":\"event_msg\"}}\n", turn(sandbox, approval));
+            std::fs::write(&moved, &rows).unwrap();
+            assert_eq!(last_turn_access("th-1"), Some(level));
+        }
 
         match prev {
             Some(v) => std::env::set_var("CODEX_HOME", v),

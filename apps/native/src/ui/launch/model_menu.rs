@@ -671,7 +671,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = self.palette();
         let open = self.model_menu.open == Some(Target::Launch);
-        let full = self.permission == Permission::FullAccess;
+        let full = self.launch_access() == Permission::FullAccess;
         chrome::interactive_control(div().id("launch-model-menu"), p, !busy)
             .debug_selector(|| "launch-model-menu".into())
             .relative()
@@ -1229,15 +1229,15 @@ impl Workspace {
 
     fn render_menu_footer(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let (provider, current) = match self.model_menu.open {
+        let (choices, current) = match self.model_menu.open {
             Some(Target::Session) => match self.selected_session() {
                 Some(s) => (
-                    s.provider.clone(),
+                    Permission::choices(&s.provider).to_vec(),
                     Permission::from_wire(&s.provider, s.access_mode()),
                 ),
-                None => (Provider::Claude, None),
+                None => (Permission::choices(&Provider::Claude).to_vec(), None),
             },
-            _ => (self.provider.clone(), Some(self.permission)),
+            _ => (self.access_choices(), Some(self.launch_access())),
         };
         let launch = self.model_menu.open == Some(Target::Launch);
         div()
@@ -1275,7 +1275,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .children(Permission::choices(&provider).iter().copied().map(|mode| {
+                    .children(choices.into_iter().map(|mode| {
                         let active = current == Some(mode);
                         let selector = format!("model-menu-access-{}", mode.label());
                         div()

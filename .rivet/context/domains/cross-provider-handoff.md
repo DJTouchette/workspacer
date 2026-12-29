@@ -194,7 +194,8 @@ is refused for ended agents. The source is never resumed or archived. `apps/nati
 holds the rules: Fleet Manager rows (`isWakeTarget`/`isFleetManager`, projected
 as `Session.wake_target`) are refused with a pointer to manager replacement;
 access carries the source's `livePermissionMode`/`settings.permissionMode`
-(bypass↔yolo kept, anything the target lacks → Ask, never the wider device
+(bypass↔yolo kept, a Codex sandboxed level kept for Codex, anything the target
+lacks → Ask, never the wider device
 default); model/effort start on the target's catalog defaults. The page reuses
 the New Agent pickers like Change model does, scoping the Codex catalog to the
 source folder, and checks `launch.providers` (no test request) to disable a

@@ -461,7 +461,9 @@ export const effortOf = (s) => (s && ((s.settings && s.settings.effort) || s.eff
 /** The access to show: what the agent's own program says it is in (it leaves
  *  plan mode when a plan is approved), else what was asked for. */
 export const accessOf = (s) => (s && s.observedPermissionMode) || permissionOf(s);
-export const permissionOf = (s) => (s && (s.livePermissionMode || (s.settings && s.settings.permissionMode))) || '';
+/** What it was asked for, which a resume or a handoff carries on. Codex has no
+ *  mode of its own to leave, so there the engine's word is the latest. */
+export const permissionOf = (s) => (s && ((providerOf(s) === 'codex' && s.observedPermissionMode) || s.livePermissionMode || (s.settings && s.settings.permissionMode))) || '';
 
 /** How far occupancy may pass a claimed window before the claim is false.
  *  TWIN: DRIFT_TOLERANCE in modelContextWindows.ts / ContextUsage::reading. */

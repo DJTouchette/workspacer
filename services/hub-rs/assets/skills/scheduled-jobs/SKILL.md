@@ -33,8 +33,11 @@ from it, not from memory.
    full access (`bypassPermissions`), which runs anything on their computer
    without asking. Suggest the least that lets the task finish. Never choose
    full access for them, and leave the default when they do not say. A Codex
-   job takes no mode: it asks, unless the user turned on "Jobs start sessions
-   with full access" in Settings.
+   job takes `read-only` (asks before it changes anything) or `workspace`
+   (never asks; changes files in its own folder and the temp folder, and git
+   commits, changes elsewhere and the network are refused). With neither it
+   asks, unless the user turned on "Jobs start sessions with full access" in
+   Settings.
 4. A job whose agent changes files should set `"worktree": true` in its spawn:
    it then works in a git worktree on a branch of its own instead of the
    checkout the user is working in. Leave it out for a job that only reads, or

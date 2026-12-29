@@ -3966,7 +3966,7 @@
     const effortLive = canEffortSwitch(caps);
     const model = t.model || shortModel((s.settings && s.settings.model) || '') || 'default';
     const effort = (s.settings && s.settings.effort) || '';
-    const mode = s.livePermissionMode || (s.settings && s.settings.permissionMode) || caps.modes[0].id;
+    const mode = permissionOf(s) || (caps.provider === 'codex' ? 'ask' : caps.modes[0].id);
     const chips = [`<button data-chip="model">${esc(model)}${live ? ' ▾' : ''}</button>`];
     if (caps.effort && (effort || effortLive)) chips.push(`<button data-chip="effort">${esc(effortLabel(effort) || 'effort')}${effortLive ? ' ▾' : ''}</button>`);
     chips.push(`<button data-chip="perm" class="${mode === 'default' || mode === 'ask' ? 'amber' : ''}">${esc(modeLabel(caps, mode))}${live ? ' ▾' : ''}</button>`);
@@ -3980,6 +3980,21 @@
   }
 
   const MANAGED_MODES = [{ id: 'ask', label: 'Ask to approve' }, { id: 'yolo', label: 'Full access' }];
+  // Two more for Codex, least access first (kernel CodexAccess).
+  const CODEX_MODES = [{ id: 'read-only', label: 'Read only', detail: 'Reads files and runs commands that change nothing. Asks before it changes a file or goes online.' },
+    { id: 'workspace', label: 'Own folder only', detail: 'Never asks. Can read everything and change files in its own folder and the temp folder. Changes elsewhere, git commits and going online are refused.' }, ...MANAGED_MODES];
+  const sandboxed = (id) => id === 'read-only' || id === 'workspace';
+  /** A Codex level this page does not know is the least one. */
+  const codexLevel = (id) => ['', 'ask', 'default', 'manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'yolo', 'bypassPermissions', 'workspace'].includes(id || '') ? id : 'read-only';
+  /** Codex has no mode of its own to leave, so the engine's word is the latest there. */
+  const permissionOf = (s) => (providerOf(s) === 'codex' && s.observedPermissionMode) || s.livePermissionMode || (s.settings && s.settings.permissionMode) || '';
+  /** What a new agent can start with: a hub that lists no Codex levels is older. */
+  function spawnModes(caps) {
+    if (caps.provider !== 'codex') return caps.modes;
+    const row = Array.isArray(providerProbe) ? providerProbe.find((p) => p.provider === 'codex') : null;
+    const listed = row && Array.isArray(row.codexAccess) ? row.codexAccess : [];
+    return caps.modes.filter((m) => !sandboxed(m.id) || listed.includes(m.id));
+  }
   const CLAUDE_MODES = [
     { id: 'default', label: 'Ask to approve' }, { id: 'acceptEdits', label: 'Accept edits' },
     { id: 'plan', label: 'Plan mode' }, { id: 'bypassPermissions', label: 'Full access' },
@@ -3997,10 +4012,10 @@
   function capsFor(sOrProvider) {
     const p = typeof sOrProvider === 'string' ? sOrProvider : providerOf(sOrProvider);
     if (p === 'claude') return { provider: p, modes: CLAUDE_MODES, effort: CLAUDE_EFFORT, modelSource: 'claude' };
-    if (p === 'codex') return { provider: p, modes: MANAGED_MODES, effort: ['low', 'medium', 'high', 'xhigh'], modelSource: 'managed' };
+    if (p === 'codex') return { provider: p, modes: CODEX_MODES, effort: ['low', 'medium', 'high', 'xhigh'], modelSource: 'managed' };
     return { provider: p, modes: MANAGED_MODES, effort: null, modelSource: 'managed' };
   }
-  const modeLabel = (caps, id) => (caps.modes.find((m) => m.id === id) || {}).label ||
+  const modeLabel = (caps, id) => (caps.modes.find((m) => m.id === (caps.provider === 'codex' ? codexLevel(id) : id)) || {}).label ||
     ({ auto: 'Auto', dontAsk: "Don't ask" })[id] || id || 'Ask to approve';
   // Token scope says whether we're ALLOWED to switch; it says nothing about
   // whether anyone is serving the method. A skewed/partial owner can still
@@ -4024,9 +4039,10 @@
   async function openChipSheet(which, s) {
     const caps = capsFor(s);
     if (which === 'perm') {
+      const now = permissionOf(s);
       showSheet('PERMISSION MODE', caps.modes.map((m) => ({
-        label: m.label,
-        on: (s.livePermissionMode || (s.settings && s.settings.permissionMode)) === m.id,
+        label: m.label, detail: m.detail,
+        on: (caps.provider === 'codex' ? codexLevel(now) : now) === m.id,
         run: () => setPermissionMode(s.sessionId, m.id),
       })));
       return;
@@ -4585,7 +4601,8 @@
     if (!S.spawn.provider) S.spawn.provider = (cfg && cfg.agents && cfg.agents.defaultProvider) || 'claude';
     if (!S.spawn.cwd && list.length) S.spawn.cwd = list[0];
     const caps = capsFor(S.spawn.provider);
-    if (!S.spawn.permissionMode) S.spawn.permissionMode = caps.modes[0].id;
+    const modes = spawnModes(caps);
+    if (!modes.some((m) => m.id === S.spawn.permissionMode)) S.spawn.permissionMode = caps.provider === 'codex' ? 'ask' : modes[0].id;
     const installed = providerProbe?.find(p => p.provider === S.spawn.provider);
     const allowed = can('launch.spawn') && !!S.spawn.cwd && !(installed && !installed.found) && !spawnSubmitting;
     void loadSpawnModels();
@@ -4616,7 +4633,7 @@
     }).join('');
 
     // Read the router's grant; being remote is not a permission restriction.
-    const permRows = caps.modes.map((m) => {
+    const permRows = modes.map((m) => {
       const blocked = (m.id === 'bypassPermissions' || m.id === 'yolo') && !scope.fullAccess;
       return `<button class="permbtn ${S.spawn.permissionMode === m.id ? 'on' : ''}" data-perm="${esc(m.id)}"${blocked ? ' disabled' : ''}>${esc(m.label)}</button>`;
     }).join('');
@@ -4655,6 +4672,7 @@
       <div class="group">
         <div class="cap">PERMISSIONS</div>
         <div class="segrow">${permRows}</div>
+        ${sandboxed(S.spawn.permissionMode) ? `<div class="scopenote" style="text-align:left">${esc(modes.find((m) => m.id === S.spawn.permissionMode).detail)}</div>` : ''}
         ${caps.modes.some((m) => m.id === 'bypassPermissions' || m.id === 'yolo')
           ? `<div class="scopenote" style="text-align:left">${scope.fullAccess ? 'Full access runs tools without asking for approval. Choose it only for work you trust.' : 'Full access requires an operator pairing. This token cannot request it.'}</div>` : ''}
       </div>
@@ -4717,6 +4735,7 @@
     const btn = $('spawnGo'); btn.disabled = true; btn.textContent = 'Dispatching…';
     const opts = { cwd, provider: S.spawn.provider, transport: 'stream' };
     if (S.spawn.permissionMode) opts.permissionMode = S.spawn.permissionMode;
+    if (sandboxed(S.spawn.permissionMode)) opts.skipPermissions = false;
     if (S.spawn.permissionMode === 'yolo' || S.spawn.permissionMode === 'bypassPermissions') opts.skipPermissions = true;
     const model = spawnModels.find(m => m.key === S.spawn.model);
     if (model) { opts.model = model.id; if (model.contextWindow != null) opts.contextWindow = model.contextWindow; }
@@ -4853,7 +4872,7 @@
   function setPermissionMode(id, mode) {
     if (refuseReadOnly(id)) return;
     call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode })
-      .then((r) => toast(r && r.ok === false ? (r.error || 'Could not switch mode') : 'Mode: ' + mode))
+      .then((r) => toast(r && r.ok === false ? (r.error || 'Could not switch mode') : 'Mode: ' + (sandboxed(mode) ? CODEX_MODES.find((m) => m.id === mode).label : mode)))
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
   function setModel(id, model, effort, modelIdentity, contextWindow) {
@@ -5012,7 +5031,7 @@
     sheetGen++;
     sheet.innerHTML = `<div class="grip"></div><div class="st">${esc(title)}</div><div class="rows">${
       rows.map((r, i) => `<button class="opt${r.on ? ' on' : ''}${r.danger ? ' danger' : ''}" data-row="${i}"${r.disabled ? ' disabled style="opacity:.65"' : ''}>
-        <span class="l">${esc(r.label)}</span></button>`).join('')}</div>`;
+        <span class="l">${esc(r.label)}${r.detail ? `<span class="d">${esc(r.detail)}</span>` : ''}</span></button>`).join('')}</div>`;
     for (const b of sheet.querySelectorAll('[data-row]')) {
       const r = rows[Number(b.dataset.row)];
       if (r.disabled) continue;

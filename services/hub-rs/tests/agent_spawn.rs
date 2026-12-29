@@ -788,6 +788,7 @@ impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteEx
             Ok(Capabilities {
                 protocol: PROTOCOL,
                 exact_model: true,
+                codex_access: Vec::new(),
                 executes: true,
                 scope: "local".into(),
                 providers: vec![Provider {
@@ -1124,6 +1125,116 @@ async fn fleet_full_access_follows_recorded_ancestry_and_current_config_for_each
         fixture.coordinator.close().await;
         fixture.coordinator.lifecycle.close().await;
     }
+}
+/// A Codex level inside the sandbox is what the launch named: no setting
+/// widens it, and whatever goes on from that session keeps it.
+#[tokio::test]
+async fn a_sandboxed_codex_level_is_never_widened() {
+    let fixture = Fixture::new();
+    fixture
+        .config
+        .save(
+            json!({"agents":{"fleetFullAccess":true,"childFullAccess":true},
+                "claude":{"skipPermissionsDefault":true}}),
+            true,
+        )
+        .unwrap();
+    let last = || {
+        let plans = fixture.fake.plans.lock().unwrap();
+        let plan = plans.last().unwrap();
+        (
+            plan.request["permission_mode"].clone(),
+            plan.request["yolo"].clone(),
+            plan.metadata["settings"]["permissionMode"].clone(),
+            plan.full_access,
+        )
+    };
+    for level in ["read-only", "workspace"] {
+        let held = (json!(level), json!(false), json!(level), false);
+        let first = fixture
+            .coordinator
+            .spawn_sanitized(
+                json!({"cwd":fixture.project,"provider":"codex","parentSessionId":"manager",
+                "permissionMode":level,"skipPermissions":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["fullAccess"], false);
+        assert_eq!(last(), held, "launch at {level}");
+        let id = first["sessionId"].as_str().unwrap().to_owned();
+        // A client that does not know the level asks for one it does.
+        for asked in [
+            json!({}),
+            json!({"permissionMode":"ask","skipPermissions":false}),
+            json!({"skipPermissions":true}),
+        ] {
+            let generation = fixture.coordinator.lifecycle.records()[&id]
+                .generation
+                .clone();
+            // The fake engine lists what it launched as live.
+            fixture.fake.plans.lock().unwrap().clear();
+            fixture
+                .coordinator
+                .lifecycle
+                .stopped(&id, &generation)
+                .await
+                .unwrap();
+            let mut resume = asked.clone();
+            resume["resumeSessionId"] = json!(id);
+            fixture.coordinator.spawn_sanitized(resume).await.unwrap();
+            assert_eq!(last(), held, "resume of {level} asking {asked}");
+            for key in ["accountFrom", "continuesFrom"] {
+                let mut handoff = asked.clone();
+                handoff[key] = json!(id);
+                handoff["provider"] = json!("codex");
+                handoff["cwd"] = json!(fixture.project);
+                fixture.coordinator.spawn_sanitized(handoff).await.unwrap();
+                assert_eq!(last(), held, "{key} of {level} asking {asked}");
+            }
+        }
+    }
+    // A continued session has its own level, whatever the one it went on from
+    // had: the user gave this one more access since.
+    let records = fixture.coordinator.lifecycle.records();
+    let (id, record) = records
+        .iter()
+        .find(|(_, record)| record.metadata["continuesFrom"].is_string())
+        .unwrap();
+    fixture
+        .coordinator
+        .lifecycle
+        .note_live_control(
+            id,
+            &record.generation,
+            &json!({"settings":{"permissionMode":"ask"}}),
+        )
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(id, &record.generation)
+        .await
+        .unwrap();
+    fixture
+        .coordinator
+        .spawn_sanitized(json!({"resumeSessionId":id}))
+        .await
+        .unwrap();
+    assert_eq!(last().2, "ask");
+    // Only Codex has them.
+    let refused = fixture
+        .coordinator
+        .spawn_sanitized(
+            json!({"cwd":fixture.project,"provider":"claude","permissionMode":"workspace"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("only Codex"), "{refused}");
+    fixture.coordinator.close().await;
+    fixture.coordinator.lifecycle.close().await;
 }
 /// `agents.childFullAccess`: the user's explicit choice that NEW child
 /// launches of this hub's own sessions bypass provider approvals. Off by
