@@ -6,13 +6,14 @@
 //! for one, or an Enterprise server that does not know a field, costs that
 //! part and nothing else.
 use super::{
-    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
-    ReviewVerdict, Sent,
+    GitProvider, Head, HeadRef, Listed, MergeOrder, NewPullRequest, NewReview, PrQuery,
+    ReviewTarget, ReviewVerdict, Sent,
     credentials::Credentials,
     http,
     model::{
-        Check, CheckState, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading,
-        Review, State, Thread, Threads, Verdict, decide,
+        Check, CheckState, Checks, Comment, Decision, MergeMethod, MergeOptions, MergeState,
+        Mergeable, Outcome, PullRequest, Reading, Review, Scheduled, State, Thread, Threads,
+        Verdict, decide,
     },
     remote::{Kind, PrRef, Repo},
 };
@@ -35,6 +36,21 @@ const CHECK_FIELDS: &str = "pageInfo{hasNextPage endCursor} nodes{__typename \
 /// in one word each.
 const ROW_FIELDS: &str = "reviewDecision \
      commits(last:1){nodes{commit{oid statusCheckRollup{state contexts{totalCount}}}}}";
+/// What merging a pull request depends on.
+const MERGE_REPOSITORY: &str = "mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
+     autoMergeAllowed viewerDefaultMergeMethod viewerPermission";
+const MERGE_FIELDS: &str = "id state isDraft headRefOid baseRefName mergeStateStatus viewerCanUpdate \
+     viewerCanEnableAutoMerge isMergeQueueEnabled isInMergeQueue \
+     autoMergeRequest{mergeMethod enabledBy{login}}";
+/// Which methods the target branch takes. A GitHub Enterprise server from
+/// before branches had rulesets does not know the first, so it is asked again
+/// with less.
+const MERGE_RULES: [&str; 3] = [
+    "baseRef{refUpdateRule{requiresLinearHistory} \
+     rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}",
+    "baseRef{refUpdateRule{requiresLinearHistory}}",
+    "",
+];
 /// Pages of 100 pull requests read for each inbox list.
 const INBOX_PAGES: usize = 3;
 /// Pages of 100 checks read before giving up on seeing them all.
@@ -241,6 +257,22 @@ impl GitHub {
 
     fn repo_vars(repo: &Repo) -> Value {
         json!({"owner": repo.owner, "name": repo.name})
+    }
+
+    /// Sends `mutation` once; the pull request it answers with.
+    async fn change(
+        &self,
+        pr: &PrRef,
+        mutation: &str,
+        variables: Value,
+        name: &str,
+    ) -> Result<Value> {
+        let mut reply = self.ask(&pr.repo.host, mutation, variables).await?;
+        let node = reply["data"][name]["pullRequest"].take();
+        if node.is_null() || !errors(&reply).is_empty() {
+            return Err(refused(&reply, "GitHub did not confirm the change"));
+        }
+        Ok(node)
     }
 
     async fn node_id(&self, pr: &PrRef) -> Result<String> {
@@ -532,16 +564,213 @@ impl GitProvider for GitHub {
         if reply["data"]["addPullRequestReview"]["pullRequestReview"]["id"].is_string() {
             return Ok(Sent::Whole);
         }
-        match errors(&reply).first() {
-            // A refusal says what kind it is; a timeout inside GitHub does
-            // not, and may have gone through.
-            Some(error) if error["type"].is_string() || error["extensions"]["code"].is_string() => {
-                bail!("{}", message(error))
-            }
-            Some(error) => Err(http::unanswered(message(error))),
-            None => Err(http::unanswered("GitHub did not confirm the review")),
-        }
+        Err(refused(&reply, "GitHub did not confirm the review"))
     }
+
+    /// Asked on its own: a server that does not know one of the fields
+    /// refuses all of them.
+    async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
+        let variables = json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number});
+        let query = |fields: &str| {
+            format!(
+                "query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{{MERGE_REPOSITORY} pullRequest(number:$number){{{fields}}}}}}}"
+            )
+        };
+        let mut data = Value::Null;
+        for rules in MERGE_RULES {
+            let query = query(&format!("{MERGE_FIELDS} {rules}"));
+            let mut reply = self.ask(&pr.repo.host, &query, variables.clone()).await?;
+            data = reply["data"].take();
+            if !data["repository"]["pullRequest"].is_null() {
+                break;
+            }
+            if let (true, Some(error)) = (rules.is_empty(), errors(&reply).first()) {
+                bail!("{}", message(error));
+            }
+        }
+        let repository = &data["repository"];
+        merge_options(repository, &repository["pullRequest"])
+            .map(Some)
+            .ok_or_else(|| anyhow!("GitHub has no pull request #{}", pr.number))
+    }
+
+    async fn merge(
+        &self,
+        pr: &PrRef,
+        options: &MergeOptions,
+        order: &MergeOrder<'_>,
+    ) -> Result<()> {
+        // `expectedHeadOid` holds it to the commit the user saw, even when
+        // the pull request is pushed to in this very moment. On a branch with
+        // a merge queue the second one enters the queue.
+        let (mutation, done) = if order.later {
+            (
+                "enablePullRequestAutoMerge",
+                "autoMergeRequest{enabledAt} isInMergeQueue",
+            )
+        } else {
+            ("mergePullRequest", "merged")
+        };
+        let node = self
+            .change(
+                pr,
+                &format!("mutation($pr:ID!,$commit:GitObjectID!,$method:PullRequestMergeMethod!){{{mutation}(input:{{pullRequestId:$pr,expectedHeadOid:$commit,mergeMethod:$method}}){{pullRequest{{{done}}}}}}}"),
+                json!({"pr": options.id, "commit": order.commit, "method": match order.method {
+                    MergeMethod::Merge => "MERGE",
+                    MergeMethod::Squash => "SQUASH",
+                    MergeMethod::Rebase => "REBASE",
+                }}),
+                mutation,
+            )
+            .await?;
+        if !order.later && node["merged"] != true {
+            return Err(http::unanswered("GitHub did not confirm the merge"));
+        }
+        Ok(())
+    }
+
+    async fn cancel_merge(&self, pr: &PrRef, options: &MergeOptions) -> Result<()> {
+        let id = json!({"pr": options.id});
+        // Both can stand: one waits for the rules, the other is in line.
+        let state = self
+            .query(
+                &pr.repo.host,
+                "query($pr:ID!){node(id:$pr){... on PullRequest{isInMergeQueue autoMergeRequest{enabledAt}}}}",
+                id.clone(),
+            )
+            .await?;
+        if !state["node"]["autoMergeRequest"].is_null() {
+            self.change(
+                pr,
+                "mutation($pr:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$pr}){pullRequest{id}}}",
+                id.clone(),
+                "disablePullRequestAutoMerge",
+            )
+            .await?;
+        }
+        if state["node"]["isInMergeQueue"] == true {
+            let reply = self
+                .ask(
+                    &pr.repo.host,
+                    "mutation($pr:ID!){dequeuePullRequest(input:{id:$pr}){mergeQueueEntry{id}}}",
+                    id,
+                )
+                .await?;
+            if reply["data"]["dequeuePullRequest"].is_null() || !errors(&reply).is_empty() {
+                return Err(refused(&reply, "GitHub did not confirm the change"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn mark_ready(&self, pr: &PrRef, options: &MergeOptions) -> Result<()> {
+        let node = self
+            .change(
+                pr,
+                "mutation($pr:ID!){markPullRequestReadyForReview(input:{pullRequestId:$pr}){pullRequest{isDraft}}}",
+                json!({"pr": options.id}),
+                "markPullRequestReadyForReview",
+            )
+            .await?;
+        if node["isDraft"] != false {
+            return Err(http::unanswered("GitHub did not confirm the change"));
+        }
+        Ok(())
+    }
+}
+
+/// Why a mutation without a result failed. A refusal says what kind it is; a
+/// timeout inside GitHub does not, and may have gone through.
+fn refused(reply: &Value, silent: &str) -> anyhow::Error {
+    match errors(reply).first() {
+        Some(error) if error["type"].is_string() || error["extensions"]["code"].is_string() => {
+            anyhow!("{}", message(error))
+        }
+        Some(error) => http::unanswered(message(error)),
+        None => http::unanswered(silent),
+    }
+}
+
+fn merge_options(repository: &Value, node: &Value) -> Option<MergeOptions> {
+    let method = |value: &Value| match value.as_str() {
+        Some("MERGE") => Some(MergeMethod::Merge),
+        Some("SQUASH") => Some(MergeMethod::Squash),
+        Some("REBASE") => Some(MergeMethod::Rebase),
+        _ => None,
+    };
+    let state = match (node["state"].as_str()?, node["mergeStateStatus"].as_str()) {
+        ("MERGED" | "CLOSED", _) => MergeState::Ended,
+        _ if node["isDraft"] == true => MergeState::Draft,
+        (_, Some("CLEAN" | "HAS_HOOKS")) => MergeState::Ready,
+        (_, Some("UNSTABLE")) => MergeState::Checks,
+        (_, Some("BLOCKED")) => MergeState::Blocked,
+        (_, Some("BEHIND")) => MergeState::Behind,
+        (_, Some("DIRTY")) => MergeState::Conflicts,
+        _ => MergeState::Unknown,
+    };
+    let may_merge = matches!(
+        repository["viewerPermission"].as_str(),
+        Some("ADMIN" | "MAINTAIN" | "WRITE")
+    );
+    let usual = method(&repository["viewerDefaultMergeMethod"]);
+    let mut methods: Vec<MergeMethod> = [
+        ("squashMergeAllowed", MergeMethod::Squash),
+        ("mergeCommitAllowed", MergeMethod::Merge),
+        ("rebaseMergeAllowed", MergeMethod::Rebase),
+    ]
+    .into_iter()
+    .filter(|(allowed, _)| may_merge && repository[*allowed] == true)
+    .map(|(_, method)| method)
+    .filter(|wanted| {
+        let base = &node["baseRef"];
+        let rules = || base["rules"]["nodes"].as_array().into_iter().flatten();
+        let linear = base["refUpdateRule"]["requiresLinearHistory"] == true
+            || rules().any(|rule| rule["type"] == "REQUIRED_LINEAR_HISTORY");
+        !(linear && *wanted == MergeMethod::Merge)
+            && rules()
+                .filter_map(|rule| rule["parameters"]["allowedMergeMethods"].as_array())
+                .all(|allowed| allowed.iter().any(|a| method(a) == Some(*wanted)))
+    })
+    .collect();
+    methods.sort_by_key(|method| Some(*method) != usual);
+    let auto = &node["autoMergeRequest"];
+    let queued = node["isInMergeQueue"] == true;
+    let scheduled = (queued || !auto.is_null()).then(|| Scheduled {
+        method: method(&auto["mergeMethod"]),
+        by: auto["enabledBy"]["login"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    });
+    let queue = node["isMergeQueueEnabled"] == true;
+    let can_schedule = !methods.is_empty()
+        && !matches!(state, MergeState::Ended | MergeState::Draft)
+        && scheduled.is_none()
+        && (queue || node["viewerCanEnableAutoMerge"] == true);
+    let schedule_problem = if can_schedule || methods.is_empty() || scheduled.is_some() {
+        None
+    } else if repository["autoMergeAllowed"] != true {
+        Some(
+            "Merging by itself is turned off: allow auto-merge in the repository's settings on GitHub.",
+        )
+    } else if state == MergeState::Checks {
+        Some("GitHub only waits for checks the branch requires, and none of these are.")
+    } else {
+        None
+    };
+    Some(MergeOptions {
+        id: node["id"].as_str()?.to_owned(),
+        head: node["headRefOid"].as_str()?.to_owned(),
+        target: node["baseRefName"].as_str()?.to_owned(),
+        state,
+        merged: node["state"] == "MERGED",
+        can_schedule,
+        schedule_problem: schedule_problem.map(str::to_owned),
+        methods,
+        scheduled,
+        queue,
+        can_mark_ready: state == MergeState::Draft && node["viewerCanUpdate"] == true,
+    })
 }
 
 /// An inbox row, when it is in one of `repos`.

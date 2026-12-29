@@ -1727,3 +1727,61 @@ async fn init_starts_tracking_a_plain_folder_and_adds_nothing_to_it() {
         "{error}"
     );
 }
+
+/// `diff.noprefix` and `diff.mnemonicPrefix` change how a patch names its
+/// files. Clients read those names, so the hub's patches never vary.
+#[tokio::test]
+async fn patches_name_their_files_the_same_whatever_git_is_set_to() {
+    if isolated("patches_name_their_files_the_same_whatever_git_is_set_to") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let cwd = root.to_str().unwrap();
+    std::fs::write(root.join("f.txt"), "one\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "base"]);
+    std::fs::write(root.join("f.txt"), "two\n").unwrap();
+    fixture_git(root, &["commit", "--quiet", "-am", "two"]);
+    let head = fixture_git(root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("f.txt"), "three\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    std::fs::write(root.join("f.txt"), "four\n").unwrap();
+    std::fs::write(root.join("new.txt"), "new\n").unwrap();
+    for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
+        fixture_git(root, &["config", setting, "true"]);
+        for (method, params, path) in [
+            ("git.diff", json!({"path": "f.txt"}), "f.txt"),
+            (
+                "git.diff",
+                json!({"path": "f.txt", "staged": true}),
+                "f.txt",
+            ),
+            (
+                "git.diff",
+                json!({"path": "new.txt", "untracked": true}),
+                "new.txt",
+            ),
+            ("git.commitDiff", json!({"hash": head.trim()}), "f.txt"),
+            (
+                "git.branchDiff",
+                json!({"commit": head.trim(), "path": "f.txt"}),
+                "f.txt",
+            ),
+            (
+                "git.branchDiff",
+                json!({"commit": head.trim(), "path": "new.txt", "untracked": true}),
+                "new.txt",
+            ),
+        ] {
+            let mut params = params;
+            params["cwd"] = json!(cwd);
+            let answer = call(method, params).await.unwrap();
+            let diff = answer["diff"].as_str().unwrap();
+            let named = format!("diff --git a/{path} b/{path}\n");
+            assert!(diff.starts_with(&named), "{setting} {method}: {diff}");
+            assert!(diff.contains(&format!("\n+++ b/{path}\n")), "{diff}");
+        }
+        fixture_git(root, &["config", "--unset", setting]);
+    }
+}

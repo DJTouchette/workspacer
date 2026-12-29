@@ -1039,6 +1039,7 @@ impl Workspace {
         self.refresh_review_after_turn(next, cx);
         self.sync_pull_request(next, cx);
         self.sync_submitted_review(next, window, cx);
+        self.sync_merge(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions

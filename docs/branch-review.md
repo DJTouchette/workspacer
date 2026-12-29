@@ -232,6 +232,7 @@ struct LineComment {
     body: String,
     sent_at: Option<i64>,
     outdated: bool,           // its lines were not found again
+    repeated: bool,           // the same text was there more than once
 }
 ```
 
@@ -241,8 +242,9 @@ run of removed lines: an unchanged line is on the new side.
 They belong to the session you were reviewing (or to the folder, when it is
 reviewed without one) and are saved on this device, per
 hub, in a `native-review-comments/` folder named and stored like
-`native-drafts/`: readable by you alone, and two open windows keep each other's
-comments. They survive a restart. They are not on the hub: they are
+`native-drafts/`: readable by you alone. Two open windows add up, comment by
+comment, on the same session too: a delete stays a delete, and sent stays sent.
+Words written in one win over a delete in the other. They survive a restart. They are not on the hub: they are
 unsent drafts, and no other client can show them yet.
 
 Limits: 50 unsent comments per session, 4,000 characters each, and the last 200
@@ -298,11 +300,17 @@ When no session is selected, or it has ended and cannot resume, the button reads
 
 ### After sending
 
+A message that comes back unread (the agent could not be started again), or that
+you take out of the queue, gives its comments back: they wait again. Continuing
+with another provider takes the comments along.
+
 Sent comments stay in the list, dimmed, until you choose **Clear sent**. When
 the diff reloads, each comment looks for its lines again:
 
 1. The same text on the same line: unchanged.
-2. The same text in exactly one other place on that side: moves there.
+2. The same text in exactly one other place on that side: moves there. Not when
+   that text was there more than once when the comment was written or last found
+   (a second `return None;`): the one left may be the other.
 3. Anything else: **Outdated**, listed with its original code but not marked in
    the gutter.
 

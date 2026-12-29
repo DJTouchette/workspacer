@@ -392,6 +392,12 @@ impl Workspace {
         );
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn open_commit_for_tests(&mut self, hash: &str, cx: &mut Context<Self>) {
+        self.set_review_mode(Mode::Commits, cx);
+        self.show_commit(hash, cx);
+    }
+
     fn set_review_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         // Changes had not settled which view it opens on.
         let opening = self.review.branch.opening.take().is_some();
@@ -1105,7 +1111,10 @@ impl Workspace {
         let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
         let from = diff_pick::DiffSource {
             diff: parsed.clone(),
-            path: None,
+            // Known where the diff is of one file; a commit's names its own.
+            path: made_on
+                .as_ref()
+                .and_then(|(_, file)| file.map(str::to_owned)),
             open,
             comments: made_on.as_ref().map(|(made_on, _)| made_on.clone()),
         };

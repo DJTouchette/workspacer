@@ -179,6 +179,10 @@ lines: `apps/native/src/workspace/line_comments/` (no UI).
 - Comments are looked for again in `diff_body`, once per parsed diff, view and
   change of the comments (`mark_comments`). A diff that was cut short answers
   `Unknown`, which leaves a comment as it was; only a whole diff outdates one.
+- Every `diff`/`show` in the hub passes `--src-prefix=a/ --dst-prefix=b/`
+  (`git.rs::command`), or `diff.noprefix` would change the names in a patch.
+- `store::save` merges by comment id: what this window last read, what it has,
+  and what the file holds. It returns the result, which becomes the memory.
 - The old side is removed lines only, so a context line has one side.
 - `message::split` must undo `message::write` for any comment. Everything a
   person or a file wrote is indented by two spaces; the closing sentence is not.
@@ -436,6 +440,13 @@ request service or a ticket service.
   side in the `auth.rs` test. The head is read right before posting and the
   commit is pinned in the request; a lost answer is `uncertain` and nothing
   retries. There is no MCP tool.
+- `pr.merge` and `pr.markReady` (`pull_requests/merge.rs`) follow the same
+  rules through the shared `pull_requests/once.rs`; put a new write that speaks
+  for the user there too. GitHub's `mergePullRequest` lets an administrator
+  past branch protection without a word, so the hub reads `mergeStateStatus`
+  first and refuses anything but a clean (or, once shown, unstable) state.
+  `enablePullRequestAutoMerge` also enters a merge queue. After a lost answer
+  the state is read again, never the request sent again.
 - `launch.spawn {reviewPullRequest:{url,provider?}}` checks out the head
   (`refs/pull/N/head`; the source branch, or the fork's, on Azure DevOps)
   under a dedicated ref and a `wks/` branch. The link with the role `review`

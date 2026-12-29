@@ -119,6 +119,9 @@ fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
         command_seen = true;
         if DIFF_FAMILY.contains(&arg.as_str()) {
             command.arg("--no-ext-diff");
+            // Clients read a file's name after `a/` and `b/`, whatever
+            // `diff.noprefix` or `diff.mnemonicPrefix` say.
+            command.args(["--src-prefix=a/", "--dst-prefix=b/"]);
         }
     }
     command
@@ -1657,7 +1660,12 @@ mod tests {
             assert_eq!(
                 tail,
                 if DIFF_FAMILY.contains(&subcommand) {
-                    &["--no-ext-diff", "fixture-argument"][..]
+                    &[
+                        "--no-ext-diff",
+                        "--src-prefix=a/",
+                        "--dst-prefix=b/",
+                        "fixture-argument",
+                    ][..]
                 } else {
                     &["fixture-argument"][..]
                 }
