@@ -37,7 +37,7 @@ const hubs = new Map([home, work, den].map((h) => [h.host, h]));
 const listed = (h) => [...h.fleet, ...Object.entries(h.links).flatMap(([host, l]) => (l.up && l.of.up ? l.of.fleet.map((r) => ({ ...r, host })) : []))];
 function answer(h, method, p, linked = false) {
   const [, name, bare] = /^hub:([^/]+)\/(.+)$/.exec(method) || [];
-  if (name) { const l = h.links[name]; if (!l || !l.up || !l.of.up) throw new Error('peer is not connected'); return answer(l.of, bare, p, true); }
+  if (name) { const l = h.links[name]; if (!l || !l.up || !l.of.up) throw new Error('peer is not connected'); if (l.low && !may(l.of, bare)) throw new Error(`not authorized: method "${bare}" is outside this token's "triage" scope (mint a broader token with \`workspacer token create\`)`); return answer(l.of, bare, p, true); }
   h.calls.push({ method, params: p, linked });
   switch (method) {
     case 'sessions.snapshots': return { rows: h.fleet, same: [], hashes: {} };
@@ -155,7 +155,7 @@ const load = (file) => import(pathToFileURL(path.join(JS, file)));
 home.fleet = [row('h1', { lastActivity: NOW - 5000 }), row('h2', { mode: 'responding', ambientState: 'streaming', createdAt: NOW - 9000 })];
 work.fleet = [row('w1', { lastActivity: NOW - 1000 }), row('w2', { lastActivity: NOW - 9000, pendingApproval: { id: 'a', toolName: 'Bash', input: {} } })];
 den.fleet = [row('d1', { mode: 'responding', ambientState: 'streaming', createdAt: NOW - 1000 })];
-home.links = { workpc: { up: true, of: work } };
+home.links = { workpc: { up: true, of: work, low: true } };
 
 const bus = await load('bus.js'), others = await load('machines.js'), st = await load('store.js'), side = await load('sidebar.js'), outbox = await load('outbox.js');
 // A chat opened before any list has come: this hub knows nothing of it, and
@@ -177,6 +177,14 @@ const key = (h) => [...bus.machines.values()].find((m) => m.url === 'https://' +
 
 assert.equal(ids(), 'h1,h2,w1,w2', 'its own and its linked machine\'s, as before');
 assert.equal(st.sessionHub.get('w1'), 'workpc');
+
+// The link's own access is what counts for a linked machine's files.
+await assert.rejects(bus.call(st.qualify('w1', 'git.status'), { cwd: '/w/w1' }), /^Error: The link to workpc does not reach its files\. Link it again/);
+await assert.rejects(bus.call(st.qualify('w1', 'fs.read'), { path: '/w/w1/a' }), /The link to workpc/);
+await assert.rejects(bus.call(st.qualify('w1', 'launch.spawn'), {}), /not authorized/, 'other refusals keep their words');
+home.links.workpc.low = false;
+await bus.call(st.qualify('w1', 'git.status'), { cwd: '/w/w1' });
+assert.ok(called(work, 'git.status').at(-1).linked);
 
 // ── pairing ───────────────────────────────────────────────────────────────
 assert.match(await others.add('nonsense'), /whole pairing link/);

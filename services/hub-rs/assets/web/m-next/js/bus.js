@@ -283,7 +283,24 @@ export const SEND_ANSWER_MS = 425000;
  *  run before it answers, and the hub allows it 360 s. */
 export const SPAWN_ANSWER_MS = 365000;
 
+/** What reads or changes a folder on the machine a session runs on. */
+const FILES = /^hub:([^/]+)\/(git\.|fs\.|search\.|sessions\.(checkpoints|turnDiff)$)/;
+/** A linked machine goes by what its link may do there, whatever this phone may
+ *  do here. The hub's own words name a command line and the wrong side. */
+function linkRefused(method, e) {
+  const [, hub] = FILES.exec(method) || [], text = String((e && e.message) || '');
+  const [, key, linked] = KEY.exec(hub || '') || [];
+  if (key && !linked) return e;   // no link: this phone's own access there
+  // One of the hub in between names the method as it was sent there.
+  if (!hub || !text.includes('not authorized: method "') || text.includes('method "hub:')) return e;
+  const name = machineName(hub);
+  return Object.assign(new Error(`The link to ${name} does not reach its files. Link it again with a token that has Full control there, or pair this phone with it in Settings → Machines.`), { refused: true });
+}
 export function call(method, params, timeoutMs) {
+  const asked = ask(method, params, timeoutMs);
+  return FILES.test(method) ? asked.catch((e) => { throw linkRefused(method, e); }) : asked;
+}
+function ask(method, params, timeoutMs) {
   const [, key, linked, bare] = AWAY.exec(method) || [];
   if (key) return (machines.get(key) || NOBODY).call(linked ? `hub:${linked}/${bare}` : bare, params, timeoutMs);
   return new Promise((resolve, reject) => {

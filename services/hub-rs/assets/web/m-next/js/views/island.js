@@ -6,7 +6,7 @@ import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, linkFor, machineName } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, siteAsk, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, online, readOnlyLookout, readOnlyLine, qualify, drafts,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, online, readOnlyLookout, readOnlyLine, qualify, hubOf, drafts,
   refreshConversation, refresh,
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
@@ -287,13 +287,14 @@ export async function openTurn(s, turn) {
   show();
 }
 
-/** The view picked for a folder: 'branch' or 'now'. */
-const picked = new Map();
+/** The view picked for a folder: 'branch' or 'now'. Two machines can have a
+ *  folder of the same path. */
+const picked = new Map(), placeOf = (s) => `${hubOf(s)}:${s.cwd}`;
 /** Changes: what is not committed (git.status) and what the branch changes
  *  against its base, committed or not (git.branchChanges), where this phone
  *  may read them; else the transcript's estimate for one turn. */
 export async function openChanges(s, estimate, base, tab) {
-  if (tab) picked.set(s.cwd, tab);
+  if (tab) picked.set(placeOf(s), tab);
   const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
   if (estimate) {
     filesSheet({ source: 'Estimated from the tools this turn used', rows: [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })),
@@ -319,7 +320,7 @@ const baseName = (b) => b.name || 'where the agent started';
 function showChanges(s, now, branch, base) {
   // As native opens it: on the branch when it has commits its base lacks.
   const ahead = !!(branch && branch.base && branch.base.ahead > 0);
-  const view = !branch ? 'now' : base ? 'branch' : picked.get(s.cwd) || (ahead ? 'branch' : 'now');
+  const view = !branch ? 'now' : base ? 'branch' : picked.get(placeOf(s)) || (ahead ? 'branch' : 'now');
   const w = mayWork(s) ? workOf(s) : null;
   const was = JSON.stringify((now.st || {}).files);
   const again = () => showChanges(s, now, branch, base);
@@ -328,7 +329,7 @@ function showChanges(s, now, branch, base) {
     (view === 'branch' && (branch.bases || []).length ? `<button class="link small" data-base>Compared with ${esc(branch.base ? baseName(branch.base) : 'nothing yet')}${ic('chevron-down', 's12')}</button>` : '');
   const bind = (el, close) => {
     for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => {
-      picked.set(s.cwd, b.dataset.view); close();
+      picked.set(placeOf(s), b.dataset.view); close();
       // Committed or pulled meanwhile: what the branch changes is read again.
       if (b.dataset.view === 'branch' && w && w.st && (!isAt(w, branch.branch, branch.head) || JSON.stringify(w.st.files) !== was)) openChanges(s);
       else showChanges(s, now, branch);
