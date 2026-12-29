@@ -94,7 +94,14 @@ pub(super) struct Pending {
     pub(super) selected_integration: Option<String>,
     pub(super) launch_permit: Option<LaunchPermit>,
     pub(super) launch_prepared: bool,
+    /// Ends the local handler with the call, for [`STOPS_WITH_ITS_CALL`].
+    pub(super) work: Option<tokio::task::AbortHandle>,
 }
+/// Methods whose handler stops when nobody waits for its answer any more:
+/// the caller cancelled or went away, or the call expired. Only reads whose
+/// work is worth stopping belong here; everything else runs to its end, as
+/// a write must once it has begun.
+const STOPS_WITH_ITS_CALL: &[&str] = &[workspacer_kernel::methods::SEARCH_PROJECT];
 /// Events a client may have waiting and still be sent a browser's picture.
 const FRAMES_WAITING: usize = 8;
 
@@ -508,9 +515,13 @@ impl Core {
         }
     }
     // Cancellation revokes pending admission/proofs, not an already accepted
-    // engine effect. Local owned handlers finish their bookkeeping normally.
+    // engine effect. Local owned handlers finish their bookkeeping normally,
+    // except the few reads in STOPS_WITH_ITS_CALL, which end here.
     fn cancel_pending(&mut self, id: u64, error: Option<&str>) {
         if let Some(p) = self.pending.remove(&id) {
+            if let Some(work) = p.work {
+                work.abort();
+            }
             if let Some(provider) = p.provider
                 && self
                     .peers
@@ -1111,6 +1122,7 @@ impl Core {
         self.seq += 1;
         let key = self.seq;
         let budget = crate::protocol::provider_timeout(&frame.method, self.options.call_timeout);
+        let stops = STOPS_WITH_ITS_CALL.contains(&frame.method.as_str());
         self.pending.insert(
             key,
             Pending {
@@ -1126,6 +1138,7 @@ impl Core {
                     .map(str::to_owned),
                 launch_permit: None,
                 launch_prepared: false,
+                work: None,
             },
         );
         if let Some(handler) = handler {
@@ -1146,7 +1159,7 @@ impl Core {
                 hub_service: self.peers[&caller].internal
                     && self.peers[&caller].delegated.is_none(),
             };
-            self.jobs.spawn(async move {
+            let work = self.jobs.spawn(async move {
                 let result = tokio::time::timeout(
                     timeout,
                     handler(caller, frame.params.unwrap_or(Value::Null)),
@@ -1155,6 +1168,9 @@ impl Core {
                 .unwrap_or_else(|_| Err(anyhow!("call timed out")));
                 (key, result)
             });
+            if stops && let Some(pending) = self.pending.get_mut(&key) {
+                pending.work = Some(work);
+            }
         } else {
             self.send(
                 provider.unwrap(),

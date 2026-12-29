@@ -520,6 +520,13 @@ impl Reply for DirListing {
     }
 }
 
+/// `search.project`: `{results: [{file, path, matches}], truncated}`.
+impl Reply for crate::workspace::search::Matches {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::read(reply)
+    }
+}
+
 /// A `{png, width, height}` picture, its PNG decoded.
 fn picture(value: &Value) -> Option<Picture> {
     let png = value["png"].as_str()?;
