@@ -15,6 +15,8 @@ import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } fr
 import { openTasks } from './tasks.js';
 import { filePatch } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
+import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork, isAt } from '../work.js';
+import { workSheet, remoteBar } from './commit.js';
 
 /** What the session's menu in the list offers and this one does not have in
  *  its own words. */
@@ -199,15 +201,7 @@ function openChildren(s, go) {
   });
 }
 
-// ── git's own words for a file's state ──────────────────────────────────
-// Both columns of a `git.status` row are " " when unchanged; "??" is new.
-const isNew = (f) => String(f.unstaged || '').startsWith('?') || String(f.staged || '').startsWith('?');
-const column = (c) => { const v = String(c || '').trim(); return v === '?' || v === '??' ? '' : v; };
-const WORDS = { M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'conflicted' };
-const statusText = (f) => isNew(f) ? 'new' : [column(f.staged) && `staged: ${WORDS[column(f.staged)] || 'changed'}`,
-  column(f.unstaged) && (WORDS[column(f.unstaged)] || 'changed')].filter(Boolean).join(' · ') || 'changed';
-const readStatus = (s) => call(qualify(s.sessionId, 'git.status'), { cwd: s.cwd });
-
+// ── changed files and their diffs ────────────────────────────────────────
 /** The status row of `path`, which a card or a tool call may give in full or
  *  relative to the session's folder; git's are relative to the root. */
 function statusRow(s, st, path) {
@@ -226,17 +220,19 @@ function waiting(title, text, cls = '') {
 }
 /** A sheet of changed files. rows: [{path, status?, added?, removed?}]. `top`
  *  goes above them; `open(row, i)` shows one, or null when this phone may
- *  not; `bind` wires `top`. */
-function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind }) {
+ *  not; `bind` wires `top`; `bar` ({html, bind, stop}) goes under them. */
+function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind, bar }) {
   const lines = (r) => (r.added == null ? '' : `<span class="t-success">+${Number(r.added)}</span> <span class="t-error">−${Number(r.removed)}</span>`);
   sheet(`${head(`<h3>${esc(title)}</h3>`)}${top}
     ${source ? `<div class="muted small">${esc(source)}</div>` : ''}
     <div class="group tasklist scrolly">${rows.map((r, i) => `<button class="tk" data-i="${i}">${ic('file-diff', 's16 t-accent')}<span class="tx"><span class="n mono">${esc(r.path)}</span>
       <span class="m">${[esc(r.status || ''), lines(r)].filter(Boolean).join(' · ')}</span></span>${open ? ic('chevron-right', 's16 muted') : ''}</button>`).join('') || `<div class="empty"><p>${esc(empty)}</p></div>`}</div>
-    ${note ? `<div class="muted small">${esc(note)}</div>` : ''}`, {
+    ${note ? `<div class="muted small">${esc(note)}</div>` : ''}${bar ? bar.html : ''}`, {
     label: title,
+    onClose() { if (bar) bar.stop(); },
     bind(el, close) {
       if (bind) bind(el, close);
+      if (bar) bar.bind(el, close);
       if (open) for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { const i = Number(b.dataset.i); close(); open(rows[i], i); };
     },
   });
@@ -308,6 +304,7 @@ export async function openChanges(s, estimate, base) {
     can('git.branchChanges') && can('git.branchDiff')
       ? call(qualify(s.sessionId, 'git.branchChanges'), { cwd: s.cwd, ...(base ? { base } : {}) }, 30000).catch(() => null) : null,
   ]);
+  if (mayWork(s)) { const w = workOf(s); if (now.st) w.st = now.st; w.error = now.error || ''; if (!w.busy) { w.said = null; w.markers = false; } }
   if (!up()) return;
   showChanges(s, now, branch && (branch.base || branch.problem) ? branch : null, base);
 }
@@ -316,12 +313,19 @@ function showChanges(s, now, branch, base) {
   // As native opens it: on the branch when it has commits its base lacks.
   const ahead = !!(branch && branch.base && branch.base.ahead > 0);
   const view = !branch ? 'now' : base ? 'branch' : picked.get(s.cwd) || (ahead ? 'branch' : 'now');
+  const w = mayWork(s) ? workOf(s) : null;
+  const was = JSON.stringify((now.st || {}).files);
   const again = () => showChanges(s, now, branch, base);
   const top = !branch ? '' : `<div class="seg wide" role="tablist"><button role="tab" aria-selected="${view === 'now'}" class="${view === 'now' ? 'on' : ''}" data-view="now">Not committed</button>` +
     `<button role="tab" aria-selected="${view === 'branch'}" class="${view === 'branch' ? 'on' : ''}" data-view="branch">Branch</button></div>` +
     (view === 'branch' && (branch.bases || []).length ? `<button class="link small" data-base>Compared with ${esc(branch.base ? baseName(branch.base) : 'nothing yet')}${ic('chevron-down', 's12')}</button>` : '');
   const bind = (el, close) => {
-    for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => { picked.set(s.cwd, b.dataset.view); close(); showChanges(s, now, branch); };
+    for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => {
+      picked.set(s.cwd, b.dataset.view); close();
+      // Committed or pulled meanwhile: what the branch changes is read again.
+      if (b.dataset.view === 'branch' && w && w.st && (!isAt(w, branch.branch, branch.head) || JSON.stringify(w.st.files) !== was)) openChanges(s);
+      else showChanges(s, now, branch);
+    };
     for (const b of el.querySelectorAll('[data-base]')) b.onclick = async () => {
       close();
       const v = await pick('Compare with', branch.bases.map((x) => ({ value: x.ref || x.commit, label: x.name || 'Where the agent started', detail: `${x.ahead} commit${x.ahead === 1 ? '' : 's'} on this branch it lacks`,
@@ -332,7 +336,7 @@ function showChanges(s, now, branch, base) {
   if (view === 'branch') {
     const commits = branch.base ? branch.base.ahead : 0;
     filesSheet({
-      top, bind, source: branch.problem || `${branch.branch ? `On ${branch.branch}` : 'No branch checked out'} · ${commits} commit${commits === 1 ? '' : 's'}`,
+      top, bind, bar: w && remoteBar(w, branch, () => openChanges(s, null, base)), source: branch.problem || `${branch.branch ? `On ${branch.branch}` : 'No branch checked out'} · ${commits} commit${commits === 1 ? '' : 's'}`,
       rows: (branch.files || []).map((f) => ({ path: f.path, file: f, status: [f.untracked ? 'new' : f.oldPath ? `renamed from ${f.oldPath}` : f.status === 'M' ? '' : WORDS[f.status] || 'changed', f.uncommitted && 'not committed'].filter(Boolean).join(' · '),
         ...(f.added == null ? {} : { added: f.added, removed: f.deleted || 0 }) })),
       note: branch.truncated ? 'Only the first files are listed.' : '',
@@ -341,10 +345,15 @@ function showChanges(s, now, branch, base) {
     return;
   }
   const st = now.st, files = (st && (st.files || st.entries)) || [];
+  const empty = now.error ? 'Nothing to show.' : ahead ? 'Everything is committed. See Branch.' : 'No changes.';
+  if (w) {
+    workSheet(w, { head: head('<h3>Changes</h3>'), top, bind, empty, open: (f) => openDiff(s, f.path, f, again) });
+    return;
+  }
   filesSheet({
     top, bind, source: now.error ? 'Could not read the folder: ' + now.error : st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder',
     rows: files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f })),
-    empty: now.error ? 'Nothing to show.' : ahead ? 'Everything is committed. See Branch.' : 'No changes.',
+    empty,
     open: can('git.diff') ? (row) => openDiff(s, row.path, row.file, again) : null,
   });
 }

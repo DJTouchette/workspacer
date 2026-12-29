@@ -246,6 +246,15 @@ fn publishing_names_exactly_one_branch_and_never_forces() {
             "refs/heads/main:refs/heads/main"
         ]
     );
+    // A commit that was shown is itself the source, whatever the branch is by then.
+    let commit = "a".repeat(40);
+    assert_eq!(
+        git::publish_commit_args("origin", &commit, BRANCH)[3..],
+        [
+            "origin".to_owned(),
+            format!("{commit}:refs/heads/feature/login")
+        ]
+    );
     let argv = git::publish_args("origin", BRANCH, true).join(" ");
     assert!(!argv.contains("force") && !argv.contains('+'), "{argv}");
 }
