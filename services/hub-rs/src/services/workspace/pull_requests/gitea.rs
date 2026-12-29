@@ -6,18 +6,19 @@
 //! are a thread, as Gitea's own page shows them. CI is the statuses on the
 //! head commit, its own Actions included.
 use super::{
-    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
-    ReviewVerdict, Sent,
+    GitProvider, Head, HeadRef, Listed, MergeOrder, NewPullRequest, NewReview, PrQuery,
+    ReviewTarget, ReviewVerdict, Sent,
+    check_log::Log,
     credentials::Credentials,
     http,
     model::{
-        Check, Checks, Comment, Mergeable, Outcome, PullRequest, Reading, Review, State, Thread,
-        Threads, Verdict, decide,
+        Check, Checks, Comment, MergeMethod, MergeOptions, MergeState, Mergeable, Outcome,
+        PullRequest, Reading, Review, Scheduled, State, Thread, Threads, Verdict, decide,
     },
     remote::{Kind, PrRef, Repo, encode},
 };
 use crate::services::workspace::servers;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -127,17 +128,136 @@ impl Gitea {
         self.get(&pr.repo.host, &pull(pr, ""), &[]).await
     }
 
-    async fn checks(&self, repo: &Repo, commit: &str) -> Option<Checks> {
+    /// The pull request. `mergeable: false` is also what Gitea says of every
+    /// draft, which leaves whether that conflicts unknown, and while it is
+    /// still working it out (after a push). That must not read as a conflict:
+    /// it is asked once more.
+    async fn settled(&self, pr: &PrRef) -> Result<Value> {
+        let node = self.node(pr).await?;
+        if says(&node) && node["mergeable"] == false {
+            tokio::time::sleep(CONFLICT_WAIT).await;
+            return self.node(pr).await;
+        }
+        Ok(node)
+    }
+
+    /// The statuses on `commit`, and whether there are more.
+    async fn statuses(&self, repo: &Repo, commit: &str) -> Result<(Vec<Value>, bool)> {
         let path = format!("{}/commits/{}/status", project(repo), encode(commit));
-        let node = self.get(&repo.host, &path, &[("limit", "50")]).await.ok()?;
-        let statuses = node["statuses"].as_array().cloned().unwrap_or_default();
-        let total = node["total_count"].as_u64().unwrap_or_default() as usize;
+        let mut statuses = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let page = page.to_string();
+            let query = [("limit", "50"), ("page", page.as_str())];
+            let mut node = self.get(&repo.host, &path, &query).await?;
+            let found = match node["statuses"].take() {
+                Value::Array(found) => found,
+                _ => Vec::new(),
+            };
+            // `total_count` is only how many this page has. As in `list`, a
+            // very short first page is not asked past.
+            let last = found.is_empty() || page == "1" && found.len() < 10;
+            statuses.extend(found);
+            if last {
+                return Ok((statuses, false));
+            }
+        }
+        Ok((statuses, true))
+    }
+
+    async fn checks(&self, repo: &Repo, commit: &str) -> Option<Checks> {
+        let (statuses, more) = self.statuses(repo, commit).await.ok()?;
         let checks = statuses.iter().map(check);
-        Some(Checks::new(
-            commit.to_owned(),
-            checks,
-            total > statuses.len(),
-        ))
+        Some(Checks::new(commit.to_owned(), checks, more))
+    }
+
+    /// Who left the merge to Gitea, if somebody did. Only the conversation
+    /// tells: the last of the entries about it stands.
+    async fn scheduled(&self, pr: &PrRef) -> Option<Scheduled> {
+        let path = format!("{}/issues/{}/timeline", project(&pr.repo), pr.number);
+        let size = PAGE.to_string();
+        let mut last = None;
+        for page in 1..=MAX_PAGES {
+            let page = page.to_string();
+            let query = [("limit", size.as_str()), ("page", page.as_str())];
+            let entries = self.get(&pr.repo.host, &path, &query).await.ok()?;
+            // Entries are left out of a page after it is counted: only an
+            // empty one is certainly past the last.
+            let entries = entries.as_array().filter(|e| !e.is_empty()).cloned();
+            let Some(entries) = entries else { break };
+            for entry in entries {
+                match entry["type"].as_str() {
+                    Some("pull_scheduled_merge") => {
+                        last = Some(Scheduled {
+                            method: None,
+                            by: login(&entry),
+                        });
+                    }
+                    Some("pull_cancel_scheduled_merge") => last = None,
+                    _ => {}
+                }
+            }
+        }
+        last
+    }
+
+    /// The failed job of `commit` that a check's id (`<run>-<job>`) means,
+    /// and the path of its run. Those numbers are the ones in the address of
+    /// the page; the API goes by others.
+    async fn failed_job(&self, pr: &PrRef, id: &str, commit: &str) -> Result<(String, Value)> {
+        let Some((run, job)) = id.split_once('-') else {
+            bail!("invalid Gitea check id");
+        };
+        let host = &pr.repo.host;
+        let runs = format!("{}/actions/runs", project(&pr.repo));
+        let query = [("head_sha", commit), ("limit", "50")];
+        let found = self.get(host, &runs, &query).await.map_err(|error| {
+            // Forgejo, and Gitea before 1.25.
+            match missing(&error) {
+                true => anyhow!(
+                    "this server does not offer its jobs to others: that needs Gitea 1.25 or later"
+                ),
+                false => error,
+            }
+        })?;
+        let page = format!("/actions/runs/{run}");
+        let found = found["workflow_runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|run| ends(run, &page))
+            .and_then(|run| run["id"].as_u64())
+            .ok_or_else(|| anyhow!("Gitea has no run of that check on this commit"))?;
+        let run = format!("{runs}/{found}");
+        let path = format!("{run}/jobs");
+        let page = format!("{page}/jobs/{job}");
+        let mut job = None;
+        for number in 1..=MAX_PAGES {
+            let number = number.to_string();
+            let query = [("limit", "50"), ("page", number.as_str())];
+            let mut jobs = self.get(host, &path, &query).await?;
+            let Some(jobs) = jobs["jobs"].as_array_mut().filter(|jobs| !jobs.is_empty()) else {
+                break;
+            };
+            job = jobs
+                .iter_mut()
+                .find(|job| ends(job, &page))
+                .map(Value::take);
+            if job.is_some() {
+                break;
+            }
+        }
+        let job = job.ok_or_else(|| anyhow!("Gitea has no job of that check on this commit"))?;
+        if job["head_sha"].as_str() != Some(commit) || job["conclusion"] == "success" {
+            bail!("that check's job is not a failed one of this commit");
+        }
+        Ok((run, job))
+    }
+
+    async fn unschedule(&self, pr: &PrRef) -> Result<()> {
+        let path = pull(pr, "/merge");
+        self.send(&pr.repo.host, Method::DELETE, &path, &[], None)
+            .await?;
+        Ok(())
     }
 
     async fn reviews(&self, pr: &PrRef) -> Result<(Vec<Value>, bool)> {
@@ -151,18 +271,10 @@ impl Gitea {
         pr: &PrRef,
         reviews: Option<&(Vec<Value>, bool)>,
     ) -> Result<PullRequest> {
-        let mut node = self.node(pr).await?;
-        // `false` is also what it says of every draft, which leaves whether
-        // that conflicts unknown, and while it is still being worked out
-        // (after a push). That must not read as a conflict: ask once more.
-        let says = node["state"] == "open" && node["draft"] != true;
-        if says && node["mergeable"] == false {
-            tokio::time::sleep(CONFLICT_WAIT).await;
-            node = self.node(pr).await?;
-        }
+        let node = self.settled(pr).await?;
         let mut details = pull_request(&pr.repo, &node);
         details.body = Some(text(&node, "body"));
-        if says {
+        if says(&node) {
             details.mergeable = node["mergeable"].as_bool().map(|clean| match clean {
                 true => Mergeable::Clean,
                 false => Mergeable::Conflicts,
@@ -457,9 +569,313 @@ impl GitProvider for Gitea {
         }
         Ok(Sent::Whole)
     }
+
+    async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
+        let host = &pr.repo.host;
+        let repo = project(&pr.repo);
+        let (node, project) = tokio::join!(self.settled(pr), self.get(host, &repo, &[]));
+        let (node, project) = (node?, project?);
+        let target = node["base"]["ref"].as_str().unwrap_or_default();
+        let head = node["head"]["sha"].as_str().unwrap_or_default();
+        // A branch's name keeps its slashes in this path.
+        let branch: Vec<String> = target.split('/').map(encode).collect();
+        let branch = format!("{repo}/branches/{}", branch.join("/"));
+        let open = node["state"] == "open";
+        let draft = node["draft"] == true;
+        let needs = format!("{repo}/issues/{}/dependencies", pr.number);
+        let (branch, statuses, reviews, needs, scheduled) = tokio::join!(
+            self.get(host, &branch, &[]),
+            self.statuses(&pr.repo, head),
+            self.reviews(pr),
+            self.get(host, &needs, &[]),
+            async {
+                match open {
+                    true => self.scheduled(pr).await,
+                    false => None,
+                }
+            }
+        );
+        let statuses = statuses?;
+        let mut options = merge_options(
+            &project,
+            &node,
+            &branch?,
+            &statuses.0,
+            &reviews?.0,
+            scheduled,
+        )
+        .ok_or_else(|| anyhow!("Gitea did not say how it can be merged"))?;
+        if statuses.1 && options.state == MergeState::Ready {
+            // Not all of them were seen.
+            options.state = MergeState::Checks;
+        }
+        // Not shown where the repository has none.
+        let needs = needs.unwrap_or_default();
+        let mut needs = needs.as_array().into_iter().flatten();
+        if needs.any(|issue| issue["state"] == "open")
+            && matches!(
+                options.state,
+                MergeState::Ready | MergeState::Checks | MergeState::Blocked
+            )
+        {
+            options.state = MergeState::Blocked;
+            options.can_schedule = false;
+            options.schedule_problem =
+                Some("It depends on an issue or pull request that is still open.".into());
+        }
+        if draft && open && undrafted(&options.id).is_some() {
+            options.can_mark_ready = project["permissions"]["push"] == true
+                || self.get(host, "/user", &[]).await.is_ok_and(|me| {
+                    me["login"].is_string() && me["login"] == node["user"]["login"]
+                });
+        }
+        Ok(Some(options))
+    }
+
+    async fn merge(
+        &self,
+        pr: &PrRef,
+        _options: &MergeOptions,
+        order: &MergeOrder<'_>,
+    ) -> Result<()> {
+        let body = json!({
+            "Do": match order.method {
+                MergeMethod::Merge => "merge",
+                MergeMethod::Squash => "squash",
+                MergeMethod::Rebase => "rebase",
+            },
+            // Refused when a push came first.
+            "head_commit_id": order.commit,
+            // An administrator's way past the branch's rules.
+            "force_merge": false,
+            "merge_when_checks_succeed": order.later,
+        });
+        self.post(pr, &format!("/pulls/{}/merge", pr.number), body)
+            .await?;
+        if !order.later {
+            return Ok(());
+        }
+        // Left to it, Gitea does not look at the commit. One pushed just
+        // before is not what the user agreed to.
+        let node = self.node(pr).await.map_err(|error| {
+            http::doubtful(format!("the commit it was left with is unknown: {error}"))
+        })?;
+        let head = node["head"]["sha"].as_str().unwrap_or_default();
+        if node["merged"] != true && !head.eq_ignore_ascii_case(order.commit) {
+            self.unschedule(pr).await.map_err(|error| {
+                http::doubtful(format!(
+                    "it was pushed to meanwhile, and not taken back: {error}"
+                ))
+            })?;
+            bail!("it was pushed to meanwhile");
+        }
+        Ok(())
+    }
+
+    async fn cancel_merge(&self, pr: &PrRef, _options: &MergeOptions) -> Result<()> {
+        self.unschedule(pr).await
+    }
+
+    async fn mark_ready(&self, pr: &PrRef, options: &MergeOptions) -> Result<()> {
+        // A draft is one by its title; the API has no other way to end it.
+        let Some(title) = undrafted(&options.id) else {
+            bail!("its title does not say how it is a draft: change it on Gitea");
+        };
+        let node = self
+            .send(
+                &pr.repo.host,
+                Method::PATCH,
+                &pull(pr, ""),
+                &[],
+                Some(json!({"title": title})),
+            )
+            .await?;
+        if node["draft"] != false {
+            return Err(http::unanswered("Gitea did not confirm the change"));
+        }
+        Ok(())
+    }
+
+    async fn check_log(&self, pr: &PrRef, id: &str, commit: &str, keep: usize) -> Result<Log> {
+        let (_, job) = self.failed_job(pr, id, commit).await?;
+        let number = job["id"].as_u64().unwrap_or_default();
+        let host = &pr.repo.host;
+        let base = self.base.clone().unwrap_or_else(|| servers::base(host));
+        let url = format!(
+            "{base}/api/v1{}/actions/jobs/{number}/logs",
+            project(&pr.repo)
+        );
+        let request = || self.client.get(&url);
+        let tail = http::tail(&self.credentials, Kind::Gitea, host, request, keep).await?;
+        let mut steps = job["steps"].as_array().into_iter().flatten();
+        let step = steps.find(|step| step["conclusion"] == "failure");
+        // Times have the server's zone here.
+        let ended = step
+            .and_then(|step| step["completed_at"].as_str())
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            .map(|time| time.to_utc().to_rfc3339());
+        Ok(Log {
+            tail,
+            step: step.and_then(|step| Some(step["name"].as_str()?.to_owned())),
+            ended,
+        })
+    }
+
+    async fn rerun_check(&self, pr: &PrRef, id: &str, commit: &str) -> Result<()> {
+        let (run, job) = self.failed_job(pr, id, commit).await?;
+        let number = job["id"].as_u64().unwrap_or_default();
+        let path = format!("{run}/jobs/{number}/rerun");
+        self.send(&pr.repo.host, Method::POST, &path, &[], None)
+            .await
+            .map_err(|error| match missing(&error) {
+                true => anyhow!("this server cannot run a check again for others: that needs Gitea 1.26 or later"),
+                false => error,
+            })?;
+        Ok(())
+    }
 }
 
-/// A comment's id goes into a path.
+/// Whether what it says of merging means anything (see `settled`).
+fn says(node: &Value) -> bool {
+    node["state"] == "open" && node["draft"] != true
+}
+
+fn missing(error: &anyhow::Error) -> bool {
+    error.to_string().contains("returned 404")
+}
+
+/// Whether the page of `node` is the one at `path` of the repository.
+fn ends(node: &Value, path: &str) -> bool {
+    let url = node["html_url"].as_str().unwrap_or_default();
+    url.trim_end_matches('/').ends_with(path)
+}
+
+/// `<run>-<job>` of the page of a job of Gitea's own Actions.
+fn job(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("/actions/runs/")?;
+    let (run, job) = rest.trim_end_matches('/').split_once("/jobs/")?;
+    let number = |text: &str| {
+        !text.is_empty() && text.len() < 20 && text.bytes().all(|b| b.is_ascii_digit())
+    };
+    (number(run) && number(job)).then(|| format!("{run}-{job}"))
+}
+
+/// A title without the start that makes it a draft; None when it has none of
+/// those Gitea knows unless its administrator chose others.
+fn undrafted(title: &str) -> Option<&str> {
+    let without = |title: &str| {
+        ["WIP:", "[WIP]"].iter().find_map(|mark| {
+            let start = title.get(..mark.len())?;
+            start.eq_ignore_ascii_case(mark).then_some(mark.len())
+        })
+    };
+    let mut rest = title;
+    while let Some(mark) = without(rest) {
+        rest = rest[mark..].trim_start();
+    }
+    (rest != title && !rest.is_empty()).then_some(rest)
+}
+
+/// Whether a required check's name (which may be a pattern) is `name`.
+fn covers(pattern: &str, name: &str) -> bool {
+    let pattern = regex::escape(pattern)
+        .replace(r"\*", ".*")
+        .replace(r"\?", ".");
+    regex::Regex::new(&format!("^(?s:{pattern})$")).is_ok_and(|pattern| pattern.is_match(name))
+}
+
+/// What can be done with the pull request `node` into `branch`. Its rules
+/// are Gitea's to hold to, and it does so unless told to force: this is what
+/// can be seen of them without being an administrator.
+fn merge_options(
+    project: &Value,
+    node: &Value,
+    branch: &Value,
+    statuses: &[Value],
+    reviews: &[Value],
+    scheduled: Option<Scheduled>,
+) -> Option<MergeOptions> {
+    let checks: Vec<(String, Outcome)> = statuses
+        .iter()
+        .map(|status| {
+            let (check, outcome) = check(status);
+            (check.name, outcome)
+        })
+        .collect();
+    let passed = |outcome: &Outcome| matches!(outcome, Outcome::Passed);
+    let required = || {
+        let named = branch["status_check_contexts"].as_array();
+        named.into_iter().flatten().filter_map(Value::as_str)
+    };
+    let all_pass = checks.iter().all(|(_, outcome)| passed(outcome));
+    let required_pass = if branch["enable_status_check"] != true {
+        true
+    } else if required().next().is_none() {
+        // Then it wants whatever there is, and something.
+        all_pass && !checks.is_empty()
+    } else {
+        required().all(|pattern| {
+            let mut of = checks.iter().filter(|(name, _)| covers(pattern, name));
+            of.clone().next().is_some() && of.all(|(_, outcome)| passed(outcome))
+        })
+    };
+    let approvals = reviews
+        .iter()
+        .filter(|r| r["state"] == "APPROVED" && r["official"] == true && r["dismissed"] != true)
+        .count() as u64;
+    let wanted = branch["required_approvals"].as_u64().unwrap_or_default();
+    let merged = node["merged"] == true;
+    let state = if merged || node["state"] != "open" {
+        MergeState::Ended
+    } else if node["draft"] == true {
+        MergeState::Draft
+    } else if node["mergeable"] == false {
+        MergeState::Conflicts
+    } else if !required_pass || approvals < wanted {
+        MergeState::Blocked
+    } else if !all_pass {
+        MergeState::Checks
+    } else {
+        MergeState::Ready
+    };
+    let may_merge = project["archived"] != true
+        && branch["user_can_merge"]
+            .as_bool()
+            .unwrap_or(project["permissions"]["push"] == true);
+    let usual = match project["default_merge_style"].as_str() {
+        Some("squash") => MergeMethod::Squash,
+        Some("rebase") => MergeMethod::Rebase,
+        _ => MergeMethod::Merge,
+    };
+    let mut methods: Vec<MergeMethod> = [
+        ("allow_merge_commits", MergeMethod::Merge),
+        ("allow_squash_merge", MergeMethod::Squash),
+        ("allow_rebase", MergeMethod::Rebase),
+    ]
+    .into_iter()
+    .filter(|(allowed, _)| may_merge && project[*allowed] == true)
+    .map(|(_, method)| method)
+    .collect();
+    methods.sort_by_key(|method| *method != usual);
+    let can_schedule = !methods.is_empty() && scheduled.is_none() && state == MergeState::Blocked;
+    let schedule_problem = (state == MergeState::Checks && !methods.is_empty())
+        .then_some("Gitea only waits for checks the branch requires, and none of these are.");
+    Some(MergeOptions {
+        id: node["title"].as_str()?.to_owned(),
+        head: node["head"]["sha"].as_str()?.to_owned(),
+        target: node["base"]["ref"].as_str()?.to_owned(),
+        state,
+        merged,
+        methods,
+        can_schedule,
+        schedule_problem: schedule_problem.map(str::to_owned),
+        scheduled,
+        push_cancels: false,
+        queue: false,
+        can_mark_ready: false,
+    })
+}
+
 fn number(id: &str) -> Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         bail!("invalid Gitea thread id");
@@ -548,7 +964,9 @@ fn check(node: &Value) -> (Check, Outcome) {
             .as_str()
             .filter(|url| !url.is_empty())
             .map(str::to_owned),
-        id: None,
+        id: node["target_url"].as_str().and_then(job),
+        // Each step of a run posts a status of its own.
+        run: node["id"].as_u64().map(|id| id.to_string()),
     };
     (check, outcome)
 }

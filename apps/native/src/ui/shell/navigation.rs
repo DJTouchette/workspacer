@@ -555,6 +555,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.can_find() && self.close_find(window, cx) {
+            return;
+        }
         if self.extras.diff_pick.take().is_some() {
             cx.notify();
             return;
@@ -886,6 +889,19 @@ impl Workspace {
             }))
             .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FindInChat, window, cx| {
+                if this.can_find() {
+                    this.open_find(window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(chat_action(cx, |this, _: &FindOlder, _, cx| {
+                this.find_step(-1, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FindNewer, _, cx| {
+                this.find_step(1, cx)
             }))
     }
 
