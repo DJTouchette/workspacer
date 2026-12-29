@@ -46,7 +46,9 @@ export function workOf(s) {
 export const mayWork = (s) => !!s && !!s.cwd && !readOnlyLookout(s) && ['stage', 'unstage', 'commit', 'push', 'pull'].every((what) => can('git.' + what, s));
 /** Whether something can be done now: one thing at a time, on a machine that
  *  answers, about a folder as it was just read. */
-export const ready = (w) => !w.busy && !w.error && !!w.st && online(sessions.get(w.s.sessionId) || w.s);
+export const ready = (w) => !w.busy && !w.error && !!w.st && reaches(w);
+/** `w.s` is the row its sheet was opened with; another machine may tell of it by now. */
+export const reaches = (w) => online(sessions.get(w.s.sessionId) || w.s);
 export const files = (w) => (w.st && w.st.files) || [];
 export const stagedCount = (w) => files(w).filter(hasStaged).length;
 /** What Stage all would take: not a conflict nobody resolved. */
@@ -81,7 +83,7 @@ export async function read(w) {
 }
 /** What the server has now, so that "behind" is said of today. */
 export async function look(w) {
-  if (!can('git.fetch', w.s) || !online(w.s)) return;
+  if (!can('git.fetch', w.s) || !reaches(w)) return;
   try { await call(qualify(w.s.sessionId, 'git.fetch'), { cwd: w.s.cwd }, FETCH_MS); } catch { return; }
   if (!w.busy) await read(w);
 }

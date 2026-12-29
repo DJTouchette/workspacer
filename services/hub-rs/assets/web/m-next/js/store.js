@@ -338,7 +338,13 @@ async function seedMachine(m) {
   for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h)) forgetRow(id);
   for (const h of [...offlineHubs.keys()]) if (h !== key && machineKey(h) === key && !named.has(h)) offlineHubs.delete(h);
   await Promise.all([...named].map(([hub, p]) => {
-    if (p.connected) { offlineHubs.delete(hub); return toldDirectly(hub) ? null : reseedPeer(hub); }
+    if (p.connected) {
+      offlineHubs.delete(hub);
+      if (!toldDirectly(hub)) return reseedPeer(hub);
+      // Read from itself since: what only the link still tells of is gone.
+      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub) forgetRow(id);
+      return null;
+    }
     if (!offlineHubs.has(hub)) offlineHubs.set(hub, Date.parse(p.lastSeen || '') || 0);
     return null;
   }));
