@@ -14,6 +14,10 @@
 //! | what it read and marked seen              | alerts and the hub's requests to the app |
 //! | its docked terminal's view                | which shell belongs to which session     |
 //! | the turn times of the session it shows    | the turn times of every other session    |
+//! | the text in its composer                  | writing down all that is not sent        |
+//!
+//! A session is shown in one chat at a time; what is typed for it is in the
+//! window's one store ([`sessions::unsent`]), whichever chat that is.
 //!
 //! A side chat that needs one of those asks with [`Workspace::ask_window`].
 //! It never updates the window's workspace directly: that one may be in the
@@ -31,6 +35,8 @@ pub(in crate::ui) enum Role {
         /// The window's queue of finished turns to write: one queue, so two
         /// chats never write the same file at once.
         saves: timing::SaveQueue,
+        /// What is typed and not sent, one store for the window.
+        unsent: sessions::unsent::Store,
     },
 }
 
@@ -43,6 +49,7 @@ pub(in crate::ui) struct Shared {
     appearance: Appearance,
     palette: Option<Palette>,
     saves: timing::SaveQueue,
+    unsent: sessions::unsent::Store,
     shells: sessions::shells::Known,
 }
 
@@ -85,9 +92,11 @@ impl Workspace {
         let role = Role::SideChat {
             owner: window_owner.downgrade(),
             saves: shared.saves.clone(),
+            unsent: shared.unsent.clone(),
         };
         let mut chat = Self::build(controller, demo, role, window, cx);
         chat.follow_window(shared, cx);
+        chat.take_draft(window, cx);
         chat.focus_watch
             .push(cx.observe(window_owner, |this, owner, cx| {
                 let owner = owner.read(cx);
@@ -102,9 +111,17 @@ impl Workspace {
     /// Count `chat` as one of this window's: what is typed in it is never for
     /// the first chat.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::ui) fn adopt_side_chat(&mut self, chat: &Entity<Workspace>) {
+    pub(in crate::ui) fn adopt_side_chat(
+        &mut self,
+        chat: &Entity<Workspace>,
+        cx: &mut Context<Self>,
+    ) {
         self.side_chats.retain(|chat| chat.upgrade().is_some());
         self.side_chats.push(chat.downgrade());
+        // From now on another chat may show what this one has shown.
+        self.mirror_unsent(cx);
+        let shown = self.view.sessions.selected.clone();
+        self.drop_async_drafts(shown.as_ref().map(|id| id.as_str()));
     }
 
     /// Whether this workspace is the one that writes down `session`'s
@@ -147,6 +164,7 @@ impl Workspace {
             appearance: self.appearance,
             palette: self.palette_override,
             saves: self.timing_saves.clone(),
+            unsent: self.unsent.clone(),
             shells: self.known_shells().clone(),
         }
     }

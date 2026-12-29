@@ -64,7 +64,7 @@ fn selected_chat_text_can_be_quoted_into_the_draft(cx: &mut TestAppContext) {
     visual.simulate_click(quote.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.quotes["a"], ["beta gamma"]);
+        assert_eq!(this.unsent().quotes["a"], ["beta gamma"]);
         assert!(this.extras.quote_pick.is_none(), "the action is spent");
     });
     assert!(visual.update(|window, cx| {
@@ -83,7 +83,7 @@ fn selected_chat_text_can_be_quoted_into_the_draft(cx: &mut TestAppContext) {
     );
     click(&mut visual, "remove-quote-0");
     workspace.read_with(&visual, |this, _| {
-        assert!(this.extras.quotes["a"].is_empty())
+        assert!(this.unsent().quotes["a"].is_empty())
     });
     assert!(
         !effects(&mut commands)
@@ -105,7 +105,7 @@ fn the_selection_is_quoted_by_key_and_withdrawn_by_a_press_elsewhere(cx: &mut Te
         visual.run_until_parked();
     }
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.quotes["a"], ["beta gamma"]);
+        assert_eq!(this.unsent().quotes["a"], ["beta gamma"]);
     });
     select(&workspace, &mut visual, 0., 5.);
     assert!(workspace.read_with(&visual, |this, _| this.extras.quote_pick.is_some()));
@@ -114,7 +114,7 @@ fn the_selection_is_quoted_by_key_and_withdrawn_by_a_press_elsewhere(cx: &mut Te
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.quote_pick.is_none());
-        assert_eq!(this.extras.quotes["a"].len(), 1);
+        assert_eq!(this.unsent().quotes["a"].len(), 1);
     });
 }
 
@@ -127,7 +127,7 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
     show_reply(&workspace, &mut visual, "alpha beta gamma delta");
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.extras
+            this.unsent_mut()
                 .quotes
                 .insert("a".into(), vec!["beta gamma".into(), "two\nlines".into()]);
             this.composer
@@ -181,7 +181,7 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(accepted), window, cx);
-            assert!(this.extras.quotes["a"].is_empty());
+            assert!(this.unsent().quotes["a"].is_empty());
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
         })
     });
@@ -196,7 +196,9 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
     show_reply(&workspace, &mut visual, "alpha beta gamma delta");
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.extras.quotes.insert("a".into(), vec!["beta".into()]);
+            this.unsent_mut()
+                .quotes
+                .insert("a".into(), vec!["beta".into()]);
             this.composer
                 .update(cx, |input, cx| input.focus(window, cx));
         })
@@ -226,7 +228,7 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
-            assert_eq!(this.extras.quotes["a"], ["beta"]);
+            assert_eq!(this.unsent().quotes["a"], ["beta"]);
         })
     });
 }

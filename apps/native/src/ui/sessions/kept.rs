@@ -662,7 +662,9 @@ impl Workspace {
         if self.resuming.as_deref() != Some(id) {
             return false;
         }
-        self.drafts.remove(id);
+        self.unsent_mut().drafts.remove(id);
+        // What was added to it is still in the composer, to be put away anew.
+        self.extras.put_away = None;
         if unchanged {
             self.composer
                 .update(cx, |input, cx| input.set_value("", window, cx));
