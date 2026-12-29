@@ -40,7 +40,7 @@ const RESYNC_GAP: Duration = Duration::from_secs(5);
 
 pub mod config;
 pub mod parts;
-mod terminals;
+mod shown;
 
 /// The peers in `path` (`peers.json`). A row may name its credential by
 /// `tokenFile` (a file in the same directory) instead of an inline `token`;
@@ -165,8 +165,8 @@ struct Link {
     peer: Peer,
     state: Mutex<State>,
     resume: tokio::sync::watch::Sender<u64>,
-    /// Its terminals shown here.
-    watched: Arc<terminals::Watched>,
+    /// Its terminals and browsers shown here.
+    shown: Arc<shown::Shown>,
 }
 pub struct Manager {
     routes: Routes,
@@ -275,7 +275,7 @@ impl Routes {
                         stopped: true,
                     }),
                     resume: tokio::sync::watch::channel(0).0,
-                    watched: Arc::default(),
+                    shown: Arc::default(),
                     peer,
                 })
             })
@@ -481,7 +481,7 @@ impl Shared {
                     stopped: false,
                 }),
                 resume: tokio::sync::watch::channel(0).0,
-                watched: Arc::default(),
+                shown: Arc::default(),
                 peer,
             });
             let worker =
@@ -647,8 +647,8 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
         };
         let mut events = client.events();
         // Who still shows a terminal there attaches again when a keepalive
-        // says so.
-        if link.watched.begin(&client).await.is_err() {
+        // says so, and who shows a browser asks for it again as often as that.
+        if link.shown.begin(&client).await.is_err() {
             let reason = client.disconnected_reason().await;
             if reason.is_power_paused() {
                 if !pause(&hub, &link).await {
@@ -703,18 +703,18 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
                 event=events.recv()=>match event {
                     Ok(event) if event.topic==EVENTS_MISSED=>{resync.get_or_insert_with(||next_resync(resynced));},
                     Ok(event)=>{
-                        let event=link.watched.forward(&link.peer.name,&event).or_else(||forward_event(&link.peer.name,event));
+                        let event=link.shown.forward(&link.peer.name,&event).or_else(||forward_event(&link.peer.name,event));
                         if let Some(event)=event && hub.publish_wait(event).await.is_err(){client.close();return;}
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
                         resync.get_or_insert_with(||next_resync(resynced));
-                        for event in link.watched.desynced(&link.peer.name){if hub.publish_wait(event).await.is_err(){client.close();return;}}
+                        for event in link.shown.desynced(&link.peer.name){if hub.publish_wait(event).await.is_err(){client.close();return;}}
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Closed)=>break client.disconnect_reason().unwrap_or(DisconnectReason::TransportLost),
                 },
                 _=heartbeat.tick()=>{
                     note_heard(&mut link.state.lock().unwrap());
-                    terminals::sweep(&link,&client);
+                    shown::sweep(&link,&client);
                 },
             }
         };

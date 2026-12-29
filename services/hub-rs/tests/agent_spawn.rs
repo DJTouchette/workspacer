@@ -868,6 +868,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     };
@@ -952,6 +953,7 @@ async fn a_peer_cannot_launch_an_acp_agent_even_with_a_consumed_lease() {
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     };
@@ -1868,6 +1870,7 @@ async fn a_rejoin_keeps_the_access_it_was_launched_with() {
         plugin_id: String::new(),
         token_id: "peer-fingerprint".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     };

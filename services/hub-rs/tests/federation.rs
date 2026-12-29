@@ -23,6 +23,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             credential: "b".repeat(64),
         }),
         false,
+        false,
     )
     .unwrap();
     let mut remote_options = Options::default()
