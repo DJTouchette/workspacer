@@ -2,6 +2,7 @@
 //! session's first message are read back after a restart, and gone once sent
 //! or their session is deleted.
 use super::*;
+use wks_native::kernel::Provider;
 use wks_native::requests::{ContextRequest, SessionsRequest};
 use wks_native::shell::navigation::Settings;
 
@@ -310,4 +311,74 @@ fn quotes_follow_the_draft_to_another_provider(cx: &mut TestAppContext) {
             assert!(!this.extras.quotes.contains_key("a"));
         })
     });
+}
+
+fn login() -> wks_native::workspace::references::Choice {
+    let mut other = Session {
+        id: "run".into(),
+        label: "Login".into(),
+        mode: Some("input".into()),
+        ..Default::default()
+    };
+    other.telemetry.last_activity_ms = Some(1);
+    let mut roster = state("a").sessions.roster.to_vec();
+    roster.push(other);
+    let title = |s: &Session| s.title().to_owned();
+    let found =
+        wks_native::workspace::session_mentions::offers(&roster, "a", "login", title, |_| true);
+    wks_native::workspace::references::Choice::session(&found[0])
+}
+
+/// A session picked into a draft is still named after a restart, but not once
+/// its name is gone from the text.
+#[gpui::test]
+fn a_session_named_in_a_draft_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let home = Home::new("named");
+    {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        home.open(&workspace, &mut visual, state("a"));
+        workspace.update(&mut visual, |this, _| this.add_draft_ref(login()));
+        type_in(&workspace, &mut visual, "as in session \"Login\"");
+    }
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, state("a"));
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.draft_refs(cx), [login()]);
+        let text = this.attachment_text("a", this.composer.read(cx).value().as_ref());
+        assert!(text.contains("id run)"), "{text}");
+    });
+    type_in(&workspace, &mut visual, "as in session");
+    assert!(!home.file().contains("get_conversation"), "{}", home.file());
+}
+
+/// A provider switch takes the picks along, but names no session to an agent
+/// without the hub's tools.
+#[gpui::test]
+fn picks_follow_the_draft_to_another_provider(cx: &mut TestAppContext) {
+    for (provider, kept) in [(Provider::Codex, 1), (Provider::Pi, 0)] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster)[1].provider = provider;
+        view.launch.handoff_receipt = Some(wks_native::launch::handoff::HandoffReceipt {
+            number: 1,
+            source: "a".into(),
+            provider: "codex".into(),
+            successor: Some("b".into()),
+            brief: None,
+            error: None,
+            switched: true,
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(state("a")), window, cx);
+                this.add_draft_ref(login());
+                this.composer.update(cx, |input, cx| {
+                    input.set_value("as in session \"Login\"", window, cx)
+                });
+                this.update_view(Arc::new(view), window, cx);
+                assert_eq!(this.refs_in("b", &this.drafts["b"]).len(), kept);
+                assert!(!this.refs.picked.contains_key("a"));
+            })
+        });
+    }
 }

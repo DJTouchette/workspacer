@@ -82,11 +82,12 @@ pub fn peer_name(name: &str) -> bool {
 }
 
 /// The session-naming keys a row carries, rewritten to keys on `host`.
-const ROW_KEYS: [&str; 4] = [
+const ROW_KEYS: [&str; 5] = [
     "sessionId",
     "session_id",
     "parentSessionId",
     "parent_session_id",
+    "continuesFrom",
 ];
 
 /// A peer's session row (a stamped `sessions.snapshot`, or a row of its
@@ -520,10 +521,11 @@ mod tests {
 
     #[test]
     fn rows_are_keyed_to_their_host_once() {
-        let row = json!({"sessionId":"c","parentSessionId":"p","label":"x"});
+        let row = json!({"sessionId":"c","parentSessionId":"p","continuesFrom":"b","label":"x"});
         let keyed = qualify_row("box", row).unwrap();
         assert_eq!(keyed["sessionId"], "hub:box/c");
         assert_eq!(keyed["parentSessionId"], "hub:box/p");
+        assert_eq!(keyed["continuesFrom"], "hub:box/b");
         // Relayed rows are dropped (one hop).
         assert!(qualify_row("box", json!({"sessionId":"d","hub":"other"})).is_none());
         assert!(qualify_row("bad name", json!({"sessionId":"d"})).is_none());
@@ -539,6 +541,7 @@ mod tests {
             "session_id",
             "parentSessionId",
             "parent_session_id",
+            "continuesFrom",
         ] {
             let mut row = json!({"sessionId":"s9","label":"spoof"});
             row[key] = json!("hub:other/s9");

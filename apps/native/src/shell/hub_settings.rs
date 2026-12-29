@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::kernel::Provider;
+use crate::shell::acp_agents::{AcpAgent, AcpChange};
 
 /// One hub setting the native Settings change, by JSON pointer into the
 /// shared config. Saved as a nested patch, so the rest of its section stays.
@@ -11,6 +12,9 @@ use crate::kernel::Provider;
 pub struct HubChange {
     pub pointer: &'static str,
     pub value: Value,
+    /// An edit of `acp.agents`, a list the hub replaces whole: `value` is
+    /// then made from the hub's current list just before the save.
+    pub acp: Option<AcpChange>,
 }
 
 impl HubChange {
@@ -18,7 +22,24 @@ impl HubChange {
         Self {
             pointer,
             value: value.into(),
+            acp: None,
         }
+    }
+
+    /// Add, change or remove one ACP agent.
+    pub fn acp_agent(change: AcpChange) -> Self {
+        Self {
+            acp: Some(change),
+            ..Self::new("/acp/agents", Value::Null)
+        }
+    }
+
+    /// The change as it is to be saved over `config`.
+    pub(crate) fn made_on(&self, config: &Value) -> anyhow::Result<Self> {
+        Ok(match &self.acp {
+            Some(change) => Self::new(self.pointer, change.apply(config)?),
+            None => self.clone(),
+        })
     }
 
     /// Replace `tickets.jira` with what Settings shows.
@@ -149,6 +170,7 @@ pub fn hub_settings(config: &Value) -> Value {
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         "idlePauseMinutes": idle_pause_minutes(config),
+        "acpAgents": crate::shell::acp_agents::snapshot(config),
         // Off unless exactly true, like the hub's `prewarm_resume`.
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
         // Likewise, like the hub's `keep_awake::enabled`.
@@ -313,6 +335,8 @@ pub struct HubSettings {
     pub jira: JiraSettings,
     /// GitLab and Gitea, in the order of [`GitServer::ALL`].
     pub git_servers: [GitServerSettings; 2],
+    /// `acp.agents`, without the values of their environment.
+    pub acp_agents: Vec<AcpAgent>,
 }
 
 pub const GITLAB_COM: &str = "https://gitlab.com";
@@ -444,6 +468,7 @@ mod tests {
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "idlePauseMinutes": 30,
+                "acpAgents": [],
                 "prewarmResume": false,
                 "keepAwake": false,
                 "promptSuggestions": false,
