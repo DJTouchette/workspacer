@@ -296,6 +296,35 @@ impl Azure {
         .await
     }
 
+    /// What is below the pull request (`/iterations`).
+    pub(super) async fn below(
+        &self,
+        pr: &PrRef,
+        rest: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        let path = format!("/pullrequests/{}{rest}", pr.number);
+        self.send(&pr.repo, reqwest::Method::GET, &path, query, None)
+            .await
+    }
+
+    /// A file's content by its object id; `None` when it is over `max` bytes.
+    pub(super) async fn blob(&self, repo: &Repo, id: &str, max: usize) -> Result<Option<Vec<u8>>> {
+        let url = format!("{}/blobs/{}", self.repository(repo), encode(id));
+        http::bytes(
+            &self.credentials,
+            Kind::AzureDevops,
+            &repo.host,
+            max,
+            || {
+                self.client
+                    .get(&url)
+                    .query(&[("api-version", API_VERSION), ("$format", "octetstream")])
+            },
+        )
+        .await
+    }
+
     async fn send(
         &self,
         repo: &Repo,

@@ -1,4 +1,4 @@
-//! One authenticated JSON request against a provider's API, retried once
+//! One authenticated request against a provider's API, retried once
 //! with fresh credentials when the provider says the token is no good.
 use super::{credentials::Credentials, remote::Kind};
 use anyhow::{Result, anyhow, bail};
@@ -63,18 +63,54 @@ pub(crate) async fn json(
 ) -> Result<Value> {
     // Some 10 KB of state in debug builds, and several requests nest inside
     // the watch's own future: on the heap rather than a worker's stack.
-    Box::pin(send(credentials, kind, host, &request)).await
+    let bytes = Box::pin(send(credentials, kind, host, usize::MAX, &request)).await?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| {
+        unanswered(format!(
+            "{} returned a response that is not JSON",
+            kind.label()
+        ))
+    })
 }
+
+/// An answer that is not JSON (a file, a diff); `None` when it is over `max`
+/// bytes.
+pub(crate) async fn bytes(
+    credentials: &Credentials,
+    kind: Kind,
+    host: &str,
+    max: usize,
+    request: impl Fn() -> reqwest::RequestBuilder + Send + Sync,
+) -> Result<Option<Vec<u8>>> {
+    match Box::pin(send(credentials, kind, host, max, &request)).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.is::<TooLarge>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Debug)]
+struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the answer is too large")
+    }
+}
+impl std::error::Error for TooLarge {}
 
 async fn send(
     credentials: &Credentials,
     kind: Kind,
     host: &str,
+    max: usize,
     request: &(dyn Fn() -> reqwest::RequestBuilder + Send + Sync),
-) -> Result<Value> {
+) -> Result<Vec<u8>> {
     for attempt in 0..2 {
         let auth = credentials.get(kind, host).await?;
-        let response = request()
+        let mut response = request()
             .header("Authorization", auth.header())
             .send()
             .await
@@ -95,26 +131,26 @@ async fn send(
             credentials.forget(kind, host);
             continue;
         }
-        let text = response.text().await.unwrap_or_default();
-        if status.is_server_error() {
-            return Err(unanswered(format!(
-                "{} returned {status}: {}",
-                kind.label(),
-                message(&text)
-            )));
-        }
         if !status.is_success() {
-            bail!("{} returned {status}: {}", kind.label(), message(&text));
+            let text = response.text().await.unwrap_or_default();
+            let problem = format!("{} returned {status}: {}", kind.label(), message(&text));
+            if status.is_server_error() {
+                return Err(unanswered(problem));
+            }
+            bail!(problem);
         }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| unanswered(format!("{} answer broke off: {error}", kind.label())))?
+        {
+            if bytes.len() + chunk.len() > max {
+                return Err(anyhow::Error::new(TooLarge));
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        return serde_json::from_str(&text).map_err(|_| {
-            unanswered(format!(
-                "{} returned a response that is not JSON",
-                kind.label()
-            ))
-        });
+        return Ok(bytes);
     }
     bail!(
         "{} refused the credentials from `{}`; sign in again",

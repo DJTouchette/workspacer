@@ -18,6 +18,7 @@ use crate::workspace::projects::{DirEntry, DirListing, Icons, Inspection, Listin
 use crate::workspace::projects::{
     GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color, setup_commands,
 };
+use crate::workspace::pull_request_diff::PrDiff;
 use crate::workspace::pull_requests::{
     BranchLookup, Details as PrDetails, Detected, Link as PrLink, Opened, Proposal, ProviderCli,
     ProviderClis, Threads,
@@ -123,6 +124,13 @@ impl Reply for project_links::Snapshot {
 impl Reply for PrDetails {
     fn parse(reply: &Value) -> Option<Self> {
         PrDetails::parse(reply)
+    }
+}
+
+/// `pr.diff`; no answer without its files.
+impl Reply for PrDiff {
+    fn parse(reply: &Value) -> Option<Self> {
+        PrDiff::parse(reply)
     }
 }
 

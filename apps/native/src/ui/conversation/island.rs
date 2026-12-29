@@ -679,7 +679,14 @@ impl Workspace {
 
     #[cfg(test)]
     pub(in crate::ui) fn island_moving(&self) -> bool {
-        self.island_motion.moving(Instant::now())
+        self.island_moving_at(Instant::now())
+    }
+
+    /// Whether it moves at `then`. Drawing a window can take a slow machine
+    /// longer than the motion lasts.
+    #[cfg(test)]
+    pub(in crate::ui) fn island_moving_at(&self, then: Instant) -> bool {
+        self.island_motion.moving(then)
     }
 
     #[cfg(test)]

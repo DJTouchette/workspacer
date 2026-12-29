@@ -267,6 +267,8 @@ pub enum Request {
     /// Its state, reviews, CI and description (`pr.get`). The hub also
     /// refreshes the row of every session linked to it.
     PrDetails(Target),
+    /// Its changed files with their patches (`pr.diff`).
+    PrDiff(Target),
     /// The pull requests waiting for the user's review, and the user's own
     /// (`pr.inbox`), in these folders and the hub's configured projects.
     PrInbox {
@@ -557,6 +559,7 @@ impl Policy for Request {
             | Self::LinkAction(_)
             | Self::PrThreads(_)
             | Self::PrDetails(_)
+            | Self::PrDiff(_)
             | Self::PrInbox { .. }
             | Self::PrSubmitReview(_)
             | Self::PrMerge(_)
@@ -620,6 +623,7 @@ impl Policy for Request {
             Self::LinkAction(_) => "link-action",
             Self::PrThreads(_) => "pr-threads",
             Self::PrDetails(_) => "pr-details",
+            Self::PrDiff(_) => "pr-diff",
             Self::PrInbox { .. } => "pr-inbox",
             Self::PrSubmitReview(_) => "pr-submit-review",
             Self::PrMerge(_) => "pr-merge",
@@ -714,6 +718,7 @@ impl Policy for Request {
             Self::UpdateDefault { .. } => Some(methods::GIT_UPDATE_DEFAULT),
             Self::PrThreads(_) => Some(methods::PR_THREADS),
             Self::PrDetails(_) => Some(methods::PR_GET),
+            Self::PrDiff(_) => Some(methods::PR_DIFF),
             Self::PrInbox { .. } => Some(methods::PR_INBOX),
             Self::PrSubmitReview(_) => Some(methods::PR_SUBMIT_REVIEW),
             Self::PrMerge(order) => Some(order.method()),
@@ -794,7 +799,8 @@ impl Policy for Request {
             }
             // A refresh of the same pull request keeps it on screen.
             (Self::PrThreads(pr), Self::PrThreads(was))
-            | (Self::PrDetails(pr), Self::PrDetails(was)) => pr.url == was.url,
+            | (Self::PrDetails(pr), Self::PrDetails(was))
+            | (Self::PrDiff(pr), Self::PrDiff(was)) => pr.url == was.url,
             // Review re-reads these when the branch moves; the last answer
             // stays up for the same folder until the new one lands.
             (Self::PrDraft { cwd }, Self::PrDraft { cwd: was })
@@ -940,6 +946,7 @@ impl Request {
                     .await
             }
             Self::PrDetails(pr) => backend.call(methods::PR_GET, pr.params(json!({}))).await,
+            Self::PrDiff(pr) => backend.call(methods::PR_DIFF, pr.params(json!({}))).await,
             Self::PrForBranch { cwd } | Self::ReviewPrBranch { cwd } => {
                 backend
                     .call(methods::PR_FOR_BRANCH, json!({"cwd":cwd}))
