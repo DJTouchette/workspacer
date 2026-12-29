@@ -205,8 +205,10 @@ impl Workspace {
     pub(in crate::ui) fn render_link_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.links.menu.as_ref()?;
         let p = self.palette();
+        // The same path here is another file when the chat is on a linked machine.
+        let elsewhere = wks_native::topology::federation::host_of(&menu.owner).is_some();
         let local = match &menu.link {
-            Link::File(target) => std::path::Path::new(&target.path).exists(),
+            Link::File(target) => !elsewhere && std::path::Path::new(&target.path).exists(),
             _ => false,
         };
         let browser = self

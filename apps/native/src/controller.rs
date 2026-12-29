@@ -51,11 +51,13 @@ pub(crate) enum Refusal {
     Explained,
 }
 
-/// A request that would run on this machine (its files, its git, its
-/// uploads, its archive and seen marks, a fork launched here) for a linked
-/// machine's session. Calls that name the session reach that machine through
+/// A request that would run on this machine (a file saved, its uploads, its
+/// archive and seen marks, a fork launched here) for a linked machine's
+/// session. Calls that name the session, or read a folder or file keyed to
+/// its machine, reach that machine through
 /// [`crate::topology::federation::route`]; these name a path or run a local
-/// method, so they are refused here instead.
+/// method, so they are refused here instead. A read whose path is not on its
+/// session's machine is refused too.
 pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     use crate::requests::LaunchRequest;
     // Triage, like the archive, is this hub's view state.
@@ -65,14 +67,20 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
             .and_then(crate::topology::federation::host_of)
             .map(|_| Refusal::Explained);
     }
+    let elsewhere =
+        |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
     let (session, refusal) = match request {
-        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, .. })
-        | ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
+        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, cwd, .. }) => {
+            return elsewhere(session, cwd).then_some(Refusal::Quiet);
+        }
+        ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
+            return elsewhere(session, &target.path).then_some(Refusal::Explained);
+        }
+        ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
             (session, Refusal::Quiet)
         }
         ContextRequest::Workspace(
-            WorkspaceRequest::FilePreview { session, .. }
-            | WorkspaceRequest::SaveFile { session, .. }
+            WorkspaceRequest::SaveFile { session, .. }
             | WorkspaceRequest::CardDiff { session, .. }
             | WorkspaceRequest::PrLink { session, .. },
         )

@@ -517,7 +517,7 @@
 <tbody>
 <tr><td>Read-only</td><td>See the sessions and read the chats, and open a session's pull request on the web. No notifications.</td></tr>
 <tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, queue messages for later, stop a turn, end or archive a session, attach photos, tidy the list, get notifications.</td></tr>
-<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, stage, commit, push and pull, and open the pictures and files an agent shows you.</td></tr>
+<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, stage, commit, push and pull, open pull requests and answer the comments on them, and open the pictures and files an agent shows you.</td></tr>
 </tbody>
 </table>
 </div>
@@ -529,7 +529,7 @@
 <a class="d" href="shots/phone-changes-dark.webp" target="_blank"><img src="shots/phone-changes-dark.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
 <a class="l" href="shots/phone-changes-light.webp" target="_blank"><img src="shots/phone-changes-light.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
 </div>
-<p>The phone page has no terminal or file editor, and it cannot discard or restore files. Do those at the computer. It can stage, commit, push and pull: open a session’s menu, then Changes. A push is never forced, and nothing is committed or pushed if the branch moved after you looked. Full control itself is wider than the page: treat it like a login to your computer.</p>
+<p>The phone page has no terminal or file editor, and it cannot discard or restore files. Do those at the computer. It can stage, commit, push and pull: open a session’s menu, then Changes. A push is never forced, and nothing is committed or pushed if the branch moved after you looked. The Branch view of Changes also opens a pull request. Tap one in a session's menu to read its checks, reviews and comments, reply, or hand them to the agent. Full control itself is wider than the page: treat it like a login to your computer.</p>
 <h3 id="phone-notifications">Phone notifications</h3>
 <p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself. Once a request is settled, its notification goes the next time you open the page.</p>
 <p>Your hub sends them, encrypted, through the push service of your browser's maker, such as Apple or Google. <strong>Settings → Remote → Phone notifications</strong> on the computer can send a test.</p>
