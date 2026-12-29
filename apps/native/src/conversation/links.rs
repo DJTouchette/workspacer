@@ -558,6 +558,16 @@ pub fn join_within(root: &str, relative: &str) -> Option<String> {
     within(&root, &joined).then_some(joined)
 }
 
+/// `folder` without separators at its end; a root (`/`, `C:\`) keeps its own.
+pub fn trimmed(folder: &str) -> &str {
+    let there = split_place(folder).1;
+    let kept = there.trim_end_matches(['/', '\\']);
+    match kept.is_empty() || kept.ends_with(':') {
+        true => folder,
+        false => &folder[..folder.len() - (there.len() - kept.len())],
+    }
+}
+
 /// `path` is `root` or lies beneath it (both already normalized).
 pub fn within(root: &str, path: &str) -> bool {
     let ((on, root), (other, path)) = (split_place(root), split_place(path));
@@ -711,6 +721,16 @@ mod tests {
             join_within(r"C:\repo", r"src\main.rs").as_deref(),
             Some(r"C:\repo\src\main.rs")
         );
+    }
+
+    #[test]
+    fn a_folder_keeps_the_separator_that_makes_it_a_root() {
+        for root in ["/", r"C:\", "hub:studio//", r"hub:pc/C:\"] {
+            assert_eq!(trimmed(root), root);
+        }
+        assert_eq!(trimmed("/w/shop/"), "/w/shop");
+        assert_eq!(trimmed("hub:studio//w/"), "hub:studio//w");
+        assert_eq!(trimmed(r"hub:pc/C:\w\"), r"hub:pc/C:\w");
     }
 
     #[test]

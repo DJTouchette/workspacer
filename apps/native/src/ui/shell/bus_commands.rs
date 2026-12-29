@@ -338,6 +338,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<&'static str> {
+        if self.refuse_remote(cx) {
+            return None;
+        }
         let cwd = self
             .selected_session()
             .map(|s| s.cwd.clone())

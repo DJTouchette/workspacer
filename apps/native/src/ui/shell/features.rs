@@ -1003,7 +1003,7 @@ impl Workspace {
                 if let Some(s) = self.selected_session().cloned() {
                     self.choose_provider(wks_native::launch::handoff::same(&s), window, cx);
                     // The catalog is scoped to the session's own folder.
-                    self.projects.cwd = s.cwd.to_string();
+                    self.projects.cwd = s.folder_here().unwrap_or_default();
                     self.model_choice = "__custom".into();
                     self.model_picker.update(cx, |picker, cx| {
                         picker.set_selected_value(&String::from("__custom"), window, cx)

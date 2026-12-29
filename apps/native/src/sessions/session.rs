@@ -377,6 +377,13 @@ impl Session {
         crate::topology::federation::place(self.id.as_str(), self.cwd.as_str())
     }
 
+    /// The folder it runs in, when that is a folder of this machine: for what
+    /// runs here and cannot be asked of a linked one.
+    pub fn folder_here(&self) -> Option<String> {
+        let here = crate::topology::federation::host_of(self.id.as_str()).is_none();
+        (here && !self.cwd.as_str().is_empty()).then(|| self.cwd.to_string())
+    }
+
     /// Why this session is read-only here ([`Self::read_only_here`]).
     pub fn read_only_notice(&self) -> Option<String> {
         let host = crate::topology::federation::host_of(self.id.as_str())?;

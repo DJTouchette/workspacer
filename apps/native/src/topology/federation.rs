@@ -124,6 +124,14 @@ fn place_named(params: &Value) -> Result<Option<String>> {
             .iter()
             .filter_map(|key| object.get(*key).and_then(Value::as_str))
     };
+    // A folder keyed to a machine that is no full path there: the peer said
+    // something odd, and it is no folder here either.
+    if ["cwd", "root", "dir"].iter().any(|key| {
+        (object.get(*key).and_then(Value::as_str))
+            .is_some_and(|path| split(path).is_some() && machine_of(path).is_none())
+    }) {
+        bail!("That folder is not known; nothing was sent");
+    }
     let Some(host) = paths().find_map(machine_of) else {
         return Ok(None);
     };
@@ -153,7 +161,8 @@ pub fn explain_refusal(host: &str, error: &str) -> Option<String> {
 }
 
 /// A peer's answer about a place, with the full paths in it keyed to `host`.
-/// A path the peer spells as a key itself is left out: it is not its own.
+/// A path the peer spells as a key itself is left out: it is not its own. So
+/// is one that is not a full path, which would pass for one here.
 fn keyed_places(host: &str, method: &str, mut reply: Value) -> Value {
     let key = |value: &mut Value, name: &str| {
         let Some(object) = value.as_object_mut() else {
@@ -162,9 +171,9 @@ fn keyed_places(host: &str, method: &str, mut reply: Value) -> Value {
         let Some(Value::String(path)) = object.get_mut(name) else {
             return;
         };
-        if path.starts_with(PREFIX) {
+        if path.starts_with(PREFIX) || !crate::conversation::presentation::absolute(path) {
             object.remove(name);
-        } else if crate::conversation::presentation::absolute(path) {
+        } else {
             *path = place_on(host, path);
         }
     };
@@ -996,6 +1005,22 @@ mod tests {
         assert!(refused("hub:studio/git.status").starts_with("This connection may not"));
         assert!(refused("git.status").starts_with("studio does not let this hub"));
         assert_eq!(explain_refusal("studio", "not a git repository"), None);
+    }
+
+    #[test]
+    fn a_folder_that_is_no_full_path_there_is_not_looked_for_here() {
+        for cwd in ["hub:box/../x", "hub:box/~/x", "hub:box/?"] {
+            for method in [methods::GIT_STATUS, methods::GIT_STAGE] {
+                assert!(route(method, json!({"cwd": cwd})).is_err(), "{cwd}");
+            }
+        }
+        // A file of a repository here may be called anything.
+        let file = json!({"cwd":"/w","path":"hub:box/a"});
+        assert_eq!(route(methods::GIT_DIFF, file).unwrap().host, None);
+        let asked = json!({"cwd":"hub:box//w"});
+        let status = route(methods::GIT_STATUS, asked).unwrap();
+        let reply = status.answered(json!({"root":"w","branch":"main"}));
+        assert_eq!(reply, json!({"branch":"main"}));
     }
 
     #[test]

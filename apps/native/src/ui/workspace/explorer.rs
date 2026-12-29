@@ -202,7 +202,7 @@ impl Workspace {
 
     /// Forget every listing under `root` and list `root` again.
     pub(in crate::ui) fn refresh_explorer(&mut self, root: &str, cx: &mut Context<Self>) {
-        let root = root.trim_end_matches(['/', '\\']).to_owned();
+        let root = wks_native::conversation::links::trimmed(root).to_owned();
         self.explorer
             .dirs_mut()
             .retain(|path, _| !wks_native::conversation::links::within(&root, path));
@@ -215,8 +215,8 @@ impl Workspace {
     /// Read every listed folder in the tree holding `root` again. What is on
     /// screen stays until its new listing arrives.
     pub(in crate::ui) fn reread_explorer(&mut self, root: &str, cx: &mut Context<Self>) {
-        use wks_native::conversation::links::within;
-        let root = root.trim_end_matches(['/', '\\']);
+        use wks_native::conversation::links::{trimmed, within};
+        let root = trimmed(root);
         if root.is_empty() {
             return;
         }
