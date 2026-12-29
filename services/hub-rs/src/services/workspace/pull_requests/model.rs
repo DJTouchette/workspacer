@@ -169,7 +169,9 @@ pub(crate) struct Scheduled {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeOptions {
-    /// What the provider takes a merge by.
+    /// What the provider takes a merge by; on GitLab and Gitea the title,
+    /// which is what makes a draft one there, on Azure DevOps the completion
+    /// options chosen so far.
     #[serde(skip)]
     pub id: String,
     /// The commit at its head.
@@ -191,6 +193,9 @@ pub(crate) struct MergeOptions {
     pub schedule_problem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<Scheduled>,
+    /// The provider drops a merge left to it when somebody pushes; otherwise
+    /// it merges what was pushed too.
+    pub push_cancels: bool,
     /// The target branch merges through a queue, which picks the method.
     pub queue: bool,
     /// A draft the user can mark ready for review.
@@ -226,6 +231,24 @@ pub(crate) struct Check {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// What its log is read by and it is run again by. None: another service
+    /// ran it, and only reported how it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// What tells this run from the next where `id` stays the same.
+    #[serde(skip)]
+    pub run: Option<String>,
+}
+
+impl Check {
+    /// This run of it; none for a check that cannot be run from here.
+    pub(crate) fn ran(&self) -> Option<String> {
+        let id = self.id.as_ref()?;
+        Some(match &self.run {
+            Some(run) => format!("{id}@{run}"),
+            None => id.clone(),
+        })
+    }
 }
 
 /// CI on the pull request's last commit.
@@ -365,6 +388,8 @@ mod tests {
                 let check = Check {
                     name: "build".into(),
                     url: None,
+                    id: None,
+                    run: None,
                 };
                 (check, *outcome)
             });

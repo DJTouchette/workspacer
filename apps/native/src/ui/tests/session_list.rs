@@ -394,6 +394,69 @@ fn sidebar_shows_measured_usage_windows_per_account(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| assert!(!this.usage_open));
 }
 
+/// The History tab asks for its range, names what the total leaves out and
+/// says a cost is an estimate; another range is asked for, never relabelled.
+#[gpui::test]
+fn usage_history_shows_past_cost_and_what_has_no_price(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, RequestState, UsageRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let show = |visual: &mut gpui::VisualTestContext, next: View| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(next), window, cx);
+                this.open_usage(cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    show(&mut visual, state("a"));
+    let click = |visual: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = visual.debug_bounds(id).unwrap().center();
+        visual.simulate_click(at, gpui::Modifiers::default());
+        visual.run_until_parked();
+    };
+    click(&mut visual, "usage-tab-1");
+    let asked = |commands: &mut tokio::sync::mpsc::Receiver<Command>, expected: u16| {
+        let asked = std::iter::from_fn(|| commands.try_effect().ok()).any(|command| {
+            matches!(command, Command::Request(ContextRequest::Usage(UsageRequest::History { days }))
+                if days == expected)
+        });
+        assert!(asked, "{expected} days");
+    };
+    asked(&mut commands, 30);
+    assert!(visual.debug_bounds("usage-history-total").is_none());
+    let mut next = state("a");
+    let row = &mut Arc::make_mut(&mut next.sessions.roster)[0];
+    row.merge(&serde_json::json!({"usage":{"costUSD":1.25}}));
+    let today = chrono::Utc::now().date_naive().to_string();
+    next.put_request(RequestState {
+        number: 1,
+        request: UsageRequest::History { days: 30 }.into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({
+            "totals":{"sessions":2,"costUSD":3.0,"inputTokens":900,"outputTokens":100,"unpricedTokens":400},
+            "byDay":[{"key":today,"sessions":2,"costUSD":3.0,"tokens":1000,"unpricedTokens":400}],
+            "byProject":[{"key":"/work/a","sessions":2,"costUSD":3.0,"tokens":1000,"unpricedTokens":400}],
+            "byModel":[{"key":"gpt-5.6","sessions":1,"costUSD":0.0,"tokens":400,"unpricedTokens":400}],
+            "byProvider":[]})),
+        error: None,
+    });
+    show(&mut visual, next);
+    for shown in [
+        "usage-history-total",
+        "usage-history-unpriced",
+        "usage-history-days",
+        "usage-history-projects",
+        "usage-history-session",
+    ] {
+        assert!(visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+    asked(&mut commands, 30);
+    click(&mut visual, "usage-range-0");
+    asked(&mut commands, 7);
+    workspace.read_with(&visual, |this, _| assert_eq!(this.usage_pane.days, 7));
+}
+
 #[gpui::test]
 fn enter_saves_the_session_name_on_this_device(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);

@@ -1,7 +1,9 @@
-//! The Usage slice of the published view: the latest Account usage report.
+//! The Usage slice of the published view: the latest Account usage report, and
+//! the history a view asked for.
 use std::sync::Arc;
 
 use crate::usage::accounts::{Account, UsageReport};
+use crate::usage::history::HistorySlot;
 
 #[derive(Clone, Debug, Default)]
 pub struct UsageState {
@@ -9,7 +11,13 @@ pub struct UsageState {
     report: Option<Arc<UsageReport>>,
     /// Why the latest `usage.report` read failed; cleared by the next success.
     pub error: Option<String>,
+    /// `analytics.summary` over a range of days.
+    pub history: HistorySlot,
 }
+
+crate::typed_slots!(UsageState {
+    "usage-history" => history,
+});
 
 impl UsageState {
     /// The last report read, if any.

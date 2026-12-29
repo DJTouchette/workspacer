@@ -9,13 +9,14 @@
 //! GitLab runs lines such as `/merge` in any text it is sent, so all text
 //! goes through [`servers::plain`].
 use super::{
-    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
-    ReviewVerdict, Sent,
+    GitProvider, Head, HeadRef, Listed, MergeOrder, NewPullRequest, NewReview, PrQuery,
+    ReviewTarget, ReviewVerdict, Sent,
+    check_log::Log,
     credentials::Credentials,
     http,
     model::{
-        Check, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading, Review, State,
-        Thread, Threads, Verdict, decide,
+        Check, Checks, Comment, Decision, MergeMethod, MergeOptions, MergeState, Mergeable,
+        Outcome, PullRequest, Reading, Review, Scheduled, State, Thread, Threads, Verdict, decide,
     },
     remote::{Kind, PrRef, Repo, encode},
 };
@@ -132,6 +133,21 @@ impl Gitlab {
             .and_then(|a| a["approvals_left"].as_u64())
             .is_some_and(|left| left > 0);
         Some((reviews(approvals.as_ref(), reviewers.as_ref()), wanted))
+    }
+
+    /// The job `id`, when it is a failed one of `commit`: the statuses of a
+    /// commit also hold what other services posted, with ids of their own.
+    async fn failed_job(&self, pr: &PrRef, id: &str, commit: &str) -> Result<String> {
+        let path = format!("{}/jobs/{}", project(&pr.repo), encode(id));
+        let job = self.get(&pr.repo.host, &path, &[]).await;
+        let job = job.map_err(|error| match error.to_string().contains("returned 404") {
+            true => anyhow!("GitLab has no job for that check: another service reported it"),
+            false => error,
+        })?;
+        if job["commit"]["id"].as_str() != Some(commit) || job["status"] != "failed" {
+            bail!("that check's job is not a failed one of this commit");
+        }
+        Ok(path)
     }
 
     async fn note(&self, pr: &PrRef, body: &str) -> Result<Value> {
@@ -498,6 +514,237 @@ impl GitProvider for Gitlab {
             }
         }
     }
+
+    async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
+        let host = &pr.repo.host;
+        let path = project(&pr.repo);
+        let (node, project) = tokio::join!(self.node(pr), self.get(host, &path, &[]));
+        let (node, project) = (node?, project?);
+        let mut options = merge_options(&project, &node)
+            .ok_or_else(|| anyhow!("GitLab did not say how it can be merged"))?;
+        if options.state == MergeState::Draft {
+            let level = |of: &str| project["permissions"][of]["access_level"].as_u64();
+            let developer = level("project_access").max(level("group_access")) >= Some(30);
+            options.can_mark_ready = developer
+                || !options.methods.is_empty()
+                || self
+                    .me(host)
+                    .await
+                    .is_ok_and(|me| me == user(&node["author"]));
+        }
+        Ok(Some(options))
+    }
+
+    async fn merge(
+        &self,
+        pr: &PrRef,
+        _options: &MergeOptions,
+        order: &MergeOrder<'_>,
+    ) -> Result<()> {
+        // With `sha`, GitLab refuses it when a push came first. It also drops
+        // a merge it was left with when somebody pushes.
+        let mut body = json!({
+            "sha": order.commit,
+            "squash": order.method == MergeMethod::Squash,
+        });
+        if order.later {
+            body["auto_merge"] = json!(true);
+            // Its name before 17.11.
+            body["merge_when_pipeline_succeeds"] = json!(true);
+        }
+        let path = merge_request(pr, "/merge");
+        let node = self
+            .send(&pr.repo.host, Method::PUT, &path, &[], Some(body))
+            .await?;
+        let merged = node["state"] == "merged";
+        if !merged && !(order.later && node["merge_when_pipeline_succeeds"] == true) {
+            return Err(http::unanswered("GitLab did not confirm the merge"));
+        }
+        Ok(())
+    }
+
+    async fn cancel_merge(&self, pr: &PrRef, _options: &MergeOptions) -> Result<()> {
+        let path = merge_request(pr, "/cancel_merge_when_pipeline_succeeds");
+        let reply = self
+            .send(&pr.repo.host, Method::POST, &path, &[], None)
+            .await?;
+        if reply["status"] == "error" {
+            bail!("GitLab did not take it back: {}", text(&reply, "message"));
+        }
+        Ok(())
+    }
+
+    async fn mark_ready(&self, pr: &PrRef, options: &MergeOptions) -> Result<()> {
+        // A draft is one by its title; the API has no other way to end it.
+        let title = undrafted(&options.id);
+        if title.is_empty() || title == options.id {
+            bail!("its title does not say how it is a draft: change it on GitLab");
+        }
+        let path = merge_request(pr, "");
+        let node = self
+            .send(
+                &pr.repo.host,
+                Method::PUT,
+                &path,
+                &[],
+                Some(json!({"title": title})),
+            )
+            .await?;
+        if node["draft"] != false {
+            return Err(http::unanswered("GitLab did not confirm the change"));
+        }
+        Ok(())
+    }
+
+    async fn check_log(&self, pr: &PrRef, id: &str, commit: &str, keep: usize) -> Result<Log> {
+        let path = self.failed_job(pr, id, commit).await?;
+        let base = self
+            .base
+            .clone()
+            .unwrap_or_else(|| servers::base(&pr.repo.host));
+        let url = format!("{base}/api/v4{path}/trace");
+        let request = || self.client.get(&url);
+        let tail = http::tail(
+            &self.credentials,
+            Kind::Gitlab,
+            &pr.repo.host,
+            request,
+            keep,
+        )
+        .await?;
+        Ok(Log {
+            tail,
+            step: None,
+            ended: None,
+        })
+    }
+
+    async fn rerun_check(&self, pr: &PrRef, id: &str, commit: &str) -> Result<()> {
+        let path = format!("{}/retry", self.failed_job(pr, id, commit).await?);
+        self.send(&pr.repo.host, Method::POST, &path, &[], None)
+            .await?;
+        Ok(())
+    }
+}
+
+/// A title without what makes it a draft.
+fn undrafted(title: &str) -> &str {
+    let mut rest = title.trim_start();
+    'marks: loop {
+        for mark in ["[draft]", "(draft)", "draft:"] {
+            if let Some(start) = rest.get(..mark.len())
+                && start.eq_ignore_ascii_case(mark)
+            {
+                rest = rest[mark.len()..].trim_start();
+                continue 'marks;
+            }
+        }
+        return rest;
+    }
+}
+
+/// What can be done with the merge request `node` of `project`.
+fn merge_options(project: &Value, node: &Value) -> Option<MergeOptions> {
+    let pipeline = node["head_pipeline"]["status"].as_str();
+    let running = matches!(
+        pipeline,
+        Some(
+            "created" | "waiting_for_resource" | "preparing" | "pending" | "running" | "scheduled"
+        )
+    );
+    let passed = matches!(pipeline, None | Some("success" | "skipped"));
+    // `merge_status` is all that servers from before 15.6 say.
+    let status = node["detailed_merge_status"]
+        .as_str()
+        .or(node["merge_status"].as_str());
+    let state = match (node["state"].as_str()?, status) {
+        ("merged" | "closed", _) => MergeState::Ended,
+        _ if node["draft"] == true || node["work_in_progress"] == true => MergeState::Draft,
+        _ if node["has_conflicts"] == true => MergeState::Conflicts,
+        // "locked": it is being merged right now.
+        ("opened", Some("mergeable" | "can_be_merged")) if passed => MergeState::Ready,
+        ("opened", Some("mergeable" | "can_be_merged")) => MergeState::Checks,
+        ("opened", Some("conflict")) => MergeState::Conflicts,
+        ("opened", Some("need_rebase")) => MergeState::Behind,
+        ("opened", Some("draft_status")) => MergeState::Draft,
+        (
+            "opened",
+            Some("checking" | "unchecked" | "preparing" | "approvals_syncing")
+            | Some("cannot_be_merged_recheck" | "cannot_be_merged_rechecking")
+            | None,
+        ) => MergeState::Unknown,
+        ("opened", Some(_)) => MergeState::Blocked,
+        _ => MergeState::Unknown,
+    };
+    // How commits land is one setting of the project; only squashing can be
+    // the user's choice.
+    let plain = match project["merge_method"].as_str() {
+        Some("ff") => MergeMethod::Rebase,
+        _ => MergeMethod::Merge,
+    };
+    let methods = if node["user"]["can_merge"] != true {
+        Vec::new()
+    } else {
+        match project["squash_option"].as_str() {
+            Some("never") => vec![plain],
+            Some("always") => vec![MergeMethod::Squash],
+            // Merged with `squash: false`, it is squashed all the same.
+            _ if node["squash"] == true => vec![MergeMethod::Squash],
+            _ => vec![plain, MergeMethod::Squash],
+        }
+    };
+    let scheduled = (state != MergeState::Ended && node["merge_when_pipeline_succeeds"] == true)
+        .then(|| Scheduled {
+            method: Some(match node["squash"] == true {
+                true => MergeMethod::Squash,
+                false => plain,
+            }),
+            by: user(&node["merge_user"]),
+        });
+    let queue = project["merge_trains_enabled"] == true;
+    // With nothing left to wait for, GitLab would merge it at once, and past
+    // the train at that.
+    let waits = match state {
+        MergeState::Blocked => running || !queue,
+        MergeState::Ready | MergeState::Checks => running,
+        _ => false,
+    };
+    let can_schedule = !methods.is_empty() && scheduled.is_none() && waits;
+    let schedule_problem = if can_schedule || methods.is_empty() || scheduled.is_some() {
+        None
+    } else if queue && !matches!(state, MergeState::Ended | MergeState::Draft) {
+        Some("Its pipeline does not run right now: add it to the merge train on GitLab.")
+    } else if state == MergeState::Checks {
+        Some("GitLab only waits for a pipeline that still runs.")
+    } else {
+        None
+    };
+    Some(MergeOptions {
+        id: node["title"].as_str()?.to_owned(),
+        head: node["sha"].as_str()?.to_owned(),
+        target: node["target_branch"].as_str()?.to_owned(),
+        state,
+        merged: node["state"] == "merged",
+        methods,
+        can_schedule,
+        schedule_problem: schedule_problem.map(str::to_owned),
+        scheduled,
+        push_cancels: true,
+        queue,
+        can_mark_ready: false,
+    })
+}
+
+/// A CI job's id. Jobs and the statuses other services report are numbered
+/// together, and GitLab leaves out the page of a job of its own. A status
+/// from outside may have none either: there is no job of its number then.
+fn job(node: &Value) -> Option<String> {
+    let id = node["id"].as_u64()?;
+    node["target_url"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty()
+        .then(|| id.to_string())
 }
 
 /// A discussion's id goes into a path: only what GitLab hands out.
@@ -570,6 +817,8 @@ fn check(node: &Value) -> (Check, Outcome) {
     let check = Check {
         name: text(node, "name"),
         url: node["target_url"].as_str().map(str::to_owned),
+        id: job(node),
+        run: None,
     };
     (check, outcome)
 }
