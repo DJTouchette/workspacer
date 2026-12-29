@@ -30,6 +30,7 @@ pub(super) mod shared_sidebar;
 pub(super) mod shells;
 pub(super) mod sidebar;
 pub(super) mod slash;
+pub(super) mod split_rows;
 pub(super) mod suggestions;
 pub(super) mod terminal;
 pub(super) mod titles;

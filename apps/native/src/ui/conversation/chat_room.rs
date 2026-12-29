@@ -30,9 +30,14 @@ impl Workspace {
     /// [`Self::window_fit`] for the chat: by its own room when it shares the
     /// window.
     pub(in crate::ui) fn chat_fit(&self, window: &Window) -> (bool, bool) {
+        // The title gives way to its close button, on either side of it.
+        let close = match self.in_split() {
+            true => px(split::CLOSE_ROOM * 2.),
+            false => px(0.),
+        };
         match self.chat_room {
             Some(room) => (
-                room.size.width < px(NARROW_CHAT),
+                room.size.width - close < px(NARROW_CHAT),
                 room.size.height < px(620.),
             ),
             None => self.window_fit(window),

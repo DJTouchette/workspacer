@@ -528,6 +528,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A menu of the sidebar's, else its flyout. `true` when one was open.
+    fn close_sidebar_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let menu = self.session_menu.take().is_some()
+            || self.lookout.menu.take().is_some()
+            || self.close_split_menu();
+        if menu {
+            cx.notify();
+        }
+        menu || self.close_peek(window, cx)
+    }
+
     fn normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.keep_open(cx) || self.close_omni(window, cx) {
             return;
@@ -540,11 +551,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.session_menu.take().is_some() || self.lookout.menu.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.close_peek(window, cx) {
+        if self.close_sidebar_layers(window, cx) {
             return;
         }
         if self.viewer_modal(window) {
@@ -776,6 +783,7 @@ impl Workspace {
             .when(owns, |d| {
                 d.children(self.render_start_menu(cx))
                     .children(self.render_session_menu(cx))
+                    .children(self.render_split_menu(cx))
                     .children(self.render_lookout_menu(cx))
             })
             .children(self.render_model_menu(window, cx))
@@ -923,6 +931,12 @@ impl Workspace {
     /// What only the window's own workspace does.
     fn window_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
         shell
+            // Escape in a side chat is that chat's, but not under these.
+            .capture_action(cx.listener(|this, _: &NormalMode, window, cx| {
+                if this.side_chat_focused(window, cx) && this.close_sidebar_layers(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 let next = wks_native::shell::navigation::step_interface_scale(
                     this.settings.interface_scale,

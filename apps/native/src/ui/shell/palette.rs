@@ -215,6 +215,7 @@ impl Workspace {
         self.review.branch.menu = None;
         self.session_menu = None;
         self.lookout.menu = None;
+        self.close_split_menu();
         self.omni.open = true;
         self.omni.settings = self.setting_hits(cx);
         self.omni.cursor = 0;

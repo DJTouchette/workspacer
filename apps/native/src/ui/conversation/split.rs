@@ -29,6 +29,8 @@ struct SideChat {
     chat: Entity<Workspace>,
     /// Off the screen, finishing what it started.
     resting: bool,
+    /// The subagent it had open when the sidebar last marked it.
+    child: Option<wks_native::controller::ChildTarget>,
     _watch: gpui::Subscription,
 }
 
@@ -87,7 +89,7 @@ impl SplitUi {
 impl Workspace {
     /// Several chats can be on screen: switched on, and the window is not
     /// pinned to one session.
-    fn splits_on(&self) -> bool {
+    pub(in crate::ui) fn splits_on(&self) -> bool {
         self.owns_window() && self.settings.side_by_side && self.requested_session.is_none()
     }
 
@@ -121,7 +123,7 @@ impl Workspace {
 
     /// The split on screen or behind the open page. Not the one from last
     /// time until the hub has answered: the window says so meanwhile.
-    fn open_split(&self) -> Option<&Split> {
+    pub(in crate::ui) fn open_split(&self) -> Option<&Split> {
         let on = self.splits_on() && self.split.restored;
         self.split.saved.shown().filter(|_| on)
     }
@@ -160,17 +162,76 @@ impl Workspace {
         }
     }
 
-    /// Open one of the kept splits.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::ui) fn open_kept_split(
+    /// Open one of the kept splits, on `session` or the chat last in use.
+    pub(in crate::ui) fn open_split_on(
+        &mut self,
+        id: u64,
+        session: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.splits_on() || self.split.saved.get(id).is_none() {
+            return;
+        }
+        // The chats are under it.
+        self.close_peek(window, cx);
+        let Some(split) = self.split.saved.get_mut(id) else {
+            return;
+        };
+        if let Some(ix) = session.and_then(|session| split.place(session)) {
+            split.active = ix;
+        }
+        self.split.saved.open = Some(id);
+        self.show_split(window, cx);
+    }
+
+    /// The side chat that shows `session`, while it is on screen.
+    pub(in crate::ui) fn side_showing(&self, session: &str) -> Option<&Entity<Workspace>> {
+        self.split.side(session).map(|side| &side.chat)
+    }
+
+    /// `None`: it goes by its chats' names.
+    pub(in crate::ui) fn rename_split(
+        &mut self,
+        id: u64,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(split) = self.split.saved.get_mut(id) {
+            split.name = name;
+            self.save_splits();
+        }
+        cx.notify();
+    }
+
+    /// Undo a split. Of one that is open, the chat in use stays on screen.
+    pub(in crate::ui) fn separate_split(
         &mut self,
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.splits_on() && self.split.saved.get(id).is_some() {
-            self.split.saved.open = Some(id);
-            self.show_split(window, cx);
+        let open = self.split.saved.shown().filter(|split| split.id == id);
+        let stays = open.and_then(Split::active).map(str::to_owned);
+        let showing = self.split_showing();
+        self.split.saved.separate(id);
+        let Some(stays) = stays else {
+            self.save_splits();
+            cx.notify();
+            return;
+        };
+        self.arrange_split(window, cx);
+        self.show_alone(&stays, cx);
+        // Behind another page there is no composer to go to.
+        if showing {
+            self.focus_active(window, cx);
+        }
+    }
+
+    /// The chat that is left of a split takes the whole place.
+    fn show_alone(&mut self, session: &str, cx: &mut Context<Self>) {
+        if !selected_is(&self.view, session) {
+            self.command(Command::Select(session.into()), cx);
         }
     }
 
@@ -202,12 +263,9 @@ impl Workspace {
             return;
         };
         let left = self.split.saved.take_out(id, session);
-        let on_screen = self.view.sessions.selected.clone();
         self.arrange_split(window, cx);
-        if let Some(left) = left
-            && on_screen.as_ref().is_none_or(|id| id.as_str() != left)
-        {
-            self.command(Command::Select(left.as_str().into()), cx);
+        if let Some(left) = left {
+            self.show_alone(&left, cx);
         }
         self.focus_active(window, cx);
     }
@@ -289,7 +347,10 @@ impl Workspace {
         self.rest_all(&others, cx);
         match &home {
             Some(id) => {
-                self.split.arrived = selected_is(&self.view, id);
+                // Nor is it there while the window is on its way elsewhere.
+                let going = self.navigation_selected.as_ref();
+                self.split.arrived =
+                    selected_is(&self.view, id) && going.is_none_or(|to| to.as_str() == id);
                 let told = self.split.told && self.split.home.as_ref() == Some(id);
                 // Straight to the hub: `command` would leave the split.
                 self.split.told =
@@ -341,6 +402,7 @@ impl Workspace {
         // Something it was waiting for may have finished.
         let watch = cx.observe_in(&chat, window, |this, chat, window, cx| {
             this.follow_beside(chat.entity_id(), window, cx);
+            this.follow_child(&chat, cx);
             if this.split.chats.iter().any(|side| side.resting) {
                 this.drop_rested(cx);
             }
@@ -349,6 +411,7 @@ impl Workspace {
             session,
             chat,
             resting: false,
+            child: None,
             _watch: watch,
         });
     }
@@ -513,6 +576,20 @@ impl Workspace {
             side.resting = true;
             side.chat.update(cx, |chat, cx| chat.rest(cx));
             self.close_in_split(&was, window, cx);
+        }
+    }
+
+    /// The sidebar marks the subagent a chat has open. It is drawn again
+    /// for that alone, not for all that happens in the chat.
+    fn follow_child(&mut self, chat: &Entity<Workspace>, cx: &mut Context<Self>) {
+        let mut chats = self.split.chats.iter_mut();
+        let Some(side) = chats.find(|side| side.chat == *chat) else {
+            return;
+        };
+        let now = &chat.read(cx).view.sessions.child;
+        if side.child != *now {
+            side.child = now.clone();
+            cx.notify();
         }
     }
 
@@ -1101,7 +1178,7 @@ impl Workspace {
             .collect()
     }
 
-    #[cfg(all(test, feature = "ui-tests"))]
+    /// This hub's splits.
     pub(in crate::ui) fn kept_splits(&self) -> &Splits {
         &self.split.saved
     }

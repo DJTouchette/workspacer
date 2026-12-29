@@ -765,6 +765,7 @@ pub struct Workspace {
     side_chats: Vec<gpui::WeakEntity<Workspace>>,
     /// The chats side by side (see `conversation/split.rs`).
     split: split::SplitUi,
+    split_rows: sessions::split_rows::SplitRows,
     /// Off the screen while another chat may show its session: this one only
     /// finishes what it started.
     resting: bool,
@@ -1402,6 +1403,7 @@ impl Workspace {
             role,
             side_chats: Vec::new(),
             split: Default::default(),
+            split_rows: Default::default(),
             resting: false,
             on_screen: true,
             main,
