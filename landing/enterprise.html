@@ -111,7 +111,7 @@
     <a href="#overview">Workspacer at work</a>
     <a href="#workflow">Agents that work together</a>
     <a href="#pull-requests">Pull requests</a>
-    <a href="#tickets">Jira tickets</a>
+    <a href="#tickets">Tickets</a>
     <a href="#approvals">Permissions</a>
     <p class="label">Where it runs</p>
     <a href="#data">Where your code goes</a>
@@ -197,14 +197,14 @@
 </section>
 
 <section id="tickets" class="doc" aria-labelledby="h-tickets">
-  <p class="ask">Our work starts in Jira.</p>
+  <p class="ask">Our work starts in Jira, or in GitHub issues.</p>
   <h2 id="h-tickets">Then start the agent from the ticket.</h2>
   <div class="split">
     <div>
       <p>Press &ldquo;Start work&rdquo; on a ticket. The session, a worktree and a branch named after the ticket are filled in for you to check.</p>
       <p>An agent can propose a comment, a new status or a new ticket. You see the whole change, and Workspacer sends it when you approve it.</p>
-      <p>It uses your own Jira account, on Jira Cloud, Server or Data Center.</p>
-      <p class="small">One thing to know: an agent that has its own Jira sign-in in the shell can still change tickets without asking.</p>
+      <p>It uses your own account: on Jira Cloud, Server or Data Center, or for the issues of repositories you list on GitHub, GitHub Enterprise, GitLab or Gitea.</p>
+      <p class="small">One thing to know: an agent that can use a Jira or <code>gh</code> sign-in in its shell can still change tickets without asking.</p>
     </div>
     <figure class="fig">
       <a href="shots/native-tickets.webp"><img src="shots/native-tickets.webp" width="1280" height="800" loading="lazy" alt="The Tickets view: one Jira ticket, Show the time left on large uploads, with its description, a comment, and the buttons Send to agent and Start work." /></a>
@@ -293,7 +293,7 @@
     <li><strong>It is not a sandbox.</strong> Agents run as you, with your files and your sign-ins. A worktree separates branches and nothing else.</li>
     <li><strong>It trusts the computer it runs on.</strong> Another program on the same machine can reach the session engine without a password.</li>
     <li><strong>It has not had a full security review.</strong> The threat model lists what was looked at and what was not.</li>
-    <li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise and Azure DevOps in the cloud for pull requests, Jira for tickets.</li>
+    <li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise and Azure DevOps in the cloud, GitLab and Gitea for pull requests; Jira, GitHub, GitLab and Gitea for tickets.</li>
   </ul>
   <p>Read the <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/native-threat-model.md">threat model of the app</a>, the <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/remote-sharing-security.md">notes on sharing it with other devices</a>, and <a href="https://github.com/DJTouchette/workspacer/blob/main/SECURITY.md">how to report a problem</a>.</p>
 </section>

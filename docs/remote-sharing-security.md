@@ -153,7 +153,7 @@ Revoking takes effect on the open connection within seconds (the broker's
 revalidation sweep). A device session exchanged from an old long-lived link
 is that link's child: revoking the link signs those devices out too.
 
-**Ticket changes.** Approving what agents propose to change in Jira is one of
+**Ticket changes.** Approving what agents propose to change in Jira or an issue tracker is one of
 two owner decisions a device can be given. `remote.setTicketApprovals {id, enabled}`
 (owner only; Settings → Remote → Paired devices) sets it on one device session
 of operator scope; every device starts without it. The broker reads the stored

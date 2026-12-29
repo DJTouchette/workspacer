@@ -12,7 +12,7 @@
 - [Undoing a turn](docs.html#undo): what each provider can take back. [Switching to another provider](docs.html#switching): in the same conversation or as a new session, from a summary.
 - [Agents that start agents](docs.html#spawning): the `spawn-agent` skill, child sessions, wakes, other skills.
 - [Juno, the assistant](docs.html#juno): what it does, that it has full access by default, and how to turn that off.
-- [Changes, files and other views](docs.html#views), [pull requests](docs.html#pull-requests) (GitHub, GitHub Enterprise, Azure DevOps), [tickets](docs.html#tickets) (Jira).
+- [Changes, files and other views](docs.html#views), [pull requests](docs.html#pull-requests) (GitHub, GitHub Enterprise, Azure DevOps), [tickets](docs.html#tickets) (Jira, and issues on GitHub, GitLab and Gitea).
 - [Notifications](docs.html#attention), [keys](docs.html#keys), [settings](docs.html#settings).
 - [Your phone](docs.html#remote): pairing over Tailscale, iPhone Home Screen, the three access levels, notifications.
 - [Other machines](docs.html#machines): linking hubs, and a hub that is always on with `workspacer serve`.
