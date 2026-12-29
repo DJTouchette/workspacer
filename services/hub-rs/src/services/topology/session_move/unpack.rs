@@ -509,10 +509,9 @@ async fn branches(git: &Git) -> Result<HashSet<String>> {
 /// What it means that objects are missing: in a partial clone the project here
 /// lacks them, and nothing is wrong with what arrived.
 async fn incomplete(repo: &Repo, why: String) -> MoveError {
-    let key = r"^(extensions\.partialclone|remote\..*\.promisor)$";
-    match repo.git.ask(&["config", "--get-regexp", key]).await {
-        Ok(None) => MoveError::Damaged(why),
-        Ok(Some(_)) => MoveError::PartialClone,
+    match repo.partial().await {
+        Ok(false) => MoveError::Damaged(why),
+        Ok(true) => MoveError::PartialClone,
         Err(error) => error,
     }
 }

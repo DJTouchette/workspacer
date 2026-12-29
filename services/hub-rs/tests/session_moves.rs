@@ -1641,6 +1641,21 @@ async fn a_finished_move_says_what_only_packing_could_find() {
     git(p, &["commit", "-qm", "not big"]);
     git(p, &["tag", "mine"]);
     std::fs::create_dir(p.join("empty")).unwrap();
+    // A submodule whose commit only a tag has.
+    let module = p.join("module");
+    std::fs::create_dir(&module).unwrap();
+    git(&module, &["init", "-qb", "main"]);
+    git(&module, &["commit", "-qm", "one", "--allow-empty"]);
+    git(&module, &["tag", "v1"]);
+    git(p, &["-c", "advice.addEmbeddedRepo=false", "add", "module"]);
+    git(p, &["commit", "-qm", "module", "--", "module"]);
+    let ask = json!({"sessionId": SESSION, "to": "box"});
+    let unproven = "submodule commits that may be on no remote";
+    let checked = world.call("sessions.moveCheck", ask).await.unwrap();
+    assert!(
+        checked["notes"].to_string().contains(unproven),
+        "{checked:#}"
+    );
     world
         .here
         .fake
@@ -1657,6 +1672,7 @@ async fn a_finished_move_says_what_only_packing_could_find() {
         assert_eq!(notes.matches(words).count(), 1, "{words}: {notes}");
     }
     assert_eq!(notes.matches("git stashes (1)").count(), 1, "{notes}");
+    assert_eq!(notes.matches(unproven).count(), 1, "{notes}");
     let launched = &world.there.fake.launches()[0];
     let folder = PathBuf::from(row["folder"].as_str().unwrap());
     assert!(folder.join("a.txt").exists() && !folder.join("empty").exists());

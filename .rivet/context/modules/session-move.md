@@ -78,6 +78,12 @@ source has forgotten the move, or its link is gone, the move still ends as
 `done`, with a note that the original could not be marked. An answer that is
 only lost stops the move, and it can go on.
 
+**What stays behind is said twice.** The check reads one side only, so it does
+not know which commits will be sent, and with them the local tags and older Git
+LFS contents that stay. Once packed, `carry` adds a note with what the check's
+notes do not say yet. The session's folder is `Unpacked::folder`, never a path
+joined from the manifest.
+
 **A restart continues nothing.** The driver turns unfinished moves into
 `stopped`. Whether a move goes on is what `Driver::running` says, not the saved
 state: that it stopped may not have reached the disk. A cancel discards on the target and then on the source. It is
@@ -146,7 +152,9 @@ no such name is listed (`folds_case`).
 `submodule.rs` runs the same scan in it, and in those inside it, and refuses
 any difference. No filter of it is run: line endings are left to git, a Git LFS
 pointer is computed from the file, and for any other filter git's own note of
-the file's size and times decides.
+the file's size and times decides. Its commit must be on a remote branch or be
+where a shallow history ends, which was fetched. One that only a tag has is sent
+and named in `NotSent::submodules_unproven`; any other is refused.
 
 **The original is only read.** The index is copied and git works on the copy.
 Objects are written to a scratch folder, by commands that do not see the
@@ -214,8 +222,10 @@ branch, but only while nobody has touched it.
 - `NotSent::lfs_contents` names what Git LFS pointers stand for and is not on
   disk. At most 100,000 small files are looked at; `lfs_unchecked` says when
   there were more. It does not know what an LFS server has.
-- A partial clone as the target is refused (`PartialClone`) if it lacks objects
-  the work needs.
+- A partial clone is refused if it lacks objects the work needs, as the target
+  (`PartialClone`) and as the source (`PartialSource`).
+- A submodule fetched with `--depth` of 2 or more at a commit that no remote
+  branch or tag has is refused: only the end of its history proves a fetch.
 - Only files without any access for group and others are private. Windows has no
   such modes to read or set. When the target's git repacks its objects, it uses
   its own modes.

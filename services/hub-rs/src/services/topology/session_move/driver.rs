@@ -288,6 +288,7 @@ fn for_clients(stays: &NotSent) -> Value {
         "lfsContents": stays.lfs_contents,
         "lfsUnchecked": stays.lfs_unchecked,
         "submodules": stays.submodules,
+        "submodulesUnproven": stays.submodules_unproven,
         "emptyFolders": stays.empty_folders,
         "unmarkedFiles": stays.unmarked_files,
         "lineEndings": stays.line_endings,

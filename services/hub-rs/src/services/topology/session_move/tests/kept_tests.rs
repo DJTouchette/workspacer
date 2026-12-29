@@ -101,6 +101,89 @@ async fn changes_a_submodule_was_told_to_overlook() {
 }
 
 #[tokio::test]
+async fn a_submodule_fetched_without_its_history_is_no_change() {
+    let f = Fixture::new();
+    with_submodules(&f);
+    let library = f.out.with_file_name("library");
+    git(&library, &["commit", "-qm", "later", "--allow-empty"]);
+    git(&f.source, &["submodule", "--quiet", "deinit", "-f", "sub"]);
+    std::fs::remove_dir_all(f.source.join(".git/modules/sub")).unwrap();
+    let url = format!("file://{}", library.display());
+    git(
+        &f.source,
+        &["config", "-f", ".gitmodules", "submodule.sub.url", &url],
+    );
+    let update = ["submodule", "--quiet", "update", "--init", "--depth", "1"];
+    git(&f.source, &update);
+    let sub = f.source.join("sub");
+    let remote = ["branch", "-r", "--contains", "HEAD"];
+    assert_eq!(git(&sub, &remote), "");
+    let manifest = f.pack().await.unwrap();
+    assert_eq!(manifest.not_sent.submodules_unproven.count, 0);
+
+    git(&sub, &["commit", "-qm", "work", "--allow-empty"]);
+    git(&f.source, &["add", "sub"]);
+    let changed = MoveError::SubmoduleChanged(vec!["sub".into()]);
+    assert_eq!(f.pack().await, Err(changed));
+}
+
+#[tokio::test]
+async fn submodules_whose_commit_only_a_tag_has_are_said() {
+    let f = Fixture::new();
+    with_submodules(&f);
+    let sub = f.source.join("sub");
+    let inner = sub.join("inner");
+    git(&inner, &["commit", "-qm", "release", "--allow-empty"]);
+    git(&sub, &["commit", "-qam", "release"]);
+    git(&f.source, &["commit", "-qam", "release"]);
+    git(&sub, &["tag", "v1"]);
+    let changed = MoveError::SubmoduleChanged(vec!["sub/inner".into()]);
+    assert_eq!(f.pack().await, Err(changed));
+    git(&inner, &["tag", "-am", "one", "v1"]);
+    let manifest = f.pack().await.unwrap();
+    let unproven = &manifest.not_sent.submodules_unproven;
+    assert_eq!(unproven.names, ["sub", "sub/inner"]);
+    f.unpack(&manifest, "move-1").await.unwrap();
+}
+
+/// Where the disk lists other names than git does, as macOS may.
+#[tokio::test]
+async fn an_ignored_folder_with_an_accent_is_ignored() {
+    let f = Fixture::new();
+    write(&f.source, ".gitignore", "caf*/\n");
+    write(&f.source, "cafe\u{301}/file", "x");
+    let nested = f.source.join("cafe\u{301}/nested");
+    std::fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let manifest = f.pack().await.unwrap();
+    assert_eq!(manifest.not_sent.ignored.names.count, 1);
+}
+
+#[tokio::test]
+async fn a_partial_clone_that_lacks_what_is_sent() {
+    let mut f = Fixture::new();
+    git(&f.source, &["config", "uploadpack.allowFilter", "true"]);
+    f.commit("more");
+    write(&f.source, "more", "later");
+    git(&f.source, &["commit", "-qam", "later"]);
+    let partial = f.out.with_file_name("partial");
+    let url = format!("file://{}", f.source.display());
+    let path = partial.to_str().unwrap();
+    git(
+        &f.source,
+        &["clone", "-q", "--filter=blob:none", &url, path],
+    );
+    f.source = partial;
+    assert_eq!(f.pack().await, Err(MoveError::PartialSource));
+    // Or git goes on in the background after the fetch.
+    git(&f.source, &["config", "maintenance.auto", "false"]);
+    // What the error says to do is enough, where this git can do it.
+    if try_git(&f.source, &["fetch", "-q", "--refetch", "--no-filter"]).0 {
+        f.pack().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn no_filter_of_a_submodule_runs_and_its_lfs_files_are_no_change() {
     let f = Fixture::new();
     with_submodules(&f);

@@ -7,7 +7,8 @@
 //! slow one goes on by itself and is asked for again until it is done.
 use super::{
     super::remote_dispatch::{Capabilities, Directory, now},
-    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, NotSent, Released, discard, fingerprint, have,
+    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, Names, NotSent, Released, discard,
+    fingerprint, have,
     host::{Activity, BRIEF_MAX, Brief, Host, Launch, Session, Started, Told},
     journal::{
         Arrived, Elsewhere, Marks, Packed, Source, Store, Target, expired, keep_newest, lock,
@@ -1183,19 +1184,23 @@ fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) 
 /// What a move leaves on the source, in words.
 pub(super) fn stays_behind(stays: &NotSent) -> Vec<String> {
     let mut behind = Vec::new();
-    let ignored = &stays.ignored.names;
-    if ignored.count > 0 {
-        let names: Vec<_> = ignored.names.iter().take(10).map(String::as_str).collect();
-        let more = if ignored.count as usize > names.len() {
+    let mut name = |names: &Names, what: &str| {
+        if names.count == 0 {
+            return;
+        }
+        let some: Vec<_> = names.names.iter().take(10).map(String::as_str).collect();
+        let more = if names.count as usize > some.len() {
             " and others"
         } else {
             ""
         };
-        behind.push(format!(
-            "files that git ignores ({}{more})",
-            names.join(", ")
-        ));
-    }
+        behind.push(format!("{what} ({}{more})", some.join(", ")));
+    };
+    name(&stays.ignored.names, "files that git ignores");
+    name(
+        &stays.submodules_unproven,
+        "submodule commits that may be on no remote, so push them or they cannot be fetched there",
+    );
     let mut count = |n: u64, what: &str| {
         if n > 0 {
             behind.push(format!("{what} ({n})"));

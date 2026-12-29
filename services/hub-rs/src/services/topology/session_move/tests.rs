@@ -962,6 +962,7 @@ fn the_rows_of_moved_sessions_say_so() {
         arrived: None,
         session_id: Some("new".into()),
         started: true,
+        untold: false,
     };
     store
         .source

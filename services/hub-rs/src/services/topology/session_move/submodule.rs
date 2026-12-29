@@ -9,10 +9,16 @@ use crate::services::platform::paths;
 use std::path::Path;
 
 /// Refuse the submodule at `path` if it, or one inside it, holds anything that
-/// its recorded commit does not say, or a commit that no remote is known to
-/// have. It is read like the project itself, for git's own answer leaves out
+/// its recorded commit does not say, or a commit that neither a remote nor a
+/// tag has. Answers those that only a tag has, which may not have come from a
+/// remote. It is read like the project itself, for git's own answer leaves out
 /// what it was told to overlook.
-pub(super) async fn check(repo: &Repo, path: &str, id: &str, scratch: &Path) -> Result<()> {
+pub(super) async fn check(
+    repo: &Repo,
+    path: &str,
+    id: &str,
+    scratch: &Path,
+) -> Result<Vec<String>> {
     let folder = repo.root.join(path);
     let changed = || Err(MoveError::SubmoduleChanged(vec![path.to_owned()]));
     if std::fs::symlink_metadata(folder.join(".git")).is_err() {
@@ -21,22 +27,30 @@ pub(super) async fn check(repo: &Repo, path: &str, id: &str, scratch: &Path) -> 
         return if inside.next().is_some() {
             changed()
         } else {
-            Ok(())
+            Ok(Vec::new())
         };
     }
     let inner = Repo::open(&folder).await?;
     if inner.root != paths::canonicalize(&folder)? || inner.head().await?.as_deref() != Some(id) {
         return changed();
     }
-    let contains = format!("--contains={id}");
-    let remote = ["for-each-ref", "--count=1", &contains, "refs/remotes"];
-    if inner.git.text(&remote, None).await?.is_empty() {
-        return changed();
+    // Where a shallow history ends, it was fetched to.
+    let shallow = std::fs::read_to_string(inner.common_dir.join("shallow")).unwrap_or_default();
+    let fetched = shallow.lines().any(|end| end == id);
+    let mut unproven = Vec::new();
+    if !fetched && !has(&inner, "refs/remotes", id).await? {
+        if !has(&inner, "refs/tags", id).await? {
+            return changed();
+        }
+        unproven.push(path.to_owned());
     }
     let scratch = tempfile::tempdir_in(scratch)?;
     let below = |name: String| format!("{path}/{name}");
     match Box::pin(scan(&inner, scratch.path(), Reading::Submodule)).await {
-        Ok(scan) if is_clean(&inner, &scan).await? => Ok(()),
+        Ok(scan) if is_clean(&inner, &scan).await? => {
+            unproven.extend(scan.unproven.into_iter().map(below));
+            Ok(unproven)
+        }
         Ok(_) => changed(),
         Err(MoveError::SubmoduleChanged(inside)) => Err(MoveError::SubmoduleChanged(
             inside.into_iter().map(below).collect(),
@@ -52,6 +66,13 @@ pub(super) async fn check(repo: &Repo, path: &str, id: &str, scratch: &Path) -> 
         Err(error @ (MoveError::Failed(_) | MoveError::Changed)) => Err(error),
         Err(_) => changed(),
     }
+}
+
+/// Whether a ref of this kind leads to the commit.
+async fn has(repo: &Repo, refs: &str, id: &str) -> Result<bool> {
+    let contains = format!("--contains={id}");
+    let args = ["for-each-ref", "--count=1", &contains, refs];
+    Ok(!repo.git.text(&args, None).await?.is_empty())
 }
 
 async fn is_clean(repo: &Repo, scan: &Scan) -> Result<bool> {
