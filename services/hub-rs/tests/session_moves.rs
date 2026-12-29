@@ -1610,10 +1610,58 @@ async fn what_the_other_hub_says_is_cleaned_before_it_is_shown() {
     assert_eq!(stays["ignored"]["count"], 2);
     assert!(!checked.to_string().contains("\\u001b"), "{checked:#}");
     assert!(!checked.to_string().contains('\u{202e}'), "{checked:#}");
-    for key in ["lfsFiles", "emptyFolders", "unmarkedFiles", "lineEndings"] {
+    for key in [
+        "tags",
+        "lfsContents",
+        "lfsUnchecked",
+        "lfsFiles",
+        "emptyFolders",
+        "unmarkedFiles",
+        "lineEndings",
+    ] {
         assert!(!stays[key].is_null(), "{key}: {stays:#}");
     }
     assert_eq!(stays["ignored"]["bytesComplete"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_move_says_what_only_packing_could_find() {
+    let world = World::new().await;
+    world.session(&world.here);
+    let p = &world.here.project;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
+        "a".repeat(64)
+    );
+    std::fs::write(p.join(".gitattributes"), "*.big filter=lfs -text\n").unwrap();
+    std::fs::write(p.join("old.big"), pointer).unwrap();
+    git(p, &["add", ".gitattributes", "old.big"]);
+    git(p, &["commit", "-qm", "big"]);
+    git(p, &["rm", "-q", "old.big"]);
+    git(p, &["commit", "-qm", "not big"]);
+    git(p, &["tag", "mine"]);
+    std::fs::create_dir(p.join("empty")).unwrap();
+    world
+        .here
+        .fake
+        .change(|session| session.folder = p.join("empty"));
+
+    let id = world.begin(json!({"to": "box"})).await;
+    let row = world.settles(&id, "done").await;
+    let notes = row["notes"].to_string();
+    for words in [
+        "local tags (1)",
+        "contents of Git LFS files that are not on disk (1)",
+        "The new session starts in the top folder of the project.",
+    ] {
+        assert_eq!(notes.matches(words).count(), 1, "{words}: {notes}");
+    }
+    assert_eq!(notes.matches("git stashes (1)").count(), 1, "{notes}");
+    let launched = &world.there.fake.launches()[0];
+    let folder = PathBuf::from(row["folder"].as_str().unwrap());
+    assert!(folder.join("a.txt").exists() && !folder.join("empty").exists());
+    assert_eq!(launched.1, folder);
+    assert!(launched.3.contains("local tags (1)"), "{}", launched.3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

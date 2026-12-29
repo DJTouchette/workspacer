@@ -10,7 +10,7 @@ use super::{
     have::commits,
     names,
     pack::copy_hashed,
-    scan::{Reading, Repo, Scan, hex, scan},
+    scan::{Reading, Repo, Scan, hex, real_folder, scan},
 };
 use crate::services::{
     platform::{atomic_json, blocking, paths},
@@ -29,6 +29,12 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Unpacked {
     pub path: PathBuf,
+    /// The folder in it that was packed, every part of which is a real folder
+    /// and no link; `path` itself where there is no such folder.
+    pub folder: PathBuf,
+    /// Whether the packed folder did not arrive, as one that is empty or
+    /// ignored does not.
+    pub subfolder_missing: bool,
     pub branch: String,
     pub head: String,
     /// Computed from what is on disk here. Equal to the manifest's, and to
@@ -58,6 +64,18 @@ struct Arrived {
     staged: Tree,
     working: Tree,
     sizes: BTreeMap<String, u64>,
+    private: Private,
+}
+
+/// See [`Manifest::private`].
+struct Private(HashSet<String>);
+impl Private {
+    fn holds(&self, path: &str) -> bool {
+        let mut ends = path.match_indices('/').map(|(at, _)| at);
+        self.0.contains(".")
+            || self.0.contains(path)
+            || ends.any(|end| self.0.contains(&path[..end]))
+    }
 }
 
 /// Unpack the data file in `data` as a new worktree and branch of the project
@@ -123,12 +141,10 @@ pub(super) async fn unpack_with(
     let git = repo
         .git
         .objects(waiting.path(), Some(&repo.object_store().await?))?;
-    git.bytes(
-        &["index-pack", "--strict", &paths::git_argument(&packed)?],
-        None,
-    )
-    .await
-    .map_err(|error| MoveError::Damaged(format!("the objects do not hold up ({error})")))?;
+    let args = ["index-pack", "--strict", &paths::git_argument(&packed)?];
+    if let Err(error) = git.bytes(&args, None).await {
+        return Err(incomplete(repo, format!("the objects do not hold up ({error})")).await);
+    }
     let arrived = inspect(&git, repo, manifest).await?;
 
     let parent = destination_folder(worktrees, repo)?;
@@ -137,7 +153,11 @@ pub(super) async fn unpack_with(
     {
         return Err(MoveError::Collision(names));
     }
-    install(&packed, &repo.object_store().await?)?;
+    let secret = manifest
+        .files
+        .iter()
+        .any(|file| arrived.private.holds(&file.path));
+    install(&packed, &repo.object_store().await?, secret)?;
 
     let record = moves.begin(manifest, &parent).await?;
     let made = async {
@@ -155,7 +175,7 @@ pub(super) async fn unpack_with(
     match made {
         Ok(done) => {
             moves.unlock(&done).await;
-            Ok(done.answer(false))
+            Ok(done.answer(false, manifest))
         }
         Err(error) => Err(match moves.remove(&record).await {
             Ok(()) => error,
@@ -228,8 +248,15 @@ pub async fn discard(project: &Path, id: &str, left: Option<&str>) -> Result<()>
 }
 
 impl Record {
-    fn answer(self, already_there: bool) -> Unpacked {
+    fn answer(self, already_there: bool, manifest: &Manifest) -> Unpacked {
+        let subfolder = &manifest.subfolder;
+        let folder = match subfolder.is_empty() {
+            true => Some(self.path.clone()),
+            false => real_folder(&self.path, subfolder),
+        };
         Unpacked {
+            subfolder_missing: folder.is_none(),
+            folder: folder.unwrap_or_else(|| self.path.clone()),
             path: self.path,
             branch: self.branch,
             head: self.head,
@@ -321,21 +348,33 @@ impl Moves {
             name = "moved".into();
         }
         for attempt in 0..5 {
+            let branches = branches(git).await?;
+            let taken = |branch: &str| {
+                let below = format!("{branch}/");
+                branches
+                    .iter()
+                    .any(|other| other == branch || other.starts_with(&below))
+            };
+            // Git keeps no branch below another one.
+            let prefix = if branches.contains("wks") {
+                "wks-"
+            } else {
+                "wks/"
+            };
             let name = match attempt {
                 0 => name.clone(),
                 _ => format!("{name}-{}", &uuid::Uuid::new_v4().simple().to_string()[..4]),
             };
             let record = Record {
                 path: parent.join(&name),
-                branch: format!("wks/{name}"),
+                branch: format!("{prefix}{name}"),
                 head: manifest.head.clone(),
                 digest: manifest.digest.clone(),
                 executable_bits_lost: Vec::new(),
                 done: false,
             };
             let reference = format!("refs/heads/{}", record.branch);
-            let taken = ["show-ref", "--verify", "--quiet", &reference];
-            if std::fs::symlink_metadata(&record.path).is_ok() || git.ask(&taken).await?.is_some() {
+            if std::fs::symlink_metadata(&record.path).is_ok() || taken(&record.branch) {
                 continue;
             }
             self.write(&record)?;
@@ -353,7 +392,8 @@ impl Moves {
             ];
             if let Err(error) = git.text(&args, None).await {
                 std::fs::remove_file(self.file())?;
-                if git.ask(&taken).await?.is_some() {
+                // Somebody else may have made a branch in the way just now.
+                if self::branches(git).await? != branches {
                     continue;
                 }
                 return Err(error);
@@ -451,6 +491,29 @@ impl Moves {
             }
         }
         Ok(removed)
+    }
+}
+
+/// The names of the local branches, in small letters: on some disks another
+/// case of a name is in the way too.
+async fn branches(git: &Git) -> Result<HashSet<String>> {
+    let args = ["for-each-ref", "--format=%(refname)", "refs/heads"];
+    let listed = git.text(&args, None).await?;
+    Ok(listed
+        .lines()
+        .filter_map(|name| name.strip_prefix("refs/heads/"))
+        .map(str::to_lowercase)
+        .collect())
+}
+
+/// What it means that objects are missing: in a partial clone the project here
+/// lacks them, and nothing is wrong with what arrived.
+async fn incomplete(repo: &Repo, why: String) -> MoveError {
+    let key = r"^(extensions\.partialclone|remote\..*\.promisor)$";
+    match repo.git.ask(&["config", "--get-regexp", key]).await {
+        Ok(None) => MoveError::Damaged(why),
+        Ok(Some(_)) => MoveError::PartialClone,
+        Err(error) => error,
     }
 }
 
@@ -570,9 +633,9 @@ async fn inspect(git: &Git, repo: &Repo, manifest: &Manifest) -> Result<Arrived>
         "--not",
         "--all",
     ];
-    git.bytes(&args, None)
-        .await
-        .map_err(|error| damaged(format!("objects are missing ({error})")))?;
+    if let Err(error) = git.bytes(&args, None).await {
+        return Err(incomplete(repo, format!("objects are missing ({error})")).await);
+    }
     let mut args = vec!["rev-list", "--max-count=1"];
     args.extend(manifest.bases.iter().map(String::as_str));
     args.extend(["--not", &manifest.head]);
@@ -591,6 +654,16 @@ async fn inspect(git: &Git, repo: &Repo, manifest: &Manifest) -> Result<Arrived>
     if !manifest.intent_to_add.iter().all(announced) {
         return Err(damaged("a file it announces is not there".into()));
     }
+    let mut places: HashSet<&str> = HashSet::from(["."]);
+    for path in working.keys() {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        places.extend(ends.chain([path.len()]).map(|end| &path[..end]));
+    }
+    let private = &manifest.private;
+    if !private.iter().all(|path| places.contains(path.as_str())) {
+        return Err(damaged("a private file it names is not there".into()));
+    }
+    let private = Private(private.iter().cloned().collect());
     let sizes = sizes(git, &working).await?;
     let sent: BTreeMap<_, _> = manifest.files.iter().map(|f| (&f.path, f)).collect();
     let differs = |(path, item): &(&String, &Item)| {
@@ -626,6 +699,7 @@ async fn inspect(git: &Git, repo: &Repo, manifest: &Manifest) -> Result<Arrived>
         staged,
         working,
         sizes,
+        private,
     })
 }
 
@@ -685,8 +759,9 @@ fn folds_case(folder: &Path) -> Result<bool> {
 }
 
 /// Move the checked pack and its index into the project's objects, the index
-/// last: git reads no pack without one.
-fn install(packed: &Path, store: &Path) -> Result<()> {
+/// last: git reads no pack without one. `secret`: it holds a file that only
+/// its owner may read.
+fn install(packed: &Path, store: &Path, secret: bool) -> Result<()> {
     let folder = store.join("pack");
     std::fs::create_dir_all(&folder)?;
     let name = packed.file_stem().unwrap_or_default();
@@ -699,18 +774,38 @@ fn install(packed: &Path, store: &Path) -> Result<()> {
         if !from.exists() {
             continue;
         }
+        #[cfg(unix)]
+        read_only(&from, secret)?;
         if std::fs::rename(&from, &to).is_err() {
             // The objects may be on another disk.
             let mut copy = tempfile::NamedTempFile::new_in(&folder)?;
             std::io::copy(&mut std::fs::File::open(&from)?, &mut copy)?;
             copy.as_file().sync_all()?;
+            #[cfg(unix)]
+            std::fs::set_permissions(copy.path(), std::fs::metadata(&from)?.permissions())?;
             copy.persist(&to).map_err(|error| error.error)?;
         }
-        let mut permissions = std::fs::metadata(&to)?.permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&to, permissions)?;
+        #[cfg(not(unix))]
+        read_only(&to)?;
     }
+    #[cfg(not(unix))]
+    let _ = secret;
     Ok(())
+}
+
+#[cfg(unix)]
+fn read_only(path: &Path, secret: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    let kept = if secret { 0o400 } else { 0o444 };
+    permissions.set_mode(permissions.mode() & kept);
+    Ok(std::fs::set_permissions(path, permissions)?)
+}
+#[cfg(not(unix))]
+fn read_only(path: &Path) -> Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    Ok(std::fs::set_permissions(path, permissions)?)
 }
 
 /// Make the worktree of `record` and put everything in it.
@@ -737,6 +832,11 @@ async fn fill(
         &record.branch,
     ];
     moves.repo.git.text(&args, None).await?;
+    #[cfg(unix)]
+    if arrived.private.holds(".") {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&record.path, PermissionsExt::from_mode(0o700))?;
+    }
     let new = Repo::open(&record.path).await?;
     let sent = manifest.files.iter().map(|file| file.path.as_str());
     write_files(&new, arrived, &sent.collect()).await?;
@@ -754,6 +854,8 @@ async fn fill(
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ];
+        // Or git takes it for a staged name in another case.
+        let git = git.config(&["core.ignoreCase=false"]);
         git.text(&args, Some(input.as_bytes())).await?;
     }
     // Only so that git need not read every file again the next time. It
@@ -772,7 +874,7 @@ async fn write_files(new: &Repo, arrived: &Arrived, sent: &HashSet<&str>) -> Res
     let mut files = Vec::new();
     let mut links = Vec::new();
     for (path, item) in &arrived.working {
-        make_folders(&new.root, path, item.kind, &mut folders)?;
+        make_folders(&new.root, path, item.kind, &arrived.private, &mut folders)?;
         match item.kind {
             FileKind::Submodule => {}
             FileKind::Link => links.push((path, item)),
@@ -785,7 +887,7 @@ async fn write_files(new: &Repo, arrived: &Arrived, sent: &HashSet<&str>) -> Res
             && size(&(path, item)) > super::git::IN_MEMORY
             && item.kind != FileKind::Link
         {
-            write_large(new, path, item).await?;
+            write_large(new, path, item, &arrived.private).await?;
             continue;
         }
         let ids: Vec<_> = batch.iter().map(|(_, item)| item.id.as_str()).collect();
@@ -802,7 +904,7 @@ async fn write_files(new: &Repo, arrived: &Arrived, sent: &HashSet<&str>) -> Res
                     })?;
                     continue;
                 }
-                let mut file = create(new, path, item.kind)?;
+                let mut file = create(new, path, item.kind, &arrived.private)?;
                 file.write_all(content)?;
                 // The rest can be had from the commits again.
                 if sent.contains(path.as_str()) {
@@ -820,6 +922,7 @@ fn make_folders<'a>(
     root: &Path,
     path: &'a str,
     kind: FileKind,
+    private: &Private,
     made: &mut HashSet<&'a str>,
 ) -> Result<()> {
     let ends = path.match_indices('/').map(|(at, _)| at);
@@ -828,7 +931,17 @@ fn make_folders<'a>(
     for end in ends.chain(own) {
         let folder = &path[..end];
         if made.insert(folder) {
-            std::fs::create_dir(root.join(folder)).map_err(|error| new_name(folder, error))?;
+            #[cfg_attr(not(unix), expect(unused_mut))]
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            if private.holds(folder) {
+                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            }
+            #[cfg(not(unix))]
+            let _ = private;
+            builder
+                .create(root.join(folder))
+                .map_err(|error| new_name(folder, error))?;
         }
     }
     Ok(())
@@ -843,28 +956,33 @@ fn new_name(path: &str, error: std::io::Error) -> MoveError {
     MoveError::at(Path::new(path), error)
 }
 
-fn create(new: &Repo, path: &str, kind: FileKind) -> Result<std::fs::File> {
+fn create(new: &Repo, path: &str, kind: FileKind, private: &Private) -> Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(if kind == FileKind::Executable {
+        let all = if kind == FileKind::Executable {
             0o777
         } else {
             0o666
+        };
+        options.mode(if private.holds(path) {
+            all & 0o700
+        } else {
+            all
         });
     }
     #[cfg(not(unix))]
-    let _ = kind;
+    let _ = (kind, private);
     options
         .open(new.root.join(path))
         .map_err(|error| new_name(path, error))
 }
 
 /// A file too large to hold in memory: git writes it to a file of its own.
-async fn write_large(new: &Repo, path: &str, item: &Item) -> Result<()> {
-    let file = create(new, path, item.kind)?;
+async fn write_large(new: &Repo, path: &str, item: &Item, private: &Private) -> Result<()> {
+    let file = create(new, path, item.kind, private)?;
     let permissions = file.metadata()?.permissions();
     drop(file);
     let made = new.git.text(&["unpack-file", &item.id], None).await?;
@@ -889,12 +1007,47 @@ fn make_link(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let target = text.replace('/', "\\");
     if path
         .parent()
-        .is_some_and(|parent| parent.join(&target).is_dir())
+        .is_some_and(|parent| leads_to_folder(parent, text))
     {
         std::os::windows::fs::symlink_dir(target, path)
     } else {
         std::os::windows::fs::symlink_file(target, path)
     }
+}
+
+/// Whether a link in `parent` with this text is one to a folder, which Windows
+/// wants to know. It follows no link and leaves the disk alone unless `text`
+/// is relative: to look at an address can call another computer.
+#[cfg(any(windows, test))]
+fn leads_to_folder(parent: &Path, text: &str) -> bool {
+    if text.starts_with(['/', '\\']) || text.contains(':') {
+        return false;
+    }
+    let mut at = parent.to_owned();
+    let mut parts = text
+        .split(['/', '\\'])
+        .filter(|part| !matches!(*part, "" | "."))
+        .peekable();
+    while let Some(part) = parts.next() {
+        if part == ".." {
+            if !at.pop() {
+                return false;
+            }
+            continue;
+        }
+        at.push(part);
+        let Ok(metadata) = std::fs::symlink_metadata(&at) else {
+            return false;
+        };
+        #[cfg(windows)]
+        let link = std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type());
+        #[cfg(not(windows))]
+        let link = false;
+        if !metadata.is_dir() {
+            return link && parts.peek().is_none();
+        }
+    }
+    true
 }
 
 /// Read the worktree of `record` back and compare all of it with the manifest,
@@ -997,5 +1150,43 @@ async fn again(moves: &Moves, record: &Record, manifest: &Manifest) -> Result<Un
         }
     }
     moves.unlock(record).await;
-    Ok(record.clone().answer(true))
+    Ok(record.clone().answer(true, manifest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kind_of_a_link_is_found_without_following_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("a/b");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("file"), "").unwrap();
+        let leads = |text: &str| leads_to_folder(&dir.path().join("a"), text);
+        for folder in ["b", "./b/", "../a/b", "..\\a\\b", "."] {
+            assert!(leads(folder), "{folder}");
+        }
+        let whole = inside.to_str().unwrap();
+        for other in [
+            "b/file",
+            "gone",
+            "b/gone/x",
+            whole,
+            "//host/share",
+            "\\\\host\\share",
+            "/",
+            "\\??\\UNC\\host\\share",
+            "C:\\",
+            "C:b",
+        ] {
+            assert!(!leads(other), "{other}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&inside, dir.path().join("a/link")).unwrap();
+            std::fs::create_dir(inside.join("c")).unwrap();
+            assert!(!leads("link/c"));
+        }
+    }
 }

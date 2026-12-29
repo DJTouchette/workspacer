@@ -87,6 +87,19 @@ impl Git {
         Ok(git)
     }
 
+    /// Work with `dir` in the place of the worktree's own Git directory.
+    pub fn stand_in(&self, dir: &Path, common: &Path, root: &Path) -> Result<Self> {
+        let mut git = self.clone();
+        for (name, path) in [
+            ("GIT_DIR", dir),
+            ("GIT_COMMON_DIR", common),
+            ("GIT_WORK_TREE", root),
+        ] {
+            git.env.push((name, paths::git_argument(path)?));
+        }
+        Ok(git)
+    }
+
     /// Write objects to `store`, and read them from there and from `others`.
     pub fn objects(&self, store: &Path, others: Option<&Path>) -> Result<Self> {
         let mut git = self.clone();

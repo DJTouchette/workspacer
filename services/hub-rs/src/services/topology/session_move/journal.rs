@@ -93,6 +93,8 @@ pub(super) struct Arrived {
     /// The worktree, and the folder in it that the session was in.
     pub worktree: PathBuf,
     pub folder: PathBuf,
+    #[serde(default)]
+    pub subfolder_missing: bool,
     pub branch: String,
     pub digest: String,
     /// [`super::traces`] when this hub last did something there.

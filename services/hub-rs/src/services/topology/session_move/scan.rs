@@ -3,7 +3,7 @@
 use super::{
     FileKind, MoveError, Result,
     git::{Git, Item, Tree, batches, quoted},
-    names,
+    names, submodule,
 };
 use crate::services::{
     platform::{blocking, paths},
@@ -11,7 +11,7 @@ use crate::services::{
 };
 use sha1::Digest;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::Metadata,
     io::Read,
     path::{Path, PathBuf},
@@ -34,7 +34,6 @@ pub(super) struct Repo {
     /// Whether links are links here, and not small files.
     pub links: bool,
     autocrlf: bool,
-    ignore_case: bool,
 }
 
 /// One file as it is on disk.
@@ -54,9 +53,14 @@ pub(super) enum Reading<'a> {
     /// what this machine's settings make of them, and these paths count even
     /// where git ignores them.
     Arrived(&'a BTreeSet<String>),
+    /// A submodule of the original, of which nothing is sent.
+    Submodule,
 }
 
 pub(super) struct Scan {
+    /// Git with the copy of the index, for as long as the scratch folder is
+    /// there. A command that reads the original's own may touch it.
+    pub git: Git,
     pub branch: Option<String>,
     pub head: String,
     pub committed: Tree,
@@ -145,6 +149,9 @@ impl Repo {
         };
         let root = paths::canonicalize(Path::new(root))?;
         let git = Git::guarded(&root).await?;
+        // The setting may be wrong for this disk, and git then hides files.
+        let folds = format!("core.ignoreCase={}", folds_case(&root)?);
+        let git = git.config(&[&folds]);
         let autocrlf = git.ask(&["config", "--get", "core.autocrlf"]).await?;
         let off = ["", "false", "no", "off", "0"];
         Ok(Self {
@@ -155,7 +162,6 @@ impl Repo {
             file_modes: git.flag("core.fileMode", cfg!(unix)).await?,
             links: git.flag("core.symlinks", cfg!(unix)).await?,
             autocrlf: autocrlf.is_some_and(|v| !off.contains(&v.to_lowercase().as_str())),
-            ignore_case: git.flag("core.ignoreCase", false).await?,
             root,
             git,
         })
@@ -185,6 +191,20 @@ impl Repo {
     }
 }
 
+/// Whether the disk takes two cases of a name for one, asked without writing:
+/// whether `.git` also answers to a name that is not listed.
+fn folds_case(root: &Path) -> Result<bool> {
+    if std::fs::symlink_metadata(root.join(".GIT")).is_err() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(root)? {
+        if entry?.file_name() == ".GIT" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The git operation this worktree is in the middle of.
 fn in_progress(git_dir: &Path) -> Option<&'static str> {
     [
@@ -210,6 +230,45 @@ struct Entry {
     assume_unchanged: bool,
 }
 
+/// Copy the index into `scratch`, whole: git updates the time of the shared
+/// part of a split index whenever it reads one.
+async fn copy_index(repo: &Repo, scratch: &Path) -> Result<PathBuf> {
+    let index = scratch.join("index");
+    let original = repo.git_dir.join("index");
+    let modified = match std::fs::metadata(&original) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(index),
+        metadata => metadata?.modified()?,
+    };
+    std::fs::copy(&original, &index)?;
+    // Git compares it with the times of files.
+    std::fs::File::options()
+        .write(true)
+        .open(&index)?
+        .set_modified(modified)?;
+
+    let mut shared = Vec::new();
+    for entry in std::fs::read_dir(&repo.git_dir)? {
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with("sharedindex.") {
+            shared.push(name);
+        }
+    }
+    if !shared.is_empty() {
+        // Git looks for the shared part in its own directory only.
+        let stand_in = scratch.join("git-dir");
+        std::fs::create_dir(&stand_in)?;
+        for name in shared {
+            std::fs::copy(repo.git_dir.join(&name), stand_in.join(&name))?;
+        }
+        std::fs::copy(repo.git_dir.join("HEAD"), stand_in.join("HEAD"))?;
+        let git = repo.git.index(&index)?;
+        let git = git.stand_in(&stand_in, &repo.common_dir, &repo.root)?;
+        git.text(&["update-index", "--no-split-index"], None)
+            .await?;
+    }
+    Ok(index)
+}
+
 /// Read `repo`'s worktree. `scratch` gets a copy of the index and the objects
 /// that naming its tree takes: git may write to those, never to the originals.
 pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> Result<Scan> {
@@ -222,16 +281,9 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
     let head = repo.head().await?.ok_or(MoveError::NoCommit)?;
     let branch = repo.branch().await?;
 
-    let index = scratch.join("index");
     let store = scratch.join("objects");
     std::fs::create_dir_all(&store)?;
-    match std::fs::copy(repo.git_dir.join("index"), &index) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let _ = std::fs::remove_file(&index);
-        }
-        other => drop(other?),
-    }
-    let git = repo.git.index(&index)?;
+    let git = repo.git.index(&copy_index(repo, scratch).await?)?;
     let entries = entries(&git).await?;
     let committed = repo.git.tree(&head).await?;
     // Without the objects there are: git would touch those it has already.
@@ -247,6 +299,13 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
 
     let listing = ["ls-files", "--others", "--exclude-standard", "-z"];
     let mut untracked = git.names(&listing, None).await?;
+    let mut spelled = Spelling::new(|folder: &str| {
+        let entries = std::fs::read_dir(repo.root.join(folder));
+        let entries = entries.into_iter().flatten().flatten();
+        entries
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    });
     if let Reading::Arrived(expected) = reading {
         let listed: HashSet<_> = untracked.iter().cloned().collect();
         let tracked: HashSet<_> = entries.iter().map(|entry| &entry.path).collect();
@@ -254,6 +313,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
             expected
                 .iter()
                 .filter(|path| !listed.contains(*path) && !tracked.contains(path))
+                .filter(|path| spelled.is(path))
                 .cloned(),
         );
     }
@@ -271,8 +331,10 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
         "-z",
     ];
     let ignored = git.names(&listing, None).await?;
-    for path in entries.iter().map(|e| &e.path).chain(&untracked) {
-        names::check(path, false)?;
+    if !matches!(reading, Reading::Submodule) {
+        for path in entries.iter().map(|e| &e.path).chain(&untracked) {
+            names::check(path, false)?;
+        }
     }
 
     let empty_folders = {
@@ -290,7 +352,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
                 .collect(),
         };
         let walked = blocking(|| walk.run())?;
-        refuse_special(repo, walked.special).await?;
+        refuse_special(&git, walked.special).await?;
         if !walked.unknown.is_empty() {
             return Err(MoveError::Overlooked(walked.unknown));
         }
@@ -303,7 +365,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
         if entry.item.kind == FileKind::Submodule
             && std::fs::symlink_metadata(repo.root.join(&entry.path)).is_ok_and(|m| m.is_dir())
         {
-            submodule(repo, &entry.path, &entry.item.id).await?;
+            submodule::check(repo, &entry.path, &entry.item.id, scratch).await?;
             let found = Found {
                 kind: FileKind::Submodule,
                 id: entry.item.id.clone(),
@@ -311,7 +373,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
                 sha256: String::new(),
             };
             working.insert(entry.path.clone(), found);
-        } else {
+        } else if !matches!(reading, Reading::Arrived(_)) || spelled.is(&entry.path) {
             wanted.push((entry.path.as_str(), Some(entry.item.kind)));
         }
     }
@@ -348,6 +410,7 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
         }
     }
     Ok(Scan {
+        git,
         branch,
         head,
         committed,
@@ -457,46 +520,13 @@ fn refuse_hidden(entries: &[Entry], working: &BTreeMap<String, Found>) -> Result
     Err(MoveError::HiddenChanges(hidden))
 }
 
-/// Refuse a submodule that holds anything its recorded commit does not say,
-/// or a commit that no remote is known to have.
-async fn submodule(repo: &Repo, path: &str, id: &str) -> Result<()> {
-    let folder = repo.root.join(path);
-    let changed = || Err(MoveError::SubmoduleChanged(vec![path.to_owned()]));
-    if std::fs::symlink_metadata(folder.join(".git")).is_err() {
-        // Not checked out, so there must be nothing in it.
-        let mut inside = std::fs::read_dir(&folder).map_err(|e| MoveError::reading(path, e))?;
-        return if inside.next().is_some() {
-            changed()
-        } else {
-            Ok(())
-        };
-    }
-    let git = Git::plain(&folder);
-    let args = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
-    if git.ask(&args).await?.as_deref() != Some(id) {
-        return changed();
-    }
-    let args = [
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-        "--ignore-submodules=none",
-    ];
-    let contains = format!("--contains={id}");
-    let remote = ["for-each-ref", "--count=1", &contains, "refs/remotes"];
-    if !git.text(&args, None).await?.is_empty() || git.text(&remote, None).await?.is_empty() {
-        return changed();
-    }
-    Ok(())
-}
-
-async fn refuse_special(repo: &Repo, mut special: Vec<String>) -> Result<()> {
+async fn refuse_special(git: &Git, mut special: Vec<String>) -> Result<()> {
     if special.is_empty() {
         return Ok(());
     }
     let input = special.join("\0") + "\0";
     let args = ["check-ignore", "-z", "--stdin"];
-    let ran = repo.git.run(&args, Some(input.as_bytes())).await?;
+    let ran = git.run(&args, Some(input.as_bytes())).await?;
     // 1: none of them is ignored.
     if !matches!(ran.status.code(), Some(0 | 1)) {
         let why = String::from_utf8_lossy(&ran.stderr);
@@ -531,9 +561,7 @@ struct Walked {
 impl Walk<'_> {
     fn run(&self) -> Result<Walked> {
         let mut walked = Walked::default();
-        // A file system that is free with case or Unicode spelling answers
-        // with other names than git keeps.
-        let exact = !self.repo.ignore_case && !cfg!(target_os = "macos");
+        let mut listed = HashSet::new();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
             let read =
@@ -566,7 +594,9 @@ impl Walk<'_> {
                     folders.push(path);
                 } else if !kind.is_file() && !kind.is_symlink() {
                     walked.special.push(path);
-                } else if exact && !self.known.contains(path.as_str()) {
+                } else if self.known.contains(path.as_str()) {
+                    listed.insert(path);
+                } else {
                     walked.unknown.push(path);
                 }
             }
@@ -574,8 +604,112 @@ impl Walk<'_> {
                 walked.empty.push(folder);
             }
         }
+        // A file system that is free with case or Unicode spelling lists other
+        // names than git keeps.
+        if !walked.unknown.is_empty() {
+            let unseen = self.known.iter().filter(|path| !listed.contains(**path));
+            let identity = |path: &str| identity(self.repo, path);
+            walked.unknown = unmatched(walked.unknown, unseen.copied(), identity);
+        }
         walked.empty.sort();
         Ok(walked)
+    }
+}
+
+/// Those of `on_disk` that are none of the `known` files under another
+/// spelling. `known`: names git has that no folder lists. `identity`: which
+/// file a name leads to here. Two that lead to one known name are both in the
+/// answer: git speaks of one of them only.
+fn unmatched<'a, Id: Eq + std::hash::Hash>(
+    on_disk: Vec<String>,
+    known: impl Iterator<Item = &'a str>,
+    identity: impl Fn(&str) -> Option<Id>,
+) -> Vec<String> {
+    let mut claims: HashMap<Id, usize> =
+        known.filter_map(&identity).map(|file| (file, 0)).collect();
+    let on_disk: Vec<_> = on_disk
+        .into_iter()
+        .map(|path| (identity(&path), path))
+        .collect();
+    for (file, _) in &on_disk {
+        if let Some(count) = file.as_ref().and_then(|file| claims.get_mut(file)) {
+            *count += 1;
+        }
+    }
+    let matched = |file: &Option<Id>| file.as_ref().and_then(|file| claims.get(file)) == Some(&1);
+    let mut unmatched: Vec<_> = on_disk
+        .into_iter()
+        .filter(|(file, _)| !matched(file))
+        .map(|(_, path)| path)
+        .collect();
+    unmatched.sort();
+    unmatched
+}
+
+/// The file that `path` leads to with no link on the way.
+#[cfg(unix)]
+fn identity(repo: &Repo, path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = below_folders(repo, path)?;
+    Some((metadata.dev(), metadata.ino()))
+}
+/// Here only the case of a name can differ.
+#[cfg(not(unix))]
+fn identity(repo: &Repo, path: &str) -> Option<String> {
+    below_folders(repo, path).map(|_| path.to_lowercase())
+}
+fn below_folders(repo: &Repo, path: &str) -> Option<Metadata> {
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    if !folder.is_empty() {
+        real_folder(&repo.root, folder)?;
+    }
+    std::fs::symlink_metadata(repo.root.join(path)).ok()
+}
+
+/// `path` below `root`, if every part of it is a folder and none is a link.
+pub(super) fn real_folder(root: &Path, path: &str) -> Option<PathBuf> {
+    let mut folder = root.to_owned();
+    for part in path.split('/') {
+        folder.push(part);
+        let metadata = std::fs::symlink_metadata(&folder).ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
+/// Tells a name from another case of it that the disk takes for the same, by
+/// what `list` answers for each folder.
+struct Spelling<L> {
+    list: L,
+    /// The names in a folder, as they are and in small letters.
+    folders: HashMap<String, [HashSet<String>; 2]>,
+}
+impl<L: Fn(&str) -> Vec<String>> Spelling<L> {
+    fn new(list: L) -> Self {
+        Self {
+            list,
+            folders: HashMap::new(),
+        }
+    }
+
+    /// Whether no folder on the way to `path` lists its next part in another
+    /// case only. A part that is not listed at all is left to who reads it.
+    fn is(&mut self, path: &str) -> bool {
+        let mut start = 0;
+        path.split('/').all(|part| {
+            let folder = path[..start].trim_end_matches('/');
+            start += part.len() + 1;
+            if !self.folders.contains_key(folder) {
+                let names = (self.list)(folder);
+                let small = names.iter().map(|name| name.to_lowercase()).collect();
+                let names = [names.into_iter().collect(), small];
+                self.folders.insert(folder.to_owned(), names);
+            }
+            let [names, small] = &self.folders[folder];
+            names.contains(part) || !small.contains(&part.to_lowercase())
+        })
     }
 }
 
@@ -665,7 +799,7 @@ fn look(repo: &Repo, path: &str) -> Result<Option<Metadata>> {
     }
 }
 
-fn named(
+pub(super) fn named(
     repo: &Repo,
     kind: FileKind,
     size: u64,
@@ -769,4 +903,49 @@ async fn converted_by_settings(
         .filter(|((_, id), (here, elsewhere))| here == id && elsewhere != id)
         .map(|((path, _), _)| path.clone())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A disk that takes every case of a name for one and lists the names it
+    /// was given.
+    fn folding<'a>(files: &'a [&'a str]) -> impl Fn(&str) -> Option<String> + 'a {
+        |path| {
+            let path = path.to_lowercase();
+            let there = files.iter().any(|file| file.to_lowercase() == path);
+            there.then_some(path)
+        }
+    }
+
+    #[test]
+    fn a_file_is_known_by_another_spelling_only_once() {
+        let left = |disk: &[&str], known: &[&str]| {
+            let on_disk = disk.iter().map(|path| (*path).to_owned()).collect();
+            unmatched(on_disk, known.iter().copied(), folding(disk))
+        };
+        assert_eq!(left(&["Dir/A"], &["dir/a"]), [""; 0]);
+        assert_eq!(left(&["Dir/A", "new"], &["dir/a", "gone"]), ["new"]);
+        // Two in a folder that does tell them apart.
+        assert_eq!(left(&["a.TXT", "A.txt"], &["a.txt"]), ["A.txt", "a.TXT"]);
+    }
+
+    #[test]
+    fn a_name_is_the_one_its_folder_lists() {
+        let mut spelling = Spelling::new(|folder: &str| {
+            let names: &[&str] = match folder {
+                "" => &["readme", "Dir", "ünï"],
+                "Dir" | "dir" => &["a"],
+                _ => &[],
+            };
+            names.iter().map(|name| (*name).to_owned()).collect()
+        });
+        for path in ["readme", "Dir/a", "ünï", "gone", "gone/too"] {
+            assert!(spelling.is(path), "{path}");
+        }
+        for path in ["README", "dir/a", "Dir/A", "ÜNÏ"] {
+            assert!(!spelling.is(path), "{path}");
+        }
+    }
 }

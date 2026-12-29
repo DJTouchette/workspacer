@@ -203,6 +203,7 @@ async fn a_manifest_that_does_not_say_what_is_in_the_data() {
         change(&|m| m.deleted.push("a.txt".into())),
         change(&|m| m.intent_to_add.push("a.txt".into())),
         change(&|m| m.subfolder = "../..".into()),
+        change(&|m| m.private.push("other".into())),
     ];
     for manifest in hostile {
         let error = refused(&f, &manifest).await;
@@ -254,6 +255,41 @@ async fn a_project_the_work_does_not_fit() {
     let manifest = f.pack().await.unwrap();
     git(&f.target, &["sparse-checkout", "set", "dir"]);
     assert_eq!(refused(&f, &manifest).await, MoveError::SparseCheckout);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subfolder_never_leads_through_a_link() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink("../..", f.source.join("out")).unwrap();
+    std::os::unix::fs::symlink("dir", f.source.join("in")).unwrap();
+    let mut manifest = f.pack().await.unwrap();
+    for (n, subfolder) in ["out", "out/project", "in"].into_iter().enumerate() {
+        manifest.subfolder = subfolder.into();
+        let arrived = f.unpack(&manifest, &format!("move-{n}")).await.unwrap();
+        assert!(arrived.subfolder_missing, "{subfolder}");
+        assert_eq!(arrived.folder, arrived.path);
+    }
+}
+
+#[tokio::test]
+async fn a_partial_clone_is_called_one_when_it_lacks_files() {
+    let mut f = Fixture::new();
+    git(&f.source, &["config", "uploadpack.allowFilter", "true"]);
+    let partial = f.out.with_file_name("partial");
+    let url = format!("file://{}", f.source.display());
+    let path = partial.to_str().unwrap();
+    let args = ["clone", "-qn", "--filter=blob:none", &url, path];
+    git(&f.source, &args);
+    f.target = partial;
+    f.commit("more");
+    let manifest = f.pack().await.unwrap();
+    let unpacked = f.unpack(&manifest, "move-1").await;
+    assert_eq!(unpacked, Err(MoveError::PartialClone));
+    // What the error says to do is enough, where this git can do it.
+    if try_git(&f.target, &["fetch", "-q", "--refetch", "--no-filter"]).0 {
+        f.unpack(&manifest, "move-1").await.unwrap();
+    }
 }
 
 #[cfg(target_os = "linux")]

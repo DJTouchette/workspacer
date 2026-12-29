@@ -201,6 +201,9 @@ pub(super) struct Seen {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Landed {
     pub folder: PathBuf,
+    /// Whether the session's own folder is not there, and this one stands in.
+    #[serde(default)]
+    pub subfolder_missing: bool,
     pub branch: String,
     pub digest: String,
     pub executable_bits_lost: u64,
@@ -842,11 +845,9 @@ impl Parts {
                     std::fs::remove_file(data.join(DATA_FILE))?;
                 }
                 let made = made?;
-                let folder = Some(made.path.join(&manifest.subfolder));
                 let arrived = Arrived {
-                    folder: folder
-                        .filter(|folder| !manifest.subfolder.is_empty() && folder.is_dir())
-                        .unwrap_or_else(|| made.path.clone()),
+                    folder: made.folder,
+                    subfolder_missing: made.subfolder_missing,
                     traces: traces(&made.path).await.ok(),
                     worktree: made.path,
                     branch: made.branch,
@@ -861,6 +862,7 @@ impl Parts {
         };
         Ok(json!(Landed {
             folder: arrived.folder,
+            subfolder_missing: arrived.subfolder_missing,
             branch: arrived.branch,
             digest: arrived.digest,
             executable_bits_lost: arrived.executable_bits_lost,
@@ -1201,8 +1203,16 @@ pub(super) fn stays_behind(stays: &NotSent) -> Vec<String> {
     };
     count(stays.stashes, "git stashes");
     count(stays.branches.count, "other local branches");
-    count(stays.lfs_files, "older versions of Git LFS files");
+    count(stays.tags.count, "local tags");
+    count(
+        stays.lfs_contents.count,
+        "contents of Git LFS files that are not on disk",
+    );
     count(stays.submodules.count, "the contents of submodules");
     count(stays.empty_folders.count, "empty folders");
+    if stays.lfs_unchecked {
+        let more = "perhaps more contents of Git LFS files, as there was too much to look at";
+        behind.push(more.into());
+    }
     behind
 }

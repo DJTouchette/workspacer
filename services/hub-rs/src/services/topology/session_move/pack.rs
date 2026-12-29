@@ -5,6 +5,7 @@ use super::{
     Names, NotSent, Result, SentFile,
     git::{Git, mode, quoted},
     have::{bounded, commits},
+    lfs::lfs,
     scan::{Found, Reading, Repo, Scan, hex, link_text, scan},
 };
 use crate::services::platform::{blocking, paths};
@@ -54,7 +55,9 @@ pub async fn look(folder: &Path) -> Result<Look> {
         branch: scan.branch.clone(),
         changed_files: (files.len() + scan.committed.keys().filter(gone).count()) as u64,
         changed_bytes: bytes,
-        stays_behind: not_sent(&repo, &scan).await?,
+        // What of the history is sent is not known before a target says what
+        // it has, so the tags and contents of older commits are not in this.
+        stays_behind: not_sent(&repo, &scan, &Sending::default()).await?,
     })
 }
 
@@ -125,7 +128,8 @@ async fn build(
     if bytes > limit {
         return Err(MoveError::TooLarge { bytes, limit });
     }
-    let (bases, commits) = missing_commits(repo, &scan.head, have).await?;
+    let sending = missing_commits(repo, &scan.head, have).await?;
+    let bases = &sending.bases;
 
     let store = scratch.join("objects");
     // Without the original's objects: git would touch those it has already.
@@ -149,7 +153,7 @@ async fn build(
     .await?;
 
     let mut wanted = format!("{}\n{staged_tree}\n{working_tree}\n", scan.head);
-    for base in &bases {
+    for base in bases {
         // The tree too: without a commit to send, git would not leave out
         // the files of the one before it.
         wanted += &format!("^{base}\n^{base}^{{tree}}\n");
@@ -179,8 +183,8 @@ async fn build(
         head: scan.head.clone(),
         branch: scan.branch.clone(),
         subfolder: repo.subfolder.clone(),
-        bases,
-        commits,
+        bases: bases.clone(),
+        commits: sending.commits.len() as u64,
         staged_tree,
         working_tree,
         intent_to_add: scan.intent_to_add.iter().cloned().collect(),
@@ -191,9 +195,10 @@ async fn build(
             .filter(|path| !scan.working.contains_key(*path))
             .cloned()
             .collect(),
+        private: blocking(|| private(repo, scan)),
         digest: scan.fingerprint(&repo.format).digest,
         data,
-        not_sent: not_sent(repo, scan).await?,
+        not_sent: not_sent(repo, scan, &sending).await?,
     })
 }
 
@@ -280,8 +285,16 @@ async fn tree_of<'a>(
     git.text(&["write-tree", "--missing-ok"], None).await
 }
 
-/// The commits to build on, and how many there are after them.
-async fn missing_commits(repo: &Repo, head: &str, have: &[String]) -> Result<(Vec<String>, u64)> {
+/// What of the history is sent.
+#[derive(Default)]
+pub(super) struct Sending {
+    /// The commits to build on.
+    pub bases: Vec<String>,
+    /// Those after them.
+    pub commits: HashSet<String>,
+}
+
+async fn missing_commits(repo: &Repo, head: &str, have: &[String]) -> Result<Sending> {
     let known = commits(&repo.git, &repo.format, bounded(have)).await?;
     let mut input = format!("{head}\n");
     for id in &known {
@@ -291,7 +304,10 @@ async fn missing_commits(repo: &Repo, head: &str, have: &[String]) -> Result<(Ve
     let listed = repo.git.text(&args, Some(input.as_bytes())).await?;
     let (bases, new): (Vec<_>, Vec<_>) = listed.lines().partition(|line| line.starts_with('-'));
     if new.is_empty() {
-        return Ok((vec![head.to_owned()], 0));
+        return Ok(Sending {
+            bases: vec![head.to_owned()],
+            commits: HashSet::new(),
+        });
     }
     let cut = std::fs::read_to_string(repo.common_dir.join("shallow")).unwrap_or_default();
     let cut: HashSet<_> = cut.lines().collect();
@@ -301,11 +317,45 @@ async fn missing_commits(repo: &Repo, head: &str, have: &[String]) -> Result<(Ve
     if bases.is_empty() {
         return Err(MoveError::NoSharedHistory);
     }
-    let bases = bases.iter().map(|line| line[1..].to_owned()).collect();
-    Ok((bases, new.len() as u64))
+    Ok(Sending {
+        bases: bases.iter().map(|line| line[1..].to_owned()).collect(),
+        commits: new.into_iter().map(str::to_owned).collect(),
+    })
 }
 
-async fn not_sent(repo: &Repo, scan: &Scan) -> Result<NotSent> {
+/// The files and folders nobody but their owner can use, the outermost only.
+#[cfg(unix)]
+fn private(repo: &Repo, scan: &Scan) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt;
+    let closed = |path: &str| {
+        let metadata = std::fs::symlink_metadata(repo.root.join(path));
+        metadata.is_ok_and(|m| !m.is_symlink() && m.mode() & 0o077 == 0)
+    };
+    if closed(".") {
+        return vec![".".into()];
+    }
+    let mut looked = HashSet::new();
+    let mut private = Vec::new();
+    'files: for path in scan.working.keys() {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([path.len()]) {
+            let part = &path[..end];
+            if looked.insert(part) && closed(part) {
+                private.push(part.to_owned());
+            }
+            if private.last().is_some_and(|last| last == part) {
+                continue 'files;
+            }
+        }
+    }
+    private
+}
+#[cfg(not(unix))]
+fn private(_: &Repo, _: &Scan) -> Vec<String> {
+    Vec::new()
+}
+
+async fn not_sent(repo: &Repo, scan: &Scan, sending: &Sending) -> Result<NotSent> {
     let git = &repo.git;
     let stash = ["rev-parse", "--verify", "--quiet", "refs/stash"];
     let stashes = if git.ask(&stash).await?.is_some() {
@@ -322,12 +372,20 @@ async fn not_sent(repo: &Repo, scan: &Scan) -> Result<NotSent> {
         .filter(|name| Some(*name) != scan.branch.as_deref())
         .map(str::to_owned)
         .collect();
-    let input = scan.working.keys().map(|path| format!("{path}\0"));
-    let input = input.collect::<String>();
-    // `<path> NUL <attribute> NUL <value> NUL`, for each path.
-    let args = ["check-attr", "-z", "--stdin", "filter"];
-    let filters = git.bytes(&args, Some(input.as_bytes())).await?;
-    let filters: Vec<_> = filters.split(|byte| *byte == 0).collect();
+    // An annotated tag, and then the commit it is of.
+    let format = "--format=%(objectname) %(*objectname) %(refname)";
+    let tags = git
+        .text(&["for-each-ref", format, "refs/tags"], None)
+        .await?;
+    let tags = tags.lines().filter_map(|line| {
+        let mut parts = line.splitn(3, ' ');
+        let of = [parts.next()?, parts.next()?];
+        let name = parts.next()?.strip_prefix("refs/tags/")?;
+        let sent = of.iter().any(|id| sending.commits.contains(*id));
+        sent.then(|| name.to_owned())
+    });
+    let tags = tags.collect();
+    let lfs = lfs(repo, scan, sending).await?;
     let submodules = scan
         .working
         .iter()
@@ -336,10 +394,10 @@ async fn not_sent(repo: &Repo, scan: &Scan) -> Result<NotSent> {
         ignored: blocking(|| ignored(&repo.root, &scan.ignored)),
         stashes,
         branches: Names::of(branches),
-        lfs_files: filters
-            .chunks(3)
-            .filter(|of| of.get(2) == Some(&&b"lfs"[..]))
-            .count() as u64,
+        tags: Names::of(tags),
+        lfs_files: lfs.files,
+        lfs_contents: Names::of(lfs.contents),
+        lfs_unchecked: lfs.unchecked,
         submodules: Names::of(submodules.map(|(path, _)| path.clone()).collect()),
         empty_folders: Names::of(scan.empty_folders.clone()),
         unmarked_files: scan.marked,

@@ -11,6 +11,8 @@ related_paths:
   - "services/hub-rs/src/services/topology/session_move/scan.rs"
   - "services/hub-rs/src/services/topology/session_move/pack.rs"
   - "services/hub-rs/src/services/topology/session_move/unpack.rs"
+  - "services/hub-rs/src/services/topology/session_move/submodule.rs"
+  - "services/hub-rs/src/services/topology/session_move/lfs.rs"
   - "services/hub-rs/src/services/topology/session_move/have.rs"
   - "services/hub-rs/src/services/topology/session_move/names.rs"
   - "services/hub-rs/src/services/topology/session_move/git.rs"
@@ -132,11 +134,26 @@ the same.
 `git ls-files` passes over without a word: repositories inside it, sockets and
 pipes, folders git may not read, empty folders. Index entries a tree cannot
 hold (`--intent-to-add`) are carried by name. Assume-unchanged and
-skip-worktree files are refused when they differ from the index.
+skip-worktree files are refused when they differ from the index. What the walk
+finds under a name git does not have is refused, unless the disk says it is a
+known file under another spelling and no second file claims that name.
+
+**`core.ignoreCase` is not believed.** Where it is wrong git hides files. The
+disk is asked instead, without writing: does `.git` answer to `.GIT` although
+no such name is listed (`folds_case`).
+
+**A submodule is read like the project.** Only its commit id goes, so
+`submodule.rs` runs the same scan in it, and in those inside it, and refuses
+any difference. No filter of it is run: line endings are left to git, a Git LFS
+pointer is computed from the file, and for any other filter git's own note of
+the file's size and times decides.
 
 **The original is only read.** The index is copied and git works on the copy.
 Objects are written to a scratch folder, by commands that do not see the
 original's objects: git updates the times of objects it finds it has already.
+It does the same to `sharedindex.*` whenever it reads a split index, so the copy
+is made whole with a stand-in Git directory (`copy_index`), and every command
+that reads an index gets the copy (`Scan::git`).
 Locks taken only to be helpful are off (`GIT_OPTIONAL_LOCKS=0`). The tests
 compare the whole folder, `.git` included, with its times.
 
@@ -156,10 +173,19 @@ time stamps are never trusted.
 manifest's lists. Only then do objects join the project's. No path may reach a
 Git directory by any spelling, files are only ever created new, and links are
 written last. Hooks, filters and the file monitor are off. The branch name from
-the source only suggests a name.
+the source only suggests a name. The session's folder is `Unpacked::folder`, and
+never the manifest's `subfolder` joined by hand: that may be, or lead through, a
+link the source sent. If it did not arrive, `folder` is the worktree and
+`subfolder_missing` says so.
+
+**Private stays private.** What only its owner can use on the source is named
+in `Manifest::private` and is created 0600 or 0700, never tightened afterwards.
+The pack with such a file is readable by its owner only.
 
 **The copy is proven.** After writing, the worktree and its index are read back
 by the same scan and compared with the manifest, without excusing line endings.
+A file counts there under the name its folder lists, or a rename that changes
+only the case could never pass on a disk that takes both names for one.
 
 **Only its own things are removed.** The new branch carries
 `workspacer move <id>` in its reflog and the worktree is locked with that reason
@@ -185,6 +211,16 @@ branch, but only while nobody has touched it.
 
 - 2 GiB of changed files, and of data file (`MAX_BYTES`).
 - The two copies need a commit in common that `have` names.
+- `NotSent::lfs_contents` names what Git LFS pointers stand for and is not on
+  disk. At most 100,000 small files are looked at; `lfs_unchecked` says when
+  there were more. It does not know what an LFS server has.
+- A partial clone as the target is refused (`PartialClone`) if it lacks objects
+  the work needs.
+- Only files without any access for group and others are private. Windows has no
+  such modes to read or set. When the target's git repacks its objects, it uses
+  its own modes.
+- A submodule file with a filter other than Git LFS is taken for changed when
+  git's note of it is not fresh. `git status` in the submodule refreshes it.
 - `index-pack --strict` refuses malformed objects, which very old histories can
   contain, if the target lacks them.
 - A file edited under `core.autocrlf` keeps its CRLF, and shows as wholly
@@ -194,7 +230,9 @@ branch, but only while nobody has touched it.
 
 ## Validation
 
-`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. They
-use real repositories; they ran on Linux only. See
+`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. The
+tests use real repositories; they ran on Linux only, also with the temporary
+folder on a disk that folds case (`TMPDIR` on a `ciopfs` mount with
+`attr_timeout=0,entry_timeout=0`; binding a socket fails there). See
 [worktree artifact cleanup](worktree-artifact-cleanup.md) for the allocation
 record that a finished worktree gets like any other.

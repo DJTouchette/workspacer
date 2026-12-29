@@ -283,7 +283,10 @@ fn for_clients(stays: &NotSent) -> Value {
         },
         "stashes": stays.stashes,
         "branches": stays.branches,
+        "tags": stays.tags,
         "lfsFiles": stays.lfs_files,
+        "lfsContents": stays.lfs_contents,
+        "lfsUnchecked": stays.lfs_unchecked,
         "submodules": stays.submodules,
         "emptyFolders": stays.empty_folders,
         "unmarkedFiles": stays.unmarked_files,
@@ -830,12 +833,15 @@ impl Driver {
         let packed: Packed = self
             .ask(&row.from, methods::MOVES_PACK, params, Some(cancel), STEP)
             .await?;
+        let damaged = || {
+            let damaged = MoveError::Damaged("its description is not complete".into());
+            Fail::Refused(damaged.to_string())
+        };
         let (Some(digest), Some(size)) = (
             packed.manifest["digest"].as_str().map(str::to_owned),
             packed.manifest["data"]["size"].as_u64(),
         ) else {
-            let damaged = MoveError::Damaged("its description is not complete".into());
-            return Err(Fail::Refused(damaged.to_string()));
+            return Err(damaged());
         };
         plain(&digest, 200)?;
         if size > MAX_BYTES {
@@ -843,7 +849,18 @@ impl Driver {
             let large = MoveError::TooLarge { bytes: size, limit };
             return Err(Fail::Refused(large.to_string()));
         }
+        // The check could not know all of it, as the tags that stay.
+        let mut stays = packed.manifest["not_sent"].clone();
+        clean_all(&mut stays);
+        let stays: NotSent = serde_json::from_value(stays).map_err(|_| damaged())?;
+        let behind = stays_behind(&stays);
         self.change(id, |row| {
+            let new = |what: &&String| !row.notes.iter().any(|note| note.contains(*what));
+            let new: Vec<_> = behind.iter().filter(new).map(String::as_str).collect();
+            if !new.is_empty() {
+                row.notes
+                    .push(format!("These did not come along: {}.", new.join("; ")));
+            }
             row.total_bytes = size;
             row.digest = Some(digest.clone());
             row.told_target = true;
@@ -907,6 +924,9 @@ impl Driver {
             row.sent_bytes = size;
             row.folder = Some(landed.folder.display().to_string());
             row.branch = Some(landed.branch);
+            if landed.subfolder_missing {
+                row.notes.push("The folder the session works in is empty or ignored by git, so it did not come along. The new session starts in the top folder of the project.".into());
+            }
             if landed.executable_bits_lost > 0 {
                 row.notes.push(format!(
                     "{} files are no longer marked as programs there, because that computer has no such mark.",
