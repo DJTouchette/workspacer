@@ -286,6 +286,8 @@ impl Workspace {
         let mut alerts = Vec::new();
         let beside = self.chats_on_screen();
         let mut shown = HashSet::new();
+        let in_front = self.chat_window_in_front(cx);
+        shown.extend(in_front.clone());
         for session in self.view.browser.browsers.keys() {
             if self.browser_on_screen(session, cx) || { beside.iter() }
                 .any(|chat| chat.read(cx).browser_on_screen(session, cx))
@@ -299,7 +301,8 @@ impl Workspace {
                 waiting.insert(key.clone());
                 if !self.browser.announced.insert(key.clone())
                     || !self.alerts(AlertKind::Requests, session)
-                    || (window.is_window_active() && shown.contains(session))
+                    || ((window.is_window_active() || in_front.as_ref() == Some(session))
+                        && shown.contains(session))
                 {
                     continue;
                 }

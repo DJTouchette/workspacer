@@ -53,6 +53,12 @@ impl Workspace {
             let child = child.filter(|child| child.parent == *session);
             child.map(|child| child.agent.as_str()) == agent
         };
+        if let Some(chat) = self.chat_in_window(session) {
+            return match views(chat.read(cx).view.sessions.child.as_ref()) {
+                true => OnScreen::Beside,
+                false => OnScreen::No,
+            };
+        }
         let child = self.view.sessions.child.as_ref();
         let child = child.filter(|_| self.navigation_selected.is_none());
         let Some(split) = self.open_split() else {

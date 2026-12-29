@@ -302,7 +302,8 @@ impl Workspace {
             self.ui_bus.notice = "The session the command was for is gone; nothing was run.".into();
             return;
         }
-        let side = self.side_showing(target).cloned();
+        let own = self.chat_in_window(target).cloned();
+        let side = own.clone().or_else(|| self.side_showing(target).cloned());
         let shown = match &side {
             Some(chat) => chat.read(cx).selected_session().is_some(),
             None => self.view.is_selected(target),
@@ -314,6 +315,13 @@ impl Workspace {
             return;
         };
         let held = match side {
+            Some(_) if own.is_some() => {
+                let session = target.clone();
+                self.in_chat_window(&session, cx, |chat, window, cx| {
+                    chat.run_in_terminal(target, request, window, cx)
+                })
+                .flatten()
+            }
             Some(chat) => chat.update(cx, |chat, cx| {
                 chat.run_in_terminal(target, request, window, cx)
             }),
@@ -566,9 +574,12 @@ impl Workspace {
                 (session, needs)
             }));
         }
+        // On from the window it last brought forward, if it did.
+        let raised = self.split.last_raised.as_deref();
+        let from = raised.or(self.session_on_screen());
         let start = rows
             .iter()
-            .position(|(s, _)| Some(s.id.as_str()) == self.session_on_screen())
+            .position(|(s, _)| Some(s.id.as_str()) == from)
             .map(|n| n + 1)
             .unwrap_or(0);
         (0..rows.len())

@@ -1187,6 +1187,10 @@ impl Workspace {
             self.forget_kept_drafts(session);
             self.forget_in_splits(session);
             self.forget_review_comments(session);
+            for (_, chat, _) in self.chats_beside() {
+                chat.update(cx, |chat, _| chat.forget_review_comments(session));
+            }
+            self.end_if_done(session, cx);
         }
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
@@ -1262,6 +1266,7 @@ impl Workspace {
     fn alert_attention(&mut self, next: &View, cx: &mut Context<Self>) {
         use wks_native::sessions::child_agents::{Delegated, delegated};
         let mut opened = Vec::new();
+        let watched = self.chat_window_in_front(cx);
         let alerts: Vec<_> = next
             .sessions
             .roster
@@ -1275,6 +1280,10 @@ impl Workspace {
                     .find(|old| old.id == s.id)?;
                 let wants = |kind| self.alerts(kind, s.id.as_str());
                 let (kind, title) = attention_transition(old, s, wants)?;
+                // It is in front of the user, in a window of its own.
+                if watched.as_deref() == Some(s.id.as_str()) {
+                    return None;
+                }
                 // A child's result goes to its parent, and a turn that only
                 // handed work to agents is not done: neither waits on you.
                 let unfinished = s
@@ -1350,6 +1359,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.raise_chat_window(&id, cx) {
+            return;
+        }
         window.activate_window();
         if self
             .requested_session

@@ -97,6 +97,9 @@ impl Workspace {
 
     /// The sidebar's footprint in the window row, gutter included (unzoomed).
     pub(in crate::ui) fn sidebar_footprint(&self, viewport_width: f32) -> f32 {
+        if self.in_own_window() {
+            return 0.;
+        }
         let sidebar = if self.sidebar_collapsed {
             RAIL_WIDTH
         } else {
@@ -114,7 +117,7 @@ impl Workspace {
         if !self.on_screen || !self.panel.may_dock() {
             return None;
         }
-        if !self.owns_window() {
+        if !self.owns_window() && !self.in_own_window() {
             return self.panel.offered;
         }
         self.window_dock(window)

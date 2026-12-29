@@ -35,6 +35,42 @@ fn step_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
         .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step_chat(1, window, cx)))
 }
 
+/// A chat in a window of its own has no window's workspace around it: the
+/// keys for that are handed over.
+fn own_window_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
+    use wks_native::shell::navigation::step_interface_scale;
+    fn scale(this: &mut Workspace, step: i32, window: &mut Window, cx: &mut Context<Workspace>) {
+        this.tell_window(window, cx, move |this, window, cx| {
+            let next = match step {
+                0 => 100,
+                step => step_interface_scale(this.settings.interface_scale, step),
+            };
+            this.set_interface_scale(next, window, cx)
+        });
+    }
+    shell
+        .on_action(
+            cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &ZoomIn, window, cx| scale(this, 1, window, cx)))
+        .on_action(cx.listener(|this, _: &ZoomOut, window, cx| scale(this, -1, window, cx)))
+        .on_action(cx.listener(|this, _: &ZoomReset, window, cx| scale(this, 0, window, cx)))
+        .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+            this.ask_window(window, cx, |this, window, cx| {
+                this.show_screen(Screen::Settings, window, cx)
+            });
+        }))
+        .on_action(
+            cx.listener(|this, _: &CreateSession, window, cx| this.show_new_session(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &SwitchSession, window, cx| {
+            this.ask_window(window, cx, |this, window, cx| this.toggle_omni(window, cx));
+        }))
+        .on_action(cx.listener(|this, _: &NextWaiting, window, cx| {
+            this.ask_window(window, cx, |this, window, cx| this.next_waiting(window, cx));
+        }))
+}
+
 /// A listener for an action both kinds of workspace have. The window's shell
 /// is around its side chats', so an action a side chat passed on comes by here
 /// too: that is not one for the first chat.
@@ -46,7 +82,7 @@ fn chat_action<A: gpui::Action>(
         if let Some(chat) = this.side_panel_focused(window, cx) {
             // Its panel is drawn in the window, not in the chat.
             chat.update(cx, |chat, cx| act(chat, action, window, cx));
-        } else if this.side_chat_focused(window, cx) {
+        } else if this.side_chat_focused(window, cx) || this.render_elsewhere() {
             cx.propagate();
         } else {
             act(this, action, window, cx);
@@ -854,6 +890,8 @@ impl Workspace {
                     let shell = self.chat_keys(shell, cx);
                     if owns {
                         self.window_keys(shell, cx)
+                    } else if self.in_own_window() {
+                        own_window_keys(shell, cx)
                     } else {
                         shell
                     }

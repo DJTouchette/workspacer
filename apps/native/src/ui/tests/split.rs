@@ -590,9 +590,15 @@ fn closing_asks_every_chats_editor(cx: &mut TestAppContext) {
 
 /// Open `/repo/src/lib.rs` in `chat`, and type an X in it.
 fn edit_file(f: &mut Fixture, chat: &Entity<Workspace>, session: &str) {
+    edit_in(&mut f.visual, chat, session);
+    f.settle();
+}
+
+/// The same, in the window `visual` is.
+pub(super) fn edit_in(visual: &mut VisualTestContext, chat: &Entity<Workspace>, session: &str) {
     preview_state(
         chat,
-        &mut f.visual,
+        visual,
         session,
         file_target("/repo/src/lib.rs"),
         1,
@@ -600,13 +606,12 @@ fn edit_file(f: &mut Fixture, chat: &Entity<Workspace>, session: &str) {
         None,
         serde_json::json!({"contents": "one\n", "size": 4}),
     );
-    super::settle(&mut f.visual);
+    super::settle(visual);
     // Docked, it leaves the keyboard with the composer.
-    let pane = pane_of(chat, &f.visual);
-    f.visual
-        .update(|win, cx| pane.read(cx).focus_content(win, cx));
-    f.visual.simulate_input("X");
-    f.settle();
+    let pane = pane_of(chat, visual);
+    visual.update(|win, cx| pane.read(cx).focus_content(win, cx));
+    visual.simulate_input("X");
+    visual.run_until_parked();
 }
 
 /// The side panel docks beside a chat alone exactly where it always has.
@@ -1640,7 +1645,7 @@ fn a_launch_keeps_the_keyboard_over_a_split(cx: &mut TestAppContext) {
 }
 
 /// Sessions a, b, c and d with `archived` of them in the hub's archive.
-fn with_archive(open: &str, number: i64, archived: &[&str]) -> View {
+pub(super) fn with_archive(open: &str, number: i64, archived: &[&str]) -> View {
     let mut view = four(open);
     view.sessions
         .set_archive(super::archiving::archive_doc(number, archived));

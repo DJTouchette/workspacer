@@ -570,6 +570,7 @@ impl Draw<'_> {
             archived: false,
             // One chat at a time on the phone.
             beside: false,
+            own_window: false,
             finished_child: !session.parent.is_empty() && session_finished(session),
             has_folder: !session.cwd.is_empty(),
             triage,

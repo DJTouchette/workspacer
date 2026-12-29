@@ -7,6 +7,7 @@
 //! here as it changes ([`Workspace::mirror_unsent`]). A session is shown in
 //! one chat at a time.
 use super::*;
+use crate::ui::conversation::chat_window;
 use crate::ui::sessions::attachments::DraftAttachments;
 use crate::ui::sessions::sent::SentDraft;
 use std::cell::{Ref, RefCell, RefMut};
@@ -169,7 +170,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (subject, told) = (session.to_owned(), words.clone());
-        if self.ask_window(window, cx, move |this, window, cx| {
+        if self.tell_window(window, cx, move |this, window, cx| {
             this.follow_unsent(&subject, told.as_ref(), window, cx);
             this.unsent_changed(&subject, told, window, cx);
         }) {
@@ -177,7 +178,7 @@ impl Workspace {
         }
         for chat in self.side_chats.iter().filter_map(|chat| chat.upgrade()) {
             let (session, words) = (session.to_owned(), words.clone());
-            window.defer(cx, move |window, cx| {
+            chat_window::in_its_window(&chat.clone(), window, cx, move |window, cx| {
                 chat.update(cx, |chat, cx| {
                     chat.follow_unsent(&session, words.as_ref(), window, cx)
                 })

@@ -3,6 +3,7 @@
 //! a plan, questions) is a card at the end of the chat ([`decisions`]); the
 //! dock keeps it only while there is no transcript to put it in.
 mod chat_room;
+pub(super) mod chat_window;
 pub(super) mod decisions;
 pub(super) mod find;
 pub(super) mod island;
@@ -470,7 +471,7 @@ impl Workspace {
                         .absolute()
                         .top_3()
                         .right(px(right + 8.))
-                        .child(self.render_leave_split(cx)),
+                        .child(self.render_leave(cx)),
                 )
             })
             .child(

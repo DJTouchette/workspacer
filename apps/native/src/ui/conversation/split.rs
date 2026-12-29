@@ -31,15 +31,17 @@ pub(in crate::ui) fn steps_between_chats(key: &gpui::Keystroke) -> bool {
 }
 
 /// A chat in a workspace of its own.
-struct SideChat {
-    session: String,
-    chat: Entity<Workspace>,
+pub(super) struct SideChat {
+    pub(super) session: String,
+    pub(super) chat: Entity<Workspace>,
     /// Off the screen, finishing what it started.
-    resting: bool,
+    pub(super) resting: bool,
     /// The subagent it had open when the sidebar last marked it.
     child: Option<wks_native::controller::ChildTarget>,
     /// Its file, browser or tasks, docked in the window.
     panel: Entity<side_panel::SidePanel>,
+    /// The window it has to itself; it is no part of a split then.
+    pub(super) window: Option<chat_window::ChatWindow>,
     _watch: gpui::Subscription,
 }
 
@@ -63,7 +65,12 @@ pub(in crate::ui) struct SplitUi {
     path: Option<std::path::PathBuf>,
     /// The split that was open last time is on screen again (or none was).
     restored: bool,
-    chats: Vec<SideChat>,
+    pub(super) chats: Vec<SideChat>,
+    /// A session just gone to, in its own window: for the rest of this
+    /// update it is the one in use.
+    pub(super) raised: Option<String>,
+    /// The last one, until the window goes to another session itself.
+    pub(in crate::ui) last_raised: Option<String>,
     /// The chat the window's own workspace shows, while a split is open.
     /// `None`: all of them have workspaces of their own.
     home: Option<String>,
@@ -103,7 +110,15 @@ impl SplitUi {
     fn side(&self, session: &str) -> Option<&SideChat> {
         self.chats
             .iter()
-            .find(|side| !side.resting && side.session == session)
+            .find(|side| side.beside() && side.session == session)
+    }
+}
+
+impl SideChat {
+    /// On the main window's screen, or it would be but for a page or the
+    /// room.
+    fn beside(&self) -> bool {
+        !self.resting && self.window.is_none()
     }
 }
 
@@ -212,6 +227,23 @@ impl Workspace {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
     ) {
+        if let Some(raised) = self.split.raised.clone() {
+            self.in_chat_window(&raised, cx, act);
+            return;
+        }
+        // Not when the window is on its way to another session.
+        let going = self.navigation_selected.as_ref().map(|id| id.as_str());
+        let (opening, wait) = &self.open_wait;
+        let opening = opening.as_ref().filter(|_| wait.pending());
+        let stays = |on: &str| {
+            going.is_none_or(|to| to == on) && opening.is_none_or(|to| to.as_str() == on)
+        };
+        let elsewhere = self.selected_in_window();
+        let elsewhere = elsewhere.filter(|on| !self.new_session && stays(on));
+        if let Some(session) = elsewhere.map(str::to_owned) {
+            self.send_to_window(&session, cx, act);
+            return;
+        }
         if !self.side_in_use() {
             act(self, window, cx);
             return;
@@ -253,6 +285,10 @@ impl Workspace {
         }) {
             return;
         }
+        if self.raise_chat_window(session.as_str(), cx) {
+            return;
+        }
+        self.split.last_raised = None;
         if !self.in_open_split(session.as_str()) {
             self.command(Command::Select(session), cx);
             return;
@@ -289,7 +325,7 @@ impl Workspace {
     ) {
         if beside && self.splits_on() {
             self.open_beside(session.as_str(), window, cx);
-        } else {
+        } else if !self.raise_chat_window(session.as_str(), cx) {
             self.new_session = false;
             self.screen = Screen::Conversation;
             self.go_to_session(session, window, cx);
@@ -389,7 +425,15 @@ impl Workspace {
             self.pick_session(session.into(), false, window, cx);
             return;
         };
+        if self.open_split().is_none() && self.chat_in_window(shown.as_str()).is_some() {
+            // There is no chat here to be beside.
+            self.pick_session(session.into(), false, window, cx);
+            return;
+        }
         self.close_peek(window, cx);
+        if !self.take_from_window(session, cx) {
+            return;
+        }
         for id in [shown.as_str(), session] {
             if self.archived(id) {
                 self.split.opened_archived.insert(id.to_owned());
@@ -418,6 +462,12 @@ impl Workspace {
         }
         // The chats are under it.
         self.close_peek(window, cx);
+        let chats = self.split.saved.get(id).map(|split| split.chats.clone());
+        for chat in chats.unwrap_or_default() {
+            if !self.take_from_window(&chat, cx) {
+                return;
+            }
+        }
         let Some(split) = self.split.saved.get_mut(id) else {
             return;
         };
@@ -436,7 +486,7 @@ impl Workspace {
     /// The chats beside the window's own that are on screen, or would be but
     /// for a page or the room.
     pub(in crate::ui) fn chats_on_screen(&self) -> Vec<Entity<Workspace>> {
-        let chats = self.split.chats.iter().filter(|side| !side.resting);
+        let chats = self.split.chats.iter().filter(|side| side.beside());
         chats.map(|side| side.chat.clone()).collect()
     }
 
@@ -461,7 +511,7 @@ impl Workspace {
     fn settle_page(&mut self, cx: &mut Context<Self>) {
         let active = self.open_split().and_then(Split::active);
         let on_page =
-            |side: &&SideChat| !side.resting && side.chat.read(cx).screen != Screen::Conversation;
+            |side: &&SideChat| side.beside() && side.chat.read(cx).screen != Screen::Conversation;
         let mut pages: Vec<_> = self.split.chats.iter().filter(on_page).collect();
         pages.sort_by_key(|side| Some(side.session.as_str()) != active);
         let page = pages.first().map(|side| side.session.clone());
@@ -540,7 +590,12 @@ impl Workspace {
         }
     }
 
-    fn close_in_split(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_in_split(
+        &mut self,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.open_split().map(|split| split.id) else {
             return;
         };
@@ -691,7 +746,7 @@ impl Workspace {
     /// Rest every chat but those of `keep`.
     fn rest_all(&mut self, keep: &[String], cx: &mut Context<Self>) {
         for side in &mut self.split.chats {
-            if !side.resting && !keep.contains(&side.session) {
+            if side.beside() && !keep.contains(&side.session) {
                 side.resting = true;
                 side.chat.update(cx, |chat, cx| chat.rest(cx));
             }
@@ -702,7 +757,7 @@ impl Workspace {
     }
 
     /// Let go of the resting chats that are done.
-    fn drop_rested(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn drop_rested(&mut self, cx: &mut Context<Self>) {
         let done = |side: &SideChat| side.resting && side.chat.read(cx).at_rest(cx);
         let (gone, kept) = std::mem::take(&mut self.split.chats)
             .into_iter()
@@ -785,8 +840,8 @@ impl Workspace {
         if self.split.side(&session).is_some() {
             return;
         }
-        let there = self.split.chats.iter_mut().find(|s| s.session == session);
-        if let Some(side) = there {
+        let mut resting = self.split.chats.iter_mut().filter(|s| s.window.is_none());
+        if let Some(side) = resting.find(|s| s.session == session) {
             side.resting = false;
             side.chat.update(cx, |chat, cx| chat.wake(window, cx));
             return;
@@ -808,6 +863,17 @@ impl Workspace {
             chat
         });
         self.adopt_side_chat(&chat, cx);
+        self.keep_beside(session, chat, None, window, cx);
+    }
+
+    pub(super) fn keep_beside(
+        &mut self,
+        session: String,
+        chat: Entity<Workspace>,
+        own_window: Option<chat_window::ChatWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Something it was waiting for may have finished.
         let watch = cx.observe_in(&chat, window, |this, chat, window, cx| {
             this.follow_beside(chat.entity_id(), window, cx);
@@ -815,6 +881,7 @@ impl Workspace {
             this.settle_page(cx);
             this.settle_panel(window, cx);
             this.run_pending_command(window, cx);
+            this.settle_chat_window(&chat, cx);
             if this.split.chats.iter().any(|side| side.resting) {
                 this.drop_rested(cx);
             }
@@ -824,6 +891,7 @@ impl Workspace {
             panel,
             session,
             chat,
+            window: own_window,
             resting: false,
             child: None,
             _watch: watch,
@@ -837,10 +905,11 @@ impl Workspace {
         if !self.owns_window() {
             return;
         }
+        self.settle_chat_windows(cx);
         if !self.splits_on() {
             let open = self.split.saved.shown().filter(|_| self.split.restored);
             let stays = open.and_then(Split::active).map(str::to_owned);
-            if !self.split.chats.is_empty() {
+            if self.split.chats.iter().any(SideChat::beside) {
                 self.arrange_split(window, cx);
             }
             if !self.settings.side_by_side {
@@ -1005,6 +1074,9 @@ impl Workspace {
     /// The mouse went down on this chat's composer, which keeps it from the
     /// chat behind.
     pub(in crate::ui) fn composer_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_own_window() {
+            return;
+        }
         let me = cx.entity_id();
         if !self.ask_window(window, cx, move |this, window, cx| {
             let mut chats = this.split.chats.iter();
@@ -1034,7 +1106,7 @@ impl Workspace {
         let Some(now) = now.filter(|now| now.as_str() != side.session) else {
             return;
         };
-        let (was, resting) = (side.session.clone(), side.resting);
+        let (was, resting) = (side.session.clone(), !side.beside());
         self.split.chats[at].session = now.to_string();
         if resting {
             return;
@@ -1072,7 +1144,7 @@ impl Workspace {
 
     /// This chat goes off the screen. What is typed in it is the store's, for
     /// whoever shows its session next; what it started, it finishes.
-    fn rest(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rest(&mut self, cx: &mut Context<Self>) {
         if self.resting {
             return;
         }
@@ -1088,8 +1160,8 @@ impl Workspace {
     }
 
     /// Back on the screen, with what was typed for its session meanwhile.
-    fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.resting {
+    pub(in crate::ui) fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.resting || self.selected_in_window().is_some() {
             return;
         }
         self.resting = false;
@@ -1110,6 +1182,16 @@ impl Workspace {
 
     /// Nothing this chat started is unfinished: it can go.
     fn at_rest(&self, cx: &App) -> bool {
+        let windows = self.viewer_popped_out()
+            || self.terminal_in_window()
+            || self.browser_in_window()
+            || self.has_unsaved_edits(cx)
+            || self.half_written_comment(cx);
+        !(windows || self.waits_for_hub())
+    }
+
+    /// Something was sent and is not answered.
+    pub(super) fn waits_for_hub(&self) -> bool {
         let (view, extras) = (&self.view, &self.extras);
         let waits = !view.sessions.sending.is_empty()
             || view.shell.busy
@@ -1129,12 +1211,7 @@ impl Workspace {
             || self.review_out()
             || self.resuming.is_some()
             || self.spawn_pending;
-        let windows = self.viewer_popped_out()
-            || self.terminal_in_window()
-            || self.browser_in_window()
-            || self.has_unsaved_edits(cx)
-            || self.half_written_comment(cx);
-        !(waits || started || windows)
+        waits || started
     }
 
     /// Before the window goes: every other chat's editor asks about its
@@ -1147,7 +1224,21 @@ impl Workspace {
     ) -> bool {
         self.split.asking = None;
         for side in &self.split.chats {
-            if side.chat.update(cx, |chat, cx| !ask(chat, window, cx)) {
+            let own = side.window.as_ref().map(|window| window.handle);
+            let asks = match own {
+                Some(own) => own.update(cx, |_, window, cx| {
+                    let asks = side.chat.update(cx, |chat, cx| !ask(chat, window, cx));
+                    if asks {
+                        window.activate_window();
+                    }
+                    asks
+                }),
+                None => Ok(side.chat.update(cx, |chat, cx| !ask(chat, window, cx))),
+            };
+            if asks.unwrap_or_else(|_| side.chat.read(cx).has_unsaved_edits(cx)) {
+                if own.is_some() {
+                    return false;
+                }
                 self.split.asking = Some(side.session.clone());
                 self.new_session = false;
                 self.screen = Screen::Conversation;
@@ -1217,7 +1308,7 @@ impl Workspace {
         for side in &self.split.chats {
             // One off the screen has no part in the window: when its editor
             // asks, that is over the chat.
-            let offered = room.filter(|_| !side.resting);
+            let offered = room.filter(|_| side.beside());
             let was = side.chat.read(cx).panel.offered;
             if was != offered {
                 // Its panel is drawn after this; the chat itself changes
@@ -1231,7 +1322,8 @@ impl Workspace {
                 }
             }
             let asks = self.split.asking.as_ref() == Some(&side.session);
-            let on = asks || showing && !side.resting && drawn(&side.session);
+            let on =
+                asks || side.window.is_some() || showing && !side.resting && drawn(&side.session);
             if side.chat.read(cx).on_screen != on {
                 let chat = side.chat.downgrade();
                 window.defer(cx, move |window, cx| {
@@ -1487,7 +1579,7 @@ impl Workspace {
         for side in &self.split.chats {
             let wanted = match asking {
                 Some(asking) => *asking == side.session,
-                None => !side.resting,
+                None => side.beside(),
             };
             let Some(bounds) = self.split.slots.get(&side.session).filter(|_| wanted) else {
                 continue;
@@ -1685,7 +1777,6 @@ impl Workspace {
     }
 
     /// The other chats of this window, on screen or finishing.
-    #[cfg(all(test, feature = "ui-tests"))]
     pub(in crate::ui) fn chats_beside(&self) -> Vec<(String, Entity<Workspace>, bool)> {
         let chats = self.split.chats.iter();
         chats
@@ -1711,6 +1802,6 @@ impl Workspace {
     /// covers the chat in use: no key is the window's then.
     pub(in crate::ui) fn side_viewer_owns_keys(&self, window: &Window, cx: &App) -> bool {
         let mut chats = self.split.chats.iter();
-        chats.any(|side| !side.resting && side.chat.read(cx).viewer_owns_keys(window, cx))
+        chats.any(|side| side.beside() && side.chat.read(cx).viewer_owns_keys(window, cx))
     }
 }

@@ -1025,6 +1025,10 @@ pub struct Workspace {
     viewer_return: Option<FocusHandle>,
     /// This workspace's window, for viewer actions from a popped-out window.
     main_window: Option<gpui::AnyWindowHandle>,
+    /// For a chat in a window of its own (`main_window` is that one): the
+    /// app's main window.
+    home_window: Option<gpui::AnyWindowHandle>,
+    own_window_title: String,
     list: ListState,
     /// What is typed and not sent, shared with the window's other chats.
     unsent: sessions::unsent::Store,
@@ -1575,6 +1579,8 @@ impl Workspace {
             focus,
             viewer_return: None,
             main_window: Some(window.window_handle()),
+            home_window: None,
+            own_window_title: String::new(),
             list,
             unsent,
             receipts: ReceiptLog::default(),
@@ -1771,7 +1777,7 @@ impl Workspace {
     /// registry for the whole window, so its writes stay in order.
     fn touch_project(&mut self, path: String, window: &Window, cx: &mut Context<Self>) {
         let asked = path.clone();
-        if self.ask_window(window, cx, move |this, window, cx| {
+        if self.tell_window(window, cx, move |this, window, cx| {
             this.touch_project(asked, window, cx)
         }) {
             return;
@@ -2705,6 +2711,16 @@ impl Workspace {
                 });
                 return true;
             }
+            let to = match &command {
+                Command::Select(id) => id.to_string(),
+                Command::OpenRecent(session) => session.id.to_string(),
+                _ => String::new(),
+            };
+            // One in a window of its own is there.
+            if self.raise_chat_window(&to, cx) {
+                return true;
+            }
+            self.split.last_raised = None;
             self.leave_split_for_one(cx);
         }
         let selection = match &command {
@@ -3221,7 +3237,18 @@ impl Workspace {
             self.click_lookout(cx);
             return;
         }
-        let index = stop - lookout;
+        // One in a window of its own is passed over.
+        let count = rows.len() as isize;
+        let from = (stop - lookout) as isize;
+        let index = (0..count)
+            .map(|n| (from + n * step.signum()).rem_euclid(count) as usize)
+            .find(|&index| {
+                let session = &self.view.sessions.roster[rows[index]];
+                self.chat_in_window(session.id.as_str()).is_none()
+            });
+        let Some(index) = index else {
+            return;
+        };
         self.reveal_sidebar_session(index, cx);
         self.command(
             Command::Select(self.view.sessions.roster[rows[index]].id.clone()),
@@ -3413,6 +3440,8 @@ impl Workspace {
                 Screen::Conversation => {
                     if let Some(split) = self.render_split(window, cx) {
                         split
+                    } else if let Some(note) = self.render_chat_elsewhere(cx) {
+                        note.into_any_element()
                     } else {
                         let (narrow, compact) = self.chat_fit(window);
                         self.render_conversation(narrow, compact, window, cx)
@@ -3465,6 +3494,7 @@ impl Render for Workspace {
         if self.owns_window() {
             self.settle_split(window, cx);
         }
+        self.settle_own_window(window);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);
@@ -3474,7 +3504,9 @@ impl Render for Workspace {
                 .read(cx)
                 .render_browser_overlay(self.terminal.origin, cx),
             // The window draws what is docked there.
-            None if !self.owns_window() && self.dock(window).is_some() => None,
+            None if !self.owns_window() && !self.in_own_window() && self.dock(window).is_some() => {
+                None
+            }
             None => self.render_browser_overlay(self.terminal.origin, cx),
         };
         let main = gpui::AnyView::from(self.main.clone());

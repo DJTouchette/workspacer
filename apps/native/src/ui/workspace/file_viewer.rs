@@ -180,6 +180,8 @@ pub(in crate::ui) enum Pending {
     Close,
     /// Show `deferred`.
     Replace,
+    /// Close the window of this one chat.
+    CloseChat,
     /// Close the main window (quit), after the user decides.
     CloseWindow,
     FinishUpdate,
@@ -340,7 +342,12 @@ impl PreviewPane {
             self.deferred = Some(state.clone());
             if !matches!(
                 self.pending,
-                Some(Pending::Close | Pending::CloseWindow | Pending::FinishUpdate)
+                Some(
+                    Pending::Close
+                        | Pending::CloseChat
+                        | Pending::CloseWindow
+                        | Pending::FinishUpdate
+                )
             ) {
                 self.pending = Some(Pending::Replace);
             }
@@ -921,6 +928,11 @@ impl PreviewPane {
         self.resolve(pending, window, cx);
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn forget_edits_for_tests(&mut self) {
+        self.dirty = false;
+    }
+
     /// Unsaved-changes prompt: keep editing; a waiting chat link is dropped,
     /// and an update armed to install on quit is withdrawn.
     fn pending_cancel(&mut self, cx: &mut Context<Self>) {
@@ -955,6 +967,12 @@ impl PreviewPane {
             Pending::FinishUpdate => {
                 self.workspace_call(window, cx, |ws, window, cx| ws.install_update(window, cx))
             }
+            Pending::CloseChat => self.workspace_call(window, cx, |ws, window, cx| {
+                let me = cx.entity_id();
+                ws.tell_window(window, cx, move |this, _, cx| {
+                    this.chat_window_answered(me, cx)
+                });
+            }),
             Pending::CloseWindow => {
                 self.workspace_call(window, cx, |ws, window, cx| ws.close_when_saved(window, cx))
             }
@@ -1778,7 +1796,7 @@ impl Render for PreviewPane {
             let next = match &pending {
                 Pending::Open(target, _) => format!("before opening {}", target.name()),
                 Pending::Back => "before going back".into(),
-                Pending::Close => "before closing".into(),
+                Pending::Close | Pending::CloseChat => "before closing".into(),
                 Pending::CloseWindow => "before quitting".into(),
                 Pending::FinishUpdate => "before installing the update".into(),
                 Pending::Replace => match self.deferred.as_ref().map(|s| &s.request) {
@@ -2071,6 +2089,16 @@ impl Workspace {
         let Some(pane) = self.showing_pane().filter(|p| p.read(cx).dirty()) else {
             return true;
         };
+        // Its chat may rest, with nothing of it drawn: it comes back to ask.
+        let elsewhere = self.selected_in_window().map(str::to_owned);
+        if let Some(session) = elsewhere.filter(|_| !self.viewer_popped_out()) {
+            if !self.take_from_window(&session, cx) {
+                return false;
+            }
+            self.new_session = false;
+            self.screen = Screen::Conversation;
+            self.wake(window, cx);
+        }
         pane.update(cx, |pane, cx| pane.guard_close(pending, cx));
         match &self.chat.viewer.popout {
             Some(popout) => {
@@ -2082,6 +2110,15 @@ impl Workspace {
         }
         cx.notify();
         false
+    }
+
+    /// The window of this one chat is closing.
+    pub(in crate::ui) fn confirm_chat_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.confirm_close(Pending::CloseChat, window, cx)
     }
 
     /// The editor has a question up about its unsaved edits.
@@ -2097,7 +2134,7 @@ impl Workspace {
     /// An editor's question was answered: the next chat's asks, or the
     /// window closes.
     fn close_when_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ask_window(window, cx, |this, window, cx| {
+        if self.tell_window(window, cx, |this, window, cx| {
             this.close_when_saved(window, cx)
         }) {
             return;

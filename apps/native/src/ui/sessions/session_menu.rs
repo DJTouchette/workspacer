@@ -22,6 +22,7 @@ fn icon(item: Item) -> IconName {
     match item.icon() {
         "arrow-right" => IconName::ArrowRight,
         "panel-right" => IconName::PanelRight,
+        "external-link" => IconName::ExternalLink,
         "replace" => IconName::Replace,
         "circle-x" => IconName::CircleX,
         "redo" => IconName::Redo,
@@ -192,6 +193,7 @@ impl Workspace {
             pinned: self.requested_session.is_some(),
             archived: self.archived(session.id.as_str()),
             beside: self.may_open_beside(session.id.as_str()),
+            own_window: self.may_open_in_window(session.id.as_str()),
             finished_child: !session.parent_session_id.is_empty()
                 && wks_native::sessions::child_agents::session_finished(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
@@ -313,6 +315,7 @@ impl Workspace {
         match item {
             Item::Open => self.open_from_menu(&id, cx),
             Item::Beside => self.open_beside(id.as_str(), window, cx),
+            Item::OwnWindow => self.open_in_window(id.as_str(), window, cx),
             // Its chat is on screen: the page is shown there.
             Item::Rename if self.in_open_split(id.as_str()) => {
                 self.go_to_session(id, window, cx);
@@ -326,7 +329,9 @@ impl Workspace {
                 {
                     self.new_session = false;
                     self.open_feature(Screen::Session, window, cx);
-                } else {
+                } else if !self.send_to_window(id.as_str(), cx, |chat, window, cx| {
+                    chat.open_feature(Screen::Session, window, cx)
+                }) {
                     // Details read the selected session: open them once
                     // the selection has landed.
                     self.details_pending = Some(id.clone());
@@ -382,6 +387,9 @@ impl Workspace {
     }
 
     fn open_from_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if self.raise_chat_window(id.as_str(), cx) {
+            return;
+        }
         self.new_session = false;
         self.screen = Screen::Conversation;
         self.command(Command::Select(id.clone()), cx);

@@ -47,6 +47,11 @@ impl Workspace {
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
+        if self.send_to_window(session.id.as_str(), cx, |chat, window, cx| {
+            chat.start_summary_handoff(session, window, cx)
+        }) {
+            return;
+        }
         if !self.view.is_selected(session.id.as_str()) {
             self.extras.summary_pending = Some(session.id.to_string());
             self.command(Command::Select(session.id.clone()), cx);
