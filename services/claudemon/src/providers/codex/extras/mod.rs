@@ -140,6 +140,7 @@ enum Inflight {
         reply: oneshot::Sender<Result<(), String>>,
     },
     GoalGet,
+    GoalHold,
     CollaborationList,
     Readiness,
     TerminalsList,
@@ -173,6 +174,8 @@ pub(super) struct Extras {
     /// Terminals by Codex item id.
     terminals: HashMap<String, Terminal>,
     goal_requested: bool,
+    goal_active: bool,
+    headless: bool,
     /// This session's own log directory (see `codex_terminal_logs`); `None`
     /// when the platform names no local data dir (logs are then not kept).
     log_root: Option<PathBuf>,
@@ -248,6 +251,8 @@ impl Extras {
             collaboration,
             terminals: HashMap::new(),
             goal_requested: false,
+            goal_active: false,
+            headless: false,
             log_root: crate::providers::codex_terminal_logs::root()
                 .map(|root| root.join(session_id)),
             logged_total: 0,
@@ -259,8 +264,47 @@ impl Extras {
     }
 
     /// Share the session's live access level (registered after `new`).
-    pub(super) fn watch_access(&mut self, access: Arc<LiveCodexAccess>) {
+    /// `headless`: this client's turns carry the level, not a terminal's.
+    pub(super) fn watch_access(&mut self, access: Arc<LiveCodexAccess>, headless: bool) {
         self.access = Some(access);
+        self.headless = headless;
+    }
+
+    /// Whether a turn this client does not start itself (a review, a goal's
+    /// next step) would run at a higher level than the session's.
+    fn thread_has_more(&self) -> bool {
+        self.headless
+            && self
+                .access
+                .as_ref()
+                .is_some_and(|access| access.thread_has_more())
+    }
+
+    /// Pause an active goal that would go on at a level taken away.
+    pub(super) fn hold_goal(
+        &mut self,
+        conv: &ConversationStore,
+        out_tx: &mpsc::UnboundedSender<Value>,
+        thread_id: Option<&str>,
+    ) {
+        if !self.goal_active || !self.thread_has_more() {
+            return;
+        }
+        let Some(tid) = thread_id else { return };
+        // Until codex says it is active again.
+        self.goal_active = false;
+        self.send(
+            out_tx,
+            "thread/goal/set",
+            json!({ "threadId": tid, "status": "paused" }),
+            Inflight::GoalHold,
+        );
+        self.notice(
+            conv,
+            "The goal is paused: it would have gone on with the access this session had before. \
+             The new access applies from your next message; resume the goal after that."
+                .into(),
+        );
     }
 
     fn bypassed(&self) -> bool {
@@ -403,10 +447,21 @@ impl Extras {
                 Ok(result) => {
                     let goal = result.get("goal").and_then(CodexGoal::from_wire);
                     self.set_goal(store, goal);
+                    self.hold_goal(conv, out_tx, thread_id);
                 }
                 Err(err) => tracing::debug!(session = %self.session_id, error = %err,
                     "codex thread/goal/get unavailable — no goal on the snapshot"),
             },
+            Inflight::GoalHold => {
+                if let Err(err) = result {
+                    tracing::warn!(session = %self.session_id, error = %err, "codex goal pause refused");
+                    self.notice(
+                        conv,
+                        "Codex did not pause the goal. Stop the agent to end its turns at the earlier access."
+                            .into(),
+                    );
+                }
+            }
             Inflight::CollaborationList => match result {
                 Ok(result) => self.collaboration_listed(&result, store),
                 Err(err) => tracing::info!(session = %self.session_id, error = %err,
@@ -453,7 +508,8 @@ impl Extras {
         }
     }
 
-    fn set_goal(&self, store: &SessionStore, goal: Option<CodexGoal>) {
+    fn set_goal(&mut self, store: &SessionStore, goal: Option<CodexGoal>) {
+        self.goal_active = goal.as_ref().is_some_and(|goal| goal.status == "active");
         store.set_goal(&self.session_id, goal);
     }
 
@@ -576,6 +632,7 @@ impl Extras {
             "thread/goal/updated" => {
                 if let Some(goal) = params.get("goal").and_then(CodexGoal::from_wire) {
                     self.set_goal(store, Some(goal));
+                    self.hold_goal(conv, out_tx, thread_id);
                 }
             }
             "thread/goal/cleared" => self.set_goal(store, None),
@@ -825,6 +882,19 @@ impl Extras {
             let _ = reply.send(Err("the Codex thread is not joined yet".into()));
             return;
         };
+        let starts_turns = match &op {
+            CodexOp::Review { .. } => true,
+            CodexOp::SetGoal { status, .. } => {
+                status.as_deref().is_none_or(|status| status == "active")
+            }
+            _ => false,
+        };
+        if starts_turns && self.thread_has_more() {
+            let _ = reply.send(Err(
+                "the access chosen for this session applies from your next message, and this would run at the earlier one: send a message first".into(),
+            ));
+            return;
+        }
         let (method, params) = match &op {
             CodexOp::Review { target, delivery } => {
                 let mut p = json!({ "threadId": tid, "target": target });

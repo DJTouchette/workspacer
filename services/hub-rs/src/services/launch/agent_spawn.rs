@@ -1036,8 +1036,9 @@ impl SpawnCoordinator {
             }
         }
         // A handoff or a respawn: the source's sandboxed level goes with the
-        // work, so a client that could not read it does not widen it.
-        if params["provider"] == "codex" {
+        // work, so a client that could not read it does not widen it. A
+        // resumed session has its own, whatever it once went on from.
+        if previous.is_none() && params["provider"] == "codex" {
             for key in ["accountFrom", "continuesFrom"] {
                 if let Some(source) = self
                     .lifecycle

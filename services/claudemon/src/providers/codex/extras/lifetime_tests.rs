@@ -144,7 +144,7 @@ fn sandbox_notices_only_for_sandboxed_sessions_and_once() {
     let (store, conv, x, logs) = setup(false);
     let mut x = x.with_platform(true, logs);
     let access = LiveCodexAccess::new(CodexAccess::Full);
-    x.watch_access(access.clone());
+    x.watch_access(access.clone(), true);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let answer = |x: &mut Extras, rx: &mut mpsc::UnboundedReceiver<Value>, status: &str| {
         x.startup(&tx);
@@ -241,4 +241,45 @@ fn a_session_s_logs_are_capped_in_total() {
     assert_eq!(std::fs::read(&log).unwrap(), b"0123");
     drop(x);
     let _ = std::fs::remove_dir_all(logs.parent().unwrap());
+}
+
+/// Codex starts a goal's turns itself, at whatever the thread was last told.
+#[test]
+fn a_goal_or_review_waits_for_a_lower_level_to_reach_the_thread() {
+    let (store, conv, mut x, _) = setup(false);
+    let access = LiveCodexAccess::new(CodexAccess::Full);
+    x.watch_access(access.clone(), true);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let goal = json!({"method":"thread/goal/updated","params":{"threadId":"t",
+        "goal":{"objective":"ship","status":"active"}}});
+    x.observe(&goal, &store, &conv, &tx, Some("t"), false);
+    assert!(rx.try_recv().is_err());
+    access.set(CodexAccess::ReadOnly);
+    x.hold_goal(&conv, &tx, Some("t"));
+    let sent = rx.try_recv().unwrap();
+    assert_eq!(sent["method"], "thread/goal/set");
+    assert_eq!(sent["params"]["status"], "paused");
+    assert_eq!(notices(&conv), 1);
+    let mut ask = |x: &mut Extras, op: CodexOp| {
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        x.control(CodexControl { op, reply }, &tx, Some("t"));
+        (rx.try_recv().ok(), answer.try_recv().ok())
+    };
+    let set = |status: &str| CodexOp::SetGoal {
+        objective: None,
+        status: Some(status.into()),
+        token_budget: None,
+    };
+    let (sent, answer) = ask(&mut x, set("active"));
+    assert!(
+        sent.is_none()
+            && answer
+                .unwrap()
+                .unwrap_err()
+                .contains("send a message first")
+    );
+    assert!(ask(&mut x, set("paused")).0.is_some());
+    // The next `turn/start` told the thread.
+    access.told(CodexAccess::ReadOnly);
+    assert!(ask(&mut x, set("active")).0.is_some());
 }

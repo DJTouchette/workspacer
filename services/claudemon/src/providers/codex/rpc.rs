@@ -77,6 +77,13 @@ fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess) 
     if posture.user_reviews {
         params["approvalsReviewer"] = json!("user");
     }
+    if access == CodexAccess::Workspace {
+        // The user's own `[sandbox_workspace_write]` may open more.
+        params["config"] = json!({
+            "sandbox_workspace_write.network_access": false,
+            "sandbox_workspace_write.writable_roots": [],
+        });
+    }
 }
 
 /// The headless bootstrap `thread/start` (id 101) — this client creates the

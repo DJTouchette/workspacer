@@ -136,11 +136,11 @@ impl Access {
     pub fn words(&self) -> String {
         match self {
             Self::Session(Permission::ReadOnly) => {
-                "Read only: reads and runs what changes nothing; will wait for you for the rest"
+                "Reads files and runs commands that change nothing; will wait for you before it changes a file or goes online"
                     .into()
             }
             Self::Session(Permission::Workspace) => {
-                "Own folder only: never asks, changes files in its own folder and the temp folder, and is refused the rest"
+                "Never asks: changes files in its own folder and the temp folder only. Changes elsewhere, git commits and going online are refused"
                     .into()
             }
             Self::Session(Permission::Ask) => {
@@ -838,10 +838,10 @@ mod tests {
             "default"
         );
         for (mode, access, words) in [
-            ("read-only", ReadOnly, "Read only"),
-            ("workspace", Workspace, "Own folder only"),
+            ("read-only", ReadOnly, "Reads files"),
+            ("workspace", Workspace, "Never asks"),
             // From a newer release: the least access.
-            ("network", ReadOnly, "Read only"),
+            ("network", ReadOnly, "Reads files"),
         ] {
             let job = proposal(json!(mode), json!({"mode":mode,"source":"job"}));
             assert_eq!(job.access, Access::Session(access));

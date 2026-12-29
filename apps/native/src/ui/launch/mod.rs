@@ -841,7 +841,11 @@ impl Workspace {
 
     /// What the draft has to say before Start: a short failure, progress, or
     /// what is still missing. Nothing when it is simply ready.
-    fn launch_status(&self, busy: bool, detailed: bool) -> Option<(Option<IconName>, u32, String)> {
+    pub(in crate::ui) fn launch_status(
+        &self,
+        busy: bool,
+        detailed: bool,
+    ) -> Option<(Option<IconName>, u32, String)> {
         let p = self.palette();
         let provider = self.harness_name();
         let project = match self.launch_peer() {
@@ -891,6 +895,15 @@ impl Workspace {
             ))
         } else if project.is_none() {
             Some((None, p.muted, "Choose a project to start".into()))
+        } else if self.access_ceiling().is_none() && self.launch_access() != self.permission {
+            Some((
+                Some(IconName::TriangleAlert),
+                p.warning,
+                format!(
+                    "This hub is too old for {}: it will ask",
+                    self.permission.label()
+                ),
+            ))
         } else {
             None
         }
@@ -1537,7 +1550,6 @@ impl Workspace {
     pub(super) fn render_access_options(&self, busy: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let chosen = self.launch_access();
-        let withheld = chosen != self.permission && self.access_ceiling().is_none();
         div()
             .flex()
             .flex_col()
@@ -1608,16 +1620,6 @@ impl Workspace {
                     }))
                     .child(chosen.description()),
             )
-            .when(withheld, |d| {
-                d.child(chrome::notice_line(
-                    format!(
-                        "This hub’s Workspacer is too old for {}, so this session will ask.",
-                        self.permission.label()
-                    ),
-                    chrome::Tone::Warning,
-                    p,
-                ))
-            })
     }
 
     pub(super) fn render_launch_options(&self, busy: bool, cx: &mut Context<Self>) -> Div {

@@ -258,6 +258,10 @@ pub fn validate(job: &Job) -> Result<()> {
             if string(spawn, "cwd").trim().is_empty() || string(spawn, "prompt").trim().is_empty() {
                 bail!("spawn action needs cwd and prompt");
             }
+            codex_access::named(
+                string(spawn, "provider").trim(),
+                string(spawn, "permissionMode").trim(),
+            )?;
             if let Some(steps) = spawn.get("context").filter(|v| !v.is_null()) {
                 let steps = steps
                     .as_array()
@@ -2395,6 +2399,20 @@ mod tests {
             .unwrap();
         assert!(spawn.1.get("skipPermissions").is_none(), "{}", spawn.1);
         assert_eq!(spawn.1["permissionMode"], "plan");
+    }
+    #[test]
+    fn a_codex_level_needs_codex_named_with_it() {
+        let job = |provider: &str| -> Job {
+            serde_json::from_value(json!({"name":"x","trigger":{"kind":"manual"},
+                "action":{"kind":"spawn","spawn":{"cwd":"/p","prompt":"go",
+                    "provider":provider,"permissionMode":"workspace"}}}))
+            .unwrap()
+        };
+        assert!(validate(&job("codex")).is_ok());
+        for provider in ["", "claude"] {
+            let refused = validate(&job(provider)).unwrap_err().to_string();
+            assert!(refused.contains("only Codex"), "{refused}");
+        }
     }
     /// What an assistant's job may be is checked wherever it is stored,
     /// so a hand edit cannot widen it either.

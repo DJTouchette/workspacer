@@ -1852,10 +1852,14 @@ fn a_sandboxed_codex_default_starts_only_where_the_hub_lists_it(cx: &mut TestApp
                 this.access_choices(),
                 [Permission::Ask, Permission::FullAccess]
             );
+            this.select_project("/work/api", window, cx);
+            let (_, _, said) = this.launch_status(false, false).unwrap();
+            assert!(said.contains("too old for Own folder only"), "{said}");
             older.launch.codex_access = codex_levels();
             this.update_view(Arc::new(older), window, cx);
             assert_eq!(this.launch_access(), Permission::Workspace);
             assert_eq!(this.access_choices().len(), 4);
+            assert!(this.launch_status(false, false).is_none());
             this.choose_provider(Provider::Claude, window, cx);
             assert_eq!(this.launch_access(), Permission::Ask);
         });

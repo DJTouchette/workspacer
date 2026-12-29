@@ -31,6 +31,9 @@ pub fn named(provider: &str, mode: &str) -> Result<Option<CodexAccess>> {
         return Ok(Some(CodexAccess::read(mode)).filter(|level| level.is_sandboxed()));
     }
     if CodexAccess::known(mode).is_some_and(CodexAccess::is_sandboxed) {
+        if provider.is_empty() {
+            bail!("only Codex has the {mode:?} access level; name provider codex with it");
+        }
         bail!("only Codex has the {mode:?} access level; choose another for {provider}");
     }
     Ok(None)

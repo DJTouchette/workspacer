@@ -132,6 +132,7 @@ impl TurnTracker {
 pub(super) enum Inflight {
     /// Carries the model/effort switch the turn took with it, if any.
     TurnStart {
+        access: LevelSent,
         switch: Option<crate::session::ModelSwitch>,
     },
     Steer {
@@ -144,7 +145,7 @@ pub(super) enum Inflight {
     },
     ModelSwitch,
     /// The live access level, ahead of the next `turn/start`.
-    Access,
+    Access(LevelSent),
     Interrupt,
 }
 
@@ -463,6 +464,31 @@ pub(super) struct TurnInput {
     pub(super) next_switch: Option<crate::session::ModelSwitch>,
 }
 
+/// The access level one request states, until codex answers it.
+#[derive(Debug)]
+pub(super) struct LevelSent {
+    live: std::sync::Arc<crate::session::codex_access::LiveCodexAccess>,
+    level: workspacer_kernel::CodexAccess,
+}
+
+impl LevelSent {
+    fn now(policy: &TurnPolicy) -> Self {
+        policy.access.telling();
+        Self {
+            live: policy.access.clone(),
+            level: policy.access.get(),
+        }
+    }
+
+    fn took(&self) {
+        self.live.answered(Some(self.level));
+    }
+
+    fn refused(&self) {
+        self.live.answered(None);
+    }
+}
+
 impl TurnInput {
     pub(super) fn track(&mut self, id: u64, request: Inflight) {
         self.inflight.insert(id, request);
@@ -479,7 +505,7 @@ impl TurnInput {
     ) {
         if let Some(request) = access_update_request(*req_id + 1, thread_id, policy) {
             *req_id += 1;
-            self.track(*req_id, Inflight::Access);
+            self.track(*req_id, Inflight::Access(LevelSent::now(policy)));
             let _ = out_tx.send(request);
         }
     }
@@ -617,7 +643,8 @@ impl TurnInput {
             policy,
             switch.as_ref(),
         );
-        self.track(*req_id, Inflight::TurnStart { switch });
+        let access = LevelSent::now(policy);
+        self.track(*req_id, Inflight::TurnStart { access, switch });
         self.sent_images.extend(held.images.iter().cloned());
         // Whatever waited for a turn to end now joins the new one.
         for rest in &mut self.held {
@@ -725,17 +752,22 @@ impl TurnInput {
     ) -> Option<Vec<AgentUpdate>> {
         let request = self.inflight.remove(&id)?;
         let Some(err) = value.get("error") else {
+            if let Inflight::TurnStart { access, .. } | Inflight::Access(access) = &request {
+                access.took();
+            }
             // The turn took its switch: codex now runs what was asked for.
             return Some(match request {
                 Inflight::TurnStart {
                     switch: Some(switch),
+                    ..
                 } => switched(&switch),
                 _ => Vec::new(),
             });
         };
         let msg = error_message(Some(err)).unwrap_or_else(|| err.to_string());
         Some(match request {
-            Inflight::TurnStart { switch } => {
+            Inflight::TurnStart { switch, access } => {
+                access.refused();
                 tracing::warn!(session = %session_id, error = %err, "codex turn/start failed");
                 // Not applied, so the next turn asks again; a switch made
                 // since then wins over it.
@@ -794,7 +826,8 @@ impl TurnInput {
                 });
                 Vec::new()
             }
-            Inflight::Access => {
+            Inflight::Access(access) => {
+                access.refused();
                 tracing::warn!(session = %session_id, error = %err, "codex refused the access change; the next turn states it");
                 Vec::new()
             }

@@ -1063,6 +1063,7 @@ impl Fixture {
                 .unwrap_or(if codex { "gpt-6-astra" } else { "sonnet" }),
             "transport": "stream",
             "mode": "responding",
+            "settings": {"permissionMode": params["permissionMode"]},
         });
         // A provider switch's successor, as the hub lists it.
         let switched = params["continuesFrom"].as_str().filter(|s| !s.is_empty());
@@ -2195,7 +2196,6 @@ fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
             snapshot["label"] = json!("Session creation review");
             snapshot["provider"] = json!("codex");
             snapshot["model"] = json!("gpt-5.6-sol");
-            snapshot["livePermissionMode"] = json!("workspace");
             snapshot["mode"] = json!("responding");
             snapshot["ambientState"] = json!("streaming");
             snapshot["startedAt"] = json!(1790852400000i64);

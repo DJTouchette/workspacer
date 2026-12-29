@@ -1166,6 +1166,36 @@ async fn a_sandboxed_codex_level_is_never_widened() {
             }
         }
     }
+    // A continued session has its own level, whatever the one it went on from
+    // had: the user gave this one more access since.
+    let records = fixture.coordinator.lifecycle.records();
+    let (id, record) = records
+        .iter()
+        .find(|(_, record)| record.metadata["continuesFrom"].is_string())
+        .unwrap();
+    fixture
+        .coordinator
+        .lifecycle
+        .note_live_control(
+            id,
+            &record.generation,
+            &json!({"settings":{"permissionMode":"ask"}}),
+        )
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(id, &record.generation)
+        .await
+        .unwrap();
+    fixture
+        .coordinator
+        .spawn_sanitized(json!({"resumeSessionId":id}))
+        .await
+        .unwrap();
+    assert_eq!(last().2, "ask");
     // Only Codex has them.
     let refused = fixture
         .coordinator

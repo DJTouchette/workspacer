@@ -151,8 +151,10 @@ pub(super) async fn run_session(
             reattached_tui = Some(reattached.tui);
             instructions_sent = reattached.instructions_sent;
             terminal_access = reattached.started_at;
-            if terminal_access != access {
-                live_access.state_it();
+            if terminal_access != access
+                || crate::providers::codex_rollout::access_for(session_id).is_some()
+            {
+                live_access.thread_unknown();
             }
             Ok((reattached.server, reattached.ws, reattached.ws_url))
         }
@@ -377,7 +379,7 @@ pub(super) async fn run_session(
         );
         return Ok(());
     };
-    aux.watch_access(policy.access.clone());
+    aux.watch_access(policy.access.clone(), headless);
 
     let mut thread_id: Option<String> = resume_thread;
     // Whether our `thread/resume` has actually taken (we're receiving the thread's
@@ -611,9 +613,13 @@ pub(super) async fn run_session(
             // An access switch rides on the next `turn/start`. Codex starts
             // some turns by itself (a goal's next step), so where it takes
             // settings from us the thread is told at once as well.
-            _ = policy.access.changed(), if input.settings_update && subscribed => {
+            // Elsewhere such a turn has to wait for the user's next message.
+            _ = policy.access.changed(), if subscribed => {
                 if let Some(tid) = thread_id.as_deref() {
-                    input.send_access(&out_tx, &mut req_id, tid, &policy);
+                    if input.settings_update {
+                        input.send_access(&out_tx, &mut req_id, tid, &policy);
+                    }
+                    aux.hold_goal(conv, &out_tx, thread_id.as_deref());
                 }
             },
             control = status_rx.recv(), if status_open => match control {

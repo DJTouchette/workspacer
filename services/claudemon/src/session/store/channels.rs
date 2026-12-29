@@ -796,7 +796,15 @@ impl SessionStore {
             }
             current
         } else {
-            CodexAccess::known(mode).ok_or(PermissionSwitchError::Managed)?
+            let level = CodexAccess::known(mode).ok_or(PermissionSwitchError::Managed)?;
+            // A client that does not know a sandboxed level turns plan mode
+            // off with `ask`. That is not a choice of more access.
+            let leaves_plan = collaboration.as_ref().is_some_and(|c| c.is_plan());
+            if level == CodexAccess::Ask && leaves_plan && current.is_sandboxed() {
+                current
+            } else {
+                level
+            }
         };
         if !handle.can_switch(level) {
             let current = current.as_str();
