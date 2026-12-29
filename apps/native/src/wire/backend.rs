@@ -711,14 +711,14 @@ impl Backend {
         Ok(value)
     }
 
-    /// `pr.submitReview`: sent once and never again. When no answer came
-    /// back the review may be there, so that is an answer of its own
+    /// `pr.submitReview`, `pr.merge` and `pr.markReady`: sent once and never
+    /// again. When no answer came back it may be done, so that is an answer of its own
     /// (`{status: "uncertain"}`) and not a failure to try again. The hub
     /// allows 120 s.
-    pub async fn submit_review(&self, params: Value) -> Result<Value> {
+    pub async fn send_as_user(&self, method: &str, params: Value) -> Result<Value> {
         let sent = self
             .hub
-            .call_with_timeout(methods::PR_SUBMIT_REVIEW, params, Duration::from_secs(130))
+            .call_with_timeout(method, params, Duration::from_secs(130))
             .await;
         match sent {
             Err(error) if crate::workspace::pr_review::may_have_arrived(&error.to_string()) => {
