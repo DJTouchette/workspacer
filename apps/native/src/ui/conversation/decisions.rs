@@ -110,7 +110,7 @@ pub(in crate::ui) fn decision_chip(decision: &Decision, p: Palette) -> AnyElemen
         .into_any_element()
 }
 
-/// The note a denial carried, always in view under what it denied.
+/// The note a denial carried, or why the provider refused, always in view under what it denied.
 pub(in crate::ui) fn decision_note(decision: &Decision, p: Palette) -> Option<Div> {
     (!decision.note.is_empty()).then(|| {
         div()
@@ -120,7 +120,12 @@ pub(in crate::ui) fn decision_note(decision: &Decision, p: Palette) -> Option<Di
             .gap_2()
             .text_size(px(scale::META))
             .line_height(gpui::relative(1.45))
-            .child(div().flex_shrink_0().text_color(rgb(p.muted)).child("Note"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(p.muted))
+                    .child(decision.note_label()),
+            )
             .child(
                 div()
                     .flex_1()

@@ -44,7 +44,8 @@
     "projects.<path>.worktreeSetup is host-trusted too (each entry is shell text the hub",
     "runs in a new worktree) but its key is a caller-chosen folder and `projects` is",
     "replaced wholesale, so it is not in `paths`: merge_patch keeps what is stored for",
-    "that folder and ignores what a bus caller sent (services/hub-rs/tests/config.rs).",
+    "that folder and ignores what a bus caller sent, and refuses a save that would",
+    "remove a project that has some (services/hub-rs/tests/config.rs).",
     "",
     "A value is ALSO host-trusted when it decides how remote access is secured.",
     "`remote` is a whole section: remote.legacyTokenLinks turns bearer-in-URL links",
@@ -61,6 +62,11 @@
     "shorten. browser.allowAllSites answers for the user which sites an agent may",
     "open, so an agent must not turn it on. (homepage, bookmarks and hibernateAfter beside them belonged to the",
     "retired Electron app; nothing reads them over the bus.)",
+    "",
+    "Writable on purpose, because paired devices change them in Settings: the folders",
+    "agents.worktreeRoot and agents.lookout.cwd, and the switches that let agents run",
+    "without asking (agents.*FullAccess, agents.lookout.fullAccess,",
+    "claude.skipPermissionsDefault, claude.defaultPermissionMode).",
     "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
     "DELEGATE_CATALOG_TO_BRAIN) and the desktop's own bus handler (hubCapabilities.ts).",
@@ -284,7 +290,7 @@
       }
     },
     {
-      "name": "a host-trusted path with a non-object parent is left alone",
+      "name": "a host-trusted path with a non-object parent is dropped: merged, it would erase the key",
       "partial": {
         "agents": "not-an-object",
         "ui": {
@@ -292,7 +298,6 @@
         }
       },
       "expected": {
-        "agents": "not-an-object",
         "ui": {
           "theme": "dark"
         }

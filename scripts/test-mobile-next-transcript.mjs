@@ -166,6 +166,10 @@ for (const simple of [true, false]) {
     assert.ok(closed.includes('Denied') && closed.includes('Open a &lt;PR&gt;') && closed.includes('git push -f'), 'closed work shows a denial and its note');
     assert.ok(!closed.includes('failed') && !closed.includes('circle-x'), 'a denied call did not fail');
   }
+  // Nobody was asked: the provider refused it by itself, and says why.
+  const blocked = render(fold([use, settledBy({ outcome: 'blocked', note: 'Auto mode: skips review' }), result]), { simple }).join('');
+  assert.ok(blocked.includes('Blocked') && blocked.includes('Why') && blocked.includes('Auto mode: skips review'), 'closed work shows what was blocked and why');
+  assert.ok(!blocked.includes('failed') && !blocked.includes('Allowed'), 'a blocked call neither failed nor went ahead');
   const open = new Set(['s:t:t1', 's:w:t1:t1', 's:w:t1']);
   const opened = render(fold([use, settledBy({ outcome: 'allowed_always', rule: 'git push' })]), { simple, open }).join('');
   assert.match(opened, /class="dchip" title="git push">.*Allowed this session/s);

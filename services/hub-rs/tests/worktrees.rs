@@ -830,6 +830,30 @@ async fn a_projects_worktrees_say_what_each_still_holds() {
     assert!(plain["branch"].is_null());
 }
 
+/// `status.showUntrackedFiles=no` hides new files from the user's own
+/// `git status`; a worktree that holds some is still not clean.
+#[tokio::test]
+async fn new_files_count_whatever_git_status_is_told_to_show() {
+    let repo = Cloned::new();
+    let made = repo.made("quiet", None).await;
+    let tree = Path::new(made["path"].as_str().unwrap());
+    git(
+        &repo.project,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    std::fs::create_dir_all(tree.join("fresh")).unwrap();
+    for name in ["fresh/a.txt", "fresh/b.txt"] {
+        std::fs::write(tree.join(name), "new").unwrap();
+    }
+    assert_eq!(git(tree, &["status", "--porcelain"]), "");
+    let checked = ask("worktrees.check", json!({"cwd":tree})).await;
+    assert_eq!(checked["changes"], 2, "{checked}");
+    let listed = ask("worktrees.list", json!({"cwd":repo.project})).await;
+    let rows = listed["worktrees"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["branch"] == "wks/quiet");
+    assert_eq!(row.unwrap()["changes"], 2, "{listed}");
+}
+
 #[tokio::test]
 async fn a_deleted_worktree_is_made_again_from_its_branch() {
     let repo = Cloned::new();

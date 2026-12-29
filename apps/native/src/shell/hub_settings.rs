@@ -150,6 +150,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         // Off unless exactly true, like the hub's `prewarm_resume`.
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
+        // Likewise, like the hub's `keep_awake::enabled`.
+        "keepAwake": config["agents"]["keepAwake"] == true,
         // Likewise, like the hub's `prompt_suggestions`.
         "promptSuggestions": config["sessions"]["promptSuggestions"] == true,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
@@ -247,6 +249,9 @@ pub struct HubSettings {
     /// `sessions.prewarmResume`: opening a paused Claude session starts its
     /// CLI ahead of the message that resumes it.
     pub prewarm_resume: bool,
+    /// `agents.keepAwake`: the hub's computer does not go to sleep while
+    /// agents work on it.
+    pub keep_awake: bool,
     /// `sessions.promptSuggestions`: Claude suggests the next prompt after a
     /// turn, in the sessions the user starts.
     pub prompt_suggestions: bool,
@@ -416,6 +421,7 @@ mod tests {
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "prewarmResume": false,
+                "keepAwake": false,
                 "promptSuggestions": false,
                 "lookoutSummaries": true,
                 "simpleChat": null,
@@ -535,6 +541,14 @@ mod tests {
         for (value, on) in [(json!(true), true), (json!("true"), false)] {
             let read = hub_settings(&json!({"browser": {"allowAllSites": value}}));
             assert_eq!(read["browserAllowAllSites"], on);
+        }
+        for (value, on) in [(json!(true), true), (json!("true"), false)] {
+            let read = hub_settings(&json!({"agents": {"keepAwake": value}}));
+            assert_eq!(read["keepAwake"], on);
+            assert_eq!(
+                <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.keep_awake),
+                Some(on)
+            );
         }
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);

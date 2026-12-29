@@ -170,7 +170,7 @@ pub(super) fn badge(state: &str) -> String {
 pub(super) fn state_color(t: &Theme, state: &str) -> Color {
     match state.to_lowercase().as_str() {
         "approval" | "question" | "needs site" => t.warn,
-        "limit" | "interrupted" | "no activity" => t.warn,
+        "limit" | "interrupted" | "blocked" | "no activity" => t.warn,
         "error" | "failed" => t.bad,
         _ => t.ok,
     }
