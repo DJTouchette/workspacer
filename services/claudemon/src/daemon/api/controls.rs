@@ -55,6 +55,10 @@ pub(super) async fn post_signal(
         tokio::task::spawn_blocking(move || crate::session_load::Leftovers::of(&session)).await;
     let signal = payload.signal;
     if payload.only_processes {
+        // Continued this moment: its new agent may be listed.
+        if store.is_managed(&id) || store.wrapper(&id).is_some() {
+            return (StatusCode::CONFLICT, "the session is running again").into_response();
+        }
         return match leftovers {
             Ok(leftovers) => {
                 tokio::spawn(leftovers.end());

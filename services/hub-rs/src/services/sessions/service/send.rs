@@ -311,8 +311,9 @@ impl Sessions {
         }
         if processes {
             // Only those: the engine keeps the session as it does without
-            // `processes`. Under the lock above, so no
-            // agent of a resume is among them.
+            // `processes`. Under the lock above no
+            // message resumes it meanwhile, and the engine refuses when it
+            // runs again some other way.
             let only = json!({"signal":"SIGTERM","processes":true,"only_processes":true});
             self.request("POST", format!("/sessions/{id}/signal"), Some(only))
                 .await?;
