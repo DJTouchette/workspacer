@@ -133,6 +133,7 @@
     "remote.tokenGetOrCreate",
     "remote.tokenRevoke",
     "remote.tokensList",
+    "search.files",
     "search.project",
     "sessionArchive.get",
     "sessionArchive.set",

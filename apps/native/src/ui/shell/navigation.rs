@@ -855,6 +855,11 @@ impl Workspace {
             .on_action(chat_action(cx, Self::ref_accept))
             .on_action(chat_action(cx, Self::ref_enter))
             .on_action(chat_action(cx, Self::ref_close))
+            .on_action(chat_action(cx, Self::mention_up))
+            .on_action(chat_action(cx, Self::mention_down))
+            .on_action(chat_action(cx, Self::mention_accept))
+            .on_action(chat_action(cx, Self::mention_enter))
+            .on_action(chat_action(cx, Self::mention_close))
             .on_action(chat_action(cx, Self::composer_enter))
             .on_action(chat_action(cx, |this, _: &NormalMode, window, cx| {
                 this.normal_mode(window, cx)

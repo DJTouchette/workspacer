@@ -620,6 +620,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "fs.stat"
             | "fs.watch"
             | "fs.unwatch"
+            | "search.files"
             | "search.project"
             | "git.log"
             | "pr.providers"

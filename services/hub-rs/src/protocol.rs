@@ -133,6 +133,11 @@ pub struct Frame {
     /// the host waking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sleeps_when_idle: bool,
+    /// Hello only: a `sessions.sendMessage` sent again under the same
+    /// `messageUuid` is not delivered twice, so a client that heard no answer
+    /// may send it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sends_once: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

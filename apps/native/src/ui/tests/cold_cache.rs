@@ -64,7 +64,7 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, session: 
                 Arc::new({
                     let mut view = View::default();
                     view.shell.connected = true;
-                    view.sessions.selected = Some("a".into());
+                    view.sessions.selected = Some(session.id.clone());
                     view.sessions.roster = Arc::new(vec![session]);
                     // The hub's open set lists it, not ended: Paused.
                     view.sessions.set_open(Some(
@@ -237,4 +237,132 @@ fn the_cold_note_offers_to_start_fresh_from_a_summary(cx: &mut TestAppContext) {
             wks_native::launch::handoff::Brief::Summary
         );
     });
+}
+
+/// Compact goes to the driver of a live session, and as a message to a paused
+/// Claude one, which starts it again. Nothing is compacted unasked.
+#[gpui::test]
+fn the_cold_note_compacts_when_pressed(cx: &mut TestAppContext) {
+    let _clock = Clock::at(T0 + 90 * MINUTE);
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    workspace.update(&mut visual, |this, _| this.demo = false);
+    let calls = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        let mut calls = Vec::new();
+        while let Ok(command) = commands.try_effect() {
+            if let Command::Act { action, .. } = command {
+                calls.push(action.wire("a"));
+            }
+        }
+        calls
+    };
+    let live = |provider: &str| {
+        let mut session = paused(624_000);
+        session.mode = Some("input".into());
+        session.transport = "stream".into();
+        session.provider = provider.into();
+        session
+    };
+    let by_message = (
+        wks_native::kernel::methods::SESSIONS_SEND_MESSAGE,
+        serde_json::json!({"sessionId":"a","text":"/compact","resumePaused":true}),
+    );
+    let by_driver = (
+        wks_native::kernel::methods::SESSIONS_COMPACT,
+        serde_json::json!({"sessionId":"a"}),
+    );
+    let mut terminal = live("claude");
+    terminal.transport = "pty".into();
+    for (session, expected) in [
+        (paused(624_000), &by_message),
+        (terminal, &by_message),
+        (live("claude"), &by_driver),
+        (live("codex"), &by_driver),
+    ] {
+        show(&workspace, &mut visual, session);
+        assert!(calls(&mut commands).is_empty(), "only when pressed");
+        let button = bounds_of(&mut visual, "cold-compact");
+        assert!(bounds_of(&mut visual, "cold-cache-actions").contains(&button.center()));
+        visual.simulate_click(button.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(calls(&mut commands), std::slice::from_ref(expected));
+    }
+    // Not where a message would not arrive as `/compact`: a paused Codex
+    // session has no driver to ask, a linked machine's is not woken by one,
+    // and the hub adds to a Lookout's and picks where a manager's goes.
+    let mut codex = paused(624_000);
+    codex.provider = "codex".into();
+    let mut linked = paused(624_000);
+    linked.id = "hub:box/a".into();
+    linked.status.paused = true;
+    let mut lookout = paused(624_000);
+    lookout.lookout = true;
+    let mut manager = paused(624_000);
+    manager.wake_target = true;
+    for session in [codex, linked, lookout, manager] {
+        let id = session.id.clone();
+        visual.update(|window, _| window.clear_debug_bounds());
+        show(&workspace, &mut visual, session);
+        workspace.read_with(&visual, |this, _| {
+            assert!(this.paused(&this.view.sessions.roster[0]), "{id:?}");
+        });
+        assert!(visual.debug_bounds("cold-start-fresh").is_some(), "{id:?}");
+        assert!(visual.debug_bounds("cold-compact").is_none(), "{id:?}");
+    }
+}
+
+/// A compaction leaves the last request's reading behind: neither the note
+/// nor the marks go on about a context that is no longer sent.
+#[gpui::test]
+fn a_compacted_session_is_not_cold_until_it_is_used_again(cx: &mut TestAppContext) {
+    let clock = Clock::at(T0 + 90 * MINUTE);
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut session = paused(624_000);
+    session.last_compact_at = Some(T0 + 89 * MINUTE);
+    show(&workspace, &mut visual, session.clone());
+    assert_eq!(note(&workspace, &visual), None);
+    assert!(visual.debug_bounds("sidebar-cold-0").is_none());
+
+    let cache = session.prompt_cache.as_mut().unwrap();
+    cache.last_request_at = T0 + 91 * MINUTE;
+    cache.expires_at = T0 + 96 * MINUTE;
+    clock.set(T0 + 97 * MINUTE);
+    show(&workspace, &mut visual, session);
+    assert!(note(&workspace, &visual).is_some());
+}
+
+/// While the agent waits for an answer it is in the middle of a turn: nothing
+/// to compact yet, and the status tab leaves the note's buttons free.
+#[gpui::test]
+fn a_waiting_agent_is_not_compacted(cx: &mut TestAppContext) {
+    let _clock = Clock::at(T0 + 90 * MINUTE);
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    workspace.update(&mut visual, |this, _| this.demo = false);
+    let mut waiting = paused(624_000);
+    waiting.mode = Some("approval".into());
+    waiting.transport = "stream".into();
+    show(&workspace, &mut visual, waiting);
+    assert!(visual.debug_bounds("cold-compact").is_none());
+    let actions = bounds_of(&mut visual, "cold-cache-actions");
+    let tab = bounds_of(&mut visual, "composer-notch");
+    assert!(actions.bottom() <= tab.top(), "{actions:?} {tab:?}");
+}
+
+/// In a narrow chat the buttons take their own line; the text keeps its width.
+#[gpui::test]
+fn the_cold_note_wraps_in_a_narrow_chat(cx: &mut TestAppContext) {
+    let _clock = Clock::at(T0 + 90 * MINUTE);
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    workspace.update(&mut visual, |this, _| this.demo = false);
+    visual.simulate_resize(size(px(480.), px(800.)));
+    show(&workspace, &mut visual, paused(624_000));
+    let note = bounds_of(&mut visual, "cold-cache-note");
+    let actions = bounds_of(&mut visual, "cold-cache-actions");
+    assert!(note.size.width < px(480.), "{note:?}");
+    assert!(note.size.height < px(130.), "{note:?}");
+    assert!(actions.left() >= note.left() && actions.right() <= note.right());
+    assert!(actions.bottom() <= note.bottom(), "{actions:?} {note:?}");
+    for button in ["cold-compact", "cold-start-fresh", "cold-cache-dismiss"] {
+        let button = bounds_of(&mut visual, button);
+        assert!(actions.contains(&button.center()));
+    }
 }

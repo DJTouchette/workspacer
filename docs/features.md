@@ -39,6 +39,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Changes per turn | Each turn that changed files in a git repository has a card with its files and diffs. "Restore files to before this turn" puts them back, with a preview and Undo; on Claude, "Rewind files to here" on a message opens it too. When another session worked in the folder, the card says so. Codex also has "Undo from here", which shortens the conversation and restores no files | Solid (not yet tried against every live provider) |
 | Background tasks | Claude's background shells and agents, each with a live log and a Stop button. See [background-tasks.md](features/background-tasks.md) | Working |
 | Usage | Limits per account in the sidebar, a context meter in the composer, and a note when a cold prompt cache will cost more. Costs are estimates, and newer GPT models show none | Working |
+| Name a file | Type `@` in the message box to find a file of the session's folder by name, on a linked machine too. The palette (`Ctrl/Cmd+K`) opens one. Files Git ignores are left out. App only | Working |
 | Attachments | Images and PDFs in the app, images from the phone | Working |
 | Codex Persistent mode | On models that offer it, `/persistent` keeps Codex working toward a goal within the turn | Partial (not yet tried on a live model that has it) |
 

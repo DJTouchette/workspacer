@@ -36,6 +36,17 @@ impl UsageState {
         self.report()?.evaluated_at
     }
 
+    /// Hold what another connection to the same hub read; returns whether it
+    /// is newer than, or fails otherwise than, what is held.
+    pub fn copy(&mut self, other: &Self) -> bool {
+        let older = other.evaluated_at() < self.evaluated_at();
+        if older || (other.report == self.report && other.error == self.error) {
+            return false;
+        }
+        *self = other.clone();
+        true
+    }
+
     /// Hold `report` (or none) and `error`; returns whether either changed.
     pub fn settle(&mut self, report: Option<UsageReport>, error: Option<String>) -> bool {
         if report.as_ref() == self.report() && error == self.error {

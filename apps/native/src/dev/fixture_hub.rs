@@ -617,6 +617,21 @@ impl Fixture {
             methods::FS_LIST_ENTRIES => {
                 fixture_listing(params["path"].as_str().unwrap_or_default())
             }
+            methods::SEARCH_FILES => {
+                let query = params["query"].as_str().unwrap_or_default().to_lowercase();
+                let files: Vec<_> = [
+                    "README.md",
+                    "src/main.rs",
+                    "src/settings.rs",
+                    "src/ui/sidebar.rs",
+                    "docs/first steps.md",
+                ]
+                .into_iter()
+                .filter(|path| path.to_lowercase().contains(&query))
+                .map(|path| json!({"path": path}))
+                .collect();
+                json!({"root": params["cwd"], "files": files, "more": false, "truncated": false})
+            }
             methods::TERMINALS_CREATE => {
                 let shell = format!("fixture-shell-{}", self.shells.len() + 1);
                 let cwd = params["cwd"].as_str().unwrap_or_default().to_owned();
