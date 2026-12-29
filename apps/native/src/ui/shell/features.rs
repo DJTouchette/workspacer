@@ -188,6 +188,8 @@ pub(in crate::ui) struct Extras {
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
+    /// This install's hub runs as a service, not in this process.
+    pub hub_service: bool,
     /// No address was given: what to offer while no hub answers here.
     pub start_local: Option<super::start_local::StartLocal>,
     /// The data folder and whether an import is already recorded there, when
@@ -542,6 +544,7 @@ impl Extras {
             confirm_end: None,
             resume: None,
             local_paths: false,
+            hub_service: false,
             start_local: None,
             electron_import: None,
             electron_import_requested: false,
@@ -829,6 +832,9 @@ impl Workspace {
         self.extras.local_paths = local_paths;
         self.settings.keep_running = keep_running.get();
         self.extras.keep_running = keep_running;
+    }
+    pub fn configure_hub_service(&mut self, service: bool) {
+        self.extras.hub_service = service;
     }
     /// Offer Settings → About's "Import from the Electron app" for the data
     /// folder this install owns.

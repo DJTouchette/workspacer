@@ -57,7 +57,14 @@ impl Workspace {
                 false,
             )
         } else if self.extras.local_paths {
-            if self.view.shell.notice.is_empty()
+            if self.extras.hub_service && self.has_connected {
+                (
+                    "Reconnecting…",
+                    "Reconnecting to your workspace",
+                    "Its hub is a service that starts again by itself. If you stopped it, run `workspacer service start`. If you removed it, restart the app.",
+                    true,
+                )
+            } else if self.view.shell.notice.is_empty()
                 || self.view.shell.notice.starts_with("Starting Rust backend")
             {
                 (
