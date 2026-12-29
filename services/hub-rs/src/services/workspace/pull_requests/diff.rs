@@ -269,10 +269,14 @@ async fn gitlab(gitlab: &Gitlab, pr: &PrRef, at: &At) -> Result<Files> {
 fn gitlab_file(node: &Value) -> Option<FileDiff> {
     let old = text(node, "old_path");
     let path = text(node, "new_path").or_else(|| old.clone())?;
-    let patch = hunks(node["diff"].as_str().unwrap_or_default());
+    let diff = node["diff"].as_str().unwrap_or_default();
+    let patch = hunks(diff);
     let missing = patch.is_none().then(|| {
         if node["too_large"] == true || node["collapsed"] == true {
             Missing::Large
+        } else if diff.is_empty() && !node["too_large"].is_boolean() {
+            // An older GitLab leaves a diff out without a word.
+            Missing::Unread
         } else {
             Missing::NoText
         }
@@ -339,14 +343,19 @@ async fn azure(azure: &Azure, pr: &PrRef, at: &At) -> Result<Files> {
     let ids: Vec<_> = changes
         .iter()
         .take(MAX_CONTENTS)
-        .map(|change| (change.old.clone(), change.new.clone()))
+        .map(|change| (change.old.clone(), change.new.clone(), change.status))
         .collect();
     let contents: Vec<(Side, Side)> = stream::iter(ids)
-        .map(|(old, new)| async move { tokio::join!(side(azure, pr, old), side(azure, pr, new)) })
+        .map(|(old, new, status)| async move {
+            tokio::join!(
+                side(azure, pr, old, status != 'A'),
+                side(azure, pr, new, status != 'D')
+            )
+        })
         .buffered(8)
         .collect()
         .await;
-    let mut patches = compare(&contents).await?;
+    let (contents, mut patches) = compare(contents).await?;
     let files = changes
         .into_iter()
         .enumerate()
@@ -426,9 +435,13 @@ enum Side {
     Unread,
 }
 
-async fn side(azure: &Azure, pr: &PrRef, id: Option<String>) -> Side {
+/// `there`: the file is on this side, so it has an id.
+async fn side(azure: &Azure, pr: &PrRef, id: Option<String>, there: bool) -> Side {
     let Some(id) = id else {
-        return Side::Content(Vec::new());
+        return match there {
+            true => Side::Unread,
+            false => Side::Content(Vec::new()),
+        };
     };
     match azure.blob(&pr.repo, &id, MAX_CONTENT).await {
         Ok(Some(content)) => Side::Content(content),
@@ -441,23 +454,29 @@ async fn side(azure: &Azure, pr: &PrRef, id: Option<String>) -> Side {
 }
 
 /// The patch of each pair of contents that differ, with its index.
-async fn compare(contents: &[(Side, Side)]) -> Result<Vec<(usize, String)>> {
-    let dir = tempfile::tempdir()?;
-    for name in ["a", "b"] {
-        std::fs::create_dir(dir.path().join(name))?;
-    }
-    // Named by index: a path out of a pull request never becomes one here.
-    for (index, pair) in contents.iter().enumerate() {
-        if let (Side::Content(old), Side::Content(new)) = pair {
-            let name = index.to_string();
-            std::fs::write(dir.path().join("a").join(&name), old)?;
-            std::fs::write(dir.path().join("b").join(&name), new)?;
+async fn compare(contents: Vec<(Side, Side)>) -> Result<(Vec<(Side, Side)>, Vec<(usize, String)>)> {
+    // Up to 200 MB: not on a thread that serves other calls.
+    let (dir, contents) = tokio::task::spawn_blocking(move || {
+        let dir = tempfile::tempdir()?;
+        for name in ["a", "b"] {
+            std::fs::create_dir(dir.path().join(name))?;
         }
-    }
-    Ok(parse(&git::compare(dir.path()).await?)
+        // Named by index: a path out of a pull request never becomes one here.
+        for (index, pair) in contents.iter().enumerate() {
+            if let (Side::Content(old), Side::Content(new)) = pair {
+                let name = index.to_string();
+                std::fs::write(dir.path().join("a").join(&name), old)?;
+                std::fs::write(dir.path().join("b").join(&name), new)?;
+            }
+        }
+        anyhow::Ok((dir, contents))
+    })
+    .await??;
+    let patches = parse(&git::compare(dir.path()).await?)
         .into_iter()
         .filter_map(|file| Some((file.path.parse().ok()?, file.patch?)))
-        .collect())
+        .collect();
+    Ok((contents, patches))
 }
 
 /// How many old and new lines the hunk `line` opens holds.

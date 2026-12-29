@@ -90,6 +90,12 @@ fn file(value: &Value) -> Option<PrFile> {
 }
 
 impl PrFile {
+    /// Which row it is. A file that became a link is listed twice, deleted
+    /// and added, under one path.
+    pub fn key(&self) -> String {
+        format!("{} {}", self.letter, self.path)
+    }
+
     /// Its patch as git writes it, with the names the hunks belong to.
     pub fn as_git(&self) -> Option<String> {
         let patch = self.patch.as_ref().ok()?;

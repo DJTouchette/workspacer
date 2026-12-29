@@ -33,9 +33,9 @@ struct Patch {
 pub(in crate::ui) struct PrDiffUi {
     /// The answer (by number) and appearance the patches are of.
     read: (u64, Option<Appearance>),
-    /// By path, once opened.
+    /// By [`PrFile::key`], once opened.
     patches: HashMap<String, Patch>,
-    /// Files whose row was pressed, by address and path: a lone file starts
+    /// Files whose row was pressed, by address and key: a lone file starts
     /// open, the others closed.
     toggled: HashSet<(String, String)>,
 }
@@ -56,7 +56,7 @@ impl Workspace {
     /// Whether `diff` is a file's on the pull request page on screen.
     pub(in crate::ui) fn pr_diff_shows(&self, diff: &Arc<diff::Diff>) -> bool {
         matches!(self.screen, Screen::PullRequest | Screen::PullRequests)
-            && self.pr_diff.read.0 == self.view.workspace.pr_diff.number
+            && self.pr_diff.read.0 == self.view.workspace.pr_diff.answered
             && self
                 .pr_diff
                 .patches
@@ -66,12 +66,12 @@ impl Workspace {
 
     /// Parse the patch of `file` when its row is first opened.
     fn parse_pr_file(&mut self, file: &PrFile, cx: &mut Context<Self>) {
-        let read = (self.view.workspace.pr_diff.number, Some(self.appearance));
+        let read = (self.view.workspace.pr_diff.answered, Some(self.appearance));
         if self.pr_diff.read != read {
             self.pr_diff.read = read;
             self.pr_diff.patches.clear();
         }
-        if self.pr_diff.patches.contains_key(&file.path) {
+        if self.pr_diff.patches.contains_key(&file.key()) {
             return;
         }
         let Some(text) = file.as_git() else { return };
@@ -87,7 +87,7 @@ impl Workspace {
             .max_by_key(|(_, row)| row.text.len())
             .map_or(0, |(ix, _)| ix);
         self.pr_diff.patches.insert(
-            file.path.clone(),
+            file.key(),
             Patch {
                 diff: diff.clone(),
                 first,
@@ -96,7 +96,7 @@ impl Workspace {
             },
         );
         let theme = syntax::highlight_theme(self.appearance);
-        let path = file.path.clone();
+        let key = file.key();
         let colored_for = diff.clone();
         let colored = cx
             .background_executor()
@@ -104,7 +104,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let highlights = Arc::new(colored.await);
             let _ = this.update(cx, |this, cx| {
-                if let Some(patch) = this.pr_diff.patches.get_mut(&path)
+                if let Some(patch) = this.pr_diff.patches.get_mut(&key)
                     && Arc::ptr_eq(&patch.diff, &colored_for)
                 {
                     patch.highlights = highlights;
@@ -220,7 +220,7 @@ impl Workspace {
             return Some(card.child(note("No files changed.".into(), chrome::Tone::Info)));
         }
         for (ix, file) in diff.files.iter().take(MAX_LISTED).enumerate() {
-            let key = (link.url.clone(), file.path.clone());
+            let key = (link.url.clone(), file.key());
             let open = self.pr_diff.toggled.contains(&key) != (diff.files.len() == 1);
             let row = changes_card::file_row(
                 changes_card::FileLine {
@@ -277,7 +277,7 @@ impl Workspace {
         if let Err(missing) = &file.patch {
             return note(missing.note().into());
         }
-        let Some(patch) = self.pr_diff.patches.get(&file.path) else {
+        let Some(patch) = self.pr_diff.patches.get(&file.key()) else {
             return note("This diff could not be read.".into());
         };
         let from = diff_pick::DiffSource {

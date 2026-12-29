@@ -62,6 +62,8 @@ pub(crate) fn install(registrar: &mut Registrar) {
 }
 struct Output {
     ok: bool,
+    /// `None` when a signal ended it.
+    code: Option<i32>,
     stdout: String,
     stderr: String,
     /// Why saved credentials were withheld from this remote command
@@ -234,6 +236,7 @@ async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Out
     })?;
     Ok(Output {
         ok: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into(),
         stderr: String::from_utf8_lossy(&output.stderr).into(),
         withheld: None,
@@ -253,8 +256,12 @@ pub(crate) async fn compare(dir: &Path) -> Result<String> {
     let argv = args(&[
         "-c",
         "core.autocrlf=false",
+        // The user's own attributes and order would hide differences.
+        "-c",
+        "core.attributesFile=",
         "diff",
         "--no-index",
+        "-O/dev/null",
         "--no-color",
         "--no-textconv",
         "--no-prefix",
@@ -264,7 +271,7 @@ pub(crate) async fn compare(dir: &Path) -> Result<String> {
     ]);
     let output = run(dir, &argv).await?;
     // It exits with 1 when there are differences, as `diff` does.
-    if !output.ok && output.stdout.is_empty() {
+    if !matches!(output.code, Some(0 | 1)) {
         bail!("{}", read_error(&output, "git could not compare the files"));
     }
     Ok(output.stdout)

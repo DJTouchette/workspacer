@@ -1,6 +1,11 @@
 //! `pr.diff` against stand-ins for each provider, and taking git's own diff
 //! apart. Nothing here reaches a real server.
-use super::{Service, diff, forge_tests::desk, remote::Kind, tests::fake};
+use super::{
+    Service, diff,
+    forge_tests::desk,
+    remote::Kind,
+    tests::{fake, git},
+};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -122,7 +127,9 @@ async fn a_merge_requests_files_are_read_on_new_and_old_servers() {
         let desk = desk(Kind::Gitlab, move |_, path| {
             let files = json!([
                 {"old_path": "a.rs", "new_path": "a.rs", "diff": "@@ -1,2 +1,2 @@\n--- a\n+++ b\n c\n"},
-                {"old_path": "old.rs", "new_path": "new.rs", "renamed_file": true, "diff": ""},
+                {"old_path": "old.rs", "new_path": "new.rs", "renamed_file": true,
+                 "too_large": false, "diff": ""},
+                {"old_path": "left", "new_path": "left", "diff": ""},
                 {"old_path": "big", "new_path": "big", "too_large": true, "diff": ""},
                 {"old_path": "logo.png", "new_path": "logo.png", "new_file": true,
                  "diff": "Binary files /dev/null and b/logo.png differ\n"},
@@ -148,6 +155,7 @@ async fn a_merge_requests_files_are_read_on_new_and_old_servers() {
             [
                 "M a.rs<- +1 -1 @@ -1,2 +1,2 @@|--- a|+++ b| c|",
                 "R new.rs<-old.rs +0 -0 noText",
+                "M left<- +? -? unread",
                 "M big<- +? -? large",
                 "A logo.png<- +0 -0 noText",
                 "D x<- +0 -1 @@ -1 +0,0 @@|-x|",
@@ -226,6 +234,7 @@ async fn azure_contents_are_compared_here() {
             }
             "/pullrequests/7/iterations/2/changes" => json!({"nextSkip": 0, "changeEntries": [
                 entry("edit", "/unread", json!("1"), json!("missing")),
+                entry("edit", "/no-id", Value::Null, json!("1")),
                 entry("edit", "/mode", json!("1"), json!("1")),
                 {"changeType": "add", "item": {"path": "/src", "isFolder": true}}]}),
             "/blobs/1" => json!("one"),
@@ -249,6 +258,7 @@ async fn azure_contents_are_compared_here() {
             format!("A ../evil<- +1 -0 @@ -0,0 +1 @@|+\"one\"|{no_end}"),
             format!("D gone<- +0 -1 @@ -1 +0,0 @@|-\"one\"|{no_end}"),
             "M unread<- +? -? unread".into(),
+            "M no-id<- +? -? unread".into(),
             "M mode<- +0 -0 noText".into(),
         ]
     );
@@ -271,4 +281,43 @@ fn an_answer_stays_within_what_a_client_takes() {
     let kept: Vec<bool> = files.iter().map(|f| f.patch.is_some()).collect();
     // Six times as long as JSON: four fit, and the small one after them.
     assert_eq!(kept, [false, true, true, true, true, false, false, true]);
+}
+
+/// The user's own git settings neither hide a difference nor stop the rest.
+#[tokio::test]
+async fn contents_are_compared_the_same_on_every_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    for (side, end) in [("a", "\r\n"), ("b", "\n")] {
+        std::fs::create_dir(dir.path().join(side)).unwrap();
+        std::fs::write(dir.path().join(side).join("0"), format!("x{end}")).unwrap();
+    }
+    let attributes = dir.path().join("attributes");
+    std::fs::write(&attributes, "* text=auto\n").unwrap();
+    let config = dir.path().join("config");
+    git(
+        dir.path(),
+        &[
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "core.attributesFile",
+            attributes.to_str().unwrap(),
+        ],
+    );
+    git(
+        dir.path(),
+        &[
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "diff.orderFile",
+            "nowhere",
+        ],
+    );
+    let own = vec![("GIT_CONFIG_GLOBAL".to_owned(), config.display().to_string())];
+    let patch = crate::services::workspace::git::TEST_GIT_ENV
+        .scope(own, crate::services::workspace::git::compare(dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(diff::parse(&patch)[0].added, Some(1), "{patch}");
 }

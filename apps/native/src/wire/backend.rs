@@ -42,6 +42,9 @@ const CREATE_ANSWER_WITHIN: Duration = Duration::from_secs(425);
 /// `pr.draft`: the model may be asked to write it (90 s).
 const DRAFT_ANSWER_WITHIN: Duration = Duration::from_secs(95);
 
+/// `pr.diff`: many pages from the provider (120 s).
+const DIFF_ANSWER_WITHIN: Duration = Duration::from_secs(125);
+
 /// How long the Hosts page waits for one peer's graphs.
 const PEER_HISTORY_WITHIN: Duration = Duration::from_secs(3);
 
@@ -54,6 +57,7 @@ fn answer_within(method: &str) -> Duration {
         methods::GIT_FETCH => FETCH_ANSWER_WITHIN,
         methods::PR_CREATE => CREATE_ANSWER_WITHIN,
         methods::PR_DRAFT => DRAFT_ANSWER_WITHIN,
+        methods::PR_DIFF => DIFF_ANSWER_WITHIN,
         methods::TICKETS_COMMENT
         | methods::TICKETS_TRANSITION
         | methods::TICKETS_CREATE
@@ -980,6 +984,7 @@ mod answer_tests {
             methods::GIT_PULL,
             methods::PR_CREATE,
             methods::PR_DRAFT,
+            methods::PR_DIFF,
         ] {
             let hub = provider_timeout(method, CALL_BUDGET);
             assert!(hub > CALL_BUDGET && answer_within(method) > hub, "{method}");
