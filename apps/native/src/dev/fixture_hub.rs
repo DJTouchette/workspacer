@@ -712,10 +712,15 @@ impl Fixture {
             methods::GIT_BRANCH_CHANGES => fixture_branch(params),
             methods::GIT_BRANCH_DIFF => fixture_branch_diff(params),
             methods::GIT_STAGE | methods::GIT_UNSTAGE => json!({"ok": true, "output": ""}),
+            methods::GIT_APPLY_LINES if params["action"] == "discard" => {
+                json!({"ok": true, "undo": "fixture-undo"})
+            }
+            methods::GIT_APPLY_LINES | methods::GIT_UNDO_DISCARD => json!({"ok": true}),
+            methods::GIT_DISCARD => json!({"ok": true, "output": "", "undo": "fixture-undo"}),
             methods::GIT_COMMIT => {
                 json!({"ok": true, "output": "[feature/native-basics 1a2b3c4] fixture commit"})
             }
-            methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_DISCARD | methods::GIT_INIT => {
+            methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_INIT => {
                 json!({"ok": true, "output": ""})
             }
             methods::GIT_LOG => json!({"commits": [

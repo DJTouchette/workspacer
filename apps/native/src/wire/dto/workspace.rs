@@ -412,6 +412,7 @@ impl Reply for GitDone {
         Some(GitDone {
             tracking: text(&reply["tracking"]),
             skipped: reply["skipped"].as_array().map_or(0, Vec::len),
+            undo: text(&reply["undo"]),
         })
     }
 }

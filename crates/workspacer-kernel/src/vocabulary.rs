@@ -46,6 +46,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FS_UNWATCH,
     methods::FS_WATCH,
     methods::FS_WRITE,
+    methods::GIT_APPLY_LINES,
     methods::GIT_BRANCH_CHANGES,
     methods::GIT_BRANCH_DIFF,
     methods::GIT_COMMIT,
@@ -65,6 +66,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::WORKTREES_RESTORE,
     methods::GIT_STAGE,
     methods::GIT_STATUS,
+    methods::GIT_UNDO_DISCARD,
     methods::GIT_UNSTAGE,
     methods::HOSTS_RESOURCES,
     methods::JOBS_HISTORY,
@@ -446,6 +448,8 @@ pub mod methods {
     pub const FS_WATCH: &str = "fs.watch";
     /// `fs.write`
     pub const FS_WRITE: &str = "fs.write";
+    /// `git.applyLines`
+    pub const GIT_APPLY_LINES: &str = "git.applyLines";
     /// `git.branchChanges`
     pub const GIT_BRANCH_CHANGES: &str = "git.branchChanges";
     /// `git.branchDiff`
@@ -484,6 +488,8 @@ pub mod methods {
     pub const GIT_STAGE: &str = "git.stage";
     /// `git.status`
     pub const GIT_STATUS: &str = "git.status";
+    /// `git.undoDiscard`
+    pub const GIT_UNDO_DISCARD: &str = "git.undoDiscard";
     /// `git.unstage`
     pub const GIT_UNSTAGE: &str = "git.unstage";
     /// `hosts.resources`

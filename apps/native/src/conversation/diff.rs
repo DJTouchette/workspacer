@@ -117,6 +117,24 @@ pub fn parse(text: &str) -> Diff {
     diff
 }
 
+/// The added and removed lines of the hunk whose heading is line `heading` of
+/// `text`, by their line numbers there, which are those of [`Diff::rows`] as
+/// far as these go.
+pub fn changes_under(text: &str, heading: usize) -> Vec<usize> {
+    text.lines()
+        .enumerate()
+        .skip(heading + 1)
+        .take_while(|(_, line)| {
+            matches!(
+                line.as_bytes().first(),
+                Some(b'+' | b'-' | b' ' | b'\\') | None
+            )
+        })
+        .filter(|(_, line)| line.starts_with(['+', '-']))
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
 impl Diff {
     /// Keep a row, unless [`MAX_ROWS`] are kept already.
     fn push(&mut self, kind: Kind, old: Option<u32>, new: Option<u32>, text: &str) {
@@ -547,6 +565,24 @@ new file mode 120000
             "a type change is both of its sections"
         );
         assert!(text[5].is_empty(), "not in the patch");
+    }
+
+    #[test]
+    fn a_hunks_changes_are_lines_of_the_text_also_past_the_rows() {
+        let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\r\n+--- b\n\n\\ No\n@@ -9 +9 @@\n-@@ c\n+++ d\n";
+        let rows = parse(text).rows;
+        assert_eq!(changes_under(text, 3), [4, 5]);
+        assert_eq!(changes_under(text, 8), [9, 10]);
+        for ix in [4, 5, 9, 10] {
+            assert!(matches!(rows[ix].kind, Kind::Added | Kind::Removed));
+        }
+        let long = format!(
+            "@@ -0,0 +1,{0} @@\n{1}",
+            MAX_ROWS + 5,
+            "+x\n".repeat(MAX_ROWS + 5)
+        );
+        assert!(parse(&long).truncated);
+        assert_eq!(changes_under(&long, 0).len(), MAX_ROWS + 5);
     }
 
     #[test]
