@@ -15,6 +15,7 @@ mod comment_list;
 mod comments;
 mod create_pr;
 mod gutter;
+mod stage_lines;
 pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
 pub(in crate::ui) use comments::counted;
 #[cfg(test)]
@@ -71,6 +72,8 @@ pub(in crate::ui) struct ReviewUi {
     pub branch: branch::BranchUi,
     /// Comments on diff lines.
     pub comments: comments::CommentsUi,
+    /// Discards to take back, and whether the hub can change lines.
+    pub lines: stage_lines::LinesUi,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -465,7 +468,9 @@ impl Workspace {
         let WorkspaceRequest::Git(action) = state.request.clone() else {
             return;
         };
-        let ok = state.error.is_none();
+        let error = state.error.map(str::to_owned);
+        let ok = error.is_none();
+        self.finish_lines(&action, error.as_deref());
         let cwd = action.cwd().to_owned();
         // Another folder's, since the user moved on: its state is read when
         // it is opened again.
@@ -510,9 +515,6 @@ impl Workspace {
             GitAction::Init { .. } => {
                 self.extras.notice =
                     "Git tracks this folder now. Every file is new until your first commit.".into()
-            }
-            GitAction::Discard { path, .. } => {
-                self.extras.notice = format!("Discarded changes to {path}.")
             }
             GitAction::Stage { .. } => {
                 let done = &self.view.workspace.git_action.value;
@@ -824,6 +826,7 @@ impl Workspace {
                 d.child(self.feature_message("changes"))
             })
             .child(self.feature_message("git-action"))
+            .children(self.render_discarded(cx))
             .children(self.refused_for_markers().map(|action| {
                 div().flex().child(
                     self.button("review-commit-anyway", "Commit anyway", !self.git_busy())
@@ -1116,19 +1119,25 @@ impl Workspace {
         let lit = self.lit_rows(&parsed);
         let touched = self.comment_gutter(&from, cx);
         let picked = self.picked_rows(&from.diff);
+        let hunks = self.hunk_edits(&parsed);
         let workspace = cx.entity().downgrade();
         panel
             .child(
                 uniform_list(
                     "review-diff",
                     count,
-                    cx.processor(move |_this, range: std::ops::Range<usize>, _, _| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
                             .map(|ix| {
                                 let colors = highlights.get(ix).map_or(&[][..], Vec::as_slice);
                                 let line = &rows.rows[ix];
                                 let mark = marks.at(ix);
-                                let row = diff_row(line, colors, ix, p);
+                                let row = match &hunks {
+                                    Some(edits) if line.kind == Kind::Hunk => {
+                                        this.hunk_row(line, ix, edits, cx)
+                                    }
+                                    _ => diff_row(line, colors, ix, p),
+                                };
                                 let row = gutter::gutter(row, line, ix, mark, &touched, p);
                                 let picked = picked.as_ref().is_some_and(|r| r.contains(&ix))
                                     || lit.on(ix, line, mark);
@@ -2246,6 +2255,33 @@ struct ParsedDiff {
     highlights: Arc<syntax::RowHighlights>,
 }
 
+/// A line number's column, and the `+`/`−`'s.
+const NUMBER_WIDTH: f32 = 44.;
+const MARKER_WIDTH: f32 = 16.;
+/// Everything left of a line's text.
+const NUMBERS_WIDTH: f32 = 2. * NUMBER_WIDTH + MARKER_WIDTH;
+
+/// A diff row without what is in it: its height and its tint, which spans
+/// the row and not just its text.
+fn diff_row_frame(kind: Kind, ix: usize, p: Palette) -> Stateful<Div> {
+    let tint = |color, opacity| Some(gpui::Hsla::from(rgb(color)).opacity(opacity));
+    let bg = match kind {
+        Kind::Added => tint(p.success, 0.14),
+        Kind::Removed => tint(p.error, 0.14),
+        Kind::Hunk => tint(p.accent, 0.10),
+        _ => None,
+    };
+    div()
+        .id(("diff-row", ix))
+        .w_full()
+        .min_w_full()
+        .h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .when_some(bg, |d, bg| d.bg(bg))
+}
+
 /// One numbered diff line: old and new line numbers, marker, text in its
 /// file's syntax colors. The chat's turn diffs use it too.
 pub(in crate::ui) fn diff_row(
@@ -2254,29 +2290,16 @@ pub(in crate::ui) fn diff_row(
     ix: usize,
     p: Palette,
 ) -> gpui::Stateful<Div> {
-    let (bg, fg, marker) = match row.kind {
-        Kind::Added => (
-            Some(gpui::Hsla::from(rgb(p.success)).opacity(0.14)),
-            p.prose,
-            "+",
-        ),
-        Kind::Removed => (
-            Some(gpui::Hsla::from(rgb(p.error)).opacity(0.14)),
-            p.prose,
-            "−",
-        ),
-        Kind::Hunk => (
-            Some(gpui::Hsla::from(rgb(p.accent)).opacity(0.10)),
-            p.accent,
-            "",
-        ),
-        Kind::Meta | Kind::File => (None, p.muted, ""),
-        Kind::Note => (None, p.muted, ""),
-        Kind::Context => (None, p.prose, ""),
+    let (fg, marker) = match row.kind {
+        Kind::Added => (p.prose, "+"),
+        Kind::Removed => (p.prose, "−"),
+        Kind::Hunk => (p.accent, ""),
+        Kind::Meta | Kind::File | Kind::Note => (p.muted, ""),
+        Kind::Context => (p.prose, ""),
     };
     let number = |n: Option<u32>| {
         div()
-            .w(px(44.))
+            .w(px(NUMBER_WIDTH))
             .flex_shrink_0()
             .pr_2()
             .flex()
@@ -2284,21 +2307,12 @@ pub(in crate::ui) fn diff_row(
             .text_color(rgb(p.disabled))
             .child(n.map(|n| n.to_string()).unwrap_or_default())
     };
-    div()
-        .id(("diff-row", ix))
-        // Tints span the row, not just its text.
-        .w_full()
-        .min_w_full()
-        .h(px(ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .whitespace_nowrap()
-        .when_some(bg, |d, bg| d.bg(bg))
+    diff_row_frame(row.kind, ix, p)
         .child(number(row.old))
         .child(number(row.new))
         .child(
             div()
-                .w(px(16.))
+                .w(px(MARKER_WIDTH))
                 .flex_shrink_0()
                 .text_color(rgb(match row.kind {
                     Kind::Added => p.success,

@@ -74,6 +74,7 @@ mod session_menu;
 mod session_refs;
 mod shared_sidebar;
 mod sign_in;
+mod stage_lines;
 mod switched_chat;
 mod switching;
 mod tables;
