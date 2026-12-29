@@ -135,7 +135,8 @@ impl CheckpointTurn {
             )
         });
         let warning = if self.pulled_unknown {
-            "Any code pulled during this turn could not be told apart, so it is counted here too.".into()
+            "Any code pulled during this turn could not be told apart, so it is counted here too."
+                .into()
         } else if self.mixed_files > 0 {
             format!(
                 "In {}, pulled code cannot be told apart, so all of it is shown.",
