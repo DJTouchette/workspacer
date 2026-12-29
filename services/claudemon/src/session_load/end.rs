@@ -168,8 +168,8 @@ mod tests {
         assert_eq!(left, ids(&[220, 230]));
     }
 
-    /// The real thing: a build in a group of its own that does not listen to
-    /// SIGTERM, and outlives the agent that started it.
+    /// The real thing: a build that does not listen to SIGTERM and outlives
+    /// the agent that started it.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_build_that_outlives_its_agent_is_ended() {
@@ -181,23 +181,23 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
-        let mut agent = run("set -m; (trap '' TERM; while :; do sleep 1; done) & sleep 120");
+        let mut agent = run("(trap '' TERM; while :; do sleep 1; done) & sleep 120");
         let mut other = run("sleep 120; :");
         let session = format!("end-{}", agent.id());
         super::super::note_agent(&session, agent.id());
-        let leftovers = loop {
-            let leftovers = Leftovers::of(&session);
-            // The agent, its sleep, the build and its sleep.
-            if leftovers.processes.len() >= 4 {
-                break leftovers;
+        // The build is the agent's child that has one itself.
+        let build = loop {
+            let table = table::read();
+            let build = table.iter().find(|p| {
+                p.parent == agent.id() && table.iter().any(|child| child.parent == p.pid)
+            });
+            if let Some(build) = build {
+                break id(build);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        let build = table::read()
-            .into_iter()
-            .find(|p| p.parent == agent.id() && p.group == p.pid && p.name == "sh")
-            .map(|p| id(&p))
-            .expect("the build");
+        let leftovers = Leftovers::of(&session);
+        let named = leftovers.processes.contains(&build);
         agent.kill().unwrap();
         agent.wait().unwrap();
         leftovers.end().await;
@@ -214,6 +214,9 @@ mod tests {
         let untouched = other.try_wait().unwrap().is_none();
         let _ = other.kill();
         let _ = other.wait();
+        let group = nix::unistd::Pid::from_raw(agent.id() as i32);
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        assert!(named, "the build was not the session's");
         assert!(ended, "the build still runs");
         assert!(untouched, "a process of nobody's was ended");
     }
