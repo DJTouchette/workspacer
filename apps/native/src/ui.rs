@@ -36,7 +36,7 @@ use sessions::{
 use shell::{bus_commands, features, portrait, settings, theme_editor};
 use topology::remote;
 use usage::cache;
-use workspace::{explorer, projects, pull_request, review};
+use workspace::{explorer, pr_diff, projects, pull_request, review};
 
 /// Interface size multiplier on top of the OS display scale (which GPUI
 /// already applies): 1.0 = 100%. Every literal size in the UI goes through
@@ -776,6 +776,7 @@ pub struct Workspace {
     /// Turn checkpoints placed in the chat, and their open panel.
     turn_changes: turn_changes::TurnChangesUi,
     pr: pull_request::PrUi,
+    pr_diff: pr_diff::PrDiffUi,
     reviews: workspace::pr_inbox::ReviewsUi,
     merges: workspace::pr_merge::MergeUi,
     tickets: workspace::tickets::TicketsUi,
@@ -1408,6 +1409,7 @@ impl Workspace {
             tools,
             turn_changes: Default::default(),
             pr,
+            pr_diff: Default::default(),
             session_refs,
             reviews,
             merges: Default::default(),

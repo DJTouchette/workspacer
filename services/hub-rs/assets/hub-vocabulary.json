@@ -243,6 +243,7 @@
     "pr.providers",
     "sessions.pullRequest",
     "pr.threads",
+    "pr.diff",
     "pr.checkLog",
     "pr.search",
     "pr.inbox",

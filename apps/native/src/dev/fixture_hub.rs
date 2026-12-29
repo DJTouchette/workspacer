@@ -853,6 +853,14 @@ impl Fixture {
                     json!({"status": "moved", "head": FIXTURE_HEAD})
                 }
             }
+            methods::PR_DIFF if self.options.rich => {
+                json!({"head": FIXTURE_HEAD, "truncated": false,
+                "files": [
+                    {"path": "src/main.rs", "status": "M", "added": 2, "deleted": 1,
+                     "patch": "@@ -1,4 +1,5 @@ fn main()\n fn main() {\n-    start();\n+    restore();\n+    start();\n }\n \n"},
+                    {"path": "Cargo.lock", "status": "M", "added": 4210, "deleted": 3980, "missing": "large"},
+                    {"path": "assets/logo.png", "status": "A", "added": 0, "deleted": 0, "missing": "noText"}]})
+            }
             methods::PR_MERGE if self.options.rich => match params["action"].as_str() {
                 _ if params["commit"] != FIXTURE_HEAD => {
                     json!({"status": "moved", "head": FIXTURE_HEAD})

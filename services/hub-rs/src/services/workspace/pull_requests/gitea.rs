@@ -74,6 +74,17 @@ impl Gitea {
         self.send(host, Method::GET, path, query, None).await
     }
 
+    /// The whole diff as text; `None` when it is over `max` bytes.
+    pub(super) async fn diff(&self, pr: &PrRef, max: usize) -> Result<Option<Vec<u8>>> {
+        let host = &pr.repo.host;
+        let base = self.base.clone().unwrap_or_else(|| servers::base(host));
+        let url = format!("{base}/api/v1{}", pull(pr, ".diff"));
+        http::bytes(&self.credentials, Kind::Gitea, host, max, || {
+            self.client.get(&url)
+        })
+        .await
+    }
+
     async fn post(&self, pr: &PrRef, rest: &str, body: Value) -> Result<Value> {
         let path = format!("{}{rest}", project(&pr.repo));
         self.send(&pr.repo.host, Method::POST, &path, &[], Some(body))
@@ -113,7 +124,7 @@ impl Gitea {
         Ok((rows, true))
     }
 
-    async fn node(&self, pr: &PrRef) -> Result<Value> {
+    pub(super) async fn node(&self, pr: &PrRef) -> Result<Value> {
         self.get(&pr.repo.host, &pull(pr, ""), &[]).await
     }
 

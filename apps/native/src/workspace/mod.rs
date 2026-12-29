@@ -11,6 +11,7 @@ pub mod project_groups;
 pub mod project_links;
 pub mod project_memory;
 pub mod projects;
+pub mod pull_request_diff;
 pub mod pull_requests;
 pub mod references;
 pub mod requests;

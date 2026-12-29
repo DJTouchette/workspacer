@@ -297,6 +297,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "pr.create" => 420,
         // With `generate`, the model has 60 seconds after the commits are read.
         "pr.draft" => 90,
+        // Many pages, or both versions of 100 files, and all of it once more
+        // when somebody pushes meanwhile.
+        "pr.diff" => 120,
         // Every project's remotes, then the slowest provider (20 seconds).
         "pr.inbox" => 60,
         // Jira is read first (what the change takes), then has 40 s to answer

@@ -96,16 +96,34 @@ impl GitHub {
         }
     }
 
+    fn rest_base(&self, host: &str) -> String {
+        match &self.api {
+            Some(api) => api.clone(),
+            None if host == "github.com" => "https://api.github.com".into(),
+            None => format!("https://{host}/api/v3"),
+        }
+    }
+
+    /// A read of the REST API, for what GraphQL does not have (patches).
+    pub(super) async fn rest(
+        &self,
+        host: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        let url = format!("{}{path}", self.rest_base(host));
+        http::json(&self.credentials, Kind::Github, host, || {
+            self.client.get(&url).query(query)
+        })
+        .await
+    }
+
     /// The address of a GitHub Actions job in the REST API, which GraphQL has
     /// no logs or re-runs of.
     fn job(&self, repo: &Repo, id: &str) -> String {
-        let api = match &self.api {
-            Some(api) => api.clone(),
-            None if repo.host == "github.com" => "https://api.github.com".into(),
-            None => format!("https://{}/api/v3", repo.host),
-        };
         format!(
-            "{api}/repos/{}/{}/actions/jobs/{}",
+            "{}/repos/{}/{}/actions/jobs/{}",
+            self.rest_base(&repo.host),
             encode(&repo.owner),
             encode(&repo.name),
             encode(id)

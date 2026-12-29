@@ -66,6 +66,8 @@ pub(crate) fn install(registrar: &mut Registrar) {
 }
 struct Output {
     ok: bool,
+    /// `None` when a signal ended it.
+    code: Option<i32>,
     stdout: String,
     stderr: String,
     /// Why saved credentials were withheld from this remote command
@@ -273,6 +275,7 @@ async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Out
     })?;
     Ok(Output {
         ok: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into(),
         stderr: String::from_utf8_lossy(&output.stderr).into(),
         withheld: None,
@@ -284,6 +287,33 @@ async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Out
 pub(crate) async fn read(cwd: &Path, values: &[&str]) -> Result<Option<String>> {
     let output = run(cwd, &args(values)).await?;
     Ok(output.ok.then(|| output.stdout.trim().to_owned()))
+}
+
+/// How the files in `dir/a` differ from those in `dir/b`, as a patch. Neither
+/// needs to be in a repository.
+pub(crate) async fn compare(dir: &Path) -> Result<String> {
+    let argv = args(&[
+        "-c",
+        "core.autocrlf=false",
+        // The user's own attributes and order would hide differences.
+        "-c",
+        "core.attributesFile=",
+        "diff",
+        "--no-index",
+        "-O/dev/null",
+        "--no-color",
+        "--no-textconv",
+        "--no-prefix",
+        "--",
+        "a",
+        "b",
+    ]);
+    let output = run(dir, &argv).await?;
+    // It exits with 1 when there are differences, as `diff` does.
+    if !matches!(output.code, Some(0 | 1)) {
+        bail!("{}", read_error(&output, "git could not compare the files"));
+    }
+    Ok(output.stdout)
 }
 
 #[cfg(test)]

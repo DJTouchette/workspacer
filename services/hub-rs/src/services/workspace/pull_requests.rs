@@ -13,6 +13,7 @@
 //!   for the composer's `#` menu
 //! - `pr.get {url}` — details: description, reviews, CI and mergeability,
 //!   each absent when it cannot be read; `pr.threads {url}` — discussion
+//! - `pr.diff {url}` — the changed files with their patches (see `diff`)
 //! - every method on one pull request takes `provider`, which a GitHub
 //!   Enterprise URL needs
 //! - `pr.reply {url, threadId, body}`, `pr.comment {url, body}`,
@@ -361,6 +362,7 @@ macro_rules! with_provider {
 pub(crate) mod check_log;
 mod checkout;
 pub(crate) mod create;
+mod diff;
 pub(crate) mod inbox;
 mod merge;
 mod once;
@@ -955,6 +957,12 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         &service,
         Service::review_threads,
     );
+    route(
+        registrar,
+        methods::PR_DIFF,
+        &service,
+        |s, params: PullRequestCall| async move { diff::diff(&s, &params.pull_request(&s)?).await },
+    );
     route(registrar, methods::PR_REPLY, &service, Service::reply_to);
     route(
         registrar,
@@ -1195,6 +1203,8 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
     }
 }
 
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod forge_merge_tests;
 #[cfg(test)]

@@ -598,3 +598,116 @@ fn the_agent_is_asked_to_fix_what_the_pull_request_needs(cx: &mut TestAppContext
     let text = sent(&mut commands).expect("a message was sent");
     assert!(text.contains("conflicts with main"), "{text}");
 }
+
+/// The changed files are read when asked for; each opens its own diff, whose
+/// lines can be picked, and one without a patch says why.
+#[gpui::test]
+fn the_page_shows_what_the_pull_request_changes(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    show(&workspace, &mut visual, session_view(true));
+    open_page(&workspace, &mut visual);
+    let details = |head: &str| {
+        json!({"url": URL, "provider": "github", "repo": "o/r", "number": 12,
+        "title": "Link sessions", "state": "open", "headCommit": head})
+    };
+    let get = ContextRequest::Workspace(WorkspaceRequest::PrDetails(target()));
+    request_state(&workspace, &mut visual, get.clone(), 50, details("abc"));
+    effects(&mut commands);
+    let read = ContextRequest::Workspace(WorkspaceRequest::PrDiff(target()));
+    tap(&mut visual, "pr-diff-read");
+    assert!(matches!(
+        requests(&mut commands).as_slice(),
+        [ContextRequest::Workspace(WorkspaceRequest::PrDiff(pr))] if *pr == target()
+    ));
+    request_state(
+        &workspace,
+        &mut visual,
+        read.clone(),
+        51,
+        json!({"head": "abc", "truncated": false, "files": [
+            {"path": "src/lib.rs", "status": "M", "added": 1, "deleted": 1,
+             "patch": "@@ -4,2 +4,2 @@\n ctx\n-old\n+new\n"},
+            {"path": "Cargo.lock", "status": "M", "added": 900, "deleted": 1, "missing": "large"}]}),
+    );
+    assert!(
+        visual.debug_bounds("pr-diff-rows-0").is_none(),
+        "closed at first"
+    );
+    assert!(visual.debug_bounds("pr-diff-moved").is_none());
+    tap(&mut visual, "pr-diff-file-0");
+    assert!(visual.debug_bounds("pr-diff-rows-0").is_some());
+    // The two name lines and the hunk's heading come before the first line.
+    tap(&mut visual, "diff-line-5");
+    let copy = "diff-pick-copy";
+    assert!(visual.debug_bounds(copy).is_some());
+    assert!(
+        visual.debug_bounds("diff-pick-comment").is_none(),
+        "comments here would go to the agent, not the pull request"
+    );
+    tap(&mut visual, copy);
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("new")
+    );
+    // The author pushed: what is shown is not what the page is about.
+    request_state(&workspace, &mut visual, get, 52, details("def"));
+    assert!(visual.debug_bounds("pr-diff-moved").is_some());
+    // Reading again keeps the open file open.
+    let same = json!({"head": "def", "files": [
+        {"path": "src/lib.rs", "status": "M", "patch": "@@ -4 +4 @@\n-old\n+newer\n"},
+        {"path": "b", "status": "A", "missing": "noText"}]});
+    // While it is read again the old changes are drawn, and must not be taken
+    // for the new ones after.
+    let ContextRequest::Workspace(request) = &read else {
+        unreachable!()
+    };
+    let loading = request.clone();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.workspace.pr_diff.number = 53;
+            view.workspace.pr_diff.request = Some(loading);
+            view.workspace.pr_diff.loading = true;
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    // Bounds outlive their frame.
+    visual.update(|window, _| window.clear_debug_bounds());
+    request_state(&workspace, &mut visual, read, 53, same);
+    assert!(visual.debug_bounds("pr-diff-moved").is_none());
+    assert!(visual.debug_bounds("pr-diff-rows-0").is_some());
+    tap(&mut visual, "diff-line-4");
+    tap(&mut visual, "diff-pick-copy");
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("newer")
+    );
+}
+
+#[gpui::test]
+fn an_older_hub_offers_no_changes_on_the_page(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let mut view = session_view(true);
+    view.shell.methods = Some(Arc::new(vec!["pr.get".into(), "pr.threads".into()]));
+    show(&workspace, &mut visual, view);
+    open_page(&workspace, &mut visual);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrDetails(target())),
+        50,
+        json!({"url": URL, "provider": "github", "repo": "o/r", "number": 12,
+            "title": "Link sessions", "state": "open", "headCommit": "abc"}),
+    );
+    assert!(visual.debug_bounds("pr-header").is_some());
+    assert!(visual.debug_bounds("pr-diff").is_none());
+}

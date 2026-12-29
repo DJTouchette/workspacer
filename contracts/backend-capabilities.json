@@ -230,6 +230,7 @@
     "sessions.pullRequest",
     "usage.refresh",
     "pr.threads",
+    "pr.diff",
     "pr.checkLog",
     "pr.search",
     "pr.inbox",
@@ -594,6 +595,10 @@
     "pr.threads": {
       "authority": "git.status",
       "reason": "Rust pull-request comment-thread read: the same parsed-URL, read-only provider access as pr.get. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
+    },
+    "pr.diff": {
+      "authority": "git.status",
+      "reason": "Rust pull-request diff read: the same parsed-URL, read-only provider access as pr.get, returning the changed files and their patches. On Azure DevOps, which has no patches, the two contents of up to 100 files (1 MB each) are written under numbered names into a private temporary folder, compared there by a fixed git diff --no-index, and removed. Credentials come from the user's own sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL. Nothing is written remotely or in any project."
     },
     "search.files": {
       "authority": "search.project",
