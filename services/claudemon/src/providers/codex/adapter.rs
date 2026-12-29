@@ -80,7 +80,12 @@ impl ProviderAdapter for CodexAdapter {
             store.set_transport(session_id, Transport::Stream);
         }
         let access = launch_access(payload);
-        codex_rollout::record_access(session_id, access.is_sandboxed().then_some(access));
+        // A thread that was ever at another level keeps that sandbox when it is
+        // resumed or forked, so `ask` has to be stated there.
+        let source = payload.resume.as_deref();
+        let left_ask = access != CodexAccess::Ask
+            || source.is_some_and(|source| codex_rollout::access_for(source).is_some());
+        codex_rollout::record_access(session_id, left_ask.then_some(access));
         if let Some(tid) = &resume_thread {
             seed_resumed_log(conv, session_id, tid);
         }

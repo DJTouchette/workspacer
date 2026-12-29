@@ -530,8 +530,23 @@ pub fn trigger_summary(trigger: &Value) -> String {
             None => "once".into(),
         },
         "manual" => "manual".into(),
+        "event" => match event_words(trigger) {
+            Some(words) => format!("when {words}"),
+            None => format!("on {}", trigger["event"].as_str().unwrap_or("an event")),
+        },
         other => other.to_owned(),
     }
+}
+
+/// What an event trigger waits for, after "when".
+fn event_words(trigger: &Value) -> Option<&'static str> {
+    Some(match trigger["event"].as_str()? {
+        "pull-request-opened" => "a pull request is opened",
+        "checks-failed" => "checks fail on your pull request",
+        "ticket-assigned" => "a ticket is assigned to you",
+        "session-finished" => "a session in this project finishes",
+        _ => return None,
+    })
 }
 
 pub fn action_summary(action: &Value) -> String {
@@ -619,6 +634,7 @@ pub fn schedule_label(trigger: &Value, twelve_hour: bool) -> Option<String> {
         }
     };
     Some(match trigger["kind"].as_str()? {
+        "event" => format!("When {}", event_words(trigger)?),
         "interval" => match trigger["everyMinutes"].as_i64()? {
             1 => "Every minute".into(),
             60 => "Every hour".into(),
@@ -699,6 +715,21 @@ mod tests {
              "action":{"kind":"shell","shell":{"command":"make test","cwd":"/work/api"}}},
             {"id":"","name":"no id is not a row"}
         ]})
+    }
+
+    #[test]
+    fn an_event_reads_as_words() {
+        let on = |event: &str| json!({"kind":"event","event":event});
+        let known = on("checks-failed");
+        let plain = "When checks fail on your pull request";
+        assert_eq!(schedule_label(&known, true).as_deref(), Some(plain));
+        assert_eq!(
+            trigger_summary(&known),
+            "when checks fail on your pull request"
+        );
+        // One a newer hub has.
+        assert_eq!(schedule_label(&on("pushed"), true), None);
+        assert_eq!(trigger_summary(&on("pushed")), "on pushed");
     }
 
     #[test]

@@ -128,6 +128,25 @@ pub(super) async fn inbox(service: &Service, params: Inbox) -> Result<Value> {
     }))
 }
 
+/// The user's own open pull requests in the repository `cwd` is in, its
+/// remotes' included, and whether that is all of them.
+pub(crate) async fn mine(service: &Service, cwd: &Path) -> Result<(Vec<PullRequest>, bool)> {
+    let mut sources = Vec::new();
+    for repo in repositories(service, cwd).await {
+        add(&mut sources, &cwd.to_string_lossy(), repo);
+    }
+    if sources.is_empty() {
+        bail!("its folder has no repository with pull requests");
+    }
+    let (mut mine, mut all) = (Vec::new(), true);
+    for source in &sources {
+        let list = list(service, source).await?;
+        all &= !list.truncated && list.problem.is_none();
+        mine.extend(list.mine);
+    }
+    Ok((mine, all))
+}
+
 async fn list(service: &Service, source: &Source) -> Result<Listed> {
     let repos: Vec<Repo> = source.repos.iter().map(|(repo, _)| repo.clone()).collect();
     let list = async {

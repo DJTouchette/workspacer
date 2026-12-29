@@ -63,11 +63,12 @@ impl LiveCodexAccess {
         self.stated.load(Ordering::Relaxed)
     }
 
-    /// The thread may still run at a level taken away before this process:
-    /// its next turn states the session's.
-    pub fn thread_unknown(&self) {
+    /// The thread comes from before this process and last ran at `level`
+    /// (`None`: not known, so taken as the most). Its next turn states the
+    /// session's.
+    pub fn thread_had(&self, level: Option<CodexAccess>) {
         self.state_it();
-        self.told.store(CodexAccess::Full as u8, Ordering::Relaxed);
+        self.told(level.unwrap_or(CodexAccess::Full));
     }
 
     /// A change was sent to the thread.

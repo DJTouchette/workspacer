@@ -503,11 +503,37 @@ pub fn record_access(session_id: &str, access: Option<CodexAccess>) {
     write_sidecar(session_id, "access", access.map(CodexAccess::as_str));
 }
 
-/// The access level recorded for a (possibly prior-life) session id: one it was
-/// started at when that is a sandboxed level, or was last switched to.
+/// The access level recorded for a (possibly prior-life) session id. `None`
+/// for one that was at `ask` all along.
 pub fn access_for(session_id: &str) -> Option<CodexAccess> {
     let recorded = read_sidecar(session_id);
     Some(CodexAccess::read(recorded.get("access")?.as_str()?))
+}
+
+/// The access a thread's last turn ran at, by its rollout's `turn_context`.
+/// Codex gives a thread it resumes or forks that sandbox again.
+pub fn last_turn_access(thread: &str) -> Option<CodexAccess> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 8 * 1024 * 1024;
+    let mut file = std::fs::File::open(rollout_for_thread(thread)?).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    text.split(|byte| *byte == b'\n').rev().find_map(|line| {
+        let row: Value = serde_json::from_slice(line).ok()?;
+        if row.get("type")?.as_str()? != "turn_context" {
+            return None;
+        }
+        let sandbox = row.pointer("/payload/sandbox_policy/type")?.as_str()?;
+        let asks = row.pointer("/payload/approval_policy")?.as_str()? != "never";
+        Some(match (sandbox, asks) {
+            ("read-only", _) => CodexAccess::ReadOnly,
+            ("workspace-write", false) => CodexAccess::Workspace,
+            ("workspace-write", true) => CodexAccess::Ask,
+            _ => CodexAccess::Full,
+        })
+    })
 }
 
 /// The thread recorded for a (possibly prior-life) session id.
@@ -1395,6 +1421,25 @@ mod tests {
         let moved = newer.join("rollout-2026-07-11-th-1.jsonl");
         std::fs::write(&moved, "").unwrap();
         assert_eq!(rollout_for_thread("th-1").as_deref(), Some(moved.as_path()));
+
+        // What the thread's last turn ran at.
+        assert_eq!(last_turn_access("th-1"), None);
+        let turn = |sandbox: &str, approval: &str| {
+            json!({"type":"turn_context","payload":{"approval_policy":approval,
+                "sandbox_policy":{"type":sandbox}}})
+            .to_string()
+        };
+        let mut rows = String::new();
+        for (sandbox, approval, level) in [
+            ("read-only", "on-request", CodexAccess::ReadOnly),
+            ("workspace-write", "on-request", CodexAccess::Ask),
+            ("workspace-write", "never", CodexAccess::Workspace),
+            ("danger-full-access", "never", CodexAccess::Full),
+        ] {
+            rows += &format!("{}\n{{\"type\":\"event_msg\"}}\n", turn(sandbox, approval));
+            std::fs::write(&moved, &rows).unwrap();
+            assert_eq!(last_turn_access("th-1"), Some(level));
+        }
 
         match prev {
             Some(v) => std::env::set_var("CODEX_HOME", v),

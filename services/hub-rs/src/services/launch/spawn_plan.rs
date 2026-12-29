@@ -242,6 +242,7 @@ pub fn resolve(
         "skipPermissions",
         "mcpFacade",
         "fleetFullAccess",
+        "toolsAsk",
     ] {
         if params
             .get(key)
@@ -586,6 +587,9 @@ pub fn resolve(
     if let Some(agent) = &acp {
         metadata["settings"]["acpAgent"] = json!(agent.id);
         metadata["settings"]["acpAgentName"] = json!(agent.name);
+    }
+    if params["toolsAsk"] == true {
+        metadata["settings"]["toolsAsk"] = json!(true);
     }
     // The engine leaves such arguments out of a sandboxed Codex session.
     if codex_access.is_none() && args_skip_permissions(&extras) {

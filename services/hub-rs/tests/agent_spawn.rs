@@ -442,6 +442,33 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
             .contains("wks-result")
     );
 }
+/// A session that reads what strangers wrote passes that on, and with it that
+/// its tools ask.
+#[tokio::test]
+async fn tools_that_ask_go_on_asking_in_what_carries_the_session_on() {
+    let fixture = Fixture::new();
+    let launch = async |params: Value| {
+        let receipt = fixture.coordinator.spawn_sanitized(params).await.unwrap();
+        let id = receipt["sessionId"].as_str().unwrap().to_owned();
+        let record = fixture.coordinator.lifecycle.records()[&id].clone();
+        (id, record)
+    };
+    let cwd = &fixture.project;
+    let (id, record) = launch(json!({"cwd":cwd,"provider":"codex","toolsAsk":true})).await;
+    assert_eq!(record.metadata["settings"]["toolsAsk"], true);
+    // A provider switch, and a handoff or a respawn.
+    for key in ["continuesFrom", "accountFrom"] {
+        let (_, next) = launch(json!({"cwd":cwd,key:id,"toolsAsk":false})).await;
+        assert_eq!(next.metadata["settings"]["toolsAsk"], true, "{key}");
+    }
+    let (_, child) = launch(json!({"cwd":cwd,"parentSessionId":id})).await;
+    assert!(child.metadata["settings"].get("toolsAsk").is_none());
+    let lifecycle = &fixture.coordinator.lifecycle;
+    fixture.fake.plans.lock().unwrap().clear();
+    lifecycle.stopped(&id, &record.generation).await.unwrap();
+    let (_, resumed) = launch(json!({"resumeSessionId":id})).await;
+    assert_eq!(resumed.metadata["settings"]["toolsAsk"], true);
+}
 /// The account a session runs on is decided here for every launcher: named,
 /// else its source's or parent's, else the user's default; and recorded.
 #[tokio::test]

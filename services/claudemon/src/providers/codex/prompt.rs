@@ -144,6 +144,16 @@ pub(super) async fn run_session(
     let mut instructions_sent = false;
     let mut terminal_access = access;
     let live_access = LiveCodexAccess::new(access);
+    let recorded = crate::providers::codex_rollout::access_for(session_id).is_some();
+    let source = resume_thread
+        .as_deref()
+        .or(fork.as_ref().map(|fork| fork.thread.as_str()));
+    if let Some(thread) = source.filter(|_| {
+        // Every other level is stated as the thread is resumed.
+        recorded && (access == CodexAccess::Ask || reattached.is_some())
+    }) {
+        live_access.thread_had(crate::providers::codex_rollout::last_turn_access(thread));
+    }
     let started = match reattached {
         Some(reattached) => {
             evidence.pid = Some(reattached.server.pid());
@@ -151,10 +161,8 @@ pub(super) async fn run_session(
             reattached_tui = Some(reattached.tui);
             instructions_sent = reattached.instructions_sent;
             terminal_access = reattached.started_at;
-            if terminal_access != access
-                || crate::providers::codex_rollout::access_for(session_id).is_some()
-            {
-                live_access.thread_unknown();
+            if terminal_access != access {
+                live_access.state_it();
             }
             Ok((reattached.server, reattached.ws, reattached.ws_url))
         }
