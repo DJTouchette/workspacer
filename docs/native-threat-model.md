@@ -139,7 +139,8 @@ Agents and hub services can ask the window to do things. All of it goes through
   documented string and boolean fields
   (`notification_event` in `services/hub-rs/src/services/shell/mod.rs`). The window
   shows the text as a notice, and as an OS notification when the window is not
-  active and the request is not `silent`/`inAppOnly`. A click can only select
+  active, the request is not `silent`/`inAppOnly` and the user has neither muted
+  that session nor switched off these alerts in Settings. A click can only select
   the named session. The `url`, `paneType` and `paneSection` fields are not
   acted on.
 
