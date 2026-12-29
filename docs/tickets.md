@@ -40,8 +40,9 @@ The Tickets page shows who you are signed in as, or what is missing.
 ## Set up GitHub issues
 
 The hub uses the same GitHub sign-in as for pull requests. If it has none, run
-`gh auth login` on the machine the hub runs on. Then list the repositories
-whose issues are your tickets in Settings → Integrations → GitHub Issues, or in
+`gh auth login` on the machine the hub runs on (for an Enterprise server,
+`gh auth login --hostname github.acme.com`). Then list the repositories whose
+issues are your tickets in Settings → Integrations → GitHub Issues, or in
 `config.yaml`:
 
 ```yaml
