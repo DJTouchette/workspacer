@@ -10,6 +10,7 @@ mod controls;
 mod conversation;
 mod handoff;
 mod input;
+mod load;
 mod maintenance;
 mod output;
 mod pending;
@@ -27,6 +28,7 @@ use controls::*;
 use conversation::*;
 use handoff::*;
 use input::*;
+use load::get_load;
 use maintenance::*;
 use output::*;
 use pending::*;
@@ -291,6 +293,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
     let allowed_hosts = AllowedHosts::new(bind_host);
     Router::new()
         .route("/sessions", get(list_sessions))
+        .route("/sessions/load", get(get_load))
         .route("/sessions/spawn", post(crate::daemon::spawn::handle))
         .route(
             "/sessions/spawn-managed",

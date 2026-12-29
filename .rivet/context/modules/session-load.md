@@ -1,0 +1,50 @@
+---
+title: What each session uses of its machine
+tags: [claudemon, processes, process-group, cpu, memory, load, macos, windows]
+related_paths:
+  - "services/claudemon/src/session_load/mod.rs"
+  - "services/claudemon/src/session_load/table.rs"
+  - "services/claudemon/src/daemon/api/load.rs"
+owner: Damien Touchette
+last_reviewed: 2026-12-29
+---
+
+# What each session uses of its machine
+
+`GET /sessions/load` on the engine answers with every session that has
+processes here: CPU in cores, memory, how many processes, and the heaviest
+programs by name. `session_load/mod.rs` decides whose a process is and does the
+sums; `session_load/table.rs` reads the process table of each platform.
+
+## Whose a process is
+
+`session_load::note_agent(session, pid)` is called wherever the engine starts or
+picks up again an agent process: `AgentProcess::spawn`, `shim::wire`,
+`pty::spawn_agent`, Codex's `OwnedAppServer::spawn` and OpenCode's `serve`. **A
+new way to start an agent must call it too**, or its use is nobody's.
+
+From there: the nearest ancestor that belongs to a session, else a shared
+process group, and what was a session's stays its until it exits. None of these
+is enough alone. Claude Code runs every command in a process group of its own,
+and a background server loses its parent.
+
+- A pid is always kept with its start time. Pids are reused, and Windows keeps
+  the number of a parent that is gone.
+- The engine's own group is never a session's: an agent started without a group
+  shares it with the app and what the desktop started beside it.
+- Something started in a new group, whose parent was gone before the first read
+  after it, is missed.
+
+## CPU
+
+- A build is compilers that live shorter than the time between two reads. Their
+  time is in the parent that waited for them (`waited`; Linux and macOS). What a
+  parent collects includes what was counted while the child ran, so `used`
+  subtracts that. Windows has no such number, and short processes there are
+  missed.
+- `proc_pid_rusage` counts in Mach time: on Apple silicon not nanoseconds.
+- Nothing is read until somebody asks, and use is the difference between two
+  calls: the first says `null`.
+
+Memory is each process's own (Linux: resident less shared; macOS: footprint;
+Windows: private bytes), so a sum does not count one program's code many times.

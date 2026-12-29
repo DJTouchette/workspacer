@@ -271,6 +271,11 @@
       "server": "claudemon-api"
     },
     {
+      "method": "GET",
+      "pattern": "/sessions/load",
+      "server": "claudemon-api"
+    },
+    {
       "method": "POST",
       "pattern": "/sessions/prewarm",
       "server": "claudemon-api"
