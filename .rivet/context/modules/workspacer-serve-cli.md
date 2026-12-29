@@ -136,6 +136,28 @@ or Remote Control pairing, and does not expose a self-granting bus method. This
 is separate from ordinary method scope and from authenticated-host-only admin
 rights. Inspect its validation before provisioning a facade’s outbound credential.
 
+## The hub as a service
+
+`workspacer service` (`cli/service/`, design in `docs/hub-service.md`) runs the
+desktop app's own hub under systemd or launchd. Things that are easy to break:
+
+- `desktop.rs` says which stores and ports that hub uses, for the app
+  (`embedded/rust_local.rs`) and `service run` alike. Change it there, or the two
+  drift and one opens state the other does not have.
+- The unit file is the opt-in. The app looks for its own data folder in it, so the
+  folder must be written as the app names it (canonicalized).
+- `service run` announces itself like `serve --detach` does (`background.rs`), in
+  the app's config folder: `background-hub.lock` is how the app, the TUI
+  (`running_app.rs`) and the CLI (`target.rs`) tell a running service from a record
+  a crash left.
+- A stop request may say `keep-agents`. A signal cannot, so `systemctl restart`
+  ends the agents and `service restart` does not. `restart` says the same and ends
+  the hub with code 75, so the service manager starts it again by itself.
+- The hub may come back on another port. The app asks for its address before each
+  dial (`Config::locate`), and sends no token while the lock is free.
+- `scripts/test-hub-service.sh` takes it through its life under the real service
+  manager; `release.yml` runs it on the packaged programs.
+
 ## Jobs, fleet, and installation
 
 `jobs` is the owner-credential administration path for scheduled specs; see

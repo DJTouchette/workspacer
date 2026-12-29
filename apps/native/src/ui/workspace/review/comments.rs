@@ -208,7 +208,7 @@ impl Workspace {
             .as_deref()
             .filter(|_| !self.demo)
             .map(|settings| store::path(settings, &self.project_scope));
-        if self.demo && self.project_scope == "demo" {
+        if self.demo && self.project_scope == "demo" && self.review.comments.all.is_empty() {
             self.review.comments.all = wks_native::dev::fixture_hub::review_comments();
         }
         if path == self.review.comments.path {
@@ -231,6 +231,7 @@ impl Workspace {
             .map(|s| s.id.clone());
         self.review.comments.reveal = None;
         self.review.comments.looked_at = None;
+        self.sync_review_comments();
     }
 
     /// The session whose work is on screen in Changes.
@@ -290,7 +291,7 @@ impl Workspace {
         }
     }
 
-    /// Write what changed here and take in what another window wrote.
+    /// Write what changed here and take in what another chat or window wrote.
     pub(in crate::ui) fn sync_review_comments(&mut self) {
         let ui = &mut self.review.comments;
         let Some(path) = ui.path.as_deref() else {
@@ -926,6 +927,8 @@ impl Workspace {
         let Some(place) = self.comment_place() else {
             return;
         };
+        // Another window may have sent some of them.
+        self.sync_review_comments();
         let waiting = self.comments_here().iter().filter(|c| c.sent_at.is_none());
         let ids = waiting.map(|c| c.id.clone()).collect();
         self.review.comments.attached.insert(place, ids);

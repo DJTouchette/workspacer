@@ -1,6 +1,8 @@
 use serde_json::json;
 use workspacer_hub::services::workspace::git::{call, format_action_error, numstat, porcelain};
 
+mod lines;
+
 /// A branch push never carries the turn checkpoint refs under
 /// `refs/workspacer/` to the remote: they are outside `refs/heads`.
 #[tokio::test]

@@ -27,15 +27,16 @@ pub fn find() -> Option<RunningApp> {
         .find_map(|folder| find_in(&base.data_local_dir().join(folder)))
 }
 
-/// The app running from `directory`. Its window port and its hub must both
-/// answer: a crashed run's files never send its token to whatever took the
-/// hub port since.
+/// The app running from `directory`, or its hub alone as `workspacer service`
+/// runs it. The hub must answer, and so must the app's window port or the
+/// service's lock be held: a crashed run's files never send its token to
+/// whatever took the hub port since.
 fn find_in(directory: &Path) -> Option<RunningApp> {
     let config = directory.join("config");
-    let window = port(directory.join("instance.json"), "port")?;
     let ports = config.join("running-ports.json");
     let (hub, engine) = (port(ports.clone(), "hub")?, port(ports, "engineApi")?);
-    if ![window, hub].into_iter().all(answers) {
+    let window = || port(directory.join("instance.json"), "port").is_some_and(answers);
+    if !((service_running(&config) || window()) && answers(hub)) {
         return None;
     }
     Some(RunningApp {
@@ -46,6 +47,16 @@ fn find_in(directory: &Path) -> Option<RunningApp> {
             .map(|token| token.trim().to_string())
             .filter(|token| !token.is_empty()),
     })
+}
+
+/// The service holds this file locked for as long as it runs
+/// (`services/hub-rs/src/cli/background.rs`).
+fn service_running(config: &Path) -> bool {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(config.join("background-hub.lock"))
+        .is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
 fn port(path: PathBuf, key: &str) -> Option<u16> {
@@ -96,6 +107,10 @@ mod tests {
         );
         drop(window);
         assert_eq!(find_in(&dir), None, "the app is gone; its files are not");
+        let lock = std::fs::File::create(dir.join("config/background-hub.lock")).unwrap();
+        assert_eq!(find_in(&dir), None, "and so is the service");
+        lock.lock().unwrap();
+        assert!(find_in(&dir).is_some(), "the service runs with no window");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

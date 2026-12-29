@@ -15,6 +15,8 @@ pub struct GitDone {
     pub tracking: Option<String>,
     /// Files staging everything left alone: their conflicts are not resolved.
     pub skipped: usize,
+    /// How to take a discard back; None when the hub kept nothing.
+    pub undo: Option<String>,
 }
 
 /// `git.fetch`: the remote asked, and why it could not be.

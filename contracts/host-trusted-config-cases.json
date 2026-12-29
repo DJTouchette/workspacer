@@ -41,6 +41,9 @@
     "A value is ALSO host-trusted when it names a host the hub itself sends requests",
     "to: server.heartbeatUrl. Its siblings (timings) stay writable.",
     "",
+    "sessions.idleShutdownMinutes is the user's too: how long a quiet agent keeps its",
+    "process is not for the agent to change. Its siblings stay writable.",
+    "",
     "projects.<path>.worktreeSetup is host-trusted too (each entry is shell text the hub",
     "runs in a new worktree) but its key is a caller-chosen folder and `projects` is",
     "replaced wholesale, so it is not in `paths`: merge_patch keeps what is stored for",
@@ -178,6 +181,20 @@
       "expected": {
         "server": {
           "heartbeatSeconds": 60
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot change how long a quiet session keeps its process",
+      "partial": {
+        "sessions": {
+          "idleShutdownMinutes": 0,
+          "promptSuggestions": true
+        }
+      },
+      "expected": {
+        "sessions": {
+          "promptSuggestions": true
         }
       }
     },

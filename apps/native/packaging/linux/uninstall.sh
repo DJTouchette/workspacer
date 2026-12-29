@@ -9,6 +9,12 @@ manifest=$lib/installed-files
     echo "No install record at $manifest; nothing removed." >&2
     exit 1
 }
+# The hub as a service (`workspacer service`) would start a program that is gone.
+unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/workspacer-hub.service
+if grep -qsF "\"$lib/workspacer\"" "$unit"; then
+    "$lib/workspacer" service remove --force ||
+        echo "The service was not removed: $unit" >&2
+fi
 while IFS= read -r path; do
     [ -n "$path" ] || continue
     # A command somebody else put there since stays theirs.

@@ -1,5 +1,7 @@
 //! The Workspace context's requests: the project registry and groups,
 //! project links, files and git on a session's machine, and pull requests.
+use std::sync::Arc;
+
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -9,6 +11,7 @@ use crate::wire::backend::Backend;
 use crate::wire::dto::decode::Ack;
 use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
 use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::git::DiffText;
 use crate::workspace::pr_merge::Order;
 use crate::workspace::pr_review::Submit;
 use crate::workspace::pull_requests::Target;
@@ -44,7 +47,7 @@ impl LinkAction {
 
 /// The owner's writes to a repository from Review. Each one runs in the
 /// repository holding `cwd`; `path: None` stages or unstages everything under
-/// it. There is no discard: the hub offers no way to throw changes away.
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitAction {
     Stage {
@@ -78,6 +81,45 @@ pub enum GitAction {
         cwd: String,
         path: String,
     },
+    /// Some lines of one file (`git.applyLines`), the staged side's or the
+    /// work tree's.
+    Lines {
+        cwd: String,
+        path: String,
+        /// As the diff was asked for, a rename's other name.
+        old_path: Option<String>,
+        action: LinesAction,
+        /// The diff the lines were picked in, exactly as the hub sent it: it
+        /// refuses any other.
+        diff: Arc<DiffText>,
+        /// Which lines of that text, counted from 0.
+        lines: Vec<usize>,
+    },
+    /// Put back what a discard threw away (`git.undoDiscard`). `undo` is what
+    /// the discard answered.
+    UndoDiscard {
+        cwd: String,
+        path: String,
+        undo: String,
+    },
+}
+
+/// What to do with some lines of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinesAction {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+impl LinesAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stage => "stage",
+            Self::Unstage => "unstage",
+            Self::Discard => "discard",
+        }
+    }
 }
 
 impl GitAction {
@@ -89,7 +131,9 @@ impl GitAction {
             | Self::Push { cwd }
             | Self::Pull { cwd }
             | Self::Init { cwd }
-            | Self::Discard { cwd, .. } => cwd,
+            | Self::Discard { cwd, .. }
+            | Self::Lines { cwd, .. }
+            | Self::UndoDiscard { cwd, .. } => cwd,
         }
     }
 }
@@ -1165,6 +1209,25 @@ impl Request {
                         ensure!(!path.is_empty(), "Choose a file to discard.");
                         (methods::GIT_DISCARD, json!({"cwd":cwd,"path":path}))
                     }
+                    GitAction::Lines {
+                        cwd,
+                        path,
+                        old_path,
+                        action,
+                        diff,
+                        lines,
+                    } => {
+                        let mut params = json!({"cwd":cwd,"path":path,"action":action.as_str(),
+                            "diff":diff.text,"lines":lines});
+                        if let Some(old) = old_path {
+                            params["oldPath"] = json!(old);
+                        }
+                        (methods::GIT_APPLY_LINES, params)
+                    }
+                    GitAction::UndoDiscard { cwd, path, undo } => (
+                        methods::GIT_UNDO_DISCARD,
+                        json!({"cwd":cwd,"path":path,"undo":undo}),
+                    ),
                 };
                 let value = backend.call(method, params).await?;
                 Ack::parse(&value).check("The hub did not apply the git change.")?;
@@ -1353,40 +1416,53 @@ async fn save_project(
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
     // registry transaction, so a slow host never holds the write lock and a
     // failed download saves nothing rather than a half-applied identity.
-    let resolved;
-    let change = match change {
-        crate::workspace::projects::Patch::Identity(identity) => {
-            let mut identity = identity.normalized()?;
-            if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
-                let stored = backend
-                    .call(
-                        methods::UI_DOWNLOAD_PROJECT_ICON,
-                        json!({"url":identity.favicon}),
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
-                let ack = Ack::parse(&stored);
-                ensure!(
-                    !ack.refused(),
-                    "Couldn't download the icon: {}",
-                    ack.error().unwrap_or("refused")
-                );
-                identity.icon_file = StoredIcon::parse(&stored)
-                    .file
-                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
-                identity = identity.normalized()?;
-            }
-            resolved = crate::workspace::projects::Patch::Identity(identity);
-            &resolved
-        }
-        other => other,
-    };
+    let change = &with_icon(backend, change).await?;
     let mut revision = backend.project_write().await;
     let current = backend.call(methods::CONFIG_GET, json!({})).await?;
     let partial = crate::workspace::projects::patch(&current, path, change)?;
     let saved = backend.call(methods::CONFIG_SAVE, partial).await?;
     crate::workspace::projects::verify(&saved, path, change)?;
     Ok(project_snapshot(&saved, &mut revision))
+}
+
+/// `change` with a new icon URL downloaded by the hub.
+async fn with_icon(
+    backend: &Backend,
+    change: &crate::workspace::projects::Patch,
+) -> Result<crate::workspace::projects::Patch> {
+    use crate::workspace::projects::Patch;
+    let identity = match change {
+        Patch::Identity(identity) => identity,
+        Patch::Settings(changes) => {
+            let mut done = Vec::new();
+            for change in changes {
+                done.push(Box::pin(with_icon(backend, change)).await?);
+            }
+            return Ok(Patch::Settings(done));
+        }
+        other => return Ok(other.clone()),
+    };
+    let mut identity = identity.normalized()?;
+    if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
+        let stored = backend
+            .call(
+                methods::UI_DOWNLOAD_PROJECT_ICON,
+                json!({"url":identity.favicon}),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
+        let ack = Ack::parse(&stored);
+        ensure!(
+            !ack.refused(),
+            "Couldn't download the icon: {}",
+            ack.error().unwrap_or("refused")
+        );
+        identity.icon_file = StoredIcon::parse(&stored)
+            .file
+            .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
+        identity = identity.normalized()?;
+    }
+    Ok(Patch::Identity(identity))
 }
 
 /// Compare and write under the owning host's file lock. The distinct method

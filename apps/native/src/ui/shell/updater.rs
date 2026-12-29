@@ -112,6 +112,17 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.extras.hub_service
+            && self
+                .extras
+                .update_rollback
+                .as_ref()
+                .is_some_and(|offer| predates_hub_service(&offer.version))
+        {
+            self.extras.update_notice = "That version cannot use the hub that runs as a service. Run `workspacer service remove`, open Workspacer again, then roll back.".into();
+            cx.notify();
+            return;
+        }
         self.extras.update_rolling_back = true;
         self.install_update(window, cx);
     }
@@ -517,6 +528,17 @@ fn package_hint_line(hint: &str) -> String {
 
 const UNSAVED_BEFORE_UPDATE: &str =
     "Save or discard your unsaved edits, then choose Install and restart.";
+/// Whether `version` has no `workspacer service`, which came after 0.172.0. It
+/// would run a hub of its own beside the service, which holds its data, and
+/// could not remove it.
+fn predates_hub_service(version: &str) -> bool {
+    let release = version.split(['-', '+']).next().unwrap_or(version);
+    let parts: Vec<u32> = release
+        .split('.')
+        .map_while(|part| part.parse().ok())
+        .collect();
+    parts <= vec![0, 172, 0]
+}
 const UNSAVED_BEFORE_ROLLBACK: &str = "Save or discard your unsaved edits, then choose Roll back.";
 const UNSAVED_DURING_UPDATE: &str = "Save or discard your unsaved edits to finish the update. \
      It installs when Workspacer closes.";

@@ -101,11 +101,21 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn show_own_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_own_browser(window, cx)
+        }) {
+            return;
+        }
         self.browser.own_over = Some(self.view.sessions.selected.clone());
         self.show_browser(window, cx);
     }
 
     pub(in crate::ui) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_browser(window, cx)
+        }) {
+            return;
+        }
         let session = self.browser_session();
         if session != browser::OWN && self.refuse_remote(cx) {
             return;
@@ -330,6 +340,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.open_browser_settings(window, cx)
+        }) {
+            return;
+        }
         self.enter_settings_section(settings::SettingsSection::Integrations, cx);
         self.show_screen(Screen::Settings, window, cx);
     }

@@ -16,7 +16,7 @@ use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
 use crate::workspace::projects::{DirEntry, DirListing, Icons, Inspection, Listing};
 use crate::workspace::projects::{
-    GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
+    GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color, setup_commands,
 };
 use crate::workspace::pull_request_diff::PrDiff;
 use crate::workspace::pull_requests::{
@@ -73,6 +73,7 @@ pub fn registry(snapshot: &Value) -> Registry {
                         favourite: entry["favourite"].as_bool(),
                         last_opened: entry["lastOpened"].as_f64().map(|ms| ms as i64),
                         git: GitSettings::parse(&entry["git"]),
+                        setup: setup_commands(entry),
                         configured: entry
                             .as_object()
                             .is_none_or(|m| m.keys().any(|k| !IDENTITY_ONLY.contains(&k.as_str()))),
@@ -419,6 +420,7 @@ impl Reply for GitDone {
         Some(GitDone {
             tracking: text(&reply["tracking"]),
             skipped: reply["skipped"].as_array().map_or(0, Vec::len),
+            undo: text(&reply["undo"]),
         })
     }
 }

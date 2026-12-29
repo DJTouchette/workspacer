@@ -23,9 +23,9 @@ had is listed under [What is not here](#what-is-not-here).
 | ACP agents | Any agent that speaks the Agent Client Protocol over stdio, added in `config.yaml`. It gets Workspacer's tools only if it accepts HTTP MCP servers. See [acp-agents.md](acp-agents.md) | Partial |
 | Access levels | Ask to approve (the default), Accept edits, Auto, Plan mode, Full access. Codex has only the first and the last. Copilot never asks for approval | Working |
 | Agents that start agents | `spawn_agent` starts a child on any provider above, in its own worktree if asked. The child sits under its parent, which is woken when it finishes, is blocked or is stopped | Working |
-| Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
+| Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree; set them in the folder's settings on the Projects page (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
 | Continue with another provider | "Continue with Codex…" and "Continue with Claude…" start the other agent in the same folder from a written summary | Working |
-| Pause and resume | A quiet Claude or Codex session pauses after 30 minutes and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
+| Pause and resume | A quiet Claude or Codex session pauses after 30 minutes, or what you choose under Settings → Background, and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
 | Agents that outlive the app | Each agent runs under `wks-shim`, so an update or a crash of the app does not stop it. The server download has it too, for a crash of the hub | Working |
 | Claude accounts | Two or more launch profiles can be chosen per session. Claude only | Working |
 
@@ -80,7 +80,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Comment on lines and send the comments to the agent as one message. Pick lines to quote, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
+| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, by hunk or by line, commit, push, pull. Discard the same way, with Undo. Comment on lines and send the comments to the agent as one message. Pick lines to quote, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
 | Push | Publishes the checked-out branch under its own name. Never forced | Working |
 | Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in, or on GitLab or Gitea with a token. Agents can open one with `create_pull_request` | Partial (tried against real GitLab and Gitea servers, not yet against live GitHub or Azure DevOps) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks, conflicts and the merge while it is idle, and can answer threads | Working |
@@ -117,6 +117,7 @@ had is listed under [What is not here](#what-is-not-here).
 |---|---|---|
 | Agent commands | `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, with `--json` and fixed exit codes. See [background-agents-cli.md](background-agents-cli.md) | Working |
 | Background hub | `run` starts one when none runs. `serve --detach` and `shutdown` control it, and `link-app` shows its agents in the app | Working |
+| The app's hub as a service | `workspacer service install` keeps the app's own hub running with the app closed, from login on. systemd or launchd, not Windows. See [hub-service.md](hub-service.md) | Working |
 | Server | `workspacer serve` runs the whole backend in one process. It listens on this machine by default and refuses plain HTTP beyond it and the tailnet, unless `--allow-insecure-remote`. `--tls-cert` and `--tls-key` serve HTTPS | Working |
 | Sleep when idle | `--server-mode` goes quiet when nothing runs, so a host such as Railway can sleep. See [the recipe](../deploy/railway/README.md) | Working |
 | Terminal client | `wks-tui`: list, chat, approvals, starting agents, live terminals and splits. In every download, with the `workspacer` command. See [its README](../apps/tui/README.md) | Working |
@@ -140,7 +141,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 ## What is not here
 
-- Staging part of a file, and merging a pull request.
+- Merging a pull request on GitLab, Gitea or Azure DevOps.
 - Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
   and Gitea (so not Linear, GitHub Issues or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.
