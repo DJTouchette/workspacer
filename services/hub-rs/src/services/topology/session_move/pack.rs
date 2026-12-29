@@ -167,7 +167,10 @@ async fn build(
     let name = paths::git_argument(&made.join("objects"))?;
     let args = ["pack-objects", "--revs", "--quiet", &name];
     let id = match packing.text(&args, Some(wanted.as_bytes())).await {
-        Err(_) if repo.partial().await? => return Err(MoveError::PartialSource),
+        Err(error) if repo.partial().await? => {
+            tracing::warn!(%error, "a partial clone could not be packed");
+            return Err(MoveError::PartialSource);
+        }
         id => id?,
     };
     let file = scratch.join(DATA_FILE);
