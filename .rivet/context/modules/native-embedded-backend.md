@@ -28,6 +28,11 @@ is safe (`apps/native/src/shell/data_dir.rs`), and one app runs per data folder
 SQLite file. Old service-bundle/database overrides and custom hub/MCP ports are
 refused. Bare GUI startup still attaches to an existing hub.
 
+With `workspacer service` set up, `--local` does not start that backend: it is
+`Mode::Service`, which starts the service if needed and connects to it as the
+owner (`rust_local::service`). It keeps this install's settings scope, data-folder
+claim and update trial; only `--rust-local-dir` never uses the service.
+
 The local owner prepares claudemon and initializes the Rust hub/services/MCP
 inside the application, then connects `Backend::in_process` to its handle. It
 starts no Go gateway, brain or private Node companion. Claudemon retains owned

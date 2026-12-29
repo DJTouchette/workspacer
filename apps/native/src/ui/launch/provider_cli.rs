@@ -90,6 +90,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use settings::AgentsTab;
+        let asked = provider.to_owned();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_cli_update(&asked, window, cx)
+        }) {
+            return;
+        }
         let tab = match provider {
             "codex" => AgentsTab::Codex,
             "antigravity" => AgentsTab::Antigravity,

@@ -16,7 +16,9 @@ pub mod electron_import;
 #[cfg(feature = "rust-hub")]
 mod rust_local;
 #[cfg(feature = "rust-hub")]
-pub use rust_local::{DEFAULT_HUB_PORT, DEFAULT_MCP_PORT, RustOptions};
+pub use rust_local::RustOptions;
+#[cfg(feature = "rust-hub")]
+pub use workspacer_hub::desktop::{DEFAULT_HUB_PORT, DEFAULT_MCP_PORT};
 
 /// Leave the agents of a local engine running when this app next quits, for
 /// the next one to pick up: an update is about to restart the app, or the
@@ -89,6 +91,20 @@ pub enum Mode {
     Demo,
     #[cfg(feature = "rust-hub")]
     Rust(RustOptions),
+    /// The same backend, run by `workspacer service` in a process of its own.
+    #[cfg(feature = "rust-hub")]
+    Service(RustOptions),
+}
+
+impl Mode {
+    /// This install's own stores, whichever process runs its hub.
+    #[cfg(feature = "rust-hub")]
+    pub fn local(&self) -> Option<&RustOptions> {
+        match self {
+            Self::Rust(options) | Self::Service(options) => Some(options),
+            Self::Remote(_) | Self::Demo => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +293,11 @@ async fn run(
         Mode::Rust(options) => {
             return rust_local::run(options, commands, views, status, stopping).await;
         }
+        #[cfg(feature = "rust-hub")]
+        Mode::Service(options) => tokio::select! {
+            _ = &mut stopping => return Ok(()),
+            config = rust_local::service(options, &views) => config?,
+        },
         Mode::Remote(config) => config,
         Mode::Demo => {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -362,14 +383,16 @@ mod tests {
         std::fs::write(&path, "fixture: a file cannot be a config directory").unwrap();
         let database = path.with_extension("db");
         let host = EmbeddedBackend::start(Mode::Rust(RustOptions {
-            config_dir: path.clone(),
-            database: database.clone(),
-            data_dir: path.with_extension("hub"),
-            home_dir: path.with_extension("home"),
-            usage_poll_on_boot: Some(false),
-            claude_hooks: true,
-            preferred_mcp_port: None,
-            preferred_hub_port: None,
+            desktop: workspacer_hub::desktop::Desktop {
+                config_dir: path.clone(),
+                database: database.clone(),
+                data_dir: path.with_extension("hub"),
+                home_dir: path.with_extension("home"),
+                usage_poll_on_boot: Some(false),
+                claude_hooks: true,
+                preferred_mcp_port: None,
+                preferred_hub_port: None,
+            },
             directory: path.with_extension("store"),
             electron_import: Default::default(),
         }))
@@ -420,14 +443,16 @@ mod tests {
         std::fs::write(config.join("tokens.json"), "[]").unwrap();
         let database = root.join("state.db");
         let host = EmbeddedBackend::start(Mode::Rust(RustOptions {
-            config_dir: config.clone(),
-            database: database.clone(),
-            data_dir: root.join("hub"),
-            home_dir: root.join("home"),
-            usage_poll_on_boot: Some(false),
-            claude_hooks: false,
-            preferred_mcp_port: None,
-            preferred_hub_port: None,
+            desktop: workspacer_hub::desktop::Desktop {
+                config_dir: config.clone(),
+                database: database.clone(),
+                data_dir: root.join("hub"),
+                home_dir: root.join("home"),
+                usage_poll_on_boot: Some(false),
+                claude_hooks: false,
+                preferred_mcp_port: None,
+                preferred_hub_port: None,
+            },
             directory: root.clone(),
             electron_import: Default::default(),
         }))

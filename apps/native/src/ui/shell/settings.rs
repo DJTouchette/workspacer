@@ -411,6 +411,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.open_setting(section, title, window, cx)
+        }) {
+            return;
+        }
         self.enter_settings_section(section, cx);
         self.show_screen(Screen::Settings, window, cx);
         self.settings_search
@@ -901,7 +906,11 @@ impl Workspace {
             S::General,
             "keep-running",
             "Keep running when closed",
-            "Minimize to the taskbar or Dock. Use Quit to stop the local backend.",
+            if self.extras.hub_service {
+                "Minimize to the taskbar or Dock. The hub is a service and runs either way."
+            } else {
+                "Minimize to the taskbar or Dock. Use Quit to stop the local backend."
+            },
             "background tray minimize close quit",
             Layout::Row,
             Switch::new("settings-background")
