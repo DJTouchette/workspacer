@@ -466,6 +466,16 @@ fn default_claude_root(profiles: &[Profile], home: &Path) -> PathBuf {
         })
         .unwrap_or_else(|| home.join(".claude"))
 }
+/// The config root the hub's own environment names (`CLAUDE_CONFIG_DIR`,
+/// `CODEX_HOME`), which a CLI it starts inherits. It belongs to the real
+/// home: a host given another one has none.
+pub(crate) fn ambient_root(variable: &str, home: &Path) -> Option<PathBuf> {
+    (home == user_home())
+        .then(|| std::env::var_os(variable))
+        .flatten()
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+}
 /// The settings file of every Claude account the profile store in
 /// `directory` names, for the startup cleanup of hooks earlier versions left
 /// there. Only reads the store, and names files that need not exist. The
@@ -475,10 +485,7 @@ pub fn claude_settings_files(directory: &Path, home: &Path) -> Vec<PathBuf> {
     let profiles = Profiles::with_home(directory.to_owned(), home.to_owned())
         .normalized()
         .unwrap_or_default();
-    let ambient = (home == user_home())
-        .then(|| std::env::var_os("CLAUDE_CONFIG_DIR"))
-        .flatten()
-        .map(PathBuf::from);
+    let ambient = ambient_root("CLAUDE_CONFIG_DIR", home);
     let mut files: Vec<PathBuf> = profiles
         .iter()
         .filter(|profile| profile.provider.is_empty())

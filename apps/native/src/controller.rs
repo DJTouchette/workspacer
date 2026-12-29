@@ -1312,18 +1312,42 @@ impl ControllerLoop {
                     parent_session_id: Some(source.parent_session_id.clone()),
                     ..Default::default()
                 };
-                if !self.sessions.contains_key(&id) {
-                    self.upsert_patch(&row);
-                    self.fleet_dirty = true;
-                }
-                // Like a spawn: a fleet read served before the hub lists
-                // the fork must not drop it.
-                self.keep_created_row(row);
-                self.view.shell.notice = format!("Forked from {}", source.title());
-                self.select(Some(id)).await;
-                self.fetch_fleet();
+                let notice = format!("Forked from {}", source.title());
+                self.open_made(id, row, notice).await;
+            }
+            FollowUp::Continued {
+                session: id,
+                provider,
+                cwd,
+                title,
+            } => {
+                let row = SessionPatch {
+                    session_id: Some(id.clone()),
+                    cwd: Some(cwd.into()),
+                    provider: Some(provider),
+                    transport: Some(Transport::Stream),
+                    mode: Some(SessionMode::Unknown),
+                    label: Some(title),
+                    ..Default::default()
+                };
+                let notice = "Continuing in a copy; the original is not changed".to_owned();
+                self.open_made(id, row, notice).await;
             }
         }
+    }
+
+    /// Open a session the hub just made, shown as `row` until it lists it.
+    async fn open_made(&mut self, id: SessionId, row: SessionPatch, notice: String) {
+        if !self.sessions.contains_key(&id) {
+            self.upsert_patch(&row);
+            self.fleet_dirty = true;
+        }
+        // Like a spawn: a fleet read served before the hub lists it must
+        // not drop it.
+        self.keep_created_row(row);
+        self.view.shell.notice = notice;
+        self.select(Some(id)).await;
+        self.fetch_fleet();
     }
 
     pub(crate) fn disconnected(&mut self, reason: String, power_paused: bool) {

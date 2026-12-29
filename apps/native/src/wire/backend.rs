@@ -67,6 +67,7 @@ fn answer_within(method: &str) -> Duration {
         methods::SESSIONS_SEND_MESSAGE
         | methods::SESSIONS_END_AND_RESUME
         | methods::LOOKOUT_OPEN
+        | methods::LAUNCH_CONTINUE_OUTSIDE
         | methods::WORKTREES_RESTORE => LAUNCH_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }

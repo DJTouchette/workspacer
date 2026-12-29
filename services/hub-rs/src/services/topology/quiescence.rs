@@ -590,6 +590,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "git.commitDiff"
             | "profiles.list"
             | "sessions.forDirectory"
+            | "sessions.outside"
             | "plugins.list"
             | "plugins.tools"
             | "plugins.settings"

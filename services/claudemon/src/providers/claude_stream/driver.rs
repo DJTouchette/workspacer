@@ -199,7 +199,9 @@ async fn note_failed_start(
     result: anyhow::Result<Ended>,
 ) {
     use crate::session::evidence::{look, Trace};
-    if cfg.resume.is_some() {
+    // A copy from outside is new, whatever it resumes: what failed is making
+    // it. Any other fork must not start anew, without its history.
+    if cfg.resume.is_some() && !(cfg.fork_session && cfg.outside.is_some()) {
         return;
     }
     let (spoke, why) = match result {
@@ -226,7 +228,21 @@ async fn note_failed_start(
         _ => return,
     }
     tracing::warn!(session = %cfg.session_id, %why, "claude stream session never started");
+    let why = if cfg.outside.is_some() && cannot_copy(&why) {
+        "This version of Claude Code cannot continue a copy of a conversation. \
+         Update Claude Code, then try again. The original was not changed."
+            .into()
+    } else {
+        why
+    };
     store.note_start_failed(&cfg.session_id, generation, why);
+}
+
+/// Whether a CLI's refusal names an option only a copy needs: it is too old.
+fn cannot_copy(why: &str) -> bool {
+    ["--fork-session", "--session-id"]
+        .iter()
+        .any(|flag| why.contains(flag))
 }
 
 /// Most stderr lines kept to explain a CLI that fails to start.
@@ -327,7 +343,7 @@ pub(super) fn thinking_display_args(
 }
 
 /// Where the OS keeps Claude Code's managed (policy) settings.
-pub(super) fn managed_settings_path() -> std::path::PathBuf {
+pub(crate) fn managed_settings_path() -> std::path::PathBuf {
     if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode/managed-settings.json".into()
     } else if cfg!(windows) {
@@ -1186,6 +1202,16 @@ pub fn reattach_session(
         // Seeded before reconnecting: a line the CLI writes after the replay
         // ends would otherwise show twice (in the transcript and live).
         let _ = seed_resumed_history(&store, &conv, &session_id).await;
+        // A copy nothing was said in yet has no transcript: its history is
+        // still the original's.
+        if let Some(outside) = cfg.outside.as_ref().filter(|_| cfg.fork_session) {
+            if !conv.has_conversation(&session_id) {
+                let read = crate::session::conversation::replay_transcript(&outside.transcript);
+                if let Ok(items) = read.await {
+                    conv.push(&session_id, items);
+                }
+            }
+        }
         let attached = crate::agent_shim::attach_condensed::<WithoutSpentDeltas>(&found).await;
         let result = match attached {
             Ok((group, records)) => {
@@ -2410,6 +2436,7 @@ mod tests {
             env: HashMap::new(),
             yolo: true,
             facade: Facade::default(),
+            outside: None,
         };
         let argv = build_argv(&cfg);
         let joined = argv.join(" ");
@@ -2456,6 +2483,7 @@ mod tests {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         };
         assert!(build_argv(&cfg).contains(&"--replay-user-messages".to_string()));
         let joined = build_argv(&SpawnConfig {
@@ -2506,6 +2534,7 @@ mod tests {
                 mcp_url: None,
                 instructions: Some(preamble.into()),
             },
+            outside: None,
         };
         let argv = build_argv(&cfg);
         assert_eq!(count(&argv), 1);

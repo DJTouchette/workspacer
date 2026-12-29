@@ -1141,6 +1141,7 @@ done
                 env: HashMap::new(),
                 yolo: false,
                 facade: super::super::Facade::default(),
+                outside: None,
             },
         );
         assert!(eventually(|| store.has_status_control(sid)).await);

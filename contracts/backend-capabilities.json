@@ -124,6 +124,7 @@
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
     "launch.fork",
+    "launch.continueOutside",
     "launch.prewarm",
     "fleet.notifyWhen",
     "sessions.orphans",
@@ -284,6 +285,7 @@
     "sessions.queueUpdate",
     "sessions.forget",
     "sessions.history",
+    "sessions.outside",
     "sessions.search",
     "sessions.find",
     "sessions.recent",
@@ -551,6 +553,14 @@
     "launch.prewarm": {
       "authority": "launch.spawn",
       "reason": "Rust resume pre-warm: launch.spawn's own sanitized params and admission for resuming a paused Claude stream session, without a message; it resolves the same plan and starts the same CLI early, held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (no worktree, template, workflow step, launch integration, fork, remote or the assistant), and off unless sessions.prewarmResume is on. {cancel: true} only discards the pre-warm. It grants nothing launch.spawn would not."
+    },
+    "launch.continueOutside": {
+      "authority": "launch.fork",
+      "reason": "Rust continuation of a conversation started outside Workspacer: a fork like launch.fork, of a transcript the hub itself finds among the Claude and Codex accounts it knows. The caller names only a provider (claude or codex) and a conversation id; the folder, the account and the file come from what the hub finds, and permissionMode and skipPermissions are launch.spawn's own. The engine copies the conversation (--fork-session, thread/fork) and never resumes or writes the original; a copy that cannot be made is refused. Local callers only: refused for a peer hub and never forwarded."
+    },
+    "sessions.outside": {
+      "authority": "sessions.forDirectory",
+      "reason": "Rust listing of conversations started outside Workspacer: the picker metadata sessions.forDirectory answers for one folder (id, first words, time), over every folder of the Claude and Codex accounts the hub knows, with the folder each ran in. Reads a bounded head of each transcript, takes no path, and changes nothing. Refused for a peer hub."
     },
     "fs.compareWrite": {
       "authority": "fs.write",

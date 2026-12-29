@@ -1122,6 +1122,13 @@ be expanded, and attachment controls share the composer action row.
   `src/sessions/history.rs`. Open reads an existing conversation; Resume opens a launch
   form with its identity, known model/context, and Ask permissions. Creation is
   explicit. Claude and Codex resumes are supported.
+  **From a terminal** lists the conversations started with plain `claude` or
+  `codex` outside Workspacer (`sessions.outside`), newest first and found by the
+  same search; **All sessions** says how many there are. **Continue** (or Enter)
+  goes on in a copy (`launch.continueOutside`) with this device's default access
+  for that provider; the original is never written. Shown only when the hub has
+  both methods and this connection may call them, and only for the hub's own
+  machine, not its linked ones.
   A message written to a paused session resumes it. For a paused manager or
   Lookout conversation the hub does that, or passes the message to the one that
   took its place, which this window then opens.
@@ -1753,6 +1760,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/ui/shell/features.rs` | Secondary pages: session details, setup, model |
 | `src/sessions/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
 | `src/ui/sessions/history.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
+| `src/sessions/outside.rs`, `src/ui/sessions/outside.rs` | History's From a terminal: conversations started with plain `claude` or `codex`, and continuing one |
 | `src/ui/sessions/questions.rs` | Pending question sets: picker, answers and submission |
 | `src/sessions/message_queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
 | `src/ui/sessions/message_queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |

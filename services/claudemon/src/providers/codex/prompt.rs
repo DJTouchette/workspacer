@@ -546,6 +546,10 @@ pub(super) async fn run_session(
                         if let Some(method) = value.get("method").and_then(Value::as_str) {
                             history.observe(method, value.get("params").unwrap_or(&Value::Null));
                         }
+                        let value = match &fork {
+                            Some(fork) if thread_id.is_none() => super::tui::refuse_source(value, &fork.thread),
+                            _ => value,
+                        };
                         let told = refusals.follow(&value, thread_id.as_deref(), policy.access.get());
                         let applied = store.with_generation(session_id, evidence.generation, || {
                             if !told.before.is_empty() {

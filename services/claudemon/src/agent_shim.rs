@@ -792,6 +792,14 @@ pub fn see_off_stopping(found: Vec<Found>) -> Vec<Found> {
     found
 }
 
+/// Tests only: `session` has such an agent until the sender says it is gone.
+#[cfg(test)]
+pub(crate) fn leaving_for_test(session: &str) -> tokio::sync::watch::Sender<bool> {
+    let (gone, watch) = tokio::sync::watch::channel(false);
+    LEAVING.lock().unwrap().push((session.to_owned(), watch));
+    gone
+}
+
 /// Wait for the last agent of `session_id` that a previous engine was
 /// stopping: a launch that continues its conversation reads what that agent
 /// writes until it exits. Returns at once for any other session.

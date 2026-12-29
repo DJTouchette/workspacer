@@ -519,7 +519,9 @@ fn probe_args(session_id: &str, strict_mcp: bool) -> Vec<String> {
         "--session-id",
         session_id,
         "--settings",
-        r#"{"disableAllHooks":true}"#,
+        // Like every start of the CLI, this one would otherwise delete the
+        // user's old transcripts (see `daemon::init::keep_transcripts`).
+        r#"{"disableAllHooks":true,"cleanupPeriodDays":36500}"#,
         "--tools",
         "",
         "--disable-slash-commands",
@@ -1512,7 +1514,7 @@ mod tests {
         assert!(args.starts_with("--print --input-format stream-json --output-format stream-json"));
         assert!(args.contains("--session-id sid-1"));
         assert!(args.contains("--no-session-persistence"));
-        assert!(args.contains(r#"--settings {"disableAllHooks":true}"#));
+        assert!(args.contains(r#"--settings {"disableAllHooks":true,"cleanupPeriodDays":36500}"#));
         assert!(args.contains(r#"--strict-mcp-config --mcp-config {"mcpServers":{}}"#));
         // A managed MCP policy forbids the strict flag.
         assert!(!probe_args("sid-1", false).join(" ").contains("mcp"));

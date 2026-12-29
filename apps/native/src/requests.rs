@@ -15,7 +15,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use crate::controller::View;
-use crate::kernel::SessionId;
+use crate::kernel::{Provider, SessionId};
 use crate::wire::backend::Backend;
 
 pub use crate::conversation::requests::Request as ConversationRequest;
@@ -204,6 +204,14 @@ pub enum FollowUp {
         source: SessionId,
         fork: SessionId,
         label: Option<String>,
+    },
+    /// The hub made a session that goes on with a conversation from a
+    /// terminal: open it.
+    Continued {
+        session: SessionId,
+        provider: Provider,
+        cwd: String,
+        title: String,
     },
     /// A stopped session was deleted from history; the hub forgot it too.
     Forgotten(String),
