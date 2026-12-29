@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS = path.join(ROOT, 'services/hub-rs/assets/web/m-next/js');
-const calls = [], replies = new Map();
+const calls = [], replies = new Map(), slow = new Map();
 let socket = null;
 class FakeSocket {
   static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
@@ -22,7 +22,7 @@ class FakeSocket {
     calls.push({ method: f.method, params: f.params });
     const fn = replies.get(f.method);
     if (fn === null) return;
-    setTimeout(() => { try { this.frame({ op: 'result', id: f.id, result: fn ? fn(f.params) : null }); } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); } }, 0);
+    setTimeout(() => { try { this.frame({ op: 'result', id: f.id, result: fn ? fn(f.params) : null }); } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); } }, slow.has(f.method) ? slow.get(f.method)() : 0);
   }
   close() { this.readyState = 3; }
 }
@@ -63,6 +63,9 @@ const draft = pulls.replyDraft(p, 't1');
 drafts.set(draft, 'Done');
 replies.set('pr.reply', () => { throw new Error('the token may not write'); });
 check('a refused reply keeps its text and says why', !await pulls.reply(p, 't1', 'Done') && drafts.get(draft) === 'Done' && /Not posted: the token/.test(p.said.get('t1')[1]));
+replies.set('pr.reply', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); });
+await pulls.reply(p, 't1', 'Done');
+check('the hub not knowing is no refusal', p.said.get('t1')[0] === 'warning' && /may have been posted/.test(p.said.get('t1')[1]), p.said.get('t1'));
 replies.set('pr.reply', () => ({ ok: true })); calls.length = 0;
 const twice = await Promise.all([pulls.reply(p, 't1', 'Done'), pulls.reply(p, 't1', 'Done')]);
 check('two taps are one reply', twice.join() === 'true,false' && of('pr.reply').length === 1 && JSON.stringify(of('pr.reply')[0]) === JSON.stringify({ url, provider: 'github', threadId: 't1', body: 'Done' }), of('pr.reply'));
@@ -75,14 +78,23 @@ const going = pulls.reply(p, 't1', 'Slow'); await settle();
 socket.readyState = 3; socket.onclose && socket.onclose({}); await going;
 check('a lost answer may have been posted', p.said.get('t1')[0] === 'warning' && /may have been posted/.test(p.said.get('t1')[1]) && drafts.get(draft) === 'Slow' && of('pr.reply').length === 1, p.said.get('t1'));
 check('what was known is kept offline', p.details.number === 7 && /connection/.test(p.error));
+check('offline, nothing is posted and that is said', !await pulls.comment(p, 'Now') && /not connected/.test(p.said.get('comment')[1]) && !of('pr.comment').some((c) => c.body === 'Now'));
 connect(); await settle();
 check('connected again', bus.connected);
 
 // ── reads ─────────────────────────────────────────────────────────────────
-let first;
-replies.set('pr.get', () => ({ ...pr, title: first ? 'New' : (first = true, 'Old') }));
-await Promise.all([pulls.load(p), pulls.load(p)]);
+let asked = 0, drawn = '';
+p.redraw = () => { drawn = p.details.title; };
+slow.set('pr.get', () => (asked === 0 ? 40 : 0));
+const old = pulls.load(p); asked = 1;
+replies.set('pr.get', () => ({ ...pr, title: asked++ === 1 ? 'New' : 'Old' }));
+await Promise.all([old, pulls.load(p)]);
+check('what is drawn is what is known', drawn === 'New', drawn);
 check('the newest read is shown', p.details.title === 'New' && !p.error && !p.loading);
+
+// ── a stranger's text ─────────────────────────────────────────────────────
+const { renderMarkdown } = await load('markdown.js');
+check('quotes in quotes end somewhere', renderMarkdown('>'.repeat(20000) + ' deep').includes('deep') && renderMarkdown('> > two').split('<blockquote>').length === 3);
 
 // ── words ─────────────────────────────────────────────────────────────────
 const stand = (more) => pulls.standing({ ...pr, ...more }).map((r) => r[1]).join('; ');

@@ -156,7 +156,9 @@ const RE_TASK = /^\[([ xX])\]\s+/;
 const isBlockStart = (l, next) => RE_FENCE.test(l) || RE_HEAD.test(l) || RE_HR.test(l) || RE_QUOTE.test(l) || RE_LI.test(l) ||
   (l.includes('|') && next !== undefined && RE_TABLE_SEP.test(next));
 
-export function renderMarkdown(text) {
+/** Quotes in quotes are drawn this deep; what is deeper joins the last. */
+const QUOTES = 12;
+export function renderMarkdown(text, depth = 0) {
   const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let i = 0;
@@ -190,8 +192,8 @@ export function renderMarkdown(text) {
     if (RE_HR.test(line)) { out.push('<hr>'); i++; continue; }
     if (RE_QUOTE.test(line)) {
       const buf = [];
-      while (i < lines.length && RE_QUOTE.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, '')); i++; }
-      out.push(`<blockquote>${renderMarkdown(buf.join('\n'))}</blockquote>`);
+      while (i < lines.length && RE_QUOTE.test(lines[i])) { buf.push(lines[i].replace(depth < QUOTES ? /^\s*>\s?/ : /^(\s*>)+\s?/, '')); i++; }
+      out.push(`<blockquote>${renderMarkdown(buf.join('\n'), depth + 1)}</blockquote>`);
       continue;
     }
     if (RE_LI.test(line)) {

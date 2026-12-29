@@ -7,6 +7,7 @@
 // what is asked of a folder goes to the session's own machine.
 import { bus, call, can } from './bus.js';
 import { qualify, drafts, sessions } from './store.js';
+import { sendUnknown } from './actions.js';
 import { errText } from './util.js';
 
 /** Within what the hub allows each (protocol.rs), and a little more. */
@@ -68,7 +69,8 @@ export function pullOf(url, hint = '') {
 }
 export const named = (p, more = {}) => ({ url: p.url, ...(p.provider ? { provider: p.provider } : {}), ...more });
 
-/** Read it again, whole. The newest read is the one shown. */
+/** Read it again, whole. The newest read is the one shown, each half as it
+ *  comes: what is drawn is always what a tap is about. */
 export async function load(p) {
   const mine = ++p.reads;
   p.loading++;
@@ -78,23 +80,27 @@ export async function load(p) {
       if (mine !== p.reads) return;
       p.details = d && typeof d === 'object' ? d : null; p.error = p.details ? '' : 'the hub sent nothing';
       if (d && d.provider) p.provider = d.provider;
-    }, (e) => { if (mine === p.reads) p.error = said(e); }),
+      p.redraw();
+    }, (e) => { if (mine === p.reads) { p.error = said(e); p.redraw(); } }),
     call('pr.threads', named(p), READ_MS).then((r) => {
       if (mine !== p.reads) return;
       p.threads = { list: ((r && r.threads) || []).filter((t) => t && t.id), truncated: !!(r && r.truncated) }; p.threadsError = '';
-    }, (e) => { if (mine === p.reads) p.threadsError = said(e); }),
+      p.redraw();
+    }, (e) => { if (mine === p.reads) { p.threadsError = said(e); p.redraw(); } }),
   ]);
   p.loading--;
   p.redraw();
 }
 /** An error in words; a call that never got an answer says so. */
 const said = (e) => { const t = errText(e); return t === 'offline' ? 'the connection to the hub dropped' : t === 'timeout' ? 'the hub did not answer in time' : t; };
-export const lost = (e) => errText(e) === 'timeout' || (e && e.sent === true);
+/** It may have been done all the same. */
+export const lost = sendUnknown;
 
 /** Post something under `key`, once. `draft`: its text, let go only when it
  *  is there. */
 async function post(p, key, method, params, draft) {
-  if (p.busy.has(key) || !bus.connected) return false;
+  if (p.busy.has(key)) return false;
+  if (!bus.connected) { p.said.set(key, ['error', 'Not posted: this phone is not connected to the hub.']); p.redraw(); return false; }
   p.busy.add(key); p.said.delete(key);
   p.redraw();
   let ok = true;

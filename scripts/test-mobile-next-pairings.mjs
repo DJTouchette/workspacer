@@ -80,7 +80,7 @@ function fakeBus({ source, scope, methods }) {
   // The folder of 'code', as git would answer about it.
   const code = w.__code = { branch: 'fix/uploads', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0, files: [
     { path: 'src/upload.js', staged: 'M', unstaged: 'M' }, { path: 'src/retry.js', staged: ' ', unstaged: 'M' }, { path: 'docs/uploads.md', staged: '?', unstaged: '?' }] };
-  w.__left = 1; w.__createLost = true;
+  w.__left = 1; w.__creates = 0;
   w.__threads = [
     { id: 't1', path: 'src/page.js', line: 12, resolvable: true, resolved: false, outdated: true, comments: [{ id: 'c1', author: 'sam', body: 'This **leaks** <img src=x onerror=alert(1)>, see [notes](notes.md).<!-- bot -->', createdAt: '2026-10-02T10:00:00Z' }] },
     { id: 't2', path: 'src/old.js', line: null, resolvable: true, resolved: true, outdated: false, comments: [{ id: 'c2', author: 'ana', body: 'Fixed already' }] }];
@@ -149,12 +149,14 @@ function fakeBus({ source, scope, methods }) {
       case 'pr.checkLog': return { check: 'test', failedStep: 'cargo test', from: p.before ? 1 : 41, to: p.before ? 40 : 80, total: 80, earlier: !p.before, text: p.before ? 'the start <b>' : 'assertion failed: 1 == 2' };
       case 'pr.draft': return { branch: code.branch, base: 'main', defaultBranch: 'main', remote: 'origin', provider: 'github', repo: 'o/app', ahead: 2, problem: null, uncommitted: w.__left, generated: !!p.generate,
         title: p.generate ? 'Retry failed uploads' : 'Retry an upload', body: p.generate ? 'Uploads are tried three times.' : '- one' };
-      case 'pr.forBranch': return { branch: code.branch, pullRequest: null, problem: null };
+      case 'pr.forBranch': return { branch: code.branch, pullRequest: w.__opened || null, problem: null };
       case 'pr.create': {
-        if (w.__createLost) { w.__createLost = false; throw new Error('Push was rejected: the remote has other commits.'); }
+        w.__creates++;
+        if (w.__creates === 1) throw new Error('Push was rejected: the remote has other commits.');
         const made = { url: 'https://github.com/o/app/pull/31', provider: 'github', repo: 'o/app', number: 31, title: p.title, state: p.draft ? 'draft' : 'open', sourceBranch: code.branch, targetBranch: 'main', body: p.body };
         prs.set(made.url, made); w.__threads = [];
-        return { created: true, number: 31, url: made.url, title: made.title, state: made.state, pullRequest: made, pushed: true, published: true };
+        w.__opened = made;
+        throw new Error('call timed out; outcome is unknown, do not automatically retry');
       }
       case 'jobs.list': return { jobs };
       case 'jobs.history': return { runs: [{ jobId: p.id, status: 'error', startedAt: now - 7200000, finishedAt: now - 7140000, detail: 'exit status 2' }] };
@@ -440,7 +442,7 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     say(/1 unresolved · 1 resolved/i.test(said) && /src\/page.js:12/.test(said) && /<img src=x/.test(said) && !/bot/.test(said) && !/Fixed already/.test(said), 'and what is still open on it, as text', said);
     say(!await it.has('[data-threads] img') && await page.evaluate(() => getComputedStyle(document.querySelector('[data-threads] .flink')).pointerEvents) === 'none', 'which draws and opens nothing by itself');
     await it.shot('pull');
-    await it.tap('[data-check="0"]'); await page.waitForSelector('[data-lines]');
+    await it.tap('[data-check="9"]'); await page.waitForSelector('[data-lines]');
     say(/Failed in cargo test/.test(await it.text('.sheet')) && /assertion failed/.test(await it.text('[data-lines]')), 'a failed check shows the end of its log');
     await it.shot('pull-log');
     await it.tap('[data-earlier]'); await sleep(150);
@@ -478,7 +480,9 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     await it.shot('pull-new');
     await it.tap('[data-create]'); await sleep(200);
     say(/Push was rejected/.test(await it.text('[data-note]')) && await page.inputValue('[data-title]') === 'Retry uploads', 'a refusal keeps what was written', await it.text('[data-note]'));
-    await it.tap('[data-create]'); await sleep(300);
+    await it.tap('[data-create]'); await page.waitForSelector('[data-open]');
+    say(/#31 is already open/.test(await it.text('.page')) && (await it.calls('pr.create')).length === 2, 'one whose answer was lost is found, not opened again', await it.text('.page'));
+    await it.tap('[data-open]');
     const asked = (await it.calls('pr.create')).at(-1);
     say(JSON.stringify(asked) === JSON.stringify({ cwd: '/w/code', branch: 'fix/uploads', title: 'Retry uploads', body: '- one', draft: true, sessionId: 'code' }), 'it names the branch it is for', JSON.stringify(asked));
     await page.waitForFunction(() => /#31/.test((document.querySelector('[data-head]') || {}).innerText || ''));

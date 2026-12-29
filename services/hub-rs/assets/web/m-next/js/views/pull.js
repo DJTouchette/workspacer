@@ -4,18 +4,35 @@
 // text, and the files it names open nothing here.
 import { bus } from '../bus.js';
 import { sessions, isLive, canResume, readOnlyLookout, drafts } from '../store.js';
-import { esc, ic, errText, spinner, when } from '../util.js';
+import { esc, ic, errText, spinner, when, copyText } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
-import { sheet, setHtml } from '../ui.js';
+import { sheet, setHtml, notice } from '../ui.js';
 import * as pulls from '../pulls.js';
 
 const VERDICT = { approved: ['Approved', 'success'], 'changes-requested': ['Requested changes', 'warning'], commented: ['Commented', 'muted'], dismissed: ['Dismissed', 'muted'] };
 /** As its page shows it: without the comments that bots leave in the source. */
-const text = (body) => `<div class="prose prtext nofiles nopics">${renderMarkdown(String(body || '').replace(/<!--[\s\S]*?-->/g, ''))}</div>`;
+function drawn(body) {
+  let out = '', at = 0;
+  for (;;) {
+    const from = body.indexOf('<!--', at), to = from < 0 ? -1 : body.indexOf('-->', from);
+    if (to < 0) break;
+    out += body.slice(at, from); at = to + 3;
+  }
+  out += body.slice(at);
+  // Whatever a stranger wrote, the rest of the page is still drawn.
+  try { return renderMarkdown(out); } catch { return `<p>${esc(out)}</p>`; }
+}
 const noted = ([tone, words]) => `<div class="small t-${tone} says" role="${tone === 'error' ? 'alert' : 'status'}">${esc(words)}</div>`;
 const at = (iso) => { const ms = Date.parse(iso || ''); return ms ? when(ms) : ''; };
 
 export function mount(root, ctx, params) {
+  // Drawn once each: the page is, with every change of any session.
+  const texts = new Map();
+  const text = (raw) => {
+    const body = String(raw || '');
+    if (!texts.has(body)) texts.set(body, `<div class="prose prtext nofiles nopics">${drawn(body)}</div>`);
+    return texts.get(body);
+  };
   const url = pulls.web(params.get('u')), sessionId = params.get('s') || '';
   root.innerHTML = `<div class="screen page-screen">
     <div class="pagehead"><button class="ibtn" data-back aria-label="Back">${ic('chevron-left', 's20')}</button><span class="grow"></span>
@@ -50,7 +67,7 @@ export function mount(root, ctx, params) {
         <p><span class="badge ${tone}">${state}</span> ${esc([pr.author, branches].filter(Boolean).join(' · '))}</p></div>
       ${p.error ? noted(['error', `Couldn’t read its reviews and checks: ${p.error}`]) : ''}
       ${facts ? `<div class="card prcard">${facts}
-        ${failing.length ? `<div class="prchecks">${failing.map((c, i) => `<button class="mi" data-check="${i}">${ic('circle-x', 't-error')}<span class="tx">${esc(c.name)}</span>${ic(c.id ? 'chevron-right' : 'external-link', 's14 muted')}</button>`).join('')}</div>` : ''}
+        ${failing.length ? `<div class="prchecks">${failing.map((c) => `<button class="mi" data-check="${esc(c.id || c.name)}">${ic('circle-x', 't-error')}<span class="tx">${esc(c.name)}</span>${ic(c.id ? 'chevron-right' : 'external-link', 's14 muted')}</button>`).join('')}</div>` : ''}
         ${hidden && failing.length ? `<div class="muted small">and ${hidden} more</div>` : ''}</div>` : ''}
       ${s && !pulls.over(pr) ? asksHtml(pr) : ''}
       <a class="btn block" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic('external-link', 's16')}Open in the browser</a>`;
@@ -81,7 +98,7 @@ export function mount(root, ctx, params) {
       <div class="prdo">${busy ? `<span class="muted small">${spinner()} Posting…</span>` : ''}
         ${owner() && !t.resolved ? `<button class="btn sm quiet" data-hand="${esc(t.id)}">Send to agent</button>` : ''}
         <button class="btn sm" data-reply="${esc(t.id)}"${off}>${begun ? 'Finish reply' : 'Reply'}</button>
-        ${t.resolvable ? `<button class="btn sm" data-resolve="${esc(t.id)}"${off}>${t.resolved ? 'Reopen' : 'Resolve'}</button>` : ''}</div></div>`;
+        ${t.resolvable ? `<button class="btn sm" data-resolve="${esc(t.id)}" data-to="${!t.resolved}"${off}>${t.resolved ? 'Reopen' : 'Resolve'}</button>` : ''}</div></div>`;
   }
   function threadsHtml() {
     if (!p.threads) return p.threadsError ? noted(['error', `Couldn’t read its comments: ${p.threadsError}`]) : '<div class="muted small">Loading comments…</div>';
@@ -107,9 +124,11 @@ export function mount(root, ctx, params) {
   // ── sheets ──────────────────────────────────────────────────────────────
   /** Write `draft` and post it. What is typed is kept until it is there. */
   function write(title, draft, label, send) {
+    const offline = 'Not connected to the hub. What you wrote is kept.';
     sheet(`<div class="sh"><h3>${esc(title)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
       <textarea class="input" rows="5" maxlength="20000" placeholder="${esc(label)}" aria-label="${esc(label)}">${esc(drafts.get(draft) || '')}</textarea>
       <div class="muted small">Posted to ${esc(pulls.provider({ provider: p.provider }))} as you.</div>
+      <div class="small t-warning says" data-why role="status"></div>
       <button class="btn block primary" data-post>Post</button>`, {
       label: title,
       onClose: draw,
@@ -119,6 +138,7 @@ export function mount(root, ctx, params) {
         el.querySelector('[data-post]').onclick = () => {
           const body = box.value.trim();
           if (!body) { box.focus(); return; }
+          if (!bus.connected) { el.querySelector('[data-why]').textContent = offline; return; }
           close(); send(body);
         };
         box.focus();
@@ -161,14 +181,15 @@ export function mount(root, ctx, params) {
     const t = e.target.closest('button');
     if (!t) return;
     const thread = (id) => ((p.threads || {}).list || []).find((x) => x.id === id);
-    if (t.dataset.check) openCheck(now().checks.failing[Number(t.dataset.check)]);
+    if (t.dataset.check) { const check = ((now().checks || {}).failing || []).find((c) => (c.id || c.name) === t.dataset.check); if (check) openCheck(check); }
     else if (t.hasAttribute('data-about-toggle')) { show.about = t.getAttribute('aria-expanded') !== 'true'; draw(); }
     else if (t.hasAttribute('data-show-resolved')) { show.resolved = !show.resolved; draw(); }
     else if (t.dataset.ask) hand(t.dataset.ask === 'checks' ? pulls.fixChecks(now()) : pulls.resolveConflicts(now()));
     else if (t.hasAttribute('data-hand-all')) hand(pulls.brief(now(), p.threads.list.filter(pulls.openThread)));
-    else if (t.dataset.hand) hand(pulls.brief(now(), [thread(t.dataset.hand)]));
-    else if (t.dataset.reply) { const id = t.dataset.reply; write(`Reply on ${pulls.place(thread(id))}`, pulls.replyDraft(p, id), 'Reply', (body) => pulls.reply(p, id, body)); }
-    else if (t.dataset.resolve) pulls.resolve(p, t.dataset.resolve, !thread(t.dataset.resolve).resolved);
+    else if (t.dataset.hand && thread(t.dataset.hand)) hand(pulls.brief(now(), [thread(t.dataset.hand)]));
+    else if (t.dataset.reply && thread(t.dataset.reply)) { const id = t.dataset.reply; write(`Reply on ${pulls.place(thread(id))}`, pulls.replyDraft(p, id), 'Reply', (body) => pulls.reply(p, id, body)); }
+    else if (t.dataset.resolve) pulls.resolve(p, t.dataset.resolve, t.dataset.to === 'true');
+    else if (t.hasAttribute('data-copy-code')) copyText(t.closest('.codeblock').querySelector('code').textContent).then((ok) => notice(ok ? 'Copied' : 'Copy failed'));
     else if (t.hasAttribute('data-comment')) write('Comment on the pull request', pulls.commentDraft(p), 'Comment', (body) => pulls.comment(p, body));
   };
 

@@ -4,7 +4,7 @@
 import { bus } from '../bus.js';
 import { sessions, seeded, drafts, hubDown, readOnlyLookout } from '../store.js';
 import { esc, ic, errText, spinner } from '../util.js';
-import { notice, setHtml } from '../ui.js';
+import { notice, setHtml, sheetOpen } from '../ui.js';
 import * as pulls from '../pulls.js';
 import { openChanges } from './island.js';
 
@@ -31,8 +31,9 @@ export function mount(root, ctx, params) {
   const title = $('[data-title]'), body = $('[data-body]'), base = $('[data-base]');
   $('[data-back]').onclick = () => ctx.back();
   /** `draft`: `pr.draft`; `found`: the branch's open pull request; `made`: what
-   *  was put in the boxes, so anything else in them is the user's own. */
-  const st = { draft: null, found: null, error: '', loading: false, asked: false, made: ['', ''], isDraft: false, busy: '', replaced: null, note: null, gone: false };
+   *  was put in the boxes, so anything else in them is the user's own; `lost`:
+ *  no answer came to opening it, and nobody has looked since. */
+  const st = { draft: null, found: null, error: '', loading: false, asked: false, made: ['', ''], isDraft: false, busy: '', replaced: null, note: null, lost: false, gone: false };
   const session = () => sessions.get(sessionId);
   const words = () => [title.value, body.value];
   const put = ([t, b]) => { title.value = t; body.value = b; };
@@ -42,19 +43,30 @@ export function mount(root, ctx, params) {
   const keep = () => { if (same(words(), st.made)) drafts.delete(key()); else drafts.set(key(), JSON.stringify(words())); };
   title.oninput = body.oninput = () => { keep(); draw(); };
 
+  /** Read the branch, its draft and its pull request. What the user wrote
+   *  stays, as long as it is the same branch. */
   async function read() {
     const s = session();
     if (!s || st.loading) return;
     st.loading = true; st.asked = true; st.error = '';
     draw();
-    const [draft, found] = await Promise.all([pulls.proposal(s).catch((e) => ({ failed: errText(e) })), pulls.forBranch(s).catch(() => null)]);
+    const [draft, found] = await Promise.all([pulls.proposal(s).catch((e) => ({ failed: errText(e) })), pulls.forBranch(s).catch((e) => ({ failed: errText(e) }))]);
     st.loading = false;
     if (st.gone) return;
+    const looked = !!found && !found.failed && !found.problem;
+    if (st.lost && looked) {
+      st.lost = false;
+      st.note = found.pullRequest ? null : ['warning', 'No answer came. There is no open pull request for this branch yet, so you can try again.'];
+    }
     st.found = found && found.pullRequest && pulls.web(found.pullRequest.url) ? found.pullRequest : null;
     if (!draft || draft.failed) { st.error = (draft && draft.failed) || 'The hub sent nothing.'; draw(); return; }
-    const first = !st.draft || st.draft.branch !== draft.branch;
+    const first = !st.draft || st.draft.branch !== draft.branch || !!st.draft.problem;
+    if (st.draft && st.draft.branch !== draft.branch) st.lost = false;
+    const own = !first && !same(words(), st.made);
     st.draft = draft;
+    if (!first && !own && !draft.problem) { put([draft.title || '', draft.body || '']); st.made = words(); }
     if (first && !draft.problem) {
+      st.replaced = null;
       st.made = [draft.title || '', draft.body || ''];
       put(st.made);
       // As the boxes hold it, which may differ in its line ends.
@@ -75,7 +87,7 @@ export function mount(root, ctx, params) {
       : !pulls.mayOpen(s) || readOnlyLookout(s) ? empty('Opening one needs Full control', 'Pair this phone again with Full control, or open it on your computer.')
         : st.found ? `${empty(`${pulls.short(st.found)} is already open for this branch`, st.found.title || '')}<button class="btn block primary" data-open>Show it</button>`
           : st.error ? `${empty('Could not read the branch', st.error)}<button class="btn block" data-again>Try again</button>`
-            : problem ? empty('Nothing to open yet', problem)
+            : problem ? `${empty('Nothing to open yet', problem)}<button class="btn block" data-again>Look again</button>`
               : !d ? empty(bus.connected ? 'Reading the branch…' : 'Offline', bus.connected ? '' : 'It is read once the hub answers.') : '');
     $('[data-form]').hidden = !d || !!problem || !!st.found || !!st.error || !s;
     for (const el of [title, body, base, $('[data-draft]')]) el.disabled = st.busy === 'create';
@@ -96,12 +108,14 @@ export function mount(root, ctx, params) {
     st.busy = 'write'; st.note = null; draw();
     try {
       const r = await pulls.proposal(session(), base.value.trim(), true);
+      // Left meanwhile: another visit may have the words by now.
+      if (st.gone) return;
       const why = r.modelError || r.problem;
       if (why) st.note = ['error', `The description could not be written: ${why}`];
       else if (r.branch !== branch) st.note = ['error', 'The description could not be written: another branch is checked out.'];
       else if (!same(words(), asked)) st.note = ['muted', 'Your edits were kept, so the AI’s text was not used.'];
       else { put([r.title || '', r.body || '']); st.replaced = asked; keep(); }
-    } catch (e) { st.note = ['error', `The description could not be written: ${errText(e)}`]; }
+    } catch (e) { if (st.gone) return; st.note = ['error', `The description could not be written: ${errText(e)}`]; }
     st.busy = ''; draw();
   }
 
@@ -119,12 +133,20 @@ export function mount(root, ctx, params) {
       if (!st.gone) ctx.go(pulls.pageOf(pr, sessionId), true);
       return;
     } catch (e) {
-      // Asking again is safe: the hub finds the one that is there.
-      st.note = pulls.lost(e) ? ['warning', 'No answer came, so it may have been opened. Looking for it…'] : ['error', errText(e)];
       st.busy = '';
-      if (st.gone) { notice(st.note[1], st.note[0]); return; }
+      if (!pulls.lost(e)) {
+        st.note = ['error', errText(e)];
+        if (st.gone) { notice(`The pull request was not opened: ${errText(e)}`, 'error'); return; }
+        // The hub refuses when another branch is checked out by now.
+        draw(); read();
+        return;
+      }
+      if (st.gone) { notice('No answer came, so the pull request may have been opened. Look at the branch before you open another.', 'warning'); return; }
+      // Until somebody has looked, that is all there is to say.
+      st.lost = true; st.tried = bus.connected;
+      st.note = ['warning', 'No answer came, so it may have been opened. Looking for it once the hub answers.'];
       draw();
-      if (pulls.lost(e)) { st.asked = false; if (bus.connected) await read(); if (st.note && !st.found) { st.note = ['warning', 'No answer came. There is no open pull request for this branch yet; you can try again.']; draw(); } }
+      if (bus.connected) read();
     }
   }
 
@@ -137,10 +159,16 @@ export function mount(root, ctx, params) {
     else if (t.hasAttribute('data-create')) create();
     else if (t.hasAttribute('data-again')) read();
     else if (t.hasAttribute('data-open')) ctx.go(pulls.pageOf(st.found, sessionId), true);
-    else if (t.hasAttribute('data-commit-first')) openChanges(session(), null, undefined, 'now');
+    else if (t.hasAttribute('data-commit-first')) {
+      openChanges(session(), null, undefined, 'now');
+      // Once it is closed the branch may have another commit.
+      const timer = setInterval(() => { if (sheetOpen()) return; clearInterval(timer); if (!st.gone) read(); }, 400);
+    }
   };
   function update() {
     const s = session();
+    if (st.lost && bus.connected && !st.busy && !st.loading && !st.tried) { st.tried = true; read(); return; }
+    if (!bus.connected) st.tried = false;
     if (s && !st.asked && bus.connected && pulls.mayOpen(s) && !readOnlyLookout(s)) read(); else draw();
   }
   update();
