@@ -96,7 +96,11 @@ const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const errors = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function open(chat, clock) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', timezoneId: 'America/New_York' });
+  // Without a clock of its own a case runs around midday, so that its chat never
+  // reaches back over midnight and shows a "Today" line. (Etc/GMT+5 is UTC-5.)
+  const past = new Date().getUTCHours() - 12;
+  const midday = past ? `Etc/GMT${past > 0 ? '+' : ''}${past}` : 'UTC';
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', timezoneId: clock ? 'America/New_York' : midday });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => errors.push(e.message));

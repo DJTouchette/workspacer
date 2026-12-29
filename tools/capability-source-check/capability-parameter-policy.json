@@ -8,6 +8,7 @@
     "fs.listDir": "path",
     "fs.watch": "path",
     "fs.unwatch": "path",
+    "search.files": "cwd",
     "search.project": "cwd",
     "providers.listModels": "cwd",
     "library.list": "cwd",
@@ -1034,6 +1035,12 @@
       "id": {
         "kind": "id",
         "reason": "names the item file to unlink under the library dir derived from the already-confined cwd; the unlink target is re-checked by guardLibraryFile('library.remove', libraryItemRoots(canonicalCwd))"
+      }
+    },
+    "search.files": {
+      "query": {
+        "kind": "regex",
+        "reason": "plain text, never a pattern: file_search::rank compares it with file names in the hub's own code; it never reaches argv, a path or a regex engine, and is cut to 200 characters"
       }
     },
     "search.project": {
