@@ -93,6 +93,7 @@ impl State {
             Some(TurnOutcome::Failed | TurnOutcome::SignIn) => "failed",
             Some(TurnOutcome::Limit) => "limit",
             Some(TurnOutcome::Interrupted) => "interrupted",
+            Some(TurnOutcome::Blocked) => "blocked",
             Some(TurnOutcome::Stopped) if self == Self::Idle => "stopped",
             _ => self.words(),
         }
@@ -670,6 +671,7 @@ mod tests {
             ("limit", "limit", "limit", false),
             ("stopped", "stopped", "ended", false),
             ("interrupted", "interrupted", "interrupted", false),
+            ("blocked", "blocked", "blocked", false),
         ] {
             for (mode, word) in [("input", idle), ("stopped", over)] {
                 let row = row(mode, outcome);

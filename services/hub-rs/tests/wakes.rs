@@ -583,6 +583,12 @@ fn account_overage_alone_never_mislabels_a_success_as_failure() {
         ),
         ("limit", None, "it hit a usage limit"),
         ("sign_in", Some("Not logged in"), "Not logged in"),
+        // No error, and the reply says so in its own words: not done either.
+        (
+            "blocked",
+            Some("Auto mode blocked Bash: git push (Skips review)"),
+            "Auto mode blocked Bash: git push (Skips review)",
+        ),
     ] {
         assert_eq!(turn(outcome, reason, "input").as_deref(), Some(says));
     }
