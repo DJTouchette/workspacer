@@ -44,7 +44,7 @@ fn icon(item: Item) -> IconName {
 /// A context menu's narrowest width.
 const MENU_MIN_WIDTH: f32 = 220.;
 /// Its widest: longer titles truncate.
-const MENU_MAX_WIDTH: f32 = 320.;
+pub(in crate::ui) const MENU_MAX_WIDTH: f32 = 320.;
 /// The space between rows, and around a group's divider.
 const MENU_GAP: f32 = 2.;
 /// A row's vertical padding.
@@ -156,6 +156,7 @@ impl Workspace {
         self.nav_menu = None;
         self.links.menu = None;
         self.lookout.menu = None;
+        self.close_split_menu();
         let root = SessionId::from(self.lineage_root(session.as_str(), cx).as_str());
         self.session_menu = Some(SessionMenu {
             session,

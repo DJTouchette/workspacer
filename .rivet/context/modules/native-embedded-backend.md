@@ -125,6 +125,9 @@ shares of the room, the one in use), in `native-splits.json` beside the settings
 - A chat that leaves the screen *rests*: it gives its text to the store (`ui/sessions/
   unsent.rs`), stops writing there, and is dropped once nothing it sent, launched, uploaded
   or has unsaved in its editor is left (`at_rest`). Another chat may show its session then.
+- `ui/sessions/split_rows.rs` is the sidebar's section for them, above the sessions, which
+  keep their own rows. `on_screen_as` says which sessions the list marks: the chat in use,
+  and more quietly those beside it.
 - `Workspace::on_screen` is what counts as looking at a session (finished-turn marks).
 - `Command::Select` through `Workspace::command` opens a chat by itself and leaves the
   split; `select_session` does not.

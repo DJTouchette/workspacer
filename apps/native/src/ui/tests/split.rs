@@ -305,7 +305,7 @@ fn a_chat_opened_by_itself_leaves_the_split_in_the_list(cx: &mut TestAppContext)
     // Opened again, the window keeps the chat it has: "b" now.
     f.selects();
     f.visual
-        .update(|win, cx| window.update(cx, |this, cx| this.open_kept_split(id, win, cx)));
+        .update(|win, cx| window.update(cx, |this, cx| this.open_split_on(id, None, win, cx)));
     f.settle();
     assert_eq!(f.sides(), ["a"]);
     assert!(f.selects().is_empty());
@@ -317,7 +317,7 @@ fn a_chat_opened_by_itself_leaves_the_split_in_the_list(cx: &mut TestAppContext)
     f.show("d");
     f.selects();
     f.visual
-        .update(|win, cx| window.update(cx, |this, cx| this.open_kept_split(id, win, cx)));
+        .update(|win, cx| window.update(cx, |this, cx| this.open_split_on(id, None, win, cx)));
     f.settle();
     assert_eq!(f.selects(), ["b"]);
     f.show("d");
@@ -851,4 +851,281 @@ fn a_chat_that_comes_to_anothers_session_does_not_take_its_place(cx: &mut TestAp
     assert_eq!(f.sides(), ["c"]);
     assert!(!c.read_with(&f.visual, |this, _| this.resting));
     assert!(b.read_with(&f.visual, |this, _| this.resting));
+}
+
+use crate::ui::sessions::split_rows::OnScreen;
+
+/// How the list marks sessions a, c and d.
+fn marks(f: &Fixture) -> [OnScreen; 3] {
+    f.window.read_with(&f.visual, |this, cx| {
+        ["a", "c", "d"].map(|id| this.on_screen_as(id, None, cx))
+    })
+}
+
+/// The keyboard is in the composer of `session`'s side chat.
+fn composing(f: &mut Fixture, session: &str) -> bool {
+    let chat = f.chat(session);
+    f.visual.update(|win, cx| {
+        let composer = chat.read(cx).composer.read(cx);
+        composer.focus_handle(cx).is_focused(win)
+    })
+}
+
+/// Every split has a row, and its segments open it on their chat.
+#[gpui::test]
+fn splits_have_their_rows_in_the_sidebar(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    let window = f.window.clone();
+    assert!(!f.drawn("sidebar-splits"));
+    f.open("b");
+    window.update(&mut f.visual, |this, cx| {
+        this.command(Command::Select("c".into()), cx)
+    });
+    f.show("c");
+    f.open("d");
+    assert!(f.drawn("split-row-1") && f.drawn("split-row-2"));
+    // The sessions stay in the list, those on screen marked.
+    assert_eq!(marks(&f), [OnScreen::No, OnScreen::Beside, OnScreen::InUse]);
+    assert!(f.drawn("sidebar-session-3"));
+    // From one to the other, on its first chat.
+    f.selects();
+    click(&mut f.visual, "split-segment-1-0");
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    assert_eq!(f.selects(), ["a"]);
+    f.show("a");
+    assert_eq!(f.sides(), ["b"]);
+    // The other one takes the keyboard with it.
+    click(&mut f.visual, "split-segment-1-1");
+    f.settle();
+    assert!(composing(&mut f, "b"));
+    // A session's own row opens it alone, and both splits stay.
+    click(&mut f.visual, "sidebar-session-0");
+    f.settle();
+    assert!(f.split().is_none() && f.beside().is_empty());
+    assert!(f.drawn("split-row-1") && f.drawn("split-row-2"));
+}
+
+fn right_click(f: &mut Fixture, selector: &'static str) {
+    let at = bounds_of(&mut f.visual, selector).center();
+    let none = gpui::Modifiers::default();
+    let right = gpui::MouseButton::Right;
+    f.visual.simulate_mouse_down(at, right, none);
+    f.visual.simulate_mouse_up(at, right, none);
+    f.settle();
+}
+
+#[gpui::test]
+fn a_split_is_renamed_in_its_row(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    let titled = |f: &Fixture| {
+        window.read_with(&f.visual, |this, _| {
+            this.split_title(this.kept_splits().shown().unwrap())
+        })
+    };
+    assert_eq!(titled(&f), "Chat a | Chat b");
+    for (typed, key, now) in [
+        ("Login", "enter", "Login"),
+        ("Other", "escape", "Login"),
+        ("", "enter", "Chat a | Chat b"),
+    ] {
+        right_click(&mut f, "split-segment-1-0");
+        click(&mut f.visual, "split-menu-rename");
+        f.settle();
+        let whole = match cfg!(target_os = "macos") {
+            true => "cmd-a",
+            false => "ctrl-a",
+        };
+        press(&mut f.visual, whole);
+        match typed.is_empty() {
+            true => press(&mut f.visual, "backspace"),
+            false => f.visual.simulate_input(typed),
+        }
+        press(&mut f.visual, key);
+        f.settle();
+        assert_eq!(titled(&f), now, "{typed} {key}");
+        assert!(!f.drawn("split-name-input"));
+    }
+    // A click elsewhere keeps the name too; only an active window has a
+    // keyboard to move.
+    f.visual.update(|win, _| win.activate_window());
+    f.settle();
+    right_click(&mut f, "split-row-1");
+    click(&mut f.visual, "split-menu-rename");
+    f.settle();
+    f.visual.simulate_input("Both");
+    let place = f.place("a").center();
+    f.visual.simulate_click(place, gpui::Modifiers::default());
+    f.settle();
+
+    assert_eq!(titled(&f), "Both");
+}
+
+#[gpui::test]
+fn separating_a_split_leaves_the_chat_in_use(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    f.selects();
+    right_click(&mut f, "split-row-1");
+    click(&mut f.visual, "split-menu-separate");
+    f.settle();
+    assert_eq!(f.selects(), ["b"]);
+    f.show("b");
+    let window = f.window.clone();
+    window.read_with(&f.visual, |this, _| {
+        assert!(this.kept_splits().is_empty() && this.on_screen);
+    });
+    assert!(!f.drawn("sidebar-splits") && f.beside().is_empty());
+}
+
+/// A search lists the splits that have what it lists.
+#[gpui::test]
+fn a_search_filters_the_splits_too(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    for (query, listed) in [("chat a", true), ("chat d", false), ("", true)] {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.search
+                    .update(cx, |input, cx| input.set_value(query, win, cx))
+            })
+        });
+        f.settle();
+        assert_eq!(f.drawn("split-row-1"), listed, "{query}");
+    }
+}
+
+/// Kept splits show nowhere while the setting is off.
+#[gpui::test]
+fn kept_splits_have_no_rows_until_it_is_switched_on(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("c");
+    f.window
+        .update(&mut f.visual, |this, _| this.settings.side_by_side = false);
+    f.show("a");
+    for collapsed in [false, true] {
+        f.window.update(&mut f.visual, |this, _| {
+            assert!(!this.kept_splits().is_empty());
+            this.sidebar_collapsed = collapsed;
+        });
+        assert!(!f.drawn("sidebar-splits") && !f.drawn("split-rail-1"));
+    }
+    assert_eq!(marks(&f), [OnScreen::InUse, OnScreen::No, OnScreen::No]);
+}
+
+/// In the rail a split has a mark, and its row is in the flyout, which goes
+/// away for the chat that is picked there.
+#[gpui::test]
+fn the_flyout_makes_way_for_the_chat_picked_in_it(cx: &mut TestAppContext) {
+    use shell::portrait::Peek;
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    window.update(&mut f.visual, |this, _| this.sidebar_collapsed = true);
+    f.open("b");
+    for (picked, segment) in [("b", "split-segment-1-1"), ("a", "split-segment-1-0")] {
+        window.update(&mut f.visual, |this, cx| this.open_peek(Peek::Pinned, cx));
+        f.settle();
+        click(&mut f.visual, segment);
+        f.settle();
+        window.read_with(&f.visual, |this, _| assert!(this.layout.peek.is_none()));
+        assert_eq!(f.split().unwrap().active(), Some(picked));
+    }
+    f.show("a");
+    window.update(&mut f.visual, |this, cx| {
+        this.command(Command::Select("a".into()), cx)
+    });
+    f.settle();
+    assert!(f.split().is_none());
+    click(&mut f.visual, "split-rail-1");
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    // Its name is typed in the flyout.
+    right_click(&mut f, "split-rail-1");
+    click(&mut f.visual, "split-menu-rename");
+    f.settle();
+    f.visual.simulate_input("Pair");
+    press(&mut f.visual, "enter");
+    f.settle();
+    assert_eq!(f.split().unwrap().name.as_deref(), Some("Pair"));
+}
+
+/// Escape closes the menu, whichever chat has the keyboard.
+#[gpui::test]
+fn escape_closes_a_splits_menu(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    for chat in ["split-segment-1-1", "split-segment-1-0"] {
+        click(&mut f.visual, chat);
+        f.settle();
+        right_click(&mut f, "split-row-1");
+        assert!(f.drawn("split-menu"));
+        press(&mut f.visual, "escape");
+        f.settle();
+        assert!(!f.drawn("split-menu"), "{chat}");
+        assert!(f.split().is_some());
+    }
+}
+
+/// A split undone from another page stays on that page.
+#[gpui::test]
+fn separating_from_another_page_stays_there(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.show_new_session(win, cx);
+            this.prompt.update(cx, |input, cx| input.focus(win, cx));
+        })
+    });
+    f.settle();
+    right_click(&mut f, "split-row-1");
+    click(&mut f.visual, "split-menu-separate");
+    f.settle();
+    // Not to a composer that is not there.
+    f.visual.update(|win, cx| {
+        let this = window.read(cx);
+        assert!(this.new_session && this.open_split().is_none());
+        assert!(!this.composer.read(cx).focus_handle(cx).is_focused(win));
+    });
+}
+
+/// A subagent that is viewed has the mark, not the session it works for.
+#[gpui::test]
+fn a_viewed_subagent_has_the_mark(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    let viewing = |id: &str| {
+        let mut view = four(id);
+        view.sessions.child = Some(wks_native::controller::ChildTarget {
+            parent: id.into(),
+            agent: "helper".into(),
+        });
+        view
+    };
+    f.open("c");
+    let (window, side) = (f.window.clone(), f.chat("c"));
+    let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = drawn.clone();
+    let _redraws = f
+        .visual
+        .update(|_, cx| cx.observe(&window, move |_, _| count.set(count.get() + 1)));
+    // The sidebar is drawn again for the subagent, not for each view.
+    f.show_view(&side, four("c"));
+    assert_eq!(drawn.get(), 0);
+    f.show_view(&side, viewing("c"));
+    assert!(drawn.get() > 0);
+    let agent = |f: &Fixture, id: &'static str| {
+        window.read_with(&f.visual, |this, cx| {
+            this.on_screen_as(id, Some("helper"), cx)
+        })
+    };
+    assert_eq!(marks(&f), [OnScreen::Beside, OnScreen::No, OnScreen::No]);
+    assert_eq!(agent(&f, "c"), OnScreen::InUse);
+    f.show_view(&window, viewing("a"));
+    assert_eq!(marks(&f), [OnScreen::No; 3]);
+    assert_eq!(agent(&f, "a"), OnScreen::Beside);
 }

@@ -1,4 +1,5 @@
 //! Session navigation, with a compact rail that preserves window-local state.
+use super::split_rows::OnScreen;
 use super::*;
 use crate::ui::shell::portrait;
 use crate::ui::shell::settings;
@@ -572,9 +573,8 @@ impl Workspace {
             .iter()
             .find(|s| s.id == parent)
             .map_or_else(|| Provider::from(""), |s| s.provider.clone());
-        let viewing = self.view.sessions.child.as_ref().is_some_and(|t| {
-            t.parent == parent && t.agent == child.id && self.navigation_selected.is_none()
-        });
+        let shown = self.on_screen_as(parent, Some(child.id.as_str()), cx);
+        let viewing = shown == OnScreen::InUse;
         let parent = parent.to_owned();
         let agent = child.id.clone();
         let title = wks_native::kernel::sidebar::subagent_title(&child.description, &child.label)
@@ -644,6 +644,9 @@ impl Workspace {
                 .h_full()
                 .w_full()
                 .when(viewing, |d| d.bg(rgb(p.selected)))
+                .when(shown == OnScreen::Beside, |d| {
+                    d.bg(chrome::tonal(p, alpha::TONE))
+                })
                 .px_3()
                 .py_2()
                 .rounded(px(p.control_radius))
@@ -1101,6 +1104,7 @@ impl Workspace {
                 )
             })
             .children(self.render_lookout_rail(cx))
+            .children(self.render_split_rail(cx))
             .child(
                 uniform_list(
                     "session-rail",
@@ -1126,15 +1130,8 @@ impl Workspace {
                                 };
                                 let session = &this.view.sessions.roster[index];
                                 let id = session.id.clone();
-                                // A viewed subagent owns the highlight, not its parent.
-                                let active = this.navigation_selected.as_ref().or(this
-                                    .view
-                                    .sessions
-                                    .selected
-                                    .as_ref())
-                                    == Some(&id)
-                                    && (this.navigation_selected.is_some()
-                                        || this.view.sessions.child.is_none());
+                                let shown = this.on_screen_as(id.as_str(), None, cx);
+                                let active = shown == OnScreen::InUse;
                                 let connected = this.view.shell.connected;
                                 // The ring carries what needs noticing: work
                                 // under way, or a question or approval waiting.
@@ -1315,7 +1312,8 @@ impl Workspace {
         ]
         .into_iter()
         .chain(self.extras.answers.iter())
-        .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || self.naming_split(window, cx);
         let control_focused = !self.focus.is_focused(window) && !editing;
         let visible_sessions = self.sidebar_rows(cx);
         let filtered = !self.search.read(cx).value().is_empty()
@@ -1407,6 +1405,7 @@ impl Workspace {
             .when(!self.ui_bus.notice.is_empty(), |d| {
                 d.child(self.render_ui_notice(cx))
             })
+            .children(self.render_split_rows(cx))
             .child(
                 div()
                     .px_4()
@@ -1583,13 +1582,8 @@ impl Workspace {
                                 };
                                 let session = &this.view.sessions.roster[index];
                                 let id = session.id.clone();
-                                // A viewed subagent owns the highlight, not its parent.
-                                let active = this
-                                    .navigation_selected
-                                    .as_ref()
-                                    .or(this.view.sessions.selected.as_ref())
-                                    == Some(&id)
-                                    && (this.navigation_selected.is_some() || this.view.sessions.child.is_none());
+                                let shown = this.on_screen_as(id.as_str(), None, cx);
+                                let active = shown == OnScreen::InUse;
                                 let title = this.session_title(session);
                                 // A linked machine's session: labelled with
                                 // it, and greyed while it cannot be reached.
@@ -1708,6 +1702,9 @@ impl Workspace {
                                         .justify_center()
                                         .gap_1()
                                         .when(active, |d| d.bg(rgb(p.selected)))
+                                        .when(shown == OnScreen::Beside, |d| {
+                                            d.bg(chrome::tonal(p, alpha::TONE))
+                                        })
                                         .when(unreachable, |d| d.text_color(rgb(p.disabled)))
                                         .hover(move |style| {
                                             style.bg(rgb(if active {
