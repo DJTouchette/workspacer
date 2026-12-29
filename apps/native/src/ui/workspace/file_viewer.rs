@@ -195,6 +195,9 @@ pub(in crate::ui) struct ExplorerState {
     pub open: bool,
     pub root: String,
     pub expanded: BTreeSet<String>,
+    /// The session whose folder it was last opened on: the pane's own when
+    /// empty.
+    session: String,
 }
 
 /// Everything a pane carries when it moves between windows.
@@ -753,7 +756,13 @@ impl PreviewPane {
 
     /// Read another file from the same session through the workspace.
     fn open(&mut self, target: FileTarget, navigation: Navigation, cx: &mut Context<Self>) {
-        let session = self.session().to_owned();
+        // The tree may be another session's than the file shown beside it, and
+        // that session's machine is where its files are.
+        let session = [self.session(), self.explorer.session.as_str()]
+            .into_iter()
+            .find(|session| fed::same_machine(session, &target.path))
+            .unwrap_or(self.session())
+            .to_owned();
         let result = self
             .workspace
             .update(cx, |ws, cx| ws.request_preview(&session, target, cx))
@@ -2245,16 +2254,21 @@ impl Workspace {
             return;
         }
         let root = root.to_owned();
+        let owner = session.to_owned();
         if let Some(popout) = &self.chat.viewer.popout {
             let (handle, pane) = (popout.window, popout.pane.clone());
             let _ = handle.update(cx, |_, window, cx| {
-                pane.update(cx, |pane, cx| pane.show_explorer(Some(root), cx));
+                pane.update(cx, |pane, cx| {
+                    pane.explorer.session = owner;
+                    pane.show_explorer(Some(root), cx)
+                });
                 window.activate_window();
             });
             return;
         }
         if let Some(pane) = self.chat.viewer.pane.clone() {
             pane.update(cx, |pane, cx| {
+                pane.explorer.session = owner;
                 pane.show_explorer(Some(root), cx);
                 pane.wants_focus = true;
             });
@@ -2374,6 +2388,11 @@ impl Workspace {
                 if self.view.selected_id() != Some(owner) {
                     return;
                 }
+                // As the chat writes it: a path on its own machine.
+                let target = FileTarget {
+                    path: fed::place(owner, &target.path),
+                    ..target
+                };
                 if let Err(message) = self.request_preview(owner, target, cx) {
                     self.extras.notice = message;
                     cx.notify();
@@ -2431,7 +2450,8 @@ impl Workspace {
         {
             return Some(url);
         }
-        let cwd = session.cwd.to_string();
+        // Its folder there says nothing about a repository here.
+        let cwd = session.folder_here()?;
         let workspace = &self.view.workspace;
         let searched = workspace.pr_search.ready().filter(|_| {
             matches!(&workspace.pr_search.request,
@@ -2452,8 +2472,9 @@ impl Workspace {
     }
 
     /// Ask the connected hub to read a file of `owner`'s session, on that
-    /// session's machine. The result arrives as a `file-preview` request
-    /// state.
+    /// session's machine. `target` says which machine that is
+    /// ([`fed::place`]); a bare path is a file here, never one there. The
+    /// result arrives as a `file-preview` request state.
     pub(in crate::ui) fn request_preview(
         &mut self,
         owner: &str,
@@ -2463,10 +2484,6 @@ impl Workspace {
         if !self.view.shell.connected {
             return Err("Reconnect to the hub to open files.".into());
         }
-        let target = FileTarget {
-            path: fed::place(owner, &target.path),
-            ..target
-        };
         if !fed::same_machine(owner, &target.path) {
             return Err("That file is on another machine than this session.".into());
         }
@@ -3100,6 +3117,9 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-tests"))]
 impl PreviewPane {
+    pub(in crate::ui) fn open_from_tree(&mut self, target: FileTarget, cx: &mut Context<Self>) {
+        self.open(target, Navigation::Forward, cx);
+    }
     pub(in crate::ui) fn state(&self) -> &PreviewState {
         &self.state
     }

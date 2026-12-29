@@ -453,9 +453,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a project file in the editor, owned by the selected session.
+    /// The session `path` is opened for: the selected one, unless Review
+    /// shows a folder of another machine than that session's. Then none for a
+    /// file here, and any session there for one there.
+    fn file_owner(&self, path: &str) -> String {
+        let selected = self
+            .view
+            .sessions
+            .selected
+            .as_ref()
+            .map_or("", |s| s.as_str());
+        let others = self.view.sessions.roster.iter().map(|s| s.id.as_str());
+        [selected, ""]
+            .into_iter()
+            .chain(others)
+            .find(|session| fed::same_machine(session, path))
+            .unwrap_or(selected)
+            .to_owned()
+    }
+
+    /// Open a project file in the editor, owned by the selected session
+    /// ([`Self::file_owner`]).
     /// `line`: where to put the cursor.
-    pub(super) fn review_open_file(
+    pub(in crate::ui) fn review_open_file(
         &mut self,
         path: &str,
         line: Option<u32>,
@@ -464,7 +484,7 @@ impl Workspace {
         let links::Link::File(target) = links::tool_file("", path, line) else {
             return;
         };
-        let owner = self.view.sessions.selected.clone().unwrap_or_default();
+        let owner = self.file_owner(&target.path);
         if let Err(message) = self.request_preview(owner.as_str(), target, cx) {
             self.extras.notice = message;
             cx.notify();
@@ -709,7 +729,7 @@ impl Workspace {
             None => "Open editor",
         };
         let trailing = paths.clone().map(|(cwd, root)| {
-            let session = self.view.sessions.selected.clone().unwrap_or_default();
+            let session = self.file_owner(&root);
             div()
                 .flex()
                 .items_center()

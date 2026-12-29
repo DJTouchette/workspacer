@@ -1044,6 +1044,101 @@ async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
     assert!(error.contains("detached"), "{error}");
 }
 
+#[tokio::test]
+async fn a_commit_or_push_of_what_was_shown_is_refused_once_the_checkout_moved() {
+    if isolated("a_commit_or_push_of_what_was_shown_is_refused_once_the_checkout_moved") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let cwd = root.to_str().unwrap();
+    let first = commit_file(root, "a.txt", "a\n", "base");
+    fixture_git(root, &["branch", "-M", "main"]);
+    let origin = bare_remote(root);
+    fixture_git(
+        root,
+        &["remote", "add", "origin", origin.path().to_str().unwrap()],
+    );
+    fixture_git(root, &["checkout", "--quiet", "-b", "feature/x"]);
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+
+    let refused = |method: &'static str, extra: serde_json::Value| async move {
+        let mut params = json!({"cwd":cwd,"message":"mine"});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        call(method, params).await.unwrap_err().to_string()
+    };
+    let other = json!({"branch":"main","head":first});
+    let error = refused("git.commit", other.clone()).await;
+    assert!(
+        error.contains("feature/x is checked out now, not main")
+            && error.contains("Nothing was committed"),
+        "{error}"
+    );
+    let error = refused("git.push", other).await;
+    assert!(error.contains("Nothing was pushed"), "{error}");
+    assert_eq!(tip(root, "HEAD").unwrap(), first);
+
+    // As shown: committed. What was shown before it is not HEAD any more.
+    let shown = json!({"cwd":cwd,"message":"mine","branch":"feature/x","head":first});
+    call("git.commit", shown.clone()).await.unwrap();
+    let second = tip(root, "HEAD").unwrap();
+    assert_ne!(second, first);
+    std::fs::write(root.join("c.txt"), "c\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    let stale = json!({"branch":"feature/x","head":first});
+    for (method, not) in [
+        ("git.commit", "Nothing was committed"),
+        ("git.push", "Nothing was pushed"),
+    ] {
+        let error = refused(method, stale.clone()).await;
+        assert!(
+            error.contains("has moved since you looked") && error.contains(not),
+            "{error}"
+        );
+    }
+    assert_eq!(tip(root, "HEAD").unwrap(), second);
+    assert_eq!(fixture_git(origin.path(), &["for-each-ref"]), "");
+    // No commit is no commit, not a push of nothing over the branch.
+    for method in ["git.commit", "git.push"] {
+        let error = refused(method, json!({"branch":"feature/x","head":""})).await;
+        assert!(error.contains("names no commit"), "{error}");
+    }
+
+    // Pushed as shown, and tracked as a push without a commit is.
+    let push = json!({"cwd":cwd,"branch":"feature/x","head":second});
+    let pushed = call("git.push", push.clone()).await.unwrap();
+    assert_eq!(pushed["tracking"], "origin/feature/x");
+    assert_eq!(tip(origin.path(), "refs/heads/feature/x").unwrap(), second);
+    assert_eq!(
+        fixture_git(root, &["rev-parse", "--abbrev-ref", "feature/x@{upstream}"]),
+        "origin/feature/x"
+    );
+    let again = call("git.push", push).await.unwrap();
+    assert!(again.get("tracking").is_none(), "{again}");
+
+    // Never forced: a remote that has other commits refuses it.
+    fixture_git(root, &["commit", "--quiet", "--amend", "-m", "rewritten"]);
+    let head = tip(root, "HEAD").unwrap();
+    let error = refused("git.push", json!({"branch":"feature/x","head":head})).await;
+    assert!(error.contains("rejected"), "{error}");
+    assert_eq!(tip(origin.path(), "refs/heads/feature/x").unwrap(), second);
+
+    // On a branch without a commit, an empty `head` would delete the remote's.
+    fixture_git(root, &["checkout", "--quiet", "--orphan", "fresh"]);
+    fixture_git(root, &["push", "--quiet", "origin", "main:fresh"]);
+    refused("git.push", json!({"head":""})).await;
+    assert_eq!(tip(origin.path(), "refs/heads/fresh").unwrap(), first);
+    fixture_git(root, &["checkout", "--quiet", "--force", "feature/x"]);
+
+    // A detached checkout is on no branch.
+    fixture_git(root, &["checkout", "--quiet", "--detach"]);
+    let error = refused("git.commit", json!({"branch":"feature/x"})).await;
+    assert!(error.contains("No branch is checked out now"), "{error}");
+}
+
 /// Write `path`, then commit everything as `subject`.
 fn commit_file(root: &std::path::Path, path: &str, text: &str, subject: &str) -> String {
     let file = root.join(path);
