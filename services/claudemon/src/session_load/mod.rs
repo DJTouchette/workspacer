@@ -405,7 +405,9 @@ fn used(last: &Read, read: &Read, owed: &HashMap<Id, u64>) -> (HashMap<Id, u64>,
         let mut steps = 0;
         while let Some(parent) = at {
             if read.has(id(parent)) {
-                *counted.entry(id(parent)).or_default() += process.cpu + process.waited;
+                // With what it had not shown as collected itself.
+                *counted.entry(id(parent)).or_default() +=
+                    process.cpu + process.waited + owed.get(&id(process)).copied().unwrap_or(0);
                 break;
             }
             steps += 1;

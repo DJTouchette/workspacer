@@ -260,6 +260,26 @@ fn a_child_that_exits_during_a_read_counts_once() {
     assert_eq!(run.meter.loads[0].cpu_cores, Some(0.4));
 }
 
+/// The same when the shell between them ends as well: what it owed goes to
+/// whoever collects the shell.
+#[test]
+fn a_child_and_its_shell_count_once() {
+    let agents = [agent(200, "a")];
+    let claude = |waited: u64| {
+        let mut claude = process(200, ENGINE, 200, "claude");
+        claude.waited = waited * SECOND;
+        claude
+    };
+    let shell = || process(210, 200, 210, "bash");
+    let mut rustc = process(220, 210, 210, "rustc");
+    rustc.cpu = 30 * SECOND;
+    let mut run = Run::new();
+    run.at(0, machine(vec![claude(0), shell(), rustc]), &agents);
+    run.at(5, machine(vec![claude(0), shell()]), &agents);
+    run.at(10, machine(vec![claude(31)]), &agents);
+    assert_eq!(run.meter.loads[0].cpu_cores, Some(0.1));
+}
+
 /// Nobody asked for an hour: that hour's mean is not what it uses now.
 #[test]
 fn a_long_pause_starts_the_measuring_again() {
