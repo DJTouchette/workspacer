@@ -903,6 +903,9 @@ async fn a_branch_is_reviewed_against_its_base_through_the_hub() {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "fixture"]);
     git(&repo, &["config", "user.email", "fixture@example.invalid"]);
+    // Windows' git converts line endings by default, and lines are not picked in
+    // a file that mixes them then (the hub's own tests cover that).
+    git(&repo, &["config", "core.autocrlf", "false"]);
     let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
     std::fs::write(repo.join("old.txt"), &old).unwrap();
     git(&repo, &["add", "."]);
