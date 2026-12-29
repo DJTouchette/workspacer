@@ -1446,13 +1446,18 @@ impl Workspace {
         let suggested = self.offered_suggestion(cx).is_some()
             && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let slash_rows = self.slash_menu(cx);
-        // The `/` menu wins; the `#` menu shows when it is shut.
+        // The `/` menu wins; the `#` or `@` menu shows when it is shut.
         let ref_menu = slash_rows.is_empty().then(|| self.ref_menu(cx)).flatten();
-        let ref_open = ref_menu.is_some();
+        let mentions = (slash_rows.is_empty() && ref_menu.is_none())
+            .then(|| self.mention_menu(cx))
+            .flatten();
+        let ref_open = ref_menu.is_some() || mentions.is_some();
         let slash_menu = if !slash_rows.is_empty() {
             Some(self.render_slash_menu(slash_rows, window, cx))
         } else if let Some(menu) = ref_menu {
             Some(self.render_ref_menu(menu, window, cx))
+        } else if let Some(menu) = mentions {
+            Some(self.render_mention_menu(menu, window, cx))
         } else {
             self.extras.slash_menu_height = gpui::Pixels::ZERO;
             None

@@ -103,6 +103,7 @@ const FULL: &[&str] = &[
     "fs.readImage",
     "fs.watch",
     "fs.unwatch",
+    "search.files",
     "search.project",
     "git.status",
     "git.log",

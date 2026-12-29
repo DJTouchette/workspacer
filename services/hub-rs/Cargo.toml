@@ -26,6 +26,9 @@ os_pipe = "1.2"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 futures-util = "0.3"
 if-addrs = "0.13"
+# `search.files` walks a project the way ripgrep does (.gitignore, in parallel).
+# The desktop app already builds it through gpui-component.
+ignore = "0.4"
 flate2 = "1"
 fs2 = "0.4"
 libc = "0.2"

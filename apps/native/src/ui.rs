@@ -604,7 +604,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SlashEnter, Some("SlashMenu > Input")),
         KeyBinding::new("tab", SlashAccept, Some("SlashMenu > Input")),
         KeyBinding::new("escape", SlashClose, Some("SlashMenu > Input")),
-        // The open `#` menu, the same way.
+        // The open `#` or `@` menu, the same way.
         KeyBinding::new("up", RefUp, Some("RefMenu > Input")),
         KeyBinding::new("down", RefDown, Some("RefMenu > Input")),
         KeyBinding::new("enter", RefEnter, Some("RefMenu > Input")),
@@ -733,6 +733,7 @@ pub struct Workspace {
     reviews: workspace::pr_inbox::ReviewsUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
+    mentions: sessions::file_mentions::MentionsUi,
     /// Session details' Tickets & links card.
     session_refs: sessions::session_refs::SessionRefsUi,
     omni: shell::palette::OmniUi,
@@ -1039,7 +1040,7 @@ impl Workspace {
                 }
             },
         )];
-        // The `#` menu follows what is typed.
+        // The `#` and `@` menus follow what is typed.
         focus_watch.push(cx.subscribe_in(
             &composer,
             window,
@@ -1047,6 +1048,7 @@ impl Workspace {
                 match event {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
+                        this.follow_mention(cx);
                         this.follow_sent_draft(cx);
                         this.keep_drafts_soon(cx);
                         this.dismiss_suggestion_on_typing(cx);
@@ -1302,6 +1304,7 @@ impl Workspace {
             reviews,
             tickets: Default::default(),
             refs: Default::default(),
+            mentions: Default::default(),
             omni,
             explorer: Default::default(),
             review: Default::default(),

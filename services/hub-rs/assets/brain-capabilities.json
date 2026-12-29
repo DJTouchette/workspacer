@@ -196,6 +196,7 @@
     "profiles.list",
     "profiles.remove",
     "profiles.update",
+    "search.files",
     "search.project",
     "sessions.answer",
     "sessions.approve",

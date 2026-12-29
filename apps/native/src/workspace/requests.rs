@@ -293,6 +293,15 @@ pub enum Request {
         cwd: String,
         query: String,
     },
+    /// Files of `cwd` matching a name (`search.files`), for the composer's
+    /// `@` menu or the palette; each has its own slot. `host` is the linked
+    /// machine the folder is on.
+    FileSearch {
+        host: Option<String>,
+        cwd: String,
+        query: String,
+        palette: bool,
+    },
     /// Tickets matching a key, number or title words (`tickets.search`), for
     /// the composer's `#` menu.
     TicketSearch {
@@ -506,6 +515,7 @@ impl Policy for Request {
             | Self::PrDetect { .. }
             | Self::PrProviders
             | Self::PrSearch { .. }
+            | Self::FileSearch { .. }
             | Self::TicketSearch { .. }
             | Self::TicketProviders
             | Self::GitServers
@@ -571,6 +581,8 @@ impl Policy for Request {
             Self::PrDetect { .. } => "pr-detect",
             Self::PrProviders => "pr-providers",
             Self::PrSearch { .. } => "pr-search",
+            Self::FileSearch { palette: false, .. } => "file-mentions",
+            Self::FileSearch { palette: true, .. } => "file-search",
             Self::TicketSearch { .. } => "ticket-search",
             Self::TicketProviders => "ticket-providers",
             Self::GitServers => "git-servers",
@@ -661,6 +673,8 @@ impl Policy for Request {
             Self::PrDetect { .. } => Some(methods::PR_DETECT),
             Self::PrProviders => Some(methods::PR_PROVIDERS),
             Self::PrSearch { .. } => Some(methods::PR_SEARCH),
+            // A linked machine's own hub says whether it can.
+            Self::FileSearch { host, .. } => host.is_none().then_some(methods::SEARCH_FILES),
             Self::TicketSearch { .. } => Some(methods::TICKETS_SEARCH),
             Self::TicketProviders | Self::GitServers => Some(methods::TICKETS_PROVIDERS),
             Self::ProjectMemory => Some(methods::MEMORY_LIST),
@@ -707,6 +721,13 @@ impl Policy for Request {
             (Self::WorktreeBases { cwd, .. }, Self::WorktreeBases { cwd: was, .. }) => {
                 cwd == was && !before_failed
             }
+            // The menu narrows what it shows as the name is typed.
+            (
+                Self::FileSearch { host, cwd, .. },
+                Self::FileSearch {
+                    host: on, cwd: was, ..
+                },
+            ) => host == on && cwd == was && !before_failed,
             // Looking again keeps what was found.
             (Self::Worktrees { cwd }, Self::Worktrees { cwd: was })
             | (Self::WorktreeCheck { cwd, .. }, Self::WorktreeCheck { cwd: was, .. }) => {
@@ -958,6 +979,18 @@ impl Request {
                         methods::PR_SEARCH,
                         json!({"cwd":cwd,"query":query,"limit":8}),
                     )
+                    .await
+            }
+            Self::FileSearch {
+                host, cwd, query, ..
+            } => {
+                let method = match host {
+                    Some(host) => format!("hub:{host}/{}", methods::SEARCH_FILES),
+                    None => methods::SEARCH_FILES.to_owned(),
+                };
+                let limit = crate::workspace::file_mentions::MENU_FILES;
+                backend
+                    .call(&method, json!({"cwd":cwd,"query":query,"limit":limit}))
                     .await
             }
             Self::TicketSearch { query } => {

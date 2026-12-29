@@ -795,6 +795,11 @@ impl Workspace {
             .on_action(cx.listener(Self::ref_accept))
             .on_action(cx.listener(Self::ref_enter))
             .on_action(cx.listener(Self::ref_close))
+            .on_action(cx.listener(Self::mention_up))
+            .on_action(cx.listener(Self::mention_down))
+            .on_action(cx.listener(Self::mention_accept))
+            .on_action(cx.listener(Self::mention_enter))
+            .on_action(cx.listener(Self::mention_close))
             .on_action(cx.listener(Self::composer_enter))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 let next = wks_native::shell::navigation::step_interface_scale(

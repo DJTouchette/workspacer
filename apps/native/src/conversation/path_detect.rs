@@ -197,7 +197,10 @@ fn token_in(run: &str, rule: Rule, commits: bool) -> Option<(Range<usize>, Targe
             return Some((start + skip..start + skip + key.len(), Target::Ticket));
         }
         if (separated || rule == Rule::Output) && path_like(token, rule) {
-            return Some((start..start + token.len(), Target::Path));
+            // `@src/main.rs`, as the composer's `@` menu writes it: the path
+            // is what follows.
+            let skip = usize::from(rule == Rule::Prose && token.starts_with('@'));
+            return Some((start + skip..start + token.len(), Target::Path));
         }
         if commits && commit_like(token) {
             return Some((start..start + token.len(), Target::Commit));
@@ -524,6 +527,15 @@ running 3 tests in lib.rs and main.go";
             [(4..11, "wks-ticket:PROJ-12".to_owned())]
         );
         references::forget_projects();
+    }
+
+    #[test]
+    fn a_mention_links_the_path_after_its_at_sign() {
+        assert_eq!(
+            links("see @src/main.rs, thanks", Source::Text),
+            [(5..16, "src/main.rs".to_owned())]
+        );
+        assert!(links("ask @dana about it", Source::Text).is_empty());
     }
 
     #[test]
