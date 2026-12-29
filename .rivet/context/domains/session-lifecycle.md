@@ -464,7 +464,7 @@ turn's file changes can be shown as a diff and put back.
   outlives the turn). A tree and not a commit because `git fetch` offers the
   commit of every ref to the server, which knows none of these: 1,000 of them
   cost six round trips instead of one. HEAD is recorded by name only, so an
-  amended-away one is not kept alive; nothing reads it. A session id must pass
+  amended-away one is not kept alive; only telling pulled code apart reads it. A session id must pass
   `valid_session_ref`
   (`[A-Za-z0-9._-]`, no `..`, git refname rules) to be named in a ref; any
   other session gets no checkpoints. A turn that changed nothing keeps no
@@ -551,6 +551,35 @@ turn's file changes can be shown as a diff and put back.
   touched; a symbolic link is replaced or removed as a link, never followed. A
   checkpoint taken in another work tree than the session's current one is
   refused. A restore that stops part way answers 422 with its `undo`.
+- **Pulled code stays** (`checkpoints/upstream.rs`). A snapshot is of the whole
+  work tree, so writing one back after a pull or a rebase would undo upstream's
+  commits too. A restore therefore goes to the snapshot with upstream's changes
+  since carried onto it (`carry`: a three-way merge per file, from the merge
+  base of the checkpoint's HEAD and the newest upstream commits HEAD gained,
+  following upstream's renames). Upstream's are the commits a remote-tracking
+  branch or `FETCH_HEAD` reaches or HEAD's reflog says a pull brought, less the
+  ones the reflog says were made in this work tree since (an agent pushes its
+  own); with no reflog, the commit date decides. A pick or rebase copy of an
+  upstream commit (same author, date and subject) is upstream's. The agent's
+  commits are taken back out of upstream's side, so work that was merged or
+  squashed and pulled again still goes. A file that cannot be split (both
+  changed the same place, upstream built on the agent's lines or on an edit made
+  inside a merge, no merges or time left) stays as it is and is listed in
+  `skipped`; `pulledFiles` counts what stays. Ignore rules are asked of the
+  snapshot's own tree, never of the carried one. The Undo of a restore follows
+  the same rule, and the confirm token covers the tree it goes to. Limits:
+  - A commit on no remote is local work, so a local branch merged in is taken
+    back; not when merged by its full hash, which the reflog shows the same as
+    `git merge FETCH_HEAD`.
+  - A file the agent added and pushed, and upstream then renamed, stays under
+    its new name and is not listed.
+  - A commit made in another worktree, pushed and pulled here is upstream's.
+  - `gh pr checkout` of a fork, or a merged remote branch pruned since, leaves
+    no sign that its commits came from a remote: they count as local.
+  - After switching to a branch that lacks some of the old one's commits, what
+    only the old one has still comes back; the preview says so (`switched`).
+  - When the checkpoint's HEAD commit was amended away and collected, nothing
+    can be told apart and the snapshot goes back whole.
 - **Bounds.** After each recorded turn the session keeps its newest
   `maxPerSession` turns and 10 restore snapshots, and unfinished starts are
   dropped. A repository, all its sessions together, keeps 500 turns and

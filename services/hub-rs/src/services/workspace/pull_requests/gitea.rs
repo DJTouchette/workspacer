@@ -315,6 +315,9 @@ impl GitProvider for Gitea {
         let path = project(repo);
         // Pull requests are issues to Gitea's search.
         let mut params = vec![("type", "pulls"), ("state", "all"), ("limit", "50")];
+        if matches!(query, PrQuery::Newest) {
+            params[1].1 = "open";
+        }
         if let PrQuery::Text(words) = query {
             params.push(("q", words));
         }

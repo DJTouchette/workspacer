@@ -394,6 +394,23 @@ impl Links {
         self.state().sessions.get(session).cloned()
     }
 
+    /// The sessions linked to the pull request at `url` as its author, and
+    /// whether somebody said so: a link made because of the branch only means
+    /// that the session's folder is on it.
+    pub(crate) fn authors(&self, url: &str) -> Vec<(String, bool)> {
+        let state = self.state();
+        let linked = state.sessions.iter().filter(|(_, link)| {
+            link.role == Role::Author
+                && link
+                    .url
+                    .as_deref()
+                    .is_some_and(|own| own.eq_ignore_ascii_case(url))
+        });
+        linked
+            .map(|(session, link)| (session.clone(), link.source != Source::Branch))
+            .collect()
+    }
+
     /// The sessions linked to a pull request that was still open when last
     /// read, and since `since` (Unix milliseconds).
     pub(crate) fn unfinished(&self, since: i64) -> Vec<(String, String)> {
