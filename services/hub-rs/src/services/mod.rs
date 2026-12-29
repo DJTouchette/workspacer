@@ -405,7 +405,7 @@ impl Services {
         if let (Some(sets), Some(tickets)) = (&view_sets, &tickets) {
             let tickets = tickets.clone();
             sets.references
-                .follow(Box::new(move |key, url| tickets.follows(key, url)));
+                .follow(Box::new(move |attached| tickets.follows(attached)));
         }
         // A launch attaches the tickets and links it starts with.
         if let (Some(sets), Some(coordinator)) = (&view_sets, &spawn_coordinator) {
