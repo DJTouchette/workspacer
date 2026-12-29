@@ -831,6 +831,10 @@
       }
     },
     "config.save": {
+      "server.heartbeatUrl": {
+        "kind": "url",
+        "reason": "the https address the hub itself requests while it keeps a server-mode host awake; stripped from a bus write as a dotted PATH so the server.* timings beside it stay writable"
+      },
       "agents.binaries": {
         "kind": "executable",
         "reason": "the launcher path handed to claudemon's Command::new for every spawned agent, i.e. argv[0]; stripped from a bus write by dropHostTrusted as a dotted PATH so its sibling agents.* settings stay writable"
