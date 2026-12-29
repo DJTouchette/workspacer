@@ -236,6 +236,16 @@ impl BrowserPane {
         self.state.browser(&self.session)
     }
 
+    /// The linked machine this browser runs on.
+    pub(super) fn elsewhere(&self) -> Option<&str> {
+        wks_native::topology::federation::host_of(&self.session)
+    }
+
+    /// No Chromium to run it, as far as this hub can tell.
+    pub(super) fn unavailable(&self) -> bool {
+        self.elsewhere().is_none() && self.state.available == Some(false)
+    }
+
     pub(super) fn own(&self) -> bool {
         self.session == browser::OWN
     }
@@ -631,7 +641,10 @@ impl BrowserPane {
     fn toolbar(&self, ws: &Workspace, roomy: bool, cx: &Context<Self>) -> Div {
         let p = ws.palette();
         let state = self.browser();
-        let may = self.connected && self.state.available != Some(false);
+        let may = self.connected && !self.unavailable();
+        // Its recordings stay there, and its addresses may mean another
+        // server on this machine.
+        let here = self.elsewhere().is_none();
         let open = may && state.is_some_and(|b| b.open);
         let act = |id: &'static str, label, icon: Icon, enabled: bool, go: Go| {
             ws.icon_button(id, label, icon, enabled)
@@ -642,7 +655,8 @@ impl BrowserPane {
         };
         let has_page = state
             .and_then(|b| b.active_tab())
-            .is_some_and(|tab| !address::shown(&tab.url).is_empty());
+            .is_some_and(|tab| here && !address::shown(&tab.url).is_empty());
+        let recordings = may && here;
         let shelf = self.shelf.is_some();
         div()
             .debug_selector(|| "browser-toolbar".into())
@@ -708,12 +722,17 @@ impl BrowserPane {
                     }),
                 )
                 .child(
-                    ws.icon_button("browser-recordings", "Recordings", icon(RECORDINGS), may)
-                        .debug_selector(|| "browser-recordings".into())
-                        .when(shelf, |d| d.text_color(rgb(p.accent)))
-                        .when(may, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx)))
-                        }),
+                    ws.icon_button(
+                        "browser-recordings",
+                        "Recordings",
+                        icon(RECORDINGS),
+                        recordings,
+                    )
+                    .debug_selector(|| "browser-recordings".into())
+                    .when(shelf, |d| d.text_color(rgb(p.accent)))
+                    .when(recordings, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx)))
+                    }),
                 )
             })
             .child(
@@ -877,6 +896,13 @@ impl BrowserPane {
                         .text_color(rgb(p.text))
                         .child(who),
                 )
+                .children(self.elsewhere().map(|host| {
+                    div()
+                        .debug_selector(|| "browser-machine".into())
+                        .flex_shrink_0()
+                        .text_color(rgb(p.muted))
+                        .child(format!("On {host}"))
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -921,6 +947,7 @@ impl BrowserPane {
         let p = ws.palette();
         let state = self.browser();
         let open = state.is_some_and(|b| b.open);
+        let here = self.elsewhere().is_none();
         let viewport = state.and_then(|b| b.viewport);
         let chosen = match self.size() {
             // Whatever the agent laid it out at, when it is one of these.
@@ -985,42 +1012,48 @@ impl BrowserPane {
                     .when(!roomy, |d| {
                         d.child(line())
                             .child(
-                                row("browser-open-outside", "Open in browser", false, open).when(
-                                    open,
-                                    |d| {
-                                        d.on_click(
-                                            cx.listener(|this, _, _, cx| this.open_outside(cx)),
-                                        )
-                                    },
-                                ),
+                                row(
+                                    "browser-open-outside",
+                                    "Open in browser",
+                                    false,
+                                    open && here,
+                                )
+                                .when(open && here, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.open_outside(cx)))
+                                }),
                             )
                             .child(
                                 row(
                                     "browser-recordings",
                                     "Recordings",
                                     self.shelf.is_some(),
-                                    true,
+                                    here,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx))),
+                                .when(here, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx)))
+                                }),
                             )
                     })
                     .child(line())
                     .child(
-                        row("browser-end", "End this browser", false, open).when(open, |d| {
-                            d.tooltip(|window, cx| {
-                                Tooltip::new("Closes its tabs and forgets its cookies")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.menu = false;
-                                    this.command(browser::Command::End {
-                                        session: this.session.clone(),
-                                    });
-                                    cx.notify();
-                                },
-                            ))
-                        }),
+                        row("browser-end", "End this browser", false, open && here).when(
+                            open && here,
+                            |d| {
+                                d.tooltip(|window, cx| {
+                                    Tooltip::new("Closes its tabs and forgets its cookies")
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.menu = false;
+                                        this.command(browser::Command::End {
+                                            session: this.session.clone(),
+                                        });
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        ),
                     ),
             )
             .with_priority(1)

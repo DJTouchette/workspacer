@@ -509,6 +509,7 @@ impl BrowserPane {
             })
         };
         let enabled = self.connected;
+        let elsewhere = self.elsewhere().map(str::to_owned);
         Some(
             div()
                 .absolute()
@@ -565,28 +566,42 @@ impl BrowserPane {
                                     .child(format!("{} more to answer after this", asks.len() - 1)),
                             )
                         })
-                        .child(
+                        // Allowed where the agent runs, by who is there.
+                        .children(elsewhere.as_ref().map(|host| {
                             div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    ws.button("browser-ask-deny", "Don’t allow", enabled)
-                                        .debug_selector(|| "browser-ask-deny".into())
-                                        .when(enabled, |d| d.on_click(answer(false, false))),
-                                )
-                                .child(
-                                    ws.button("browser-ask-always", "Always allow", enabled)
-                                        .debug_selector(|| "browser-ask-always".into())
-                                        .when(enabled, |d| d.on_click(answer(true, true))),
-                                )
-                                .child(
-                                    ws.primary_button("browser-ask-once", "Allow once", enabled)
+                                .debug_selector(|| "browser-ask-there".into())
+                                .text_size(px(scale::META))
+                                .text_color(rgb(p.muted))
+                                .child(format!("Answer this on {host}."))
+                        }))
+                        .when(elsewhere.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        ws.button("browser-ask-deny", "Don’t allow", enabled)
+                                            .debug_selector(|| "browser-ask-deny".into())
+                                            .when(enabled, |d| d.on_click(answer(false, false))),
+                                    )
+                                    .child(
+                                        ws.button("browser-ask-always", "Always allow", enabled)
+                                            .debug_selector(|| "browser-ask-always".into())
+                                            .when(enabled, |d| d.on_click(answer(true, true))),
+                                    )
+                                    .child(
+                                        ws.primary_button(
+                                            "browser-ask-once",
+                                            "Allow once",
+                                            enabled,
+                                        )
                                         .debug_selector(|| "browser-ask-once".into())
                                         .when(enabled, |d| d.on_click(answer(true, false))),
-                                ),
-                        ),
+                                    ),
+                            )
+                        }),
                 ),
         )
     }
@@ -649,7 +664,7 @@ impl BrowserPane {
                     .to_owned(),
                 None,
             )
-        } else if self.state.available == Some(false) {
+        } else if self.unavailable() {
             let reason = match self.state.reason.trim() {
                 "" => "The hub could not find a Chromium to run.",
                 reason => reason,
@@ -680,6 +695,15 @@ impl BrowserPane {
                 "Your browser",
                 "Type an address, or :3000 for a server on this machine. Pages open on the hub."
                     .to_owned(),
+                None,
+            )
+        } else if let Some(host) = self.elsewhere() {
+            (
+                "browser-empty",
+                "No page open in this session",
+                format!(
+                    "The agent opens one when it tests a page. You can open one yourself: type an address, or :3000 for a server on {host}."
+                ),
                 None,
             )
         } else {

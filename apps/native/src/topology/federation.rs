@@ -303,11 +303,41 @@ pub const SESSION_KEYS: [&str; 5] = [
 /// session controls and reads, and a shell there. Not pull-request links (they
 /// read a local checkout).
 pub fn remote_method(method: &str) -> bool {
+    if method.starts_with("browser.") {
+        return linked_browser(method);
+    }
     method.starts_with("sessions.")
         && !matches!(
             method,
             methods::SESSIONS_LINK_PULL_REQUEST | methods::SESSIONS_UNLINK_PULL_REQUEST
         )
+}
+
+/// What of a peer's session's browser can be shown and used from here, when
+/// the peer lets this hub. A site is allowed where the agent runs.
+fn linked_browser(method: &str) -> bool {
+    matches!(
+        method,
+        methods::BROWSER_WATCH
+            | methods::BROWSER_UNWATCH
+            | methods::BROWSER_NAVIGATE
+            | methods::BROWSER_INPUT
+    )
+}
+
+/// What to say when the peer does not show its browsers to this hub. Its own
+/// words say how to let it, with "this machine" meaning the peer.
+fn explain_browser(host: &str, error: &str) -> Option<String> {
+    if error.contains("owner-only methods require") {
+        return Some(format!(
+            "{host} does not show its browsers here: its Workspacer is older than this one, or this connection is not the owner's."
+        ));
+    }
+    let said = error
+        .find("this machine shows its")
+        .or_else(|| error.find("this machine does not show"));
+    let link = error.contains("this link uses the machine's own token");
+    (said.is_some() || link).then(|| format!("From {host}: {error}"))
 }
 
 /// Whether `method` continues the peer's stopped session that `params` names.
@@ -356,10 +386,13 @@ impl Routed {
     /// Why it failed, saying what to change when a peer's files may not be
     /// read.
     pub fn failed(self, error: anyhow::Error) -> anyhow::Error {
-        let explained = self
-            .place
-            .and(self.host)
-            .and_then(|host| explain_refusal(&host, &error.to_string()));
+        let text = error.to_string();
+        let browser = self.method.contains("/browser.");
+        let explained = match (self.host, self.place) {
+            (Some(host), Some(_)) => explain_refusal(&host, &text),
+            (Some(host), None) if browser => explain_browser(&host, &text),
+            _ => None,
+        };
         explained.map_or(error, |text| anyhow!(text))
     }
 }
@@ -1053,6 +1086,39 @@ mod tests {
         let status = route(methods::GIT_STATUS, asked).unwrap();
         let reply = status.answered(json!({"root":"w","branch":"main"}));
         assert_eq!(reply, json!({"branch":"main"}));
+    }
+
+    #[test]
+    fn a_peers_browser_is_shown_and_used_but_not_decided_from_here() {
+        let named = || json!({"sessionId":"hub:box/s1"});
+        for method in [
+            methods::BROWSER_WATCH,
+            methods::BROWSER_UNWATCH,
+            methods::BROWSER_NAVIGATE,
+            methods::BROWSER_INPUT,
+        ] {
+            let routed = route(method, named()).unwrap();
+            assert_eq!(routed.method, format!("hub:box/{method}"));
+            assert_eq!(routed.params["sessionId"], "s1");
+            let state = routed.answered(json!({"sessionId":"s1","open":true}));
+            assert_eq!(state["sessionId"], "hub:box/s1");
+        }
+        for method in [
+            methods::BROWSER_PICK,
+            methods::BROWSER_DECIDE_SITE,
+            methods::BROWSER_END,
+            methods::BROWSER_RECORDING,
+        ] {
+            assert!(route(method, named()).is_err(), "{method}");
+        }
+        let failed = |error: &'static str| {
+            let watch = route(methods::BROWSER_WATCH, named()).unwrap();
+            watch.failed(anyhow!(error)).to_string()
+        };
+        let how = "this machine does not show its browsers to linked machines yet; to let this one, run `workspacer token browsers 12ab` on it";
+        assert_eq!(failed(how), format!("From box: {how}"));
+        assert!(failed("owner-only methods require the server owner").starts_with("box does not"));
+        assert_eq!(failed("too many pages"), "too many pages");
     }
 
     #[test]

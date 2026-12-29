@@ -104,6 +104,21 @@ pub(super) struct Pending {
 const STOPS_WITH_ITS_CALL: &[&str] = &[workspacer_kernel::methods::SEARCH_PROJECT];
 /// Events a client may have waiting and still be sent a browser's picture.
 const FRAMES_WAITING: usize = 8;
+/// The same for a link, which is slower and carries everything else too.
+const LINK_FRAMES_WAITING: usize = 2;
+
+/// What a linked hub is told that may not show this machine's browsers: how
+/// the owner lets it, here.
+fn browsers_not_shown(link: &crate::auth::Identity) -> String {
+    match &link.kind {
+        Kind::Scoped(record) if record.scope() == Some(crate::auth::Scope::Operator) => format!(
+            "this machine does not show its browsers to linked machines yet; to let this one, run `workspacer token browsers {}` on it",
+            link.token_id.chars().take(12).collect::<String>()
+        ),
+        Kind::Scoped(_) => "this machine shows its browsers only to a link with Full control".into(),
+        _ => "this link uses the machine's own token, which cannot be let show browsers; link with one from `workspacer token create --scope operator --browsers`".into(),
+    }
+}
 
 pub(super) struct Core {
     pub(super) federation: crate::federation::Routes,
@@ -271,16 +286,21 @@ impl Core {
             if *peer.closed.borrow()
                 || !peer.identity.may_consume(&event.topic)
                 || !peer.takes(&event.topic)
+                || !peer.identity.may_receive(event)
             {
                 continue;
             }
             // Pictures are only worth the latest: a client that has not taken
             // the ones before skips this one, keeps the room for its other
             // events, and is not told that it missed something.
+            let frames = match peer.identity.federated {
+                true => LINK_FRAMES_WAITING,
+                false => FRAMES_WAITING,
+            };
             if event
                 .topic
                 .starts_with(workspacer_kernel::events::BROWSER_FRAME_PREFIX)
-                && peer.events.max_capacity() - peer.events.capacity() >= FRAMES_WAITING
+                && peer.events.max_capacity() - peer.events.capacity() >= frames
             {
                 continue;
             }
@@ -441,6 +461,23 @@ impl Core {
             .filter(|record| record.decides(right))
             .map(crate::auth::Record::device_name)
     }
+    /// Whether `caller` is a linked hub the owner lets call `method` of an
+    /// agent's browser, read from its stored record now.
+    fn shows_browsers(&self, caller: u64, method: &str) -> bool {
+        let peer = &self.peers[&caller];
+        if !crate::auth::LINKED_BROWSER.contains(&method) || !peer.identity.federated {
+            return false;
+        }
+        let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
+            return false;
+        };
+        let store = self.options.scoped_tokens.as_ref();
+        store
+            .and_then(|path| crate::auth::load(path).ok())
+            .is_some_and(|records| {
+                crate::auth::find(&records, token).is_some_and(|record| record.shows_browsers())
+            })
+    }
     /// Whether `caller`, which holds Triage, may message sessions that run
     /// with their permission checks off; `None` for any other scope. Read
     /// from the stored record now, like [`Core::decider`].
@@ -483,6 +520,7 @@ impl Core {
                             r.scope == original.scope
                                 && r.facade_authority == original.facade_authority
                                 && r.provides() == original.provides()
+                                && r.shows_browsers() == original.shows_browsers()
                         });
                         if !valid {
                             peer.closed.send_replace(true);
@@ -848,7 +886,9 @@ impl Core {
             .is_none()
             .then(|| self.decider(caller, bare))
             .flatten();
+        let shows_browsers = qualified.is_none() && self.shows_browsers(caller, bare);
         if !self.peers[&caller].identity.may_call(bare)
+            && !shows_browsers
             && !crate::auth::may_decide_tickets(bare, decider.as_deref())
             && !crate::auth::may_decide_sites(bare, decider.as_deref())
             && !(qualified.is_none()
@@ -861,6 +901,11 @@ impl Core {
             // `desktop.*` refusal text.
             let error = if frame.method.starts_with("desktop.") {
                 "desktop services require the authenticated server owner's connection".into()
+            } else if qualified.is_none()
+                && self.peers[&caller].identity.federated
+                && crate::auth::LINKED_BROWSER.contains(&bare)
+            {
+                browsers_not_shown(&self.peers[&caller].identity)
             } else if crate::auth::owner_service(bare) {
                 "owner-only methods require the authenticated server owner's connection".into()
             } else {
@@ -1168,6 +1213,7 @@ impl Core {
                 token_id: identity.token_id.clone(),
                 relay_scope: self.peers[&caller].delegated,
                 decider,
+                shows_browsers,
                 hub_service: self.peers[&caller].internal
                     && self.peers[&caller].delegated.is_none(),
             };

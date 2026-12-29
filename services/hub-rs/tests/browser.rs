@@ -1926,3 +1926,212 @@ async fn an_agents_run_is_recorded_without_what_the_user_does() {
     }
     eprintln!("its end was written {:?} after the hub's", from.elapsed());
 }
+
+/// The browser of a linked machine's agent, shown and used from this one: only
+/// when that machine's owner lets this link, never the owner's own, and only
+/// while someone here looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_machine_shows_an_agents_browser_only_when_its_owner_lets_it() {
+    use workspacer_hub::federation::Peer;
+    let Some(studio) = World::new().await else {
+        return;
+    };
+    let link = auth::mint(&studio.tokens, Scope::Operator, "for desk").unwrap();
+    let narrow = auth::mint(&studio.tokens, Scope::Triage, "narrow").unwrap();
+    let worker = studio.agent("worker").await;
+    worker.open("/").await.unwrap();
+
+    let here = studio.dir.path().join("here.json");
+    let agent_here = auth::mint(&here, Scope::Operator, "session:mine").unwrap();
+    let mut options = Options::default();
+    options.token = "desk-owner".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.scoped_tokens = Some(here);
+    options.federation_peers = [
+        ("studio", link.token.as_str()),
+        ("narrow", narrow.token.as_str()),
+        ("host", "browser-owner"),
+    ]
+    .map(|(name, token)| Peer {
+        name: name.into(),
+        url: studio.bus.clone(),
+        token: token.into(),
+        dispatch: false,
+    })
+    .into();
+    let desk = Hub::start(options).unwrap();
+    let bus = format!("ws://{}/bus", desk.ready().await.unwrap().unwrap());
+    let owner = Client::connect_remote(&bus, "desk-owner").await.unwrap();
+    let linked = |count: usize| {
+        let owner = owner.clone();
+        async move {
+            let from = Instant::now();
+            loop {
+                let peers = owner.call("federation.peers", json!({})).await.unwrap();
+                let up = { peers.as_array().unwrap().iter() }.filter(|p| p["connected"] == true);
+                if up.count() == count {
+                    return;
+                }
+                assert!(from.elapsed() < Duration::from_secs(20), "{peers}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    linked(3).await;
+    let far = |peer: &'static str, method: &'static str, params: Value| {
+        let owner = owner.clone();
+        async move {
+            let method = format!("hub:{peer}/browser.{method}");
+            let answer = owner.call(&method, params).await;
+            answer.map_err(|error| error.to_string())
+        }
+    };
+    let watch = json!({"sessionId": "worker", "width": 800, "height": 500, "scale": 1.0});
+
+    // Full control is not enough: the owner there has not let it.
+    let refused = far("studio", "watch", watch.clone()).await.unwrap_err();
+    let id: String = link.id().chars().take(12).collect();
+    let how = format!("workspacer token browsers {id}");
+    assert!(refused.contains(&how), "{refused}");
+    let refused = far("narrow", "watch", watch.clone()).await.unwrap_err();
+    assert!(refused.contains("Full control"), "{refused}");
+    let refused = far("host", "watch", watch.clone()).await.unwrap_err();
+    assert!(refused.contains("machine's own token"), "{refused}");
+    // Nor can it be given to what is no link with Full control.
+    assert!(auth::let_show_browsers(&studio.tokens, &narrow.id(), true).is_err());
+
+    // The link connects again with the right.
+    auth::let_show_browsers(&studio.tokens, &link.id(), true).unwrap();
+    let from = Instant::now();
+    let mut events = owner.events();
+    let key = "hub:studio/worker";
+    let topics = ["browser.changed".into(), "browser.frame.*".into()];
+    owner.topics(topics.into()).await.unwrap();
+    let state = loop {
+        match far("studio", "watch", watch.clone()).await {
+            Ok(state) => break state,
+            Err(error) => assert!(from.elapsed() < Duration::from_secs(20), "{error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(state["open"], true);
+
+    // Its picture and its state come under the key it has here.
+    async fn next(events: &mut Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(event) = events.recv().await
+                    && event.topic.starts_with("browser.")
+                {
+                    let session = event.data.as_ref().unwrap()["sessionId"].as_str();
+                    assert!(
+                        session.is_none_or(|id| id == "hub:studio/worker"),
+                        "{event:?}"
+                    );
+                    if wanted(&event) {
+                        return event;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the event")
+    }
+    let topic = format!("browser.frame.{key}");
+    // A link that connected again dropped what it was asked for: a client
+    // watches every few seconds, and so does this.
+    let keep = {
+        let (owner, watch) = (owner.clone(), watch.clone());
+        tokio::spawn(async move {
+            loop {
+                let _ = owner.call("hub:studio/browser.watch", watch.clone()).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+    };
+    let frame = next(&mut events, |event| {
+        event.topic == topic && event.data.as_ref().unwrap()["width"] == 800
+    })
+    .await;
+    assert_eq!(frame.hub, "studio");
+    assert_eq!(picture(&frame.data.unwrap()["data"]), (800, 500));
+
+    // It is used from here.
+    let go =
+        json!({"sessionId": "worker", "url": format!("http://localhost:{}/field", studio.port)});
+    far("studio", "navigate", go).await.unwrap();
+    next(&mut events, |event| {
+        event.topic == "browser.changed"
+            && event.data.as_ref().unwrap()["tabs"][0]["title"] == "Field"
+            && event.data.as_ref().unwrap()["tabs"][0]["loading"] == false
+    })
+    .await;
+    let typed = json!({"sessionId": "worker", "events": [
+        {"type": "mouse", "kind": "down", "x": 50, "y": 50, "clicks": 3},
+        {"type": "mouse", "kind": "up", "x": 50, "y": 50, "clicks": 3},
+        {"type": "text", "text": "from the desk"},
+        {"type": "key", "key": "Enter"},
+    ]});
+    far("studio", "input", typed).await.unwrap();
+    next(&mut events, |event| {
+        event.topic == "browser.changed"
+            && event.data.as_ref().unwrap()["tabs"][0]["title"] == "submitted from the desk"
+    })
+    .await;
+
+    // The owner's own browser there, and everything else of `browser.*`.
+    studio
+        .own("watch", json!({"sessionId": "_you"}))
+        .await
+        .unwrap();
+    let own = json!({"sessionId": "_you", "url": format!("http://localhost:{}/", studio.port)});
+    studio.own("navigate", own.clone()).await.unwrap();
+    assert!(
+        far("studio", "watch", json!({"sessionId": "_you"}))
+            .await
+            .is_err()
+    );
+    assert!(far("studio", "navigate", own).await.is_err());
+    for method in [
+        "list",
+        "pick",
+        "decideSite",
+        "forgetSite",
+        "end",
+        "recordings",
+        "recording",
+        "deleteRecordings",
+    ] {
+        let refused = far("studio", method, json!({"sessionId": "worker"})).await;
+        assert!(refused.unwrap_err().contains("owner-only"), "{method}");
+    }
+    // An agent here holds Full control too, and sees none of it.
+    let agent = Client::connect_remote(&bus, &agent_here.token)
+        .await
+        .unwrap();
+    let refused = agent.call("hub:studio/browser.watch", watch.clone()).await;
+    assert!(refused.unwrap_err().to_string().contains("owner-only"));
+
+    // Nobody here looks: nothing more is sent.
+    keep.abort();
+    let target = json!({"sessionId": "worker"});
+    far("studio", "unwatch", target.clone()).await.unwrap();
+    worker.open("/moving").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut events = owner.events();
+    let quiet = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Ok(event) = events.recv().await
+                && event.topic.starts_with("browser.")
+            {
+                return event.topic;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "{quiet:?}");
+
+    // Taken away, it counts for the very next call.
+    auth::let_show_browsers(&studio.tokens, &link.id(), false).unwrap();
+    assert!(far("studio", "watch", watch).await.is_err());
+}

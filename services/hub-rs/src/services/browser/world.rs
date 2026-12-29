@@ -11,7 +11,7 @@ use std::{
 };
 
 /// The user's own browser.
-pub(super) const YOU: &str = "_you";
+pub(crate) const YOU: &str = "_you";
 /// Who drove last still counts as driving for this long.
 const DRIVING: Duration = Duration::from_secs(3);
 /// An agent's action this soon after the user's own input is not recorded.

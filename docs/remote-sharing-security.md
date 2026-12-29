@@ -178,6 +178,15 @@ so an answer never lands on a later one. A device learns whether it has the
 right from `decidesSites` in `remote.pairingInfo`. A linked hub's sessions are
 answered on that hub's computer.
 
+**Browsers for a linked hub.** A link does not see the browsers of this
+machine's agents, whatever its scope. `workspacer token browsers <id>` lets the
+hub that holds that Full control credential watch them, click, type and open
+pages; `--off` takes it away, for the next call and the connection that is open.
+What it gives is what the pages show, sites the agent is signed in to included,
+and typing an address there counts as the user's own, as it does here. It never
+covers your own browser (`_you`), answering for a site, the list, recordings or
+ending one.
+
 **Old links.** A `?token=` link (from before pairing codes, or `serve`'s old
 banner) still works by default: the hub logs a warning that names the route
 but never the token, trades the token for a device session cookie, and

@@ -200,7 +200,7 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     show(&workspace, &mut visual, linked(REMOTE, true));
     reveal_title(&workspace, &mut visual);
-    for selector in ["open-browser", "attach-file"] {
+    for selector in ["attach-file"] {
         if let Some(bounds) = visual.debug_bounds(selector) {
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             visual.run_until_parked();
@@ -843,6 +843,59 @@ fn a_tree_of_this_machine_beside_a_linked_machines_file_opens_files_here(cx: &mu
         open("hub:studio//studio/repo/b.rs"),
         (REMOTE.to_owned(), "hub:studio//studio/repo/b.rs".to_owned())
     );
+}
+
+/// Its agent's browser is watched there. What stays on that machine (the answer
+/// for a site, its recordings, ending it) is not offered here.
+#[gpui::test]
+fn a_linked_machines_browser_is_shown_and_answered_there(cx: &mut TestAppContext) {
+    use wks_native::browser::{Browser, Command as B, SiteAsk};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut view = linked(REMOTE, true);
+    // No Chromium here says nothing about the one there.
+    view.browser.available = Some(false);
+    show(&workspace, &mut visual, view.clone());
+    reveal_title(&workspace, &mut visual);
+    click(&mut visual, "open-browser");
+    refresh(&mut visual);
+    let watched = effects(&mut commands)
+        .into_iter()
+        .any(|c| matches!(c, Command::Browser(B::Watch { session, .. }) if session == REMOTE));
+    assert!(watched);
+    assert!(visual.debug_bounds("browser-empty").is_some());
+    let mut state = Browser {
+        session: REMOTE.into(),
+        open: true,
+        ..Default::default()
+    };
+    state.asks.push(SiteAsk {
+        id: "a1".into(),
+        site: "example.com".into(),
+        url: "https://example.com/".into(),
+        ..Default::default()
+    });
+    view.browser.browsers.insert(REMOTE.into(), Arc::new(state));
+    show(&workspace, &mut visual, view);
+    visual.update(|window, _| window.clear_debug_bounds());
+    refresh(&mut visual);
+    for shown in ["browser-machine", "browser-ask", "browser-ask-there"] {
+        assert!(visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+    for answer in ["browser-ask-once", "browser-ask-always", "browser-ask-deny"] {
+        assert!(visual.debug_bounds(answer).is_none(), "{answer}");
+    }
+    effects(&mut commands);
+    click(&mut visual, "browser-menu");
+    refresh(&mut visual);
+    for there in ["browser-end", "browser-recordings"] {
+        click(&mut visual, there);
+        let sent = effects(&mut commands);
+        assert!(
+            !sent.iter().any(|c| matches!(c, Command::Browser(_))),
+            "{there}"
+        );
+    }
 }
 
 /// Review opened by path is of this machine, whatever session is chosen.
