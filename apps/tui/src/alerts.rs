@@ -55,15 +55,7 @@ pub fn alert(old: &Agent, new: &Agent, fleet: &[Agent]) -> Option<Alert> {
         return None;
     }
     if new.is_waiting() {
-        let superseded = matches!((asked(old), asked(new)), (Some(old), Some(new)) if old != new);
-        let title = match new.mode {
-            _ if new.approval().is_some() => "Approval needed",
-            _ if new.has_question() => "Your answer is needed",
-            SessionMode::Approval => "Approval needed",
-            SessionMode::Question => "Your answer is needed",
-            _ => "A site needs your OK",
-        };
-        return (!old.is_waiting() || superseded).then(|| Alert {
+        return request(old, new).map(|title| Alert {
             title,
             about: wants(new),
         });
@@ -98,15 +90,38 @@ pub fn alert(old: &Agent, new: &Agent, fleet: &[Agent]) -> Option<Alert> {
     })
 }
 
-/// What tells one request from the next.
-fn asked(agent: &Agent) -> Option<(String, u64)> {
-    if let Some((tool, _)) = agent.approval() {
-        let input = agent.approval_input().map(ToString::to_string);
-        return Some((format!("{tool} {}", input.unwrap_or_default()), 0));
+/// What `new` asks for that `old` did not.
+fn request(old: &Agent, new: &Agent) -> Option<&'static str> {
+    // The mode may come ahead of the request itself: that is told once.
+    let told = |mode| old.mode == mode && old.pending.is_none();
+    if new.approval().is_some() {
+        let news = !same_approval(old, new) && !told(SessionMode::Approval);
+        return news.then_some("Approval needed");
     }
-    match agent.questions() {
-        Some(questions) => Some((String::new(), question_fingerprint(questions))),
-        None => agent.site.clone().map(|site| (site, 0)),
+    if let Some(questions) = new.questions().filter(|questions| !questions.is_empty()) {
+        let before = old.questions().map(question_fingerprint);
+        let news = before != Some(question_fingerprint(questions)) && !told(SessionMode::Question);
+        return news.then_some("Your answer is needed");
+    }
+    match new.mode {
+        SessionMode::Approval => (!old.is_waiting()).then_some("Approval needed"),
+        SessionMode::Question => (!old.is_waiting()).then_some("Your answer is needed"),
+        _ => (new.site != old.site).then_some("A site needs your OK"),
+    }
+}
+
+/// By the engine's id where both have one, else by what would run.
+fn same_approval(old: &Agent, new: &Agent) -> bool {
+    let (Some((was, before)), Some((tool, raw))) = (old.approval(), new.approval()) else {
+        return false;
+    };
+    let id = |raw: &serde_json::Value| {
+        raw.get("pending_id")
+            .and_then(|id| id.as_str().map(str::to_owned))
+    };
+    match (id(before), id(raw)) {
+        (Some(before), Some(id)) => before == id,
+        _ => was == tool && old.approval_input() == new.approval_input(),
     }
 }
 
@@ -183,9 +198,10 @@ impl Row for Rostered<'_> {
 /// Whether the user is looking at this terminal, as far as it can be told.
 #[derive(Debug, Default)]
 pub struct Presence {
-    /// What the terminal last said; `None` until one says anything. Some
-    /// never do, nor does tmux without its `focus-events` on.
+    /// What the terminal last said; `None` until it says anything.
     focused: Option<bool>,
+    /// It will say when the user leaves, so until then they are here.
+    pub reports: bool,
     typed: Option<Instant>,
 }
 
@@ -205,15 +221,17 @@ impl Presence {
     }
 
     pub fn here(&self) -> bool {
-        self.focused
-            .unwrap_or_else(|| self.typed.is_some_and(|at| at.elapsed() < Self::LINGERS))
+        self.focused.unwrap_or_else(|| {
+            self.reports || self.typed.is_some_and(|at| at.elapsed() < Self::LINGERS)
+        })
     }
 }
 
-/// `text` in one line, with nothing a terminal would act on: names, questions
-/// and commands are written by agents.
+/// `text` in one line, with nothing a terminal would act on or show in another
+/// order: names, questions and commands are written by agents.
 pub fn plain(text: &str) -> String {
-    one_line(&text.replace(char::is_control, " "))
+    let turns = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    one_line(&text.replace(turns, "").replace(char::is_control, " "))
 }
 
 /// What the terminal is asked for: its bell and, with a text, a desktop
@@ -243,6 +261,12 @@ impl Around {
         } else {
             Self::Terminal
         }
+    }
+
+    /// Whether it can be counted on to say when it loses the focus. tmux does
+    /// only with its `focus-events` on.
+    pub fn reports_focus(self) -> bool {
+        self == Self::Terminal
     }
 }
 
@@ -322,6 +346,16 @@ mod tests {
         assert_eq!(alert(&asks, &asks.clone(), &[]), None);
         // The next request, seen without the turn going on in between.
         assert_eq!(title(&asks, &approval("rm x")), Some("Approval needed"));
+        // The same again is another one by its id, where there is one.
+        let numbered = |id: &str| {
+            agent(
+                json!({"mode": "approval", "pending": {"kind": "approval", "tool": "Bash",
+                "raw": {"pending_id": id, "tool_input": {"command": "ls"}}}}),
+            )
+        };
+        assert_eq!(title(&numbered("1"), &numbered("1")), None);
+        assert!(title(&numbered("1"), &numbered("2")).is_some());
+        assert_eq!(title(&numbered("1"), &approval("ls")), None);
         // The mode came first, then the row with the request itself.
         assert_eq!(title(&busy, &mode("approval")), Some("Approval needed"));
         assert_eq!(title(&mode("approval"), &asks), None);
@@ -338,6 +372,11 @@ mod tests {
         let mut site = mode("responding");
         site.site = Some("https://a.test".into());
         assert_eq!(title(&busy, &site), Some("A site needs your OK"));
+        // An approval meanwhile, and back to the site told of before.
+        let mut both = asks.clone();
+        both.site = site.site.clone();
+        assert_eq!(title(&site, &both), Some("Approval needed"));
+        assert_eq!(title(&both, &site), None);
     }
 
     #[test]
@@ -438,7 +477,7 @@ mod tests {
         };
         assert_eq!(written(None, Around::Terminal), "\x07");
         assert_eq!(
-            written(Some("a\x1b\\\x07b\u{9c}\nc"), Around::Terminal),
+            written(Some("a\x1b\\\x07b\u{9c}\n\u{202e}c"), Around::Terminal),
             "\x1b]9;a \\ b c\x1b\\\x07"
         );
         assert_eq!(
@@ -460,5 +499,10 @@ mod tests {
         assert!(user.here());
         user.typed = None;
         assert!(user.here(), "the terminal has the focus");
+        let user = Presence {
+            reports: true,
+            ..Presence::default()
+        };
+        assert!(user.here(), "it would have said that the user left");
     }
 }

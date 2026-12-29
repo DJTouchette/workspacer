@@ -290,7 +290,8 @@ want the terminal view for sessions you start from the TUI.
 limit or finishes, the header says so and the terminal's bell rings. While the
 terminal is not in front of you it is also asked for a desktop notification.
 The chat you are looking at stays quiet, and so do agents that report to another
-agent, unless they need you. `alerts` is `desktop` (default), `bell` for the bell
+agent, unless they need you (with `--direct` nothing says who started an agent,
+so all of them ring). `alerts` is `desktop` (default), `bell` for the bell
 alone, or `off`.
 
 Desktop notifications use OSC 9, which Ghostty, kitty, WezTerm, foot and iTerm2

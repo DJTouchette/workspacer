@@ -541,10 +541,46 @@ async fn the_session_on_screen_rings_only_while_the_user_is_away() {
     app.presence.focus(true);
     app.focus_agent("s2".into());
     assert_eq!(turn_ends(&mut app), 1, "another chat is open");
+    app.tiles = vec!["s2".into(), "s1".into()];
+    assert_eq!(turn_ends(&mut app), 0, "beside it, its terminal is live");
+    app.terms.clear();
+    assert_eq!(turn_ends(&mut app), 1, "a chat beside it shows nothing");
+    app.set_toast("something said once");
+    turn_ends(&mut app);
+    assert_eq!(app.toast(), Some("something said once"));
     app.toast = None;
+    assert_eq!(app.toast(), Some("Work completed: /repo"));
+    app.alerted = None;
     app.alerts = Alerts::Off;
     assert_eq!(turn_ends(&mut app), 0);
     assert_eq!(app.toast(), None);
+}
+
+/// A linked machine's turn is over although a task it started still runs, and
+/// a list its row leaves out is an empty one.
+#[tokio::test]
+async fn a_remote_turn_ends_whatever_it_left_running() {
+    let mut app = test_app();
+    let mut tell = |mode: &str, ambient: &str, agents: bool| {
+        let mut row = serde_json::json!({"sessionId": "r1", "cwd": "/repo", "mode": mode,
+            "ambientState": ambient, "sparse": true, "status": "active"});
+        if agents {
+            row["subagents"] = serde_json::json!([{"id": "a", "status": "running"}]);
+        }
+        app.apply_bus_event(crate::bus::BusEvent {
+            topic: "sessions.snapshot".into(),
+            data: row,
+            hub: Some("work".into()),
+        });
+        std::mem::take(&mut app.rings).len()
+    };
+    tell("responding", "streaming", false);
+    assert_eq!(tell("input", "background", false), 1);
+    assert_eq!(tell("input", "idle", false), 0);
+    tell("responding", "streaming", true);
+    assert_eq!(tell("input", "background", true), 0);
+    tell("responding", "streaming", false);
+    assert_eq!(tell("input", "idle", false), 1);
 }
 
 /// The hub's own row, whose keys are read by hand.

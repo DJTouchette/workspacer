@@ -186,10 +186,8 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
     // The Lookout mark is the launch's: a state-only row omits it.
     next.lookout = next.lookout || prev.lookout;
     next.parent = next.parent.or_else(|| prev.parent.clone());
-    next.subagents = next.subagents.or_else(|| prev.subagents.clone());
-    next.background_task_list = next
-        .background_task_list
-        .or_else(|| prev.background_task_list.clone());
+    // Not `subagents` and `background_task_list`: the engine leaves out a list
+    // that is empty.
     next
 }
 
@@ -212,6 +210,9 @@ struct SnapshotHead {
     /// The hub's lifecycle stamp; `ended` wins over everything else.
     #[serde(default, deserialize_with = "lenient")]
     status: Option<SessionStatus>,
+    /// The engine's own word, where the hub passes it on.
+    #[serde(default, deserialize_with = "lenient")]
+    mode: Option<SessionMode>,
     #[serde(default, deserialize_with = "lenient")]
     ambient_state: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
@@ -446,6 +447,8 @@ fn remote_mode(head: &SnapshotHead, pending: Option<&Pending>) -> SessionMode {
         None => {}
     }
     match head.ambient_state.as_deref().unwrap_or("") {
+        // Its turn is over; only a task it left behind still runs.
+        "background" if head.mode == Some(SessionMode::Input) => SessionMode::Input,
         // "working" is the harness's spelling; "background" is a busy subagent.
         "thinking" | "streaming" | "working" | "background" => SessionMode::Responding,
         "waiting_approval" => SessionMode::Approval,

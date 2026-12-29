@@ -221,13 +221,18 @@ impl App {
             // The header says it to somebody who is here.
             notify: (self.alerts == Alerts::Desktop && !here).then(|| text.clone()),
         });
-        self.set_toast(text);
+        self.alerted = Some((text, Instant::now()));
     }
 
-    /// Whether this session's chat or terminal is in the content pane.
+    /// Whether the content pane shows this session: its chat or terminal, or
+    /// beside another one its live terminal (a chat there shows nothing).
     fn on_screen(&self, sid: &str) -> bool {
-        self.chat_session_id().as_deref() == Some(sid)
-            || (self.open_agent_id().is_some() && self.tiles.iter().any(|tile| tile == sid))
+        let beside = || {
+            self.open_agent_id().is_some_and(|open| open != sid)
+                && self.tiles.iter().any(|tile| tile == sid)
+                && self.terms.contains_key(sid)
+        };
+        self.runs_open.is_none() && (self.chat_session_id().as_deref() == Some(sid) || beside())
     }
 
     /// Rebuild the filtered `agents` view from `all_agents`, preserving the

@@ -255,6 +255,7 @@ async fn run(
     app.set_bus(bus);
 
     let around = alerts::Around::read();
+    app.presence.reports = around.reports_focus();
     let ring = |ring: alerts::Ring| {
         let _ = execute!(io::stdout(), ring.within(around));
     };

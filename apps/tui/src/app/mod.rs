@@ -31,7 +31,7 @@ use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
 pub use state::*;
-use state::{fuzzy_match, TOAST_TTL};
+use state::{fuzzy_match, ALERT_TTL, TOAST_TTL};
 
 /// Items a transcript read asks for until the user scrolls up for more. A
 /// chat opens on its tail, so this bounds what is fetched, folded and wrapped
@@ -87,6 +87,8 @@ pub struct App {
     /// How the user hears that a session needs them, failed or finished.
     pub alerts: Alerts,
     pub presence: Presence,
+    /// The last alert, in the header wherever a toast is not over it.
+    pub(super) alerted: Option<(String, Instant)>,
     /// What the terminal is still to be asked for. The event loop takes it.
     pub rings: Vec<Ring>,
     pub theme: Theme,
@@ -390,6 +392,7 @@ impl App {
             transport: config.transport,
             alerts: config.alerts,
             presence: Presence::default(),
+            alerted: None,
             rings: Vec::new(),
             help: false,
             spawn_form: None,
@@ -650,10 +653,17 @@ impl App {
     // ── live toast ──────────────────────────────────────────────────────────
 
     pub fn toast(&self) -> Option<&str> {
-        match &self.toast {
-            Some((msg, at)) if at.elapsed() < TOAST_TTL => Some(msg),
-            _ => None,
-        }
+        let live = |said: &'_ Option<(String, Instant)>, ttl| {
+            said.as_ref().is_some_and(|(_, at)| at.elapsed() < ttl)
+        };
+        let said = if live(&self.toast, TOAST_TTL) {
+            &self.toast
+        } else if live(&self.alerted, ALERT_TTL) {
+            &self.alerted
+        } else {
+            return None;
+        };
+        said.as_ref().map(|(msg, _)| msg.as_str())
     }
 
     pub(super) fn set_toast(&mut self, msg: impl Into<String>) {
