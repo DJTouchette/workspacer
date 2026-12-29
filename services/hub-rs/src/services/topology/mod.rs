@@ -14,6 +14,7 @@
 //! jobs and the CLI address by name (see `namespaces`).
 pub(crate) mod host_chores;
 pub mod idle_host;
+pub(crate) mod keep_awake;
 pub mod machine_power;
 pub mod nodes;
 pub(crate) mod push;
@@ -42,6 +43,8 @@ pub(crate) struct Running {
         Arc<idle_host::IdleHost>,
         tokio::task::JoinHandle<anyhow::Result<()>>,
     )>,
+    /// Holds off this computer's sleep while agents work.
+    pub keep_awake: Option<keep_awake::KeepAwake>,
     pub relay_owner: Option<crate::provider_relay::Owner>,
     pub remote: Remote,
     /// The provider relay's caller, which the MCP facade forwards through.
@@ -175,6 +178,7 @@ pub(crate) async fn install(
         quiescence,
         quiescence_task,
         idle_host,
+        keep_awake: keep_awake::KeepAwake::start(services),
         relay_owner,
         remote: Remote {
             paired: started.paired,

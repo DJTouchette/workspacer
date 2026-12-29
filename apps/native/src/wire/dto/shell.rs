@@ -124,6 +124,7 @@ impl Reply for HubSettings {
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             prewarm_resume: reply["prewarmResume"] == true,
+            keep_awake: reply["keepAwake"] == true,
             prompt_suggestions: reply["promptSuggestions"] == true,
             shared_memory: reply["sharedMemory"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,
