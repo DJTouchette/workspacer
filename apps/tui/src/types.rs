@@ -177,6 +177,25 @@ pub struct DerivedStats {
     pub context_pct: Option<f64>,
     pub context_waiting: bool,
     pub cost: Option<f64>,
+    /// Tokens on a model without a known price come on top of `cost`.
+    pub unpriced: bool,
+}
+
+impl DerivedStats {
+    /// "$1.50", "$1.50 + unpriced", or "unpriced" when no part has a known
+    /// price; `None` before any usage.
+    pub fn cost_label(&self) -> Option<String> {
+        cost_label(self.cost, self.unpriced)
+    }
+}
+
+pub fn cost_label(cost: Option<f64>, unpriced: bool) -> Option<String> {
+    match (cost, unpriced) {
+        (Some(cost), true) => Some(format!("${cost:.2} + unpriced")),
+        (Some(cost), false) => Some(format!("${cost:.2}")),
+        (None, true) => Some("unpriced".into()),
+        (None, false) => None,
+    }
 }
 
 /// Compact token count: `142k`, `1.2M`, `12M`. Mirrors the desktop's
@@ -303,11 +322,17 @@ pub fn derive_stats(agent: &Agent, sl: Option<&StatusLine>) -> DerivedStats {
                 .map(|u| u.cost_usd)
                 .filter(|c| *c > 0.0)
         });
+    // Claude's cost comes with its transcript; another provider's tokens
+    // without a cost have no known price.
+    let uncosted = cost.is_none()
+        && !matches!(agent.provider.as_str(), "" | "claude")
+        && sl.is_some_and(|s| s.total_input_tokens.unwrap_or(0) > 0);
     DerivedStats {
         model,
         context_pct,
         context_waiting,
         cost,
+        unpriced: priced.is_some() || uncosted,
     }
 }
 

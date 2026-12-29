@@ -502,8 +502,10 @@ impl Run {
                 .strip_prefix("agent-")
                 .unwrap_or(text(row, "agentId"));
             let mut info = json!({"id":id,"status":if matches!(text(row,"state"),"error"|"failed"){"failed"}else{"done"},"tokens":row.get("tokens").filter(|v|v.is_number()).cloned().unwrap_or(json!(0)),"toolCalls":row.get("toolCalls").filter(|v|v.is_number()).cloned().unwrap_or(json!(0))});
-            if let Some(cost) = self.agents.get(id).and_then(|a| a.info.get("costUSD")) {
-                info["costUSD"] = cost.clone();
+            for key in ["costUSD", "unpricedTokens"] {
+                if let Some(value) = self.agents.get(id).and_then(|a| a.info.get(key)) {
+                    info[key] = value.clone();
+                }
             }
             for key in [
                 "label",
@@ -632,6 +634,12 @@ impl Run {
         let cost: f64 = agents.iter().filter_map(|a| a["costUSD"].as_f64()).sum();
         if cost > 0. {
             info["totalCostUSD"] = json!(cost);
+        }
+        // Output tokens `totalCostUSD` leaves out: no known price.
+        let unpriced = agents.iter().filter_map(|a| a["unpricedTokens"].as_f64());
+        let unpriced: f64 = unpriced.sum();
+        if unpriced > 0. {
+            info["unpricedTokens"] = number(unpriced);
         }
         info["agents"] = json!(agents);
         info

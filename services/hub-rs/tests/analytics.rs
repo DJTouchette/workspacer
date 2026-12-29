@@ -397,9 +397,9 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
          UPDATE session_model_usage SET cost_usd=3 WHERE model='glm-9';
          UPDATE session_history SET cost_usd=0.9 WHERE session_id='codex';
          UPDATE session_model_usage SET cost_usd=0.4 WHERE model='gpt-5.6';
-         INSERT INTO session_history(session_id,provider,model,started_at,input_tokens,output_tokens,cost_usd)
-             VALUES('unsplit','codex','gpt-5.6','2026-12-02',40,2,0.3),
-                   ('native','opencode','glm-9','2026-12-02',40,2,0.3);",
+         INSERT INTO session_history(session_id,provider,model,started_at,input_tokens,output_tokens,cost_usd,updated_at)
+             VALUES('unsplit','codex','gpt-5.6','2026-12-02',40,2,0.3,''),
+                   ('native','opencode','glm-9','2026-12-02',40,2,0.3,'');",
     )
     .unwrap();
     drop(db);

@@ -788,6 +788,10 @@
     return (m >= 10 ? Math.round(m) : m.toFixed(1)) + 'M';
   }
   function fmtUSD(n) { n = Number(n) || 0; return n >= 0.01 ? '$' + n.toFixed(2) : n > 0 ? '<$0.01' : '$0.00'; }
+  // "$1.20", "$1.20 + unpriced", "unpriced", or '' when nothing is known.
+  function costText(usd, unpriced) {
+    return usd ? fmtUSD(usd) + (unpriced ? ' + unpriced' : '') : unpriced ? 'unpriced' : '';
+  }
   function fmtDuration(ms) {
     ms = Number(ms) || 0;
     const s = Math.round(ms / 1000);
@@ -1868,6 +1872,7 @@
       inTok, outTok,
       // `costUSD` guesses a price for tokens on a model without a known one.
       costUSD: u.unpricedTokens ? (u.pricedCostUSD || undefined) : sl.costUSD ?? (u.costUSD || undefined),
+      unpriced: !!u.unpricedTokens || (sl.costUSD == null && !u.costUSD && inTok > 0),
       fiveHourPct: sl.fiveHourPct, fiveHourResetsAt: sl.fiveHourResetsAt,
       fiveHourWindowMins: sl.fiveHourWindowMins,
       sevenDayPct: sl.sevenDayPct, sevenDayResetsAt: sl.sevenDayResetsAt,
@@ -2826,7 +2831,7 @@
     } else if (t.contextWaiting) {
       tele.push('<span title="Waiting for current-request telemetry; cumulative billed tokens are not active occupancy">ctx waiting</span>');
     }
-    if (t.costUSD) tele.push(`<span>${esc(fmtUSD(t.costUSD))}</span>`);
+    const cost = costText(t.costUSD, t.unpriced); if (cost) tele.push(`<span>${esc(cost)}</span>`);
     const flowLbl = flow ? `<span style="color:${C.blue}">flow: ${esc(flow.name || 'workflow')}</span>` : '';
     const mgr = !!isMgr || isManager(s);
 
@@ -3147,7 +3152,7 @@
     if (subs) pills.push(`<button data-seg="agents"><span class="live"></span>${subs} subagent${subs === 1 ? '' : 's'}</button>`);
     if (d.files) pills.push(`<button data-files>${d.files} file${d.files === 1 ? '' : 's'} touched</button>`);
     const bits = [];
-    if (t.costUSD) bits.push(fmtUSD(t.costUSD));
+    const cost = costText(t.costUSD, t.unpriced); if (cost) bits.push(cost);
     if (t.ctxPct !== undefined) bits.push(`${t.ctxPct}% ctx`);
     else if (t.contextWaiting) bits.push('ctx waiting');
     pills.push(`<button data-seg="usage">${bits.length ? esc(bits.join(' · ')) : 'Usage'}</button>`);
@@ -4224,7 +4229,7 @@
             <span class="chev${open ? ' open' : ''}">›</span>
           </div>
           <div class="track"><span style="display:block;height:100%;width:${pct}%;background:${color};border-radius:3px"></span></div>
-          <div class="meta"><span>${esc(fmtTokens(w.totalTokens || 0))} tok</span><span>${esc(fmtDuration(elapsed))}</span><span>${esc(w.status)}</span>${w.totalCostUSD ? `<span>${esc(fmtUSD(w.totalCostUSD))}</span>` : ''}</div>
+          <div class="meta"><span>${esc(fmtTokens(w.totalTokens || 0))} tok</span><span>${esc(fmtDuration(elapsed))}</span><span>${esc(w.status)}</span>${w.totalCostUSD || w.unpricedTokens ? `<span>${esc(costText(w.totalCostUSD, w.unpricedTokens))}</span>` : ''}</div>
         </button>
         ${open && detail ? `<div style="border-top:1px solid var(--line)">${detail}</div>` : ''}
       </div>`;
@@ -4313,7 +4318,7 @@
     const tiles = [];
     if (t.inTok !== undefined) tiles.push(['INPUT TOK', fmtTokens(t.inTok)]);
     if (t.outTok !== undefined) tiles.push(['OUTPUT TOK', fmtTokens(t.outTok)]);
-    if (t.costUSD !== undefined) tiles.push(['SESSION COST', fmtUSD(t.costUSD)]);
+    if (t.costUSD !== undefined || t.unpriced) tiles.push(['SESSION COST', costText(t.costUSD, t.unpriced) || fmtUSD(0)]);
     tiles.push(['TOOL CALLS', String(s.totalToolCalls || 0)]);
     const d = diffSize(s);
     if (d.files) tiles.push(['FILES TOUCHED', String(d.files)], ['LINES', `+${d.added} −${d.removed}`]);
@@ -4336,7 +4341,7 @@
     add('status', a.status);
     add('model', shortModel(a.model));
     add('tokens', a.tokens ? fmtTokens(a.tokens) : '');
-    add('cost', a.costUSD ? fmtUSD(a.costUSD) : '');
+    add('cost', costText(a.costUSD, a.unpricedTokens));
     add('tools', a.toolCalls);
     add('elapsed', a.durationMs ? fmtDuration(a.durationMs) : (a.startedAt ? fmtDuration(Date.now() - a.startedAt) : ''));
     add('last', a.lastToolName ? `${a.lastToolName} ${oneLine(a.lastToolSummary, 60)}` : '');

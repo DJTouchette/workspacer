@@ -58,8 +58,12 @@ No price means no cost, and the tokens are said so. `pricing::turn_cost` answers
 `None` for a model neither the overrides nor the built-in table prices; analytics
 stores those tokens in `unpriced_tokens` beside a cost that leaves them out, and
 the engine's `Usage` adds `unpriced_tokens` and `priced_cost_usd` only when some
-tokens are unpriced. `Usage.cost_usd` and `pricing::turn_estimate` still guess at
-3/15: never show either as a cost without checking for the unpriced fields. In
+tokens are unpriced. `Usage.cost_usd` still guesses at 3/15: never show it as a
+cost without checking for the unpriced fields. The CLI's own total does not raise
+the cost of a session with unpriced tokens, as it may guess too. A price that
+arrives later is applied to recorded Claude sessions, by folding them again; an
+ended Codex or Copilot session stays unpriced, as no split of its cached input is
+stored. In
 the history store a NULL `unpriced_tokens` (rows an Electron import or an older
 build wrote) is read as "all of them, when the cost is 0". History days are the
 UTC day a session STARTED, so a long session's whole cost sits on its first day.
