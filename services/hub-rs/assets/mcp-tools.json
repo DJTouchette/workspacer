@@ -694,6 +694,10 @@
               "object"
             ]
           },
+          "permissionMode": {
+            "description": "for codex, a level between asking and full access. read-only: it can read everything and run commands that change nothing, and asks before it changes a file or goes online. workspace: it never asks; it can change files in its own folder (and the temp folder), and a change elsewhere, a git commit or going online is refused, as are Workspacer tools that change something. Either wins over skipPermissions and the config default",
+            "type": "string"
+          },
           "profileId": {
             "description": "optional provider profile",
             "type": "string"
@@ -2173,7 +2177,7 @@
       "name": "remove_skill"
     },
     {
-      "description": "Write a job for the user: the hub starts one session with a prompt, usually one that names a skill of the user's. Pass a job spec {name, trigger, action:{kind:\"spawn\", spawn:{cwd, prompt, provider?, model?, effort?, permissionMode?}}} (help topic \"jobs\" has the trigger shapes). It can only start a session: no context steps, no host, and permissionMode only default, plan or acceptEdits, so it never launches wider than you could yourself. On demand (trigger manual) it is saved armed with no approval; pass run:true to start it now, or run it later with run_job. On a schedule (interval, daily or once) it is a PROPOSAL: saved off, it never runs until the user approves it in their Jobs view, and you cannot approve it, so tell the user what you proposed and that it waits for them; never call it scheduled. To change a job you wrote, pass its whole new spec with replaces set to its id (a change to a schedule is again a proposal). At most 20 jobs of yours, proposals included. Only the current assistant session (the Lookout) may call this.",
+      "description": "Write a job for the user: the hub starts one session with a prompt, usually one that names a skill of the user's. Pass a job spec {name, trigger, action:{kind:\"spawn\", spawn:{cwd, prompt, provider?, model?, effort?, permissionMode?}}} (help topic \"jobs\" has the trigger shapes). It can only start a session: no context steps, no host, and permissionMode only default, plan or acceptEdits (codex: read-only or workspace), so it never launches wider than you could yourself. On demand (trigger manual) it is saved armed with no approval; pass run:true to start it now, or run it later with run_job. On a schedule (interval, daily or once) it is a PROPOSAL: saved off, it never runs until the user approves it in their Jobs view, and you cannot approve it, so tell the user what you proposed and that it waits for them; never call it scheduled. To change a job you wrote, pass its whole new spec with replaces set to its id (a change to a schedule is again a proposal). At most 20 jobs of yours, proposals included. Only the current assistant session (the Lookout) may call this.",
       "inputSchema": {
         "additionalProperties": true,
         "type": "object"
@@ -2779,6 +2783,10 @@
           },
           "parentSessionId": {
             "description": "parent session for static/non-session controllers. Session-authenticated callers are always recorded as the parent by the host; a conflicting value is ignored",
+            "type": "string"
+          },
+          "permissionMode": {
+            "description": "for codex, a level between asking and full access. read-only: it can read everything and run commands that change nothing, and asks before it changes a file or goes online. workspace: it never asks; it can change files in its own folder (and the temp folder), and a change elsewhere, a git commit or going online is refused, as are Workspacer tools that change something. Either wins over skipPermissions and the config default",
             "type": "string"
           },
           "pluginTools": {

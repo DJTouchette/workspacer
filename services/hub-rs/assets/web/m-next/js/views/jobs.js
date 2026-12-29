@@ -7,6 +7,7 @@ import { call } from '../bus.js';
 import { jobs, jobsError, loadJobs, seesJobs, jobRuns, loadJobRuns } from '../store.js';
 import { esc, ic, when, errText, fmtElapsed } from '../util.js';
 import { notice } from '../ui.js';
+import { accessWire } from '../actions.js';
 
 const LIVE = ['nextRunAt', 'running', 'run', 'lastRun', 'problems', 'access'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -35,6 +36,8 @@ const ACCESS = {
   auto: 'Runs edits and safe commands on its own; will wait for you for the rest',
   plan: 'Only plans; will wait for you before it changes anything',
   bypassPermissions: 'Full access: runs anything on this computer without asking you',
+  'read-only': 'Reads files and runs commands that change nothing; will wait for you before it changes a file or goes online',
+  workspace: 'Never asks: changes files in its own folder and the temp folder only. Changes elsewhere, git commits and going online are refused',
 };
 /** Everything the job will do (there is no editor). */
 function details(j) {
@@ -47,7 +50,7 @@ function details(j) {
     const using = ['provider', 'model', 'effort'].map((k) => s[k]).filter(Boolean);
     if (using.length) rows.push(['Using', using.join(' · ')]);
     const mode = j.access && j.access.mode;
-    if (mode) rows.push(['Access', ACCESS[mode] || `Permission mode “${mode}”; may wait for you`]);
+    if (mode) rows.push(['Access', ACCESS[mode] || (s.provider === 'codex' && ACCESS[accessWire('codex', mode)]) || `Permission mode “${mode}”; may wait for you`]);
     (s.context || []).forEach((step, i) => rows.push([`Step ${i + 1}`, typeof step === 'string' ? step : JSON.stringify(step)]));
     rows.push(['Prompt', s.prompt || '']);
   } else if (a.kind === 'shell') {

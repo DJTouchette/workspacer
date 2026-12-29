@@ -56,6 +56,9 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     if let Some(m) = &stats.model {
         lines.push(kv(t, "model", m));
     }
+    if let Some(level) = a.codex_access() {
+        lines.push(kv(t, "access", crate::types::access_word(level)));
+    }
     if let Some(p) = stats.context_pct {
         lines.push(kv(t, "context", &format!("{p:.0}%")));
     }

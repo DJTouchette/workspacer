@@ -380,9 +380,17 @@ pub fn resolve(
             ),
     );
     let mut mode = text(params, "permissionMode").to_owned();
+    // A sandboxed Codex level is less than any setting below would give, and
+    // it was asked for by name.
+    let codex_access = super::codex_access::named(&provider, &mode)?;
+    let grants = codex_access.is_none();
+    skip &= grants;
     // A resume keeps the access it was launched with (its launch record's,
     // restored by the coordinator): never widened by the lineage grant.
-    if config["agents"]["fleetFullAccess"] == true && (manager || fleet_parent) && resume.is_empty()
+    if grants
+        && config["agents"]["fleetFullAccess"] == true
+        && (manager || fleet_parent)
+        && resume.is_empty()
     {
         skip = true;
         mode.clear();
@@ -392,7 +400,8 @@ pub fn resolve(
     // full access), never a Workspacer approval gate, facade scope or token
     // grant. Only NEW launches whose recorded parent is a session of this hub
     // take it; resumes and running sessions keep what they were started with.
-    if config["agents"]["childFullAccess"] == true
+    if grants
+        && config["agents"]["childFullAccess"] == true
         && lineage.local_child
         && resume.is_empty()
         && !manager
@@ -403,7 +412,8 @@ pub fn resolve(
     // The assistant and the sessions it starts (on unless turned off). Its
     // own session takes this on a resume too, so one recorded before this
     // was on stops asking; a session it started keeps what it had.
-    if crate::services::shell::config::lookout_full_access(config)
+    if grants
+        && crate::services::shell::config::lookout_full_access(config)
         && match lineage.assistant {
             Some(Assistant::Own) => true,
             Some(Assistant::Started) => resume.is_empty(),
@@ -446,6 +456,9 @@ pub fn resolve(
         }
         if provider == "codex" {
             request["transport"] = json!(transport);
+            if let Some(level) = codex_access {
+                request["permission_mode"] = json!(level.as_str());
+            }
             // Opt-in only (default off): Codex's experimental app-server API
             // — background-terminal stop/list and plan (collaboration) mode.
             if config["codex"]["experimentalApi"] == true {
@@ -537,6 +550,8 @@ pub fn resolve(
         } else {
             &mode
         }
+    } else if let Some(level) = codex_access {
+        level.as_str()
     } else if skip {
         "yolo"
     } else {
@@ -572,7 +587,8 @@ pub fn resolve(
         metadata["settings"]["acpAgent"] = json!(agent.id);
         metadata["settings"]["acpAgentName"] = json!(agent.name);
     }
-    if args_skip_permissions(&extras) {
+    // The engine leaves such arguments out of a sandboxed Codex session.
+    if codex_access.is_none() && args_skip_permissions(&extras) {
         metadata["settings"]["argsSkipPermissions"] = json!(true);
     }
     if !mcp_item_ids.is_empty() {

@@ -15,6 +15,8 @@
 //!   still parses and round-trips unchanged. [`SessionMode`] is the engine's
 //!   fine state; [`SessionStatus`] is the Hub's coarse lifecycle stamp
 //!   (`active`/`ended`, ...) derived from it;
+//! - **Codex access** ([`CodexAccess`]): the access levels of a Codex session,
+//!   and which one a mode, a stored value or a resume means;
 //! - **bus vocabulary** ([`methods`], [`events`]): one const per method and
 //!   event topic, generated from `services/hub-rs/assets/hub-vocabulary.json`,
 //!   so a method string is written once;
@@ -49,6 +51,7 @@ mod wire_enum;
 mod string_newtype;
 
 pub mod agent_message;
+mod codex_access;
 pub mod hub_blocks;
 mod ids;
 pub mod model_name;
@@ -64,6 +67,7 @@ pub mod usage;
 #[rustfmt::skip]
 pub mod vocabulary;
 
+pub use codex_access::CodexAccess;
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
 pub use project::ProjectPath;
 pub use protocol::{app_protocol_mismatch, refusal, Refusal, AGENT_TOOL_SECONDS, HUB_PROTOCOL};

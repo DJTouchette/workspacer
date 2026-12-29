@@ -1,18 +1,19 @@
 //! The session driver loop (`run_session`) and the prompt plumbing it uses:
 //! role instructions, skill roots and fallback PTY prompt writes.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use workspacer_kernel::CodexAccess;
 
 use super::*;
 use crate::protocol::Signal;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, Facade, UsageAcc};
+use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
 use crate::session::conversation::ConversationItem;
 use crate::session::state::SessionMode;
 use crate::session::store::ManagedSessionControl;
@@ -71,6 +72,8 @@ pub(super) struct Reattached {
     pub(super) tui: Option<(Arc<pty::PtyHandle>, Vec<u8>)>,
     /// Whether the role instructions already rode a prompt.
     pub(super) instructions_sent: bool,
+    /// The access level it was started at, which a hybrid's TUI still has.
+    pub(super) started_at: CodexAccess,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,7 +86,7 @@ pub(super) async fn run_session(
     effort: Option<String>,
     context_window: Option<u64>,
     bin: &str,
-    yolo: bool,
+    access: CodexAccess,
     headless: bool,
     // A prior life's app-server thread to `thread/resume` instead of starting
     // fresh — headless only (the TUI can't rejoin an arbitrary thread).
@@ -104,7 +107,8 @@ pub(super) async fn run_session(
         effort: effort.clone(),
         context_window,
         bin: bin.to_string(),
-        yolo,
+        yolo: access == CodexAccess::Full,
+        access: Some(access),
         headless,
         facade: facade.clone(),
         extras: extras.clone(),
@@ -138,12 +142,18 @@ pub(super) async fn run_session(
     let overrides = headless.then(|| (model.clone(), effort.clone(), context_window));
     let mut reattached_tui = None;
     let mut instructions_sent = false;
+    let mut terminal_access = access;
+    let live_access = LiveCodexAccess::new(access);
     let started = match reattached {
         Some(reattached) => {
             evidence.pid = Some(reattached.server.pid());
             evidence.cleanup = CleanupOutcome::Pending;
             reattached_tui = Some(reattached.tui);
             instructions_sent = reattached.instructions_sent;
+            terminal_access = reattached.started_at;
+            if terminal_access != access {
+                live_access.state_it();
+            }
             Ok((reattached.server, reattached.ws, reattached.ws_url))
         }
         None => {
@@ -178,7 +188,7 @@ pub(super) async fn run_session(
                 effort,
                 context_window,
                 bin,
-                yolo,
+                access,
                 facade,
                 extras,
                 // Nothing has been sent yet, so the whole role brief is still owed.
@@ -284,21 +294,23 @@ pub(super) async fn run_session(
         let (sttx, strx) =
             mpsc::unbounded_channel::<crate::session::provider_status::StatusControl>();
         store.register_managed_status_control(session_id, sttx);
-        // Approval policy, live-switchable via `/permission-mode`: the adapter
-        // mediates every approval request on this ws path, so flipping the flag
-        // takes effect on the next request without touching the session. A
-        // yolo-spawned TUI bypasses approvals at the source, though — that
-        // direction needs a restart (`spawned_yolo` records it). Headless never
-        // spawns anything in bypass mode — yolo there is pure adapter mediation —
-        // so ask↔yolo stay live-switchable in BOTH directions (spawned_yolo=false).
-        let yolo_live = Arc::new(AtomicBool::new(yolo));
-        store.register_managed_yolo(session_id, yolo_live.clone(), yolo && !headless);
-        // The sandbox/approval posture that rides on every headless `turn/start`.
-        // It shares `yolo_live` with the store, so a live `/permission-mode` flip
-        // moves the REAL sandbox with the adapter's auto-accept instead of only
-        // half of it.
-        let policy =
-            TurnPolicy::new(headless, yolo_live.clone()).with_collaboration(collaboration.clone());
+        // Access, live-switchable via `/permission-mode`. Headless states it
+        // to codex on every `turn/start`, so any level is reachable. A hybrid's
+        // thread belongs to its TUI, whose argv set it: there the adapter only
+        // mediates the approval requests that TUI still raises.
+        store.register_codex_access(
+            session_id,
+            CodexAccessHandle {
+                live: live_access.clone(),
+                terminal: (!headless).then_some(terminal_access),
+            },
+        );
+        store.set_observed_permission_mode(session_id, access.as_str());
+        // It shares the live level with the store, so a `/permission-mode`
+        // switch moves the REAL sandbox with the adapter's auto-accept instead
+        // of only half of it.
+        let policy = TurnPolicy::new(headless, live_access.clone())
+            .with_collaboration(collaboration.clone());
 
         // Hybrid: the native TUI OWNS the thread — bare `codex --remote` creates and
         // runs it (a real, "running", resumable rollout) — then we rejoin it over
@@ -335,7 +347,7 @@ pub(super) async fn run_session(
                 model.as_deref(),
                 effort.as_deref(),
                 context_window,
-                yolo,
+                access,
                 extras,
                 child.is_shim(),
             )
@@ -365,7 +377,7 @@ pub(super) async fn run_session(
         );
         return Ok(());
     };
-    aux.watch_yolo(policy.yolo.clone());
+    aux.watch_access(policy.access.clone());
 
     let mut thread_id: Option<String> = resume_thread;
     // Whether our `thread/resume` has actually taken (we're receiving the thread's
@@ -387,24 +399,24 @@ pub(super) async fn run_session(
     // conversation is pre-seeded from the rollout in spawn.rs, so the GUI
     // shows the history the app-server already has.
     if headless {
-        // A bypassed headless session states the bypass to the app-server
-        // itself — `sandbox` + `approvalPolicy` — instead of relying on the
-        // adapter auto-accepting approval requests, which leaves codex's own
-        // sandbox fully in force. RESUME MATTERS AS MUCH AS START: a resumed
+        // A headless session states its access to the app-server itself —
+        // `sandbox` + `approvalPolicy` — instead of relying on the adapter
+        // auto-accepting approval requests, which leaves codex's own sandbox
+        // fully in force. RESUME MATTERS AS MUCH AS START: a resumed
         // thread never runs `thread/start`, so without the same params here a
-        // resumed worker silently reverts to sandboxed. Non-bypassed sessions
+        // resumed worker silently reverts to codex's own. Sessions at `ask`
         // send neither param and keep codex's resolved defaults.
         match (&thread_id, &fork) {
             (Some(tid), _) => {
-                let _ = out_tx.send(thread_resume_request(tid, headless, yolo));
+                let _ = out_tx.send(thread_resume_request(tid, headless, access));
             }
             // Same id-101 bootstrap as `thread/start`: the fork's response
             // names the NEW thread exactly as a start's does.
             (None, Some(fork)) => {
-                let _ = out_tx.send(thread_fork_request(fork, cwd, headless, yolo));
+                let _ = out_tx.send(thread_fork_request(fork, cwd, headless, access));
             }
             (None, None) => {
-                let _ = out_tx.send(thread_start_request(cwd, headless, yolo));
+                let _ = out_tx.send(thread_start_request(cwd, headless, access));
             }
         }
     }
@@ -595,6 +607,14 @@ pub(super) async fn run_session(
                         input.watchdog(now, &out_tx, &mut req_id, tid, &policy);
                     }
                 }).is_none() { break DriverExit::Superseded; }
+            },
+            // An access switch rides on the next `turn/start`. Codex starts
+            // some turns by itself (a goal's next step), so where it takes
+            // settings from us the thread is told at once as well.
+            _ = policy.access.changed(), if input.settings_update && subscribed => {
+                if let Some(tid) = thread_id.as_deref() {
+                    input.send_access(&out_tx, &mut req_id, tid, &policy);
+                }
             },
             control = status_rx.recv(), if status_open => match control {
                 Some(control) => live_status.request(&out_tx, thread_id.as_deref(), control),
@@ -826,7 +846,7 @@ pub(super) async fn run_session(
             effort,
             context_window,
             bin,
-            yolo,
+            policy.access.get(),
             facade,
             extras,
             // Whatever the ws path had not yet delivered. `pending_prompts` are

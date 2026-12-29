@@ -8,6 +8,7 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
+use workspacer_kernel::CodexAccess;
 
 use super::*;
 use crate::child_env::SanitizeChildEnvironment;
@@ -31,7 +32,7 @@ pub fn spawn_session(
     effort: Option<String>,
     context_window: Option<u64>,
     bin: String,
-    yolo: bool,
+    access: CodexAccess,
     headless: bool,
     resume_thread: Option<String>,
     fork: Option<CodexFork>,
@@ -53,7 +54,7 @@ pub fn spawn_session(
             effort,
             context_window,
             &bin,
-            yolo,
+            access,
             headless,
             resume_thread,
             fork,
@@ -208,7 +209,8 @@ pub(super) async fn start_appserver(
         cmd.arg("-c").arg(format!("{key}={value}"));
     }
     // The profile's own argv, LAST, so a preset can override what we set above.
-    cmd.args(&extras.extra_args);
+    let access = shim.map_or(CodexAccess::Ask, ServerRecord::access);
+    cmd.args(args_within(access, &extras.extra_args));
     // …and its config root. `envs` MERGES onto the inherited environment rather
     // than replacing it, which is what a profile means: read your config from
     // here, keep everything else.
@@ -280,7 +282,12 @@ pub(super) struct ServerRecord {
     pub(super) effort: Option<String>,
     pub(super) context_window: Option<u64>,
     pub(super) bin: String,
+    /// Full access, as every engine reads it. One without `access` runs a
+    /// sandboxed session at `ask`.
     pub(super) yolo: bool,
+    /// The level it was started at.
+    #[serde(default)]
+    pub(super) access: Option<CodexAccess>,
     pub(super) headless: bool,
     pub(super) facade: Facade,
     pub(super) extras: SpawnExtras,
@@ -290,6 +297,12 @@ pub(super) struct ServerRecord {
 }
 
 impl ServerRecord {
+    /// The level it was started at.
+    pub(super) fn access(&self) -> CodexAccess {
+        self.access
+            .unwrap_or_else(|| CodexAccess::requested(None, self.yolo))
+    }
+
     pub(super) fn engine(
         &self,
         session_id: &str,
@@ -360,7 +373,7 @@ pub(super) async fn run_rollout_fallback(
     effort: Option<String>,
     context_window: Option<u64>,
     bin: &str,
-    yolo: bool,
+    access: CodexAccess,
     facade: &Facade,
     extras: &SpawnExtras,
     // Role instructions not yet delivered to the agent. Distinct from
@@ -388,7 +401,8 @@ pub(super) async fn run_rollout_fallback(
         effort: effort.clone(),
         context_window,
         bin: bin.to_string(),
-        yolo,
+        yolo: access == CodexAccess::Full,
+        access: Some(access),
         headless: from_headless,
         facade: facade.clone(),
         extras: extras.clone(),
@@ -402,7 +416,7 @@ pub(super) async fn run_rollout_fallback(
         model.as_deref(),
         effort.as_deref(),
         context_window,
-        yolo,
+        access,
         session_id,
         facade,
         &extras.extra_args,
@@ -413,6 +427,7 @@ pub(super) async fn run_rollout_fallback(
     evidence.before_registration();
     let registration = store.with_generation(session_id, evidence.generation, || {
         store.set_transport(session_id, crate::session::state::Transport::Pty);
+        store.set_observed_permission_mode(session_id, access.as_str());
         evidence.reason = DriverExit::FallbackSpawnFailed;
         let tui = match reattached {
             Some((tui, replay)) => {
@@ -532,16 +547,14 @@ pub(super) fn fallback_tui_argv(
     model: Option<&str>,
     effort: Option<&str>,
     context_window: Option<u64>,
-    yolo: bool,
+    access: CodexAccess,
     session_id: &str,
     facade: &Facade,
     extra_args: &[String],
 ) -> Vec<String> {
     let mut argv = vec![bin.to_string()];
     argv.extend(codex_override_args(model, effort, context_window));
-    if yolo {
-        argv.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-    }
+    argv.extend(access_args(access));
     // The workspacer MCP facade (and the daemon's AskUserQuestion shim) are
     // plain `-c mcp_servers.*` config overrides — the TUI takes them exactly
     // like the app-server does, so a fallback session keeps its tools.
@@ -551,7 +564,7 @@ pub(super) fn fallback_tui_argv(
     }
     // The profile's own argv last, so `codex -p <preset>` wins over the
     // defaults above rather than being shadowed by them.
-    argv.extend(extra_args.iter().cloned());
+    argv.extend(args_within(access, extra_args));
     argv
 }
 
@@ -602,7 +615,7 @@ mod tests {
             Some("gpt-5.5"),
             None,
             Some(1_000_000),
-            true,
+            CodexAccess::Full,
             "s1",
             &facade,
             &[],
@@ -650,7 +663,7 @@ mod tests {
             None,
             None,
             None,
-            false,
+            CodexAccess::Ask,
             "s1",
             &Facade::default(),
             &[],

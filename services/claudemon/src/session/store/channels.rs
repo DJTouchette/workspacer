@@ -4,6 +4,8 @@
 //! extras) and the store-side submit half of each.
 
 use super::*;
+use crate::session::codex_access::CodexAccessHandle;
+use workspacer_kernel::CodexAccess;
 
 /// The channels a managed session's provider driver registers, one map per
 /// capability. A session without an entry in a map lacks that capability and
@@ -25,6 +27,8 @@ pub(super) struct ManagedChannels {
     /// its shared flag at session start; `/permission-mode` flips it. Sessions
     /// without an entry (opencode/pi, codex rollout fallback) can't switch live.
     pub(super) yolo: Arc<DashMap<String, ManagedYoloHandle>>,
+    /// Codex over the app-server: its access level, in place of a `yolo` flag.
+    pub(super) codex_access: Arc<DashMap<String, CodexAccessHandle>>,
     /// Live model/effort switch channels for managed sessions whose adapter can
     /// apply one mid-thread (codex over the app-server ws:
     /// `thread/settings/update`; the claude stream driver: `set_model`).
@@ -102,6 +106,7 @@ impl ManagedChannels {
         self.model.remove(session_id);
         self.confirmed_model.remove(session_id);
         self.yolo.remove(session_id);
+        self.codex_access.remove(session_id);
         self.answers.remove(session_id);
         self.ask_answers.remove(session_id);
         self.permission_modes.remove(session_id);
@@ -758,7 +763,66 @@ impl SessionStore {
         );
     }
 
-    /// Live-switch a managed session's permission mode (`"ask"` / `"yolo"`).
+    /// Register a Codex session's live access level.
+    pub fn register_codex_access(&self, session_id: &str, handle: CodexAccessHandle) {
+        self.channels
+            .codex_access
+            .insert(session_id.to_string(), handle);
+    }
+
+    /// Whether this session takes Codex's access levels, not only `ask` and
+    /// `yolo`.
+    pub fn has_codex_access(&self, session_id: &str) -> bool {
+        self.channels.codex_access.contains_key(session_id)
+    }
+
+    /// Switch a Codex session to `mode` (one of its levels, or `plan`, which
+    /// keeps the level). A headless session states the level on its next turn.
+    fn set_codex_access(
+        &self,
+        session_id: &str,
+        handle: &CodexAccessHandle,
+        mode: &str,
+    ) -> Result<&'static str, PermissionSwitchError> {
+        let current = handle.live.get();
+        let collaboration = self
+            .codex_control(session_id)
+            .map(|control| control.collaboration)
+            .filter(|c| c.is_available());
+        let plan = mode == "plan";
+        let level = if plan {
+            if collaboration.is_none() {
+                return Err(PermissionSwitchError::PlanUnavailable);
+            }
+            current
+        } else {
+            CodexAccess::known(mode).ok_or(PermissionSwitchError::Managed)?
+        };
+        if !handle.can_switch(level) {
+            let current = current.as_str();
+            return Err(if level == CodexAccess::Ask {
+                PermissionSwitchError::ManagedUnavailable { current }
+            } else {
+                PermissionSwitchError::TerminalAccess { current }
+            });
+        }
+        if level != current {
+            // On disk first: an engine that takes this session over must not
+            // bring back a level that was taken away.
+            crate::providers::codex_rollout::record_access(session_id, Some(level));
+            handle.live.set(level);
+        }
+        self.set_observed_permission_mode(session_id, level.as_str());
+        if let Some(c) = collaboration {
+            c.set_plan(plan);
+            let label = if plan { "plan" } else { "default" };
+            self.set_collaboration_mode(session_id, Some(label));
+        }
+        Ok(level.as_str())
+    }
+
+    /// Live-switch a managed session's permission mode (`"ask"` / `"yolo"`, and
+    /// for Codex its other access levels).
     ///
     /// `ask → yolo` always works: the adapter starts auto-approving the
     /// provider's approval requests (already-parked requests stay parked for
@@ -777,6 +841,14 @@ impl SessionStore {
             } else {
                 Err(PermissionSwitchError::NoSession)
             };
+        }
+        let codex = self
+            .channels
+            .codex_access
+            .get(session_id)
+            .map(|h| h.clone());
+        if let Some(handle) = codex {
+            return self.set_codex_access(session_id, &handle, mode);
         }
         let Some(handle) = self.channels.yolo.get(session_id).map(|h| h.clone()) else {
             return Err(PermissionSwitchError::Managed);

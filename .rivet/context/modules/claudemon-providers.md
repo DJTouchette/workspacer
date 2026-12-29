@@ -602,6 +602,35 @@ A requested model on a spawn-tool argument is not proof of a child’s configure
 model. Preserve the distinction tested by the adapter. Child conversation replay
 uses known parent/child membership before reading the rollout by thread ID.
 
+### Codex access levels
+
+`workspacer_kernel::CodexAccess` names the four, least first. Codex gets each as
+a sandbox plus an approval policy (`codex/rpc.rs` `posture`):
+
+| wire | sandbox | approvals | what it can do |
+|---|---|---|---|
+| `read-only` | `read-only` | `on-request`, the user reviews | reads and runs what changes nothing; asks for more |
+| `workspace` | `workspace-write` | `never` | writes in its folder and the temp folder; the rest is refused |
+| `ask` | Codex's own config | Codex's own config | as before levels existed |
+| `yolo` | `danger-full-access` | `never` | anything |
+
+- An unknown word reads as `read-only` (`CodexAccess::read`); Claude's words and
+  an empty one read as `ask`. `launch.spawn` keeps saying `skipPermissions` for
+  the old two; only the sandboxed two travel as `permissionMode`, and naming one
+  beats every full-access setting (hub `launch/codex_access.rs`).
+- `/permission-mode` takes all four on a chat session. The new level goes out
+  with the next `turn/start` (`sandboxPolicy`, `approvalPolicy`,
+  `approvalsReviewer`), which Codex keeps for later turns; a turn already
+  running keeps the old one. A terminal session refuses: its TUI owns access.
+- A resume or fork is held to the level the thread was last at. The engine keeps
+  it in `~/.workspacer/codex-threads/<id>.json`, the hub in the launch record, so
+  a client that cannot read the level does not widen it.
+- A linked hub must list the level in `fleet.dispatchCapabilities.codexAccess`;
+  `federation.rs` `forward` asks before a launch, queue item or job goes there.
+  `launch.providers` carries the same list for clients.
+- `workspace` keeps `.git` read-only, so `git commit` is refused, and it refuses
+  MCP tools that are not marked read-only (`send_message`, `spawn_agent`).
+
 ### Codex extras (background terminals, plan mode, review, goals, names, Windows sandbox)
 
 `providers/codex_extras.rs` rides the ws driver loop beside the chat path. Its

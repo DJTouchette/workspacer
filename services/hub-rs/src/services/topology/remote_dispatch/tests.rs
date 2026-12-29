@@ -87,6 +87,7 @@ impl Execution for FakeExecution {
             Ok(Capabilities {
                 protocol: PROTOCOL,
                 exact_model: true,
+                codex_access: Vec::new(),
                 executes: true,
                 scope: "local".into(),
                 providers: vec![Provider {

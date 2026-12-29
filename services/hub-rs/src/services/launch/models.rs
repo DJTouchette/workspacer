@@ -356,6 +356,10 @@ pub fn check_all(config: &Value) -> Value {
         if let Some(install)=install_command(provider,cfg!(windows)){
             row["install"]=json!({"command":install.command,"url":install.url});
         }
+        // What a client may offer: an older hub lists none.
+        if *provider=="codex"{
+            row[super::codex_access::CAPABILITY]=json!(super::codex_access::levels());
+        }
         row
     }).collect())
 }

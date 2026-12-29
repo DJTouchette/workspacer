@@ -206,8 +206,19 @@ function broughtBack(id) {
 /** Providers that speak Claude Code's permission modes (Antigravity and ACP
  *  agents through the hub, which maps them): native's `claude_permissions`. */
 export const claudeModes = (provider) => ['claude', 'antigravity', 'acp'].includes(provider || 'claude');
+/** A Codex session's access level (kernel `CodexAccess::read`): a word this
+ *  page does not know, from a newer release, is the least one. */
+const CODEX_ASKS = ['', 'ask', 'default', 'manual', 'acceptEdits', 'auto', 'plan', 'dontAsk'];
+function codexAccess(mode) {
+  if (mode === 'yolo' || mode === 'bypassPermissions') return 'yolo';
+  if (mode === 'workspace') return mode;
+  return CODEX_ASKS.includes(mode || '') ? 'ask' : 'read-only';
+}
+/** The two levels only Codex has, both less than `ask`. */
+export const sandboxed = (mode) => mode === 'read-only' || mode === 'workspace';
 /** Native's permission vocabulary on the spawn wire. */
 export function accessWire(provider, mode) {
+  if (provider === 'codex') return codexAccess(mode);
   const claude = claudeModes(provider);
   if (mode === 'bypassPermissions' || mode === 'yolo' || mode === 'full') return claude ? 'bypassPermissions' : 'yolo';
   if (claude && mode === 'accept-edits') return 'acceptEdits';
@@ -317,9 +328,23 @@ export const MANAGED_MODES = [
   { id: 'ask', label: 'Ask to approve', detail: 'The agent asks when a tool needs approval.' },
   { id: 'yolo', label: 'Full access', detail: 'Run tools without approval prompts.' },
 ];
-export const modesFor = (provider) => (claudeModes(provider) ? CLAUDE_MODES : MANAGED_MODES);
-export const accessLabel = (mode) =>
-  [...CLAUDE_MODES, ...MANAGED_MODES].find((m) => m.id === mode)?.label || ({ 'accept-edits': 'Accept edits', dontAsk: "Don't ask" })[mode] || 'Ask to approve';
+export const CODEX_MODES = [
+  { id: 'read-only', label: 'Read only', detail: 'Reads files and runs commands that change nothing. Asks before it changes a file or goes online.' },
+  { id: 'workspace', label: 'Own folder only', detail: 'Never asks. Can read everything and change files in its own folder and the temp folder. Changes elsewhere, git commits and going online are refused.' },
+  ...MANAGED_MODES,
+];
+/** What a running session can be moved to; an older engine refuses Codex's
+ *  two extra levels itself. */
+export const modesFor = (provider) => (provider === 'codex' ? CODEX_MODES : claudeModes(provider) ? CLAUDE_MODES : MANAGED_MODES);
+/** What a new agent can start with: of the two, those the hub's
+ *  `launch.providers` (`rows`) lists on its Codex row. */
+export function launchModes(provider, rows) {
+  if (provider !== 'codex') return modesFor(provider);
+  const listed = (rows || []).find((r) => r && r.provider === 'codex')?.codexAccess;
+  return CODEX_MODES.filter((m) => !sandboxed(m.id) || (Array.isArray(listed) && listed.includes(m.id)));
+}
+export const accessLabel = (mode, provider) =>
+  [...CLAUDE_MODES, ...CODEX_MODES].find((m) => m.id === (provider === 'codex' && sandboxed(codexAccess(mode)) ? codexAccess(mode) : mode))?.label || ({ 'accept-edits': 'Accept edits', dontAsk: "Don't ask" })[mode] || 'Ask to approve';
 export const effortsFor = (provider) =>
   provider === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : provider === 'codex' ? ['low', 'medium', 'high', 'xhigh'] : [];
 const EFFORT_LABELS = {

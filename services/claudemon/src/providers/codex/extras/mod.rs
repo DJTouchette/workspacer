@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::providers::AgentUpdate;
+use crate::session::codex_access::LiveCodexAccess;
 use crate::session::codex_controls::{
     CodexControl, CodexGoal, CodexOp, CollaborationShared, WindowsSandboxStatus,
 };
@@ -177,9 +178,9 @@ pub(super) struct Extras {
     log_root: Option<PathBuf>,
     /// Bytes written to this session's logs, against [`MAX_SESSION_LOGS`].
     logged_total: u64,
-    /// The live ask/yolo flag: a bypassed session does not run in Codex's
+    /// The live access level: a session with full access does not run in Codex's
     /// Windows sandbox, so its readiness is not news.
-    yolo: Option<Arc<std::sync::atomic::AtomicBool>>,
+    access: Option<Arc<LiveCodexAccess>>,
     /// The Windows sandbox notice was posted (at most once per session).
     sandbox_noticed: bool,
     /// The bootstrap `thread/start` (id 101) result was taken.
@@ -250,22 +251,22 @@ impl Extras {
             log_root: crate::providers::codex_terminal_logs::root()
                 .map(|root| root.join(session_id)),
             logged_total: 0,
-            yolo: None,
+            access: None,
             sandbox_noticed: false,
             started_seen: false,
             writable_noticed: false,
         }
     }
 
-    /// Share the session's live ask/yolo flag (registered after `new`).
-    pub(super) fn watch_yolo(&mut self, yolo: Arc<std::sync::atomic::AtomicBool>) {
-        self.yolo = Some(yolo);
+    /// Share the session's live access level (registered after `new`).
+    pub(super) fn watch_access(&mut self, access: Arc<LiveCodexAccess>) {
+        self.access = Some(access);
     }
 
     fn bypassed(&self) -> bool {
-        self.yolo
+        self.access
             .as_ref()
-            .is_some_and(|y| y.load(Ordering::Relaxed))
+            .is_some_and(|access| access.get() == workspacer_kernel::CodexAccess::Full)
     }
 
     #[cfg(test)]

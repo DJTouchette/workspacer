@@ -727,6 +727,8 @@ pub struct SpawnManagedPayload {
     pub transport: Option<String>,
     /// Claude only: initial permission mode, in the CLI's own vocabulary
     /// (`acceptEdits`, `plan`, `bypassPermissions`, …) — `--permission-mode`.
+    /// Codex: a sandboxed access level (`read-only`, `workspace`), which wins
+    /// over `yolo` (see `workspacer_kernel::CodexAccess::requested`).
     #[serde(default)]
     pub permission_mode: Option<String>,
     /// Claude only: resume this prior session (`--resume <id>`) instead of

@@ -217,8 +217,8 @@ returns 4 as well; you answer that in the desktop app, or on a phone you let do 
 has moved on to another, the hub refuses instead of settling the wrong one.
 
 `--permission-mode` is `ask`, `accept-edits`, `plan`, `auto` or `full-access`.
-Only `ask` and `full-access` exist for Codex and Copilot; others are refused, not
-approximated. Without the flag the hub's configured default applies, exactly as
+Codex takes `read-only`, `own-folder`, `ask` or `full-access`, and Copilot only
+`ask` and `full-access`; others are refused, not approximated. Without the flag the hub's configured default applies, exactly as
 in `launch.spawn` from any other client. Being unattended never widens it: a
 script that wants an agent never to stop must say `full-access`. The mode that
 took effect is printed by `run` and shown in `ps`, because hub settings such as

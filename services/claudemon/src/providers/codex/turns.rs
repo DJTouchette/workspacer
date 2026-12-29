@@ -143,6 +143,8 @@ pub(super) enum Inflight {
         since: std::time::Instant,
     },
     ModelSwitch,
+    /// The live access level, ahead of the next `turn/start`.
+    Access,
     Interrupt,
 }
 
@@ -466,6 +468,22 @@ impl TurnInput {
         self.inflight.insert(id, request);
     }
 
+    /// Tell the thread the live access level now, ahead of the next
+    /// `turn/start`.
+    pub(super) fn send_access(
+        &mut self,
+        out_tx: &mpsc::UnboundedSender<Value>,
+        req_id: &mut u64,
+        thread_id: &str,
+        policy: &TurnPolicy,
+    ) {
+        if let Some(request) = access_update_request(*req_id + 1, thread_id, policy) {
+            *req_id += 1;
+            self.track(*req_id, Inflight::Access);
+            let _ = out_tx.send(request);
+        }
+    }
+
     /// Delete the daemon's image copies codex has read: those sent with a
     /// turn that has now ended, unless a refused steer still carries them.
     pub(super) fn reap_images(&mut self) {
@@ -774,6 +792,10 @@ impl TurnInput {
                     attempts,
                     since,
                 });
+                Vec::new()
+            }
+            Inflight::Access => {
+                tracing::warn!(session = %session_id, error = %err, "codex refused the access change; the next turn states it");
                 Vec::new()
             }
             Inflight::ModelSwitch => {

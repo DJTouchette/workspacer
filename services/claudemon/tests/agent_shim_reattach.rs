@@ -1447,7 +1447,7 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
             None,
             None,
             stub.to_string_lossy().into(),
-            false,
+            workspacer_kernel::CodexAccess::Full,
             true,
             None,
             None,
@@ -1473,6 +1473,11 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
             settles(|| pane(&conv).contains("pong 1")).await,
             "got {}",
             pane(&conv)
+        );
+        // Started with full access, then cut down while it ran.
+        assert_eq!(
+            store.set_managed_permission_mode(sid, "read-only"),
+            Ok("read-only")
         );
     });
     drop(runtime);
@@ -1516,6 +1521,21 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
             requests.matches(r#""method":"thread/start""#).count(),
             1,
             "and did not start another"
+        );
+        assert_eq!(
+            store.get(sid).unwrap().permission_mode.as_deref(),
+            Some("read-only"),
+            "the new engine knows the access it was cut down to"
+        );
+        let turns: Vec<&str> = requests
+            .lines()
+            .filter(|line| line.contains(r#""method":"turn/start""#))
+            .collect();
+        assert!(turns[0].contains("dangerFullAccess"), "{}", turns[0]);
+        assert!(
+            turns[1].contains("readOnly") && turns[1].contains("on-request"),
+            "{}",
+            turns[1]
         );
 
         store.terminate_managed(sid);

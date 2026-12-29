@@ -737,6 +737,10 @@
               }
             }
           },
+          "permissionMode": {
+            "kind": "string",
+            "omit": "zero"
+          },
           "profileId": {
             "kind": "string",
             "omit": "zero"
@@ -2458,6 +2462,10 @@
             "omit": "zero"
           },
           "parentSessionId": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "permissionMode": {
             "kind": "string",
             "omit": "zero"
           },

@@ -5,6 +5,7 @@ use crate::session::conversation::ConversationItem;
 use crate::session::state::SessionMode;
 use crate::session::{ConversationStore, SessionStore};
 use serde_json::{json, Value};
+use workspacer_kernel::CodexAccess;
 
 const FAKE: &str = r#"#!/usr/bin/env python3
 import base64, hashlib, http.server, json, os, struct, sys, time
@@ -161,7 +162,7 @@ fn start(
             Some("high".into()),
             None,
             &bin,
-            false,
+            CodexAccess::Ask,
             true,
             Some("fixture-thread".into()),
             None,
@@ -291,6 +292,51 @@ async fn experimental_codex_runs_plan_mode_review_and_goals_through_the_driver()
     assert!(until(|| store.get(sid).unwrap().goal.is_none()).await);
     store.terminate_managed(sid);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(8), task).await;
+}
+
+/// A switch is on the row and on disk as it is answered, is told to codex at
+/// once where codex takes settings from us, and rides on the next turn.
+#[tokio::test]
+async fn an_access_switch_reaches_the_row_the_record_and_codex() {
+    use crate::providers::codex_rollout;
+    let fake = Fake::new(json!({}), true);
+    let sid = "access-switch-driver-test";
+    codex_rollout::forget_thread(sid);
+    let (store, _conv, task) = start(&fake, sid);
+    let mode = || store.get(sid).unwrap().permission_mode;
+    assert!(until(|| mode().as_deref() == Some("ask")).await);
+    // The thread is joined once the extras ask after it.
+    assert!(until(|| !fake.calls("thread/goal/get").is_empty()).await);
+    let resume = &fake.calls("thread/resume")[0]["params"];
+    assert!(resume.get("sandbox").is_none(), "ask states nothing");
+
+    assert_eq!(
+        store.set_managed_permission_mode(sid, "workspace"),
+        Ok("workspace")
+    );
+    assert_eq!(mode().as_deref(), Some("workspace"));
+    assert_eq!(codex_rollout::access_for(sid), Some(CodexAccess::Workspace));
+    assert!(until(|| !fake.calls("thread/settings/update").is_empty()).await);
+    let told = &fake.calls("thread/settings/update")[0]["params"];
+    assert_eq!(told["threadId"], "fixture-thread");
+    assert_eq!(told["sandboxPolicy"], json!({"type":"workspaceWrite"}));
+    assert_eq!(told["approvalPolicy"], "never");
+
+    store.submit_message(sid, "go".into());
+    assert!(until(|| !fake.calls("turn/start").is_empty()).await);
+    let turn = &fake.calls("turn/start")[0]["params"];
+    assert_eq!(turn["sandboxPolicy"], json!({"type":"workspaceWrite"}));
+    assert_eq!(turn["approvalPolicy"], "never");
+    assert!(
+        store
+            .set_managed_permission_mode(sid, "acceptEdits")
+            .is_ok()
+            && mode().as_deref() == Some("ask"),
+        "a Claude mode means `ask` here, as it does on a launch"
+    );
+    store.terminate_managed(sid);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), task).await;
+    codex_rollout::forget_thread(sid);
 }
 
 #[tokio::test]

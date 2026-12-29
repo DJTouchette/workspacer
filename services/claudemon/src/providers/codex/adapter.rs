@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use workspacer_kernel::CodexAccess;
+
 use super::{list_models, spawn_session, CodexFork};
 use crate::daemon::spawn::{
     codex_fork_plan, managed_codex_context_window_for_spawn, ForkPlan, SpawnManagedPayload,
@@ -77,6 +79,8 @@ impl ProviderAdapter for CodexAdapter {
             // instant.
             store.set_transport(session_id, Transport::Stream);
         }
+        let access = launch_access(payload);
+        codex_rollout::record_access(session_id, access.is_sandboxed().then_some(access));
         if let Some(tid) = &resume_thread {
             seed_resumed_log(conv, session_id, tid);
         }
@@ -96,7 +100,7 @@ impl ProviderAdapter for CodexAdapter {
                 payload.resume.is_some(),
             ),
             bin,
-            payload.yolo,
+            access,
             headless,
             resume_thread,
             codex_fork,
@@ -285,6 +289,18 @@ impl ProviderAdapter for CodexAdapter {
     }
 }
 
+/// The access level a launch runs at. A session comes back at the level it had,
+/// and so does its fork: a caller that cannot read a sandboxed level must not
+/// widen it.
+fn launch_access(payload: &SpawnManagedPayload) -> CodexAccess {
+    let requested = CodexAccess::requested(payload.permission_mode.as_deref(), payload.yolo);
+    payload
+        .resume
+        .as_deref()
+        .and_then(codex_rollout::access_for)
+        .map_or(requested, |recorded| recorded.resumed(requested))
+}
+
 /// Give a resumed session its thread's whole rollout as its log, unless the
 /// log is already resident (a resume in the same daemon life would otherwise
 /// duplicate it). A stopped session's VIEW of a long rollout is only its tail
@@ -301,5 +317,49 @@ pub(crate) fn seed_resumed_log(conv: &ConversationStore, session_id: &str, threa
         if !items.is_empty() {
             conv.push(session_id, items);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn launch(body: serde_json::Value) -> CodexAccess {
+        launch_access(&serde_json::from_value(body).unwrap())
+    }
+
+    #[test]
+    fn an_older_caller_cannot_widen_a_sandboxed_session() {
+        let sid = format!("codex-access-test-{}", uuid::Uuid::new_v4());
+        let at = |body: serde_json::Value| {
+            let mut launch = serde_json::json!({
+                "provider": "codex", "cwd": "/", "resume": sid
+            });
+            launch
+                .as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            launch
+        };
+        // Nothing recorded: as asked, as ever.
+        assert_eq!(
+            launch(at(serde_json::json!({"yolo": true}))),
+            CodexAccess::Full
+        );
+        codex_rollout::record_access(&sid, Some(CodexAccess::Workspace));
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"yolo": true}),
+            serde_json::json!({"permission_mode": "ask"}),
+            serde_json::json!({"permission_mode": "yolo", "yolo": true}),
+            serde_json::json!({"fork": true}),
+        ] {
+            assert_eq!(launch(at(body)), CodexAccess::Workspace);
+        }
+        assert_eq!(
+            launch(at(serde_json::json!({"permission_mode": "read-only"}))),
+            CodexAccess::ReadOnly
+        );
+        codex_rollout::forget_thread(&sid);
     }
 }

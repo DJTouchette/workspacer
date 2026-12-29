@@ -1,8 +1,9 @@
 use super::terminals::MAX_SESSION_LOGS;
 use super::*;
 use crate::session::background_tasks as bg;
+use crate::session::codex_access::LiveCodexAccess;
 use crate::session::conversation::ConversationItem;
-use std::sync::atomic::AtomicBool;
+use workspacer_kernel::CodexAccess;
 
 fn setup(experimental: bool) -> (SessionStore, ConversationStore, Extras, PathBuf) {
     let store = SessionStore::new();
@@ -142,8 +143,8 @@ fn notices(conv: &ConversationStore) -> usize {
 fn sandbox_notices_only_for_sandboxed_sessions_and_once() {
     let (store, conv, x, logs) = setup(false);
     let mut x = x.with_platform(true, logs);
-    let yolo = Arc::new(AtomicBool::new(true));
-    x.watch_yolo(yolo.clone());
+    let access = LiveCodexAccess::new(CodexAccess::Full);
+    x.watch_access(access.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let answer = |x: &mut Extras, rx: &mut mpsc::UnboundedReceiver<Value>, status: &str| {
         x.startup(&tx);
@@ -162,7 +163,7 @@ fn sandbox_notices_only_for_sandboxed_sessions_and_once() {
     let warn = json!({"method":"windows/worldWritableWarning","params":{"samplePaths":["C:\\\\T"],"extraCount":0,"failedScan":false}});
     x.observe(&warn, &store, &conv, &tx, None, false);
     assert_eq!(notices(&conv), 0);
-    yolo.store(false, Ordering::Relaxed);
+    access.set(CodexAccess::Ask);
     store.set_windows_sandbox("s", None);
     answer(&mut x, &mut rx, "notConfigured");
     assert_eq!(notices(&conv), 1);

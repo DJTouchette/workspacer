@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use workspacer_kernel::{events, methods};
+use workspacer_kernel::{events, methods, CodexAccess};
 
 use crate::claudemon::{Claudemon, PtyChunk};
 use crate::config::Config;
@@ -807,8 +807,18 @@ impl App {
                 }
             }
             AppMsg::PermissionMode { session_id, mode } => {
-                self.perm_modes.insert(session_id, mode.clone());
-                self.set_toast(format!("Mode: {mode}"));
+                let codex = self.provider_for(session_id.as_str()) == Provider::Codex;
+                for agent in self.all_agents.iter_mut().chain(&mut self.agents) {
+                    if agent.session_id == session_id && !agent.is_remote() {
+                        agent.note_mode(&mode);
+                    }
+                }
+                let word = match codex {
+                    true => crate::types::access_word(CodexAccess::read(&mode)),
+                    false => mode.as_str(),
+                };
+                self.set_toast(format!("Mode: {word}"));
+                self.perm_modes.insert(session_id, mode);
             }
             AppMsg::PickerModels { session_id, models } => {
                 if let Some(p) = self.picker.as_mut() {
