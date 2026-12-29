@@ -669,3 +669,104 @@ async fn a_file_past_the_merge_limit_stays_whole_and_is_listed() {
     assert_eq!(skipped, ["big.txt"], "{a:#}");
     assert_eq!(s.fx.read("big.txt").unwrap().matches("agent").count(), 110);
 }
+
+/// The teammate squashes `feature` into main.
+fn squash(s: &Shared) {
+    git_in(&s.mate, &["fetch", "-q", "origin"]);
+    git_in(&s.mate, &["merge", "-q", "--squash", "origin/feature"]);
+    git_in(&s.mate, &["commit", "-q", "-m", "squashed"]);
+    git_in(&s.mate, &["push", "-q", "origin", "main"]);
+}
+
+#[tokio::test]
+async fn a_rename_from_before_the_turn_stays() {
+    let s = Shared::new();
+    s.fx.git(&["switch", "-q", "-c", "feature"]);
+    s.fx.git(&["mv", "shared.txt", "moved.txt"]);
+    s.fx.git(&["commit", "-qm", "before the turn"]);
+    s.fx.git(&["push", "-q", "origin", "feature"]);
+    squash(&s);
+    let t = s
+        .turn(|| {
+            s.fx.git(&["switch", "-q", "main"]);
+            s.fx.git(&["pull", "-q", "--ff-only"]);
+            s.fx.write("mine.txt", "agent\n");
+        })
+        .await;
+    let a = s.restore(Some(t), None).await;
+    assert_eq!(names(&a["delete"]), ["mine.txt"], "{a:#}");
+    assert!(s.fx.read("moved.txt").is_some() && s.fx.read("shared.txt").is_none());
+}
+
+#[tokio::test]
+async fn the_agents_own_rename_is_taken_back() {
+    let s = Shared::new();
+    let t = s
+        .turn(|| {
+            s.fx.git(&["mv", "shared.txt", "moved.txt"]);
+            s.fx.git(&["commit", "-qm", "agent renames"]);
+            s.fx.git(&["push", "-q", "origin", "main"]);
+            s.teammate(&[("a.txt", Some("up\n"))]);
+            s.fx.git(&["pull", "-q", "--ff-only"]);
+        })
+        .await;
+    let a = s.restore(Some(t), None).await;
+    assert_eq!(names(&a["delete"]), ["moved.txt"], "{a:#}");
+    assert!(s.fx.read("shared.txt").is_some());
+    assert_eq!(s.fx.read("a.txt").unwrap(), "up\n");
+}
+
+#[tokio::test]
+async fn lines_the_agent_cut_are_listed_when_they_stay_cut() {
+    let s = Shared::new();
+    let cut = |s: &str| s.replace("line 14\nline 15\n", "");
+    let t = s
+        .turn(|| {
+            s.fx.git(&["switch", "-q", "-c", "feature"]);
+            s.fx.write("shared.txt", &cut(&numbered(1..=30, &[])));
+            s.fx.git(&["commit", "-qam", "agent cuts"]);
+            s.fx.git(&["push", "-q", "origin", "feature"]);
+            squash(&s);
+            s.teammate(&[(
+                "shared.txt",
+                Some(&cut(&numbered(1..=30, &[(16, "upstream")]))),
+            )]);
+            s.fx.git(&["switch", "-q", "main"]);
+            s.fx.git(&["pull", "-q", "--ff-only"]);
+        })
+        .await;
+    let a = s.restore(Some(t), None).await;
+    let skipped: Vec<String> = skipped_reasons(&a).into_iter().map(|s| s.0).collect();
+    assert_eq!(skipped, ["shared.txt"], "{a:#}");
+}
+
+#[tokio::test]
+async fn a_shallow_clones_own_commits_stay() {
+    let s = Shared::new();
+    let url = format!("file://{}", s.fx.root.join("origin.git").display());
+    let c = s.fx.root.join("shallow");
+    git_in(
+        &s.fx.root,
+        &["clone", "-q", "--depth", "1", &url, "shallow"],
+    );
+    std::fs::write(c.join("before.txt"), "pre-turn commit\n").unwrap();
+    git_in(&c, &["add", "-A"]);
+    git_in(&c, &["commit", "-qm", "pre-turn"]);
+    let (store, _conv) = session(&c, "sess-sh");
+    let t = turn(&store, "sess-sh", || {
+        s.teammate(&[("a.txt", Some("up\n"))]);
+        s.teammate(&[("d.txt", Some("up\n"))]);
+        git_in(&c, &["fetch", "-q", "--depth", "1"]);
+        git_in(&c, &["reset", "-q", "--hard", "origin/main"]);
+        git_in(&c, &["cherry-pick", "HEAD@{1}"]);
+    })
+    .await;
+    let a = store
+        .checkpoints()
+        .restore_previewed(&store, None, "sess-sh", ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(names(&a["delete"]), Vec::<String>::new(), "{a:#}");
+    assert_eq!(std::fs::read_to_string(c.join("a.txt")).unwrap(), "up\n");
+    assert!(c.join("before.txt").exists());
+}

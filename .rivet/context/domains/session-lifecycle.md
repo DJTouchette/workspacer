@@ -569,7 +569,10 @@ turn's file changes can be shown as a diff and put back.
   snapshot's own tree, never of the carried one. The Undo of a restore follows
   the same rule, and the confirm token covers the tree it goes to. Limits:
   - A commit on no remote is local work, so a local branch merged in is taken
-    back.
+    back; not when merged by its full hash, which the reflog shows the same as
+    `git merge FETCH_HEAD`.
+  - A file the agent added and pushed, and upstream then renamed, stays under
+    its new name and is not listed.
   - A commit made in another worktree, pushed and pulled here is upstream's.
   - `gh pr checkout` of a fork, or a merged remote branch pruned since, leaves
     no sign that its commits came from a remote: they count as local.

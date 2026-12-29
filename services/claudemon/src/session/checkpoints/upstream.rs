@@ -120,11 +120,10 @@ pub(crate) async fn carry(
     let mut changed = Entries::new();
     for tip in tips {
         let base = match since.head {
-            // No common history (a shallow clone's next fetch): the checkpoint
-            // is what upstream's commits replaced.
-            Some(from) => merge_base(repo, from, &tip, deadline)
-                .await?
-                .unwrap_or_else(|| from.to_owned()),
+            Some(from) => match merge_base(repo, from, &tip, deadline).await? {
+                Some(base) => base,
+                None => oldest(repo, from, deadline).await?,
+            },
             None => empty_tree(repo, deadline).await?,
         };
         let (theirs, ours) = tokio::try_join!(
@@ -139,10 +138,24 @@ pub(crate) async fn carry(
         let moved = theirs.iter().any(|(path, (was, theirs))| {
             theirs.is_none() && (own.contains_key(path) || ours_at(&changed, path, was) != *was)
         });
-        let renames = match moved {
+        let mut renames = match moved {
             true => renames(repo, &base, &tip, deadline).await?,
             false => HashMap::new(),
         };
+        // Only a rename that is upstream's: not one the checkpoint had, nor
+        // one made here since. Those are a file less and a file more.
+        renames.retain(|path, to| {
+            let had = |path| {
+                theirs
+                    .get(path)
+                    .map(|(was, _)| ours_at(&changed, path, was))
+            };
+            let ours = |path| own.get(path).into_iter().flatten();
+            had(path).is_some_and(|file| file.is_some())
+                && had(to).is_some_and(|file| file.is_none())
+                && ours(path).all(|(_, _, after)| after.is_some())
+                && ours(to).all(|(_, before, _)| before.is_some())
+        });
         let renamed: HashSet<&Vec<u8>> = renames.values().collect();
         for (path, (was, upstream)) in &theirs {
             if renamed.contains(path) {
@@ -694,6 +707,20 @@ async fn merge_base(
     }
 }
 
+/// Where a history that shares nothing with upstream's begins: in a shallow
+/// clone, the commit that was fetched, with the local ones on top of it.
+async fn oldest(repo: &Repo, head: &str, deadline: Instant) -> Result<String, Skip> {
+    let mut cmd = repo.git();
+    cmd.args(["rev-list", "--max-parents=0", head, "--"]);
+    let out = run(cmd, None, deadline, SMALL).await?.checked("rev-list")?;
+    let roots = lossy(&out.stdout);
+    match roots.lines().collect::<Vec<_>>()[..] {
+        [root] => Ok(root.to_owned()),
+        // Nothing to go by: every file that differs is an overlap.
+        _ => empty_tree(repo, deadline).await,
+    }
+}
+
 async fn empty_tree(repo: &Repo, deadline: Instant) -> Result<String, Skip> {
     let mut cmd = repo.git();
     cmd.args(["hash-object", "-t", "tree", "-w", "--stdin"]);
@@ -792,8 +819,9 @@ impl Merges<'_> {
         Ok(Merged::Clean(Some((mode.clone(), id))))
     }
 
-    /// Whether `file` has something the change from `before` to `after` put
-    /// there, so the change (or a copy of it) is in its history.
+    /// Whether the change from `before` to `after` shows in `file`, so it (or a
+    /// copy of it) is in its history: a line it added is there or, when it only
+    /// took lines out, one of those is not.
     async fn holds(&self, file: &Entry, before: &Entry, after: &Entry) -> Result<bool, Skip> {
         let (Some(file), Some(after)) = (file, after) else {
             return Ok(false);
@@ -811,9 +839,12 @@ impl Merges<'_> {
             lines.filter(|line| line.len() > 2).collect()
         };
         let (file, before, after) = (lines(0), lines(1), lines(2));
-        Ok(after
-            .iter()
-            .any(|line| !before.contains(line) && file.contains(line)))
+        let mut added = after.difference(&before).peekable();
+        Ok(if added.peek().is_some() {
+            added.any(|line| file.contains(line))
+        } else {
+            before.difference(&after).any(|line| !file.contains(line))
+        })
     }
 
     /// The text of each blob; `None` when one is too big or not text.
