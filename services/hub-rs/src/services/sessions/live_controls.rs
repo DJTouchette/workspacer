@@ -12,7 +12,7 @@ pub(crate) use confirmation::ConfirmedControls;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use workspacer_kernel::{MODEL_NEXT_START as NEXT_START, SessionId, methods};
+use workspacer_kernel::{MODEL_NEXT_START as NEXT_START, SessionId, methods, search_text::Words};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -57,6 +57,14 @@ struct History {
 struct Search {
     query: Value,
     limit: Value,
+}
+/// `sessions.find { sessionId, query }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Find {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    query: Value,
 }
 /// `sessions.setPermissionMode { sessionId, mode }`.
 #[derive(Deserialize, Default)]
@@ -431,17 +439,28 @@ impl Controls {
         }
         Ok(reply)
     }
+    /// `sessions.find`: every place one session's conversation says something,
+    /// oldest first, as claudemon's `/sessions/:id/find` answers it.
+    async fn find(&self, params: Find) -> Result<Value> {
+        let id = session(&params.session_id);
+        segment(id)?;
+        let text = query_text(methods::SESSIONS_FIND, &params.query)?;
+        let text: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+        let path = format!("/sessions/{id}/find?q={text}");
+        self.request("GET", path, None).await
+    }
     /// Put the sessions whose attached tickets, pull requests or links match
     /// first in a search reply, one `reference` hit each.
     fn search_references(&self, params: &Search, reply: &mut Value) {
         let (Some(store), Some(text)) = (&self.references, params.query.as_str()) else {
             return;
         };
-        let needle = claudemon::daemon::api::needle_of(text);
-        if needle.chars().count() < 2 && !needle.starts_with(|c: char| c.is_ascii_digit()) {
+        let words = Words::new(text);
+        let number = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+        if words.chars() < 2 && !words.iter().any(number) {
             return;
         }
-        let found = store.search(&needle);
+        let found = store.search(&words);
         if found.is_empty() {
             return;
         }
@@ -1009,20 +1028,25 @@ fn history_query(p: &History) -> Result<String> {
 
 const MAX_SEARCH_LIMIT: u64 = 100;
 
-/// `sessions.search` params as claudemon's `/search` query string.
 /// Sessions a search lists for their attached references.
 const MAX_REFERENCE_HITS: usize = 10;
 
-fn search_query(p: &Search) -> Result<String> {
-    let text = p
-        .query
+/// What `method` is to look for, trimmed.
+fn query_text<'a>(method: &str, query: &'a Value) -> Result<&'a str> {
+    let text = query
         .as_str()
         .map(str::trim)
-        .ok_or_else(|| anyhow::anyhow!("sessions.search: query must be text"))?;
+        .ok_or_else(|| anyhow::anyhow!("{method}: query must be text"))?;
     anyhow::ensure!(
         text.len() <= 200 && !text.chars().any(char::is_control),
-        "sessions.search: invalid query"
+        "{method}: invalid query"
     );
+    Ok(text)
+}
+
+/// `sessions.search` params as claudemon's `/search` query string.
+fn search_query(p: &Search) -> Result<String> {
+    let text = query_text(methods::SESSIONS_SEARCH, &p.query)?;
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("q", text);
     match &p.limit {
@@ -1242,6 +1266,12 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         methods::SESSIONS_SEARCH,
         &service,
         |s, p| async move { s.search(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_FIND,
+        &service,
+        |s, p| async move { s.find(p).await },
     );
     route(
         registrar,
@@ -1900,6 +1930,26 @@ mod history_tests {
                 .await
                 .is_err()
         );
+        // So does finding in one of them.
+        let found = controls
+            .find(parse(
+                json!({"sessionId":"live","query":" history probe "}),
+            )?)
+            .await?;
+        assert_eq!(found["query"], "history probe");
+        assert_eq!(
+            (&found["matches"], &found["total"]),
+            (&json!([]), &json!(0))
+        );
+        for bad in [
+            json!({"query":"x"}),
+            json!({"sessionId":"../x","query":"x"}),
+            json!({"sessionId":"live"}),
+            json!({"sessionId":"live","query":"a\nb"}),
+            json!({"sessionId":"live","query":"x".repeat(201)}),
+        ] {
+            assert!(controls.find(parse(bad.clone())?).await.is_err(), "{bad}");
+        }
         // A session is found by what is attached to it, first, by name.
         let references =
             Arc::new(crate::services::sessions::session_references::SessionReferences::default());

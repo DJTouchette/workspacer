@@ -8,6 +8,7 @@
 //! [`prefilter`]): a rare word would otherwise parse, and flush from the
 //! cache, every transcript there is. Live logs are searched where they are.
 
+pub(super) mod in_session;
 mod prefilter;
 
 use std::borrow::Cow;
@@ -24,6 +25,7 @@ use super::*;
 use crate::providers::adapter::{adapter_for, session_adapter};
 use crate::session::conversation::ConversationItem;
 use crate::session::{Provider, SessionMode, SessionState, Transport};
+use workspacer_kernel::{hub_blocks, search_text::Words};
 
 /// Sessions searched per request, newest first: every live one plus history
 /// up to this many in all.
@@ -85,13 +87,13 @@ pub(super) async fn get_search(
     Query(p): Query<SearchParams>,
 ) -> impl IntoResponse {
     let query = p.q.as_deref().map(str::trim).unwrap_or_default().to_owned();
-    if query.chars().count() < MIN_QUERY_CHARS {
+    let words = Words::new(&query);
+    if words.chars() < MIN_QUERY_CHARS {
         return Json(json!({ "query": query, "results": [], "scanned": 0 })).into_response();
     }
     let limit = p.limit.unwrap_or(DEFAULT_RESULTS).clamp(1, MAX_RESULTS);
-    let needle = needle_of(&query);
-    let prefilter = Prefilter::new(&needle).map(Arc::new);
-    let (results, scanned) = find(&store, &conv, &db, &needle, limit, prefilter).await;
+    let prefilter = Prefilter::new(&words).map(Arc::new);
+    let (results, scanned) = find(&store, &conv, &db, &words, limit, prefilter).await;
     Json(json!({
         "query": query,
         "results": results,
@@ -101,18 +103,19 @@ pub(super) async fn get_search(
     .into_response()
 }
 
-/// Up to `limit` matches for `needle`, and how many sessions were looked at.
-/// The matches are the same with and without a `prefilter`.
+/// Up to `limit` matches for `words`, and how many sessions were looked at:
+/// where the words stand as typed first, then where they are apart. The
+/// matches are the same with and without a `prefilter`.
 async fn find(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
-    needle: &str,
+    words: &Words,
     limit: usize,
     prefilter: Option<Arc<Prefilter>>,
 ) -> (Vec<Hit>, usize) {
     let candidates = candidates(store, db).await;
-    let mut results = Vec::new();
+    let (mut results, mut apart) = (Vec::new(), Vec::new());
     let mut scanned = 0;
     for candidate in &candidates {
         if results.len() >= limit {
@@ -122,20 +125,24 @@ async fn find(
         let Some(entries) = entries_for(conv, db, candidate, prefilter.as_ref()).await else {
             continue;
         };
-        let room = PER_SESSION.min(limit - results.len());
-        results.extend(
-            matches(&entries, needle, room)
-                .into_iter()
-                .map(|entry| Hit {
-                    session_id: candidate.id.clone(),
-                    cwd: candidate.cwd.clone(),
-                    title: candidate.title.clone(),
-                    kind: entry.kind,
-                    snippet: snippet(entry, needle),
-                    timestamp: entry.timestamp.clone(),
-                }),
-        );
+        for entry in matches(&entries, words, PER_SESSION) {
+            let hit = Hit {
+                session_id: candidate.id.clone(),
+                cwd: candidate.cwd.clone(),
+                title: candidate.title.clone(),
+                kind: entry.kind,
+                snippet: snippet(&entry.text, &entry.lower, words),
+                timestamp: entry.timestamp.clone(),
+            };
+            if words.as_typed_in(&entry.lower) {
+                results.push(hit);
+            } else if apart.len() < limit {
+                apart.push(hit);
+            }
+        }
     }
+    results.append(&mut apart);
+    results.truncate(limit);
     (results, scanned)
 }
 
@@ -369,7 +376,7 @@ fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &O
     Some(match item {
         ConversationItem::UserMessage {
             text, timestamp, ..
-        } => ("user", text.into(), timestamp),
+        } => ("user", hub_blocks::user_words(text).into(), timestamp),
         ConversationItem::AssistantText {
             text, timestamp, ..
         }
@@ -424,62 +431,37 @@ fn tool_text(input: &serde_json::Value) -> String {
     }
 }
 
-/// The newest `room` entries holding `needle`; what people said ranks above
-/// tool traffic.
-fn matches<'a>(entries: &'a [Entry], needle: &str, room: usize) -> Vec<&'a Entry> {
+/// The newest `room` entries holding every one of `words`: where they stand
+/// as typed first, and what people said above tool traffic.
+fn matches<'a>(entries: &'a [Entry], words: &Words, room: usize) -> Vec<&'a Entry> {
     let mut hits: Vec<&Entry> = entries
         .iter()
         .rev()
-        .filter(|e| find_match(&e.lower, needle).is_some())
+        .filter(|e| words.all_in(&e.lower))
         .collect();
-    hits.sort_by_key(|e| match e.kind {
-        "user" | "assistant" => 0,
-        "tool" => 1,
-        _ => 2,
+    hits.sort_by_cached_key(|e| {
+        let speaker = match e.kind {
+            "user" | "assistant" => 0,
+            "tool" => 1,
+            _ => 2,
+        };
+        (!words.as_typed_in(&e.lower), speaker)
     });
     hits.truncate(room);
     hits
 }
 
-/// What is looked for: the query lowercased, without the `#` in front of a
-/// number (`#12` is how a pull request or issue is written, and the same
-/// number is also said as "PR 12" or `pull/12`).
-pub fn needle_of(query: &str) -> String {
-    let lower = query.trim().to_lowercase();
-    match lower.strip_prefix('#') {
-        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.to_owned(),
-        _ => lower,
-    }
-}
-
-/// Where `needle` first occurs in `hay` (both lowercase). A needle that
-/// starts or ends with a digit matches whole numbers only on that side, so
-/// `proj-7` never finds `proj-71` and `42` never finds `1423`; letters on
-/// either side still match, so typing part of a word finds the word.
-pub fn find_match(hay: &str, needle: &str) -> Option<usize> {
-    let digit_start = needle.starts_with(|c: char| c.is_ascii_digit());
-    let digit_end = needle.ends_with(|c: char| c.is_ascii_digit());
-    if !digit_start && !digit_end {
-        return hay.find(needle);
-    }
-    hay.match_indices(needle).map(|(at, _)| at).find(|&at| {
-        let before = hay[..at].chars().next_back();
-        let after = hay[at + needle.len()..].chars().next();
-        !(digit_start && before.is_some_and(|c| c.is_ascii_digit()))
-            && !(digit_end && after.is_some_and(|c| c.is_ascii_digit()))
-    })
-}
-
-/// The match with some text either side, on one line.
-fn snippet(entry: &Entry, needle: &str) -> String {
+/// The match with some text either side, on one line. `lower` is `text`
+/// lowercased.
+fn snippet(text: &str, lower: &str, words: &Words) -> String {
     // Lowercasing can change a string's length; only then is the snippet
     // taken from the lowercase copy.
-    let source = if entry.lower.len() == entry.text.len() {
-        &entry.text
+    let source = if lower.len() == text.len() {
+        text
     } else {
-        &entry.lower
+        lower
     };
-    let Some(at) = find_match(&entry.lower, needle) else {
+    let Some(at) = words.best_place(lower, SNIPPET_AFTER) else {
         return collapse(
             source
                 .chars()
@@ -489,10 +471,8 @@ fn snippet(entry: &Entry, needle: &str) -> String {
         );
     };
     let start = floor_char(source, at.saturating_sub(SNIPPET_BEFORE));
-    let end = floor_char(
-        source,
-        (at + needle.len() + SNIPPET_AFTER).min(source.len()),
-    );
+    let longest = words.iter().map(str::len).max().unwrap_or(0);
+    let end = floor_char(source, (at + longest + SNIPPET_AFTER).min(source.len()));
     let mut out = String::new();
     if start > 0 {
         out.push('…');
@@ -667,37 +647,10 @@ mod tests {
     #[test]
     fn snippets_center_the_match_and_keep_char_boundaries() {
         let long = format!("{}needle — é{}", "word ".repeat(40), " tail".repeat(60));
-        let e = Entry {
-            kind: "assistant",
-            lower: long.to_lowercase(),
-            text: long,
-            timestamp: None,
-        };
-        let s = snippet(&e, "needle");
+        let s = snippet(&long, &long.to_lowercase(), &Words::new("needle"));
         assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
         assert!(s.contains("needle — é"), "{s}");
         assert!(s.chars().count() < 200, "{s}");
-    }
-
-    #[test]
-    fn numbers_and_ticket_keys_match_whole_numbers_only() {
-        let n = needle_of;
-        assert_eq!(find_match("work on proj-71: x", &n("PROJ-7")), None);
-        assert_eq!(find_match("work on proj-7: x", &n("PROJ-7")), Some(8));
-        assert_eq!(
-            find_match("see proj-71 and proj-7.", &n("proj-7")),
-            Some(16)
-        );
-        assert_eq!(find_match("1423 files", &n("42")), None);
-        assert_eq!(find_match("v42 ready", &n("42")), Some(1));
-        // `#12` also finds the number written other ways, and only it.
-        for said in ["fixes #12", "pr 12 merged", "gh pr view 12", "/pull/12"] {
-            assert!(find_match(said, &n("#12")).is_some(), "{said}");
-        }
-        assert_eq!(find_match("#123", &n("#12")), None);
-        // Words still match as prefixes while typing.
-        assert_eq!(find_match("the flaky parser", &n("flak")), Some(4));
-        assert_eq!(n("#tag"), "#tag");
     }
 
     #[test]
@@ -714,7 +667,7 @@ mod tests {
             e("tool", "Bash cargo test"),
             e("assistant", "new mention of cargo"),
         ];
-        let kinds: Vec<_> = matches(&entries, "cargo", 3)
+        let kinds: Vec<_> = matches(&entries, &Words::new("cargo"), 3)
             .into_iter()
             .map(|e| e.text.as_str())
             .collect();
@@ -730,7 +683,7 @@ mod tests {
 
     /// Every match and its order, with the prefilter and without it.
     async fn both_ways(state: &ApiState, query: &str) -> (Vec<Hit>, Vec<Hit>) {
-        let needle = needle_of(query);
+        let needle = Words::new(query);
         let mut found = Vec::new();
         for prefilter in [Prefilter::new(&needle).map(Arc::new), None] {
             // A cached text is searched without asking the prefilter.

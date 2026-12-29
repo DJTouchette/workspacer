@@ -7,7 +7,9 @@ use tokio::time::Instant;
 
 use crate::controller::*;
 use crate::conversation::reactions::ReactionList;
-use crate::conversation::transcript::{ConversationSnapshot, Delta, Fold, Transcript};
+use crate::conversation::transcript::{
+    ConversationSnapshot, Delta, Fold, MAX_TRANSCRIPT_BYTES, Transcript,
+};
 use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
 use crate::wire::dto::conversation::PageHeader;
@@ -173,6 +175,7 @@ impl ControllerLoop {
         self.child_seen = None;
         self.view.conversation.loading = held.is_none();
         self.view.conversation.loading_older = false;
+        self.view.conversation.read_back = None;
         if !entering {
             self.conversation_limit = held.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
         }
@@ -203,6 +206,11 @@ impl ControllerLoop {
             || self.view.conversation.transcript.seq.is_none()
             || self.transcript_epoch != self.epoch
         {
+            return;
+        }
+        // One read far back is not worth holding: the next visit starts at
+        // the end again.
+        if self.view.conversation.transcript.bytes > MAX_TRANSCRIPT_BYTES {
             return;
         }
         let held = Held {
@@ -252,7 +260,7 @@ impl ControllerLoop {
 
     /// Read the page just older than the window held. Live deltas keep
     /// applying meanwhile: the page lands in front and moves no cursor.
-    pub(crate) fn fetch_older(&mut self, before: u64) {
+    pub(crate) fn fetch_older(&mut self, before: u64, limit: usize) {
         if !self.view.shell.connected || self.view.sessions.child.is_some() {
             self.view.conversation.loading_older = false;
             return;
@@ -274,16 +282,66 @@ impl ControllerLoop {
         self.older_read = Some((epoch, selection));
         let clip = self.clip_results;
         self.older_clipped = clip;
+        self.older_limit = limit;
         self.push_in_flight(Box::pin(async move {
             Completion::Older(
                 epoch,
                 selection,
                 before,
                 backend
-                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE, clip)
+                    .conversation_before(id.as_str(), before, limit, clip)
                     .await,
             )
         }));
+    }
+
+    /// Read back to the item `back` names, a step at a time: called again as
+    /// each read lands, until the rows reach it or nothing more helps.
+    pub(crate) fn read_back(&mut self) {
+        /// Items read before the one asked for, so it is not at the very top
+        /// and what it was folded into is there.
+        const MARGIN: usize = 40;
+        const MAX_TRIES: u32 = 4;
+        let conversation = &mut self.view.conversation;
+        let Some(back) = conversation.read_back.as_mut().filter(|back| !back.done) else {
+            return;
+        };
+        if conversation.loading || self.conversation_pending {
+            return;
+        }
+        if self.older_read == Some((self.epoch, self.selection)) {
+            return;
+        }
+        if conversation.transcript.reaches(back.place)
+            || back.tries == MAX_TRIES
+            || self.view.sessions.child.is_some()
+            || !self.view.shell.connected
+        {
+            back.done = true;
+            self.dirty = true;
+            self.urgent = true;
+            return;
+        }
+        back.tries += 1;
+        let back = back.clone();
+        conversation.transcript.widen();
+        conversation.loading_older = true;
+        let cursor = conversation.transcript.page_cursor();
+        self.dirty = true;
+        match cursor.filter(|_| self.cursor_paging) {
+            // Every item takes at least one place, so this many cover it.
+            Some(before) => {
+                let items = usize::try_from(before.saturating_sub(back.place));
+                let items = items.unwrap_or(usize::MAX).min(back.from_end);
+                self.fetch_older(before, items.saturating_add(MARGIN).max(CONVERSATION_PAGE));
+            }
+            None => {
+                let limit = back.from_end.saturating_add(MARGIN * back.tries as usize);
+                self.conversation_limit = self.conversation_limit.max(limit);
+                self.remote_resync = true;
+                self.fetch_conversation();
+            }
+        }
     }
 
     /// Whether the transcript shown now already stands where a `ready` says
@@ -647,7 +705,7 @@ impl ControllerLoop {
         if self.unclipped(self.older_clipped, &value) {
             // Read it again, whole.
             self.view.conversation.loading_older = true;
-            self.fetch_older(before);
+            self.fetch_older(before, self.older_limit);
             return false;
         }
         let header = PageHeader::parse(&value);
@@ -670,7 +728,7 @@ impl ControllerLoop {
                 streaming,
             ) {
                 // Reconciling reads re-read the window by size.
-                self.conversation_limit += CONVERSATION_PAGE;
+                self.conversation_limit += self.older_limit;
             }
         }
         true

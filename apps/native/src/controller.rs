@@ -16,6 +16,7 @@ use std::{
 use tokio::time::Instant;
 
 use crate::conversation::conversation_controller::Held;
+use crate::conversation::state::ReadBack;
 use crate::launch::launch_controller::HandoffSpawn;
 pub use crate::launch::new_session::NewSession;
 pub use crate::launch::state::SpawnReceipt;
@@ -142,6 +143,14 @@ pub enum Command {
     Refresh,
     /// Widen the selected conversation's window by one page of older items.
     LoadOlder,
+    /// Widen it until it holds the item at `place`, however far back (see
+    /// [`crate::conversation::state::ReadBack`]).
+    LoadBack {
+        session: SessionId,
+        place: u64,
+        /// Items from it to the end of the conversation.
+        from_end: usize,
+    },
     /// Re-read account usage now rather than at the next minute.
     RefreshUsage,
     /// Show a provider-native subagent's conversation as the chat (read-only),
@@ -337,6 +346,10 @@ pub(crate) struct ControllerLoop {
     /// asked for clipped results.
     pub(crate) conversation_clipped: bool,
     pub(crate) older_clipped: bool,
+    /// The items that read asked for.
+    pub(crate) older_limit: usize,
+    /// The number of the last read back to a message.
+    reads_back: u64,
     /// A reset arrived during the read: its snapshot may be the old
     /// generation, so live deltas wait for the re-read.
     pub(crate) reset_pending: bool,
@@ -506,6 +519,8 @@ impl ControllerLoop {
             clip_results: true,
             conversation_clipped: false,
             older_clipped: false,
+            older_limit: CONVERSATION_PAGE,
+            reads_back: 0,
             reset_pending: false,
             push_ready: false,
             missed: false,
@@ -708,6 +723,18 @@ impl ControllerLoop {
             Command::Terminal(command) => self.terminal(command).await,
             Command::Browser(command) => self.browser(command).await,
             Command::ViewChild(target) => self.view_child(target).await,
+            Command::LoadBack {
+                session,
+                place,
+                from_end,
+            } => {
+                if self.view.sessions.selected.as_ref() == Some(&session) {
+                    self.reads_back += 1;
+                    let back = ReadBack::new(self.reads_back, place, from_end, false);
+                    self.view.conversation.read_back = Some(back);
+                    self.read_back();
+                }
+            }
             Command::LoadOlder => {
                 if self.view.conversation.transcript.has_older
                     && !self.conversation_pending
@@ -724,7 +751,7 @@ impl ControllerLoop {
                         .page_cursor()
                         .filter(|_| self.cursor_paging)
                     {
-                        Some(before) => self.fetch_older(before),
+                        Some(before) => self.fetch_older(before, CONVERSATION_PAGE),
                         None => {
                             self.conversation_limit += CONVERSATION_PAGE;
                             self.fetch_conversation();
@@ -1194,6 +1221,7 @@ impl ControllerLoop {
             && !held
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;
+        self.view.conversation.read_back = None;
         self.conversation_pending = false;
         self.remote_was_busy = false;
         // A linked machine's held rows are reconciled by the whole window,
@@ -1665,14 +1693,18 @@ impl ControllerLoop {
             Completion::Older(epoch, selection, before, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
-                if !self.older_page_read(before, result) {
+                let read = self.older_page_read(before, result);
+                self.read_back();
+                if !read {
                     return;
                 }
             }
             Completion::Conversation(epoch, selection, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
-                if !self.conversation_read(result) {
+                let read = self.conversation_read(result);
+                self.read_back();
+                if !read {
                     return;
                 }
             }

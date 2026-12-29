@@ -162,7 +162,7 @@ impl Workspace {
         if self.follow {
             return; // Already pinned to the newest message.
         }
-        let top = self.header_bounds.size.height + px(16.);
+        let top = self.chat_top();
         let bottom = self.dock_height() + px(12.);
         let max = self.list.max_offset_for_scrollbar().height + top + bottom;
         let offset = -self.list.scroll_px_offset_for_scrollbar().y;

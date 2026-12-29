@@ -276,6 +276,7 @@
     "sessions.detachTerminal",
     "sessions.history",
     "sessions.search",
+    "sessions.find",
     "sessions.references",
     "sessions.kept",
     "layoutPresets.list",

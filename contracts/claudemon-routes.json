@@ -131,6 +131,11 @@
       "server": "claudemon-api"
     },
     {
+      "method": "GET",
+      "pattern": "/sessions/:id/find",
+      "server": "claudemon-api"
+    },
+    {
       "method": "POST",
       "pattern": "/sessions/:id/forget",
       "server": "claudemon-api"

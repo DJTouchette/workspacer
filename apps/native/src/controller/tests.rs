@@ -465,6 +465,61 @@ mod republish_tests {
         assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
     }
 
+    /// A message far up is read back to in one page that holds it, past the
+    /// budget of a chat read at its end; a read that never brings it ends.
+    #[tokio::test]
+    async fn reads_back_to_a_message_far_up() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        let page = |from: u64, count: u64, before: Option<u64>| {
+            let ids: Vec<u64> = (from..from + count).collect();
+            let items: Vec<Value> = ids
+                .iter()
+                .map(|n| json!({"kind":"user_message","text":format!("m{n}")}))
+                .collect();
+            Ok(
+                json!({"seq":4000,"first_seq":1,"window_first_seq":from,"item_ids":ids,
+                "items":items,"clipped":[],"before":before}),
+            )
+        };
+        let first = Completion::Conversation(ctl.epoch, ctl.selection, page(3801, 200, None));
+        ctl.complete(first).await;
+        ctl.in_flight.clear();
+        let back = |place| Command::LoadBack {
+            session: "a".into(),
+            place,
+            from_end: 4001 - place as usize,
+        };
+        ctl.handle_command(back(500)).await;
+        assert_eq!((ctl.in_flight.len(), ctl.older_limit), (1, 3341));
+        assert!(!ctl.view.conversation.read_back.as_ref().unwrap().done);
+        let older = page(460, 3341, Some(3801));
+        let older = Completion::Older(ctl.epoch, ctl.selection, 3801, older);
+        ctl.complete(older).await;
+        let conversation = &ctl.view.conversation;
+        assert!(conversation.read_back.as_ref().unwrap().done && !conversation.loading_older);
+        assert_eq!(conversation.transcript.rows.len(), 3541, "none trimmed");
+        let ix = conversation.transcript.row_at(500).unwrap();
+        assert_eq!(conversation.transcript.rows[ix].text, "m500");
+
+        ctl.in_flight.clear();
+        ctl.handle_command(back(3)).await;
+        let mut reads = 0;
+        while !ctl.view.conversation.read_back.as_ref().unwrap().done {
+            reads += 1;
+            let failed = Completion::Older(ctl.epoch, ctl.selection, 460, Err(anyhow!("gone")));
+            ctl.complete(failed).await;
+        }
+        assert_eq!(reads, 4);
+        assert!(!ctl.view.conversation.loading_older);
+    }
+
     /// Switching fast between held conversations: only the read for the
     /// selection now shown is waited on. Reads for selections already left
     /// land fenced off and change nothing (nor use up the wait), and the
