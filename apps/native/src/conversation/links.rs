@@ -309,6 +309,12 @@ pub fn classify(cwd: &str, raw: &str) -> Link {
         None => (raw, None),
     };
     let path = percent_decode(path);
+    // A key spelled to pass for a path: no document says which machine.
+    if let (Some(on), _) = split_place(&path)
+        && split_place(cwd).0 != Some(on)
+    {
+        return Link::Refused("This file is on another machine and was not opened.".into());
+    }
     let (path, mut line, mut column) = strip_location(&path);
     if let Some((l, c)) = fragment.and_then(fragment_location) {
         line = Some(l);
@@ -782,6 +788,13 @@ mod tests {
             classify(root, "hub:pc//etc/hosts"),
             Link::Refused(_)
         ));
+        for key in ["hub%3Apc//etc/hosts", r"hub%3Apc/C:\w\a.png"] {
+            for cwd in ["/w", root] {
+                assert!(matches!(classify(cwd, key), Link::Refused(_)), "{key}");
+                let image = classify_in_document(&format!("{cwd}/a.md"), key);
+                assert!(matches!(image, DocumentLink::Other(Link::Refused(_))));
+            }
+        }
     }
 
     fn file(path: &str, line: Option<u32>, column: Option<u32>, kind: FileKind) -> Link {

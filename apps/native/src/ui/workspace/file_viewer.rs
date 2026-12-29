@@ -1019,7 +1019,10 @@ impl PreviewPane {
         let root = root
             .filter(|r| !r.is_empty())
             .or_else(|| (!self.explorer.root.is_empty()).then(|| self.explorer.root.clone()))
-            .unwrap_or_else(|| self.default_root(cx));
+            .unwrap_or_else(|| {
+                self.explorer.session = self.session().to_owned();
+                self.default_root(cx)
+            });
         if root != self.explorer.root {
             self.explorer.expanded.clear();
             // Reveal the open file's folders.
@@ -2296,6 +2299,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let pane = cx.new(|cx| {
             let mut pane = PreviewPane::new(workspace, presentation, &state, window, cx);
+            pane.explorer.session = owner;
             pane.show_explorer(Some(root), cx);
             pane
         });
