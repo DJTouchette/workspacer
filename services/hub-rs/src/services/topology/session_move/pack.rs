@@ -8,11 +8,12 @@ use super::{
     scan::{Found, Reading, Repo, Scan, hex, link_text, scan},
 };
 use crate::services::platform::{blocking, paths};
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::{
     collections::{BTreeMap, HashSet},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Pack the work in `folder`'s worktree into `out`, a folder of this move's
@@ -21,6 +22,40 @@ use std::{
 /// removing that folder removes everything.
 pub async fn pack(folder: &Path, have: &[String], out: &Path) -> Result<Manifest> {
     pack_within(folder, have, out, MAX_BYTES, &|| {}).await
+}
+
+/// What a folder holds, read before anything is packed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    /// The top of the folder's worktree.
+    pub root: PathBuf,
+    pub branch: Option<String>,
+    /// How many files differ from the last commit, and their size.
+    pub changed_files: u64,
+    pub changed_bytes: u64,
+    pub stays_behind: NotSent,
+}
+
+/// What a move of `folder` would find, or why there can be none. Only reads.
+pub async fn look(folder: &Path) -> Result<Look> {
+    let repo = Repo::open(folder).await?;
+    let scratch = tempfile::tempdir()?;
+    let scan = scan(&repo, scratch.path(), Reading::Original).await?;
+    let files = sent_files(&scan);
+    let bytes = files.iter().map(|file| file.size).sum();
+    if bytes > MAX_BYTES {
+        let limit = MAX_BYTES;
+        return Err(MoveError::TooLarge { bytes, limit });
+    }
+    let gone = |path: &&String| !scan.working.contains_key(*path);
+    Ok(Look {
+        root: repo.root.clone(),
+        branch: scan.branch.clone(),
+        changed_files: (files.len() + scan.committed.keys().filter(gone).count()) as u64,
+        changed_bytes: bytes,
+        stays_behind: not_sent(&repo, &scan).await?,
+    })
 }
 
 /// [`pack`] with its limit, and `between` run after the objects are written

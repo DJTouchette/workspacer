@@ -1,8 +1,13 @@
 ---
-title: "Session move: packing a folder's work for the same project on another machine"
+title: "Session move: a session's work continues on another machine"
 tags: [hub, rust, git, worktree, federation, multi-machine, data-safety, security]
 related_paths:
   - "services/hub-rs/src/services/topology/session_move/mod.rs"
+  - "services/hub-rs/src/services/topology/session_move/driver.rs"
+  - "services/hub-rs/src/services/topology/session_move/parts.rs"
+  - "services/hub-rs/src/services/topology/session_move/host.rs"
+  - "services/hub-rs/src/services/topology/session_move/journal.rs"
+  - "services/hub-rs/tests/session_moves.rs"
   - "services/hub-rs/src/services/topology/session_move/scan.rs"
   - "services/hub-rs/src/services/topology/session_move/pack.rs"
   - "services/hub-rs/src/services/topology/session_move/unpack.rs"
@@ -14,12 +19,77 @@ owner: Damien Touchette
 last_reviewed: 2026-12-29
 ---
 
-# Session move: packing and unpacking a folder's work
+# Session move
 
-`services/hub-rs/src/services/topology/session_move` is a library for a move
-between two linked hubs. It has no bus method, no UI and no session logic, and
-nothing calls it yet. It is not a **Handoff**, which continues a Session with
-another Provider.
+A move continues a session on another machine, with its uncommitted work: a new
+session starts in a new worktree there, and the old one stays as it is, marked
+with where it went on. It is not a **Handoff**, which continues a Session with
+another Provider. No app shows it yet.
+
+## The hub's part
+
+The hub the user is at is the **driver** (`driver.rs`). One of source and
+target is that hub, the other one linked hub; both directions run the same
+steps. For the part that is here the driver calls `parts.rs` directly, for the
+other one over the link as `hub:<peer>/moves.*`. No link back is needed.
+
+`look`, `folders` (the check) -> `brief` -> `have` -> `pack` -> `receive` ->
+`read`/`write` -> `unpack` -> `start` -> `release`. The brief comes before the
+pack, because the agent that writes it may change files.
+
+**An answer says who decided.** A part method answers `{"done": ...}`,
+`{"refused": "sentence"}` or `"working"`; a bus error therefore means that
+nobody answered, or that the other hub is older or does not allow it. A slow
+step goes on in a task of its own and the caller asks again.
+
+**Asking again is looking up.** Every part method reads its journal first and
+answers what was done. There is no separate status method. The driver repeats
+a call only for that reason.
+
+**The new session's id is on disk before the launch.** After a lost launch the
+hub asks its lifecycle record and the engine about that id: running, never
+started, or not known, which is an error and not a guess. `Journal::change`
+is an atomic write that is synced.
+
+**The source is marked last.** `moves.release` needs the digest the target
+reported, the same as was packed, and then a fresh fingerprint, the same last
+turn and an idle session. Otherwise it answers `changed` and marks nothing.
+`continuedOn` and `movedFrom` reach the rows through `journal::Marks`.
+
+**A restart continues nothing.** The driver turns unfinished moves into
+`stopped`. A cancel discards on the target and then on the source. It is
+refused once a session started there; while that is not known, the move stays
+`stopped` and says so. `discard` keeps a worktree somebody has used (compared
+with `traces`, taken when the hub last did something there).
+
+**Who may call.** `admission::move_caller`: `moves.*` only a linked hub with an
+operator credential, `sessions.move*` only the user's own operator clients. An
+agent's `session:` token, a facade token, a plugin and a client's own
+`hub:<peer>/moves.*` are refused. Each row belongs to the credential that
+opened it. Sending to a hub also needs its link's `dispatch`.
+
+**Access.** The new session gets the source's permission mode. Full access goes
+along only with `fullAccess: true` from the user, else the new session asks.
+Profile, MCP items, account and parent stay behind.
+
+On disk: `<config dir>/session-moves/`: `moves.json` (driver), `source.json`,
+`target.json`, and one folder of data for each open move in `source/` and
+`target/`. An open row is cleaned up after 7 days. A journal that cannot be
+read makes every method refuse, and the hub still starts.
+
+A session cannot be moved while it works or waits for an answer, if it is a
+Fleet Manager or the assistant, has running child sessions, runs on a linked
+hub or Node, was started by a plugin's launch integration, or uses an ACP agent
+(`host.rs`). Dependency folders are not linked and no review start is recorded
+on the target; the project's setup commands do run.
+
+`tests/session_moves.rs` runs two real hubs through a proxy that can cut the
+link, with a made-up `Host` (`Options::move_host`), and one hub with its real
+engine and a made-up `claude`.
+
+# Packing and unpacking a folder
+
+The library below knows nothing of sessions or the bus.
 
 The order of calls: `have` on the target, `pack` on the source, the manifest
 and `objects.pack` over the link, `unpack` on the target, then `fingerprint` on
@@ -79,6 +149,9 @@ On the target, `cleanup(project, id)` removes the record in
 that joined the project stays, after a failure too: git may already rely on it
 for something else, and collects what nothing refers to by itself.
 
+`discard(project, id, traces)` also removes a worktree that is done, with its
+branch, but only while nobody has touched it.
+
 ## Limits
 
 - 2 GiB of changed files, and of data file (`MAX_BYTES`).
@@ -92,7 +165,7 @@ for something else, and collects what nothing refers to by itself.
 
 ## Validation
 
-`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. The
-tests use real repositories; they ran on Linux only. See
+`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. They
+use real repositories; they ran on Linux only. See
 [worktree artifact cleanup](worktree-artifact-cleanup.md) for the allocation
 record that a finished worktree gets like any other.

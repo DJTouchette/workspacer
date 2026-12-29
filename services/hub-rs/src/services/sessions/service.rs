@@ -262,12 +262,19 @@ pub(crate) async fn install(
     let titles =
         title_worker.map(|(utilities, offers)| service.clone().run_titles(utilities, offers));
     let queue_worker = queue_kicks.map(|kicks| service.clone().run_queue(kicks));
-    // A site an agent waits for is on its row at once.
-    let site_asks = services.site_asks.take_changes().map(|mut changes| {
+    // A site an agent waits for, and where a session was moved to, is on its
+    // row at once.
+    let marked = [
+        ("browser question", services.site_asks.take_changes()),
+        ("move", services.move_marks.take_changes()),
+    ]
+    .map(|(why, changes)| {
         let service = service.clone();
         async move {
-            while let Some(id) = changes.recv().await {
-                service.republish(&id, "browser question").await;
+            if let Some(mut changes) = changes {
+                while let Some(id) = changes.recv().await {
+                    service.republish(&id, why).await;
+                }
             }
             // Only the end of the hub drops the other side.
             std::future::pending::<()>().await
@@ -310,15 +317,9 @@ pub(crate) async fn install(
                     None => std::future::pending().await,
                 }
             };
-            let site_asks = async move {
-                match site_asks {
-                    Some(asks) => asks.await,
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 result = service.observe(updates) => result,
-                () = site_asks => bail!("browser question delivery stopped"),
+                _ = futures_util::future::join_all(marked) => bail!("row mark delivery stopped"),
                 () = queue => bail!("message queue worker stopped"),
                 () = watch => bail!("link watch stopped"),
                 () = decisions => bail!("ticket decision delivery stopped"),

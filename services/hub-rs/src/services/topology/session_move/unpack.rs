@@ -16,6 +16,7 @@ use crate::services::{
     platform::{atomic_json, blocking, paths},
     workspace::worktrees::{record_allocation, review_worktree, slug},
 };
+use claudemon::daemon::WorktreeMaintenance;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -181,6 +182,49 @@ pub async fn cleanup(project: &Path, id: &str) -> Result<bool> {
         }
     }
     Ok(removed)
+}
+
+/// Remove everything the move `id` made in `project`, a worktree that arrived
+/// whole and its branch included, as long as nobody has touched it: `left` is
+/// what [`super::traces`] said when this hub last did something there. Without
+/// it the worktree must hold what arrived and nothing else. Otherwise
+/// [`MoveError::AlreadyInUse`], and nothing is removed. The caller makes sure
+/// that no session runs in it.
+pub async fn discard(project: &Path, id: &str, left: Option<&str>) -> Result<()> {
+    let moves = Moves::open(project, id).await?;
+    moves.remove_waiting()?;
+    let Some(record) = moves.record()? else {
+        return Ok(());
+    };
+    if !record.done || std::fs::symlink_metadata(&record.path).is_err() {
+        return moves.remove(&record).await;
+    }
+    let used = || MoveError::AlreadyInUse(record.path.display().to_string());
+    let own = Repo::open(&record.path).await.map_err(|_| used())?;
+    // Nothing starts in it from here on.
+    let _lease = WorktreeMaintenance::acquire_git_dir(&own.git_dir).map_err(|_| used())?;
+    let untouched = match left {
+        Some(left) => super::traces(&record.path)
+            .await
+            .is_ok_and(|now| now == left),
+        None => {
+            let look = super::look(&record.path).await;
+            look.is_ok_and(|look| look.stays_behind.ignored.names.count == 0)
+                && super::fingerprint(&record.path)
+                    .await
+                    .is_ok_and(|now| now.digest == record.digest)
+        }
+    };
+    if !untouched || moves.branch_is_untouched(&record).await? != Some(true) {
+        return Err(used());
+    }
+    let path = paths::git_argument(&record.path)?;
+    let args = ["worktree", "remove", "--force", "--force", &path];
+    moves.repo.git.text(&args, None).await?;
+    let reference = format!("refs/heads/{}", record.branch);
+    let args = ["update-ref", "-d", &reference, &record.head];
+    moves.repo.git.text(&args, None).await?;
+    Ok(std::fs::remove_file(moves.file())?)
 }
 
 impl Record {

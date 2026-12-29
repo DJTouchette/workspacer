@@ -2,8 +2,13 @@
 //!
 //! [`pack`] reads a folder and writes one data file and a [`Manifest`];
 //! [`unpack`] makes a new worktree from them and proves it identical;
-//! [`fingerprint`] says whether a folder has changed since. Nothing here talks
-//! to the bus: the caller moves the manifest and the file between two hubs.
+//! [`fingerprint`] says whether a folder has changed since. None of these
+//! talks to the bus.
+//!
+//! The rest carries a whole session over a link between two hubs. The hub its
+//! user is at drives (`driver`); each hub plays the source or the target
+//! (`parts`, `moves.*` for a linked hub), remembers what it did (`journal`)
+//! and reaches its sessions through a port ([`Host`]).
 //!
 //! The work is carried as git objects in one pack: the commits the target
 //! lacks, a tree of what is staged and a tree of the files as they are on
@@ -11,11 +16,15 @@
 //! setting would make of them ([`NotSent::line_endings`] is the exception).
 //!
 //! What must always hold is in `.rivet/context/modules/session-move.md`.
+mod driver;
 mod error;
 mod git;
 mod have;
+mod host;
+mod journal;
 mod names;
 mod pack;
+mod parts;
 mod scan;
 mod unpack;
 
@@ -24,11 +33,24 @@ mod tests;
 
 pub use error::MoveError;
 pub use have::{have, known};
-pub use pack::pack;
-pub use scan::{Fingerprint, fingerprint};
-pub use unpack::{Unpacked, cleanup, unpack};
+pub use host::{Activity, Brief, Host, Launch, Session, Started};
+pub(crate) use journal::Marks;
+use journal::Released;
+pub use pack::{Look, look, pack};
+pub use scan::{Fingerprint, fingerprint, traces};
+pub use unpack::{Unpacked, cleanup, discard, unpack};
 
+use crate::{
+    Caller, Registrar,
+    federation::Routes,
+    services::{Services, namespaces::Context},
+};
+use anyhow::ensure;
+use driver::Driver;
+use parts::{Parts, Who};
 use serde::{Deserialize, Serialize};
+use std::{sync::Arc, time::Duration};
+use workspacer_kernel::methods;
 
 pub type Result<T> = std::result::Result<T, MoveError>;
 
@@ -144,4 +166,156 @@ pub struct Manifest {
     pub digest: String,
     pub data: DataFile,
     pub not_sent: NotSent,
+}
+
+/// Stops what the moves do when the hub ends. What was reached is on disk.
+pub(crate) struct Owner(Arc<Parts>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        journal::lock(&self.0.tasks).abort_all();
+    }
+}
+
+/// What one part of a move asks of the other hub.
+const PART_METHODS: [&str; 13] = [
+    methods::MOVES_LOOK,
+    methods::MOVES_BRIEF,
+    methods::MOVES_PACK,
+    methods::MOVES_READ,
+    methods::MOVES_RELEASE,
+    methods::MOVES_DROP,
+    methods::MOVES_FOLDERS,
+    methods::MOVES_HAVE,
+    methods::MOVES_RECEIVE,
+    methods::MOVES_WRITE,
+    methods::MOVES_UNPACK,
+    methods::MOVES_START,
+    methods::MOVES_DISCARD,
+];
+
+/// Registers `moves.*` for linked hubs and `sessions.move*` for the user, on
+/// a hub that runs agents. The caller is outside any context's install.
+pub(crate) fn install(
+    registrar: &mut Registrar,
+    services: &Services,
+    routes: Routes,
+) -> anyhow::Result<Option<Owner>> {
+    let host = services.host.move_host.clone();
+    let native = || host::Native::new(services).map(|host| host as Arc<dyn Host>);
+    let (Some(directory), Some(host)) = (services.configured_dir(), host.or_else(native)) else {
+        return Ok(None);
+    };
+    let directory = directory.join("session-moves");
+    let marks = services.move_marks.clone();
+    let opened = Parts::open(host, &directory, marks, routes.clone()).and_then(|parts| {
+        let hub = services.handle.clone();
+        let driver = Driver::open(parts.clone(), &directory, routes, hub)?;
+        Ok((parts, driver))
+    });
+    // A record that cannot be read stops the moves, not the hub: without it
+    // a move could do something twice.
+    let opened = opened.map_err(|error| {
+        tracing::error!(error = format!("{error:#}"), "sessions cannot be moved");
+        format!(
+            "Sessions cannot be moved now: the record of earlier moves cannot be read ({error:#})."
+        )
+    });
+    let parts = opened.clone().map(|(parts, _)| parts);
+    let driver = opened.map(|(_, driver)| driver);
+
+    registrar.enter(Context::Topology);
+    for method in PART_METHODS {
+        let parts = parts.clone();
+        registrar.handler(method, move |caller, params| {
+            let parts = parts.clone();
+            async move {
+                let parts = parts.map_err(anyhow::Error::msg)?;
+                let who = linked_hub(&caller, &parts)?;
+                Ok(serde_json::to_value(
+                    parts.answer(&who, method, params).await,
+                )?)
+            }
+        });
+    }
+    registrar.leave();
+
+    registrar.enter(Context::Sessions);
+    let driver_for = {
+        let driver = driver.clone();
+        move |caller: &Caller| -> anyhow::Result<Arc<Driver>> {
+            in_person(caller)?;
+            driver.clone().map_err(anyhow::Error::msg)
+        }
+    };
+    let get = driver_for.clone();
+    registrar.typed(methods::SESSIONS_MOVE_CHECK, move |caller, ask| {
+        let driver = get(&caller);
+        async move { driver?.check(&ask).await }
+    });
+    let get = driver_for.clone();
+    registrar.typed(methods::SESSIONS_MOVE, move |caller, ask| {
+        let driver = get(&caller);
+        async move { driver?.begin(ask).await }
+    });
+    let get = driver_for.clone();
+    registrar.handler(methods::SESSIONS_MOVES, move |caller, _| {
+        let moves = get(&caller).map(|driver| driver.list());
+        async move { moves }
+    });
+    let get = driver_for.clone();
+    registrar.typed(methods::SESSIONS_MOVE_RESUME, move |caller, named| {
+        let resumed = get(&caller).and_then(|driver| driver.resume(&named));
+        async move { resumed }
+    });
+    registrar.typed(methods::SESSIONS_MOVE_CANCEL, move |caller, named| {
+        let cancelled = driver_for(&caller).and_then(|driver| driver.cancel(&named));
+        async move { cancelled }
+    });
+    registrar.leave();
+
+    let (Ok(parts), Ok(driver)) = (parts, driver) else {
+        return Ok(None);
+    };
+    let owner = Owner(parts.clone());
+    let expiring = parts.clone();
+    journal::lock(&parts.tasks).spawn(async move {
+        let mut hours = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            hours.tick().await;
+            expiring.expire().await;
+            if let Err(error) = driver.expire() {
+                tracing::warn!(%error, "old moves were not ended");
+            }
+        }
+    });
+    Ok(Some(owner))
+}
+
+/// A linked hub that may do here what a move does. `admission` has refused
+/// the others already.
+fn linked_hub(caller: &Caller, parts: &Parts) -> anyhow::Result<Who> {
+    ensure!(
+        caller.federated
+            && caller.scope == "operator"
+            && caller.plugin_id.is_empty()
+            && !caller.token_id.is_empty(),
+        "Only a linked hub with Full control may call this."
+    );
+    Ok(Who {
+        owner: caller.token_id.clone(),
+        hub: parts.link_of(&caller.token_id),
+    })
+}
+
+/// The user at one of their own clients with Full control.
+fn in_person(caller: &Caller) -> anyhow::Result<()> {
+    ensure!(
+        !caller.federated
+            && caller.scope == "operator"
+            && caller.plugin_id.is_empty()
+            && !caller.hub_service,
+        "Only you can move a session, from a computer or a device with Full control."
+    );
+    Ok(())
 }

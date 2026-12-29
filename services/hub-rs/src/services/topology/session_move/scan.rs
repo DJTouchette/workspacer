@@ -92,6 +92,26 @@ pub async fn fingerprint(folder: &Path) -> Result<Fingerprint> {
         .fingerprint(&repo.format))
 }
 
+/// One text for everything a person could have done in `folder` since: its
+/// [`fingerprint`], and the names, sizes and times of the ignored files.
+pub async fn traces(folder: &Path) -> Result<String> {
+    let repo = Repo::open(folder).await?;
+    let scratch = tempfile::tempdir()?;
+    let scan = scan(&repo, scratch.path(), Reading::Original).await?;
+    let mut text = format!("{:?}\n", scan.fingerprint(&repo.format));
+    for path in &scan.ignored {
+        let found = std::fs::symlink_metadata(repo.root.join(path.trim_end_matches('/')))?;
+        // The time of a folder says too little to be worth a wrong answer.
+        let at = if found.is_dir() {
+            None
+        } else {
+            Some((found.len(), found.modified().ok()))
+        };
+        text += &format!("{path:?} {at:?}\n");
+    }
+    Ok(hex(&sha2::Sha256::digest(text)))
+}
+
 impl Repo {
     pub async fn open(folder: &Path) -> Result<Self> {
         let folder = paths::canonicalize(folder)?;

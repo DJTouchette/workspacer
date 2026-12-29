@@ -296,6 +296,16 @@ to idle) also reads the window whole. Inline chat image previews
 still resolve paths on this machine.
 
 
+## Moving a session's work over a link
+
+`moves.*` are for a linked hub alone: `admission::move_caller` refuses them to
+every caller that is not federated, a client's own `hub:<peer>/moves.*`
+included, and `services/topology/session_move` keeps each move to the
+credential that opened it. A link needs an operator credential there; sending
+work also needs `dispatch` on this side, bringing work here does not. The
+mark `continuedOn` names a link only if this hub has one with that same
+credential (`Routes::peer_presenting`). See [session move](session-move.md).
+
 ## Credentials, files, and verification
 
 POSIX mode 0600 is not a Windows ACL assertion. The node credential exposure
