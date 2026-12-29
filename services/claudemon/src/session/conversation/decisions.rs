@@ -323,18 +323,22 @@ pub(super) fn place(items: &mut Vec<ConversationItem>, known: &[Decision]) {
         if held {
             continue;
         }
-        let call = decision.tool_use_id.as_deref();
-        let spot = match call {
+        let by_time = || {
+            let when = at(decision.timestamp.as_ref())?;
+            items
+                .iter()
+                .position(|i| time_of(i).is_some_and(|t| t > when))
+                .filter(|ix| *ix > 0)
+        };
+        let spot = match decision.tool_use_id.as_deref() {
             Some(call) => items
                 .iter()
                 .position(|i| matches!(i, ConversationItem::ToolUse { id, .. } if id == call))
-                .map(|ix| ix + 1),
-            None => at(decision.timestamp.as_ref()).and_then(|when| {
-                items
-                    .iter()
-                    .position(|i| time_of(i).is_some_and(|t| t > when))
-                    .filter(|ix| *ix > 0)
-            }),
+                .map(|ix| ix + 1)
+                // A command of a Codex script has an id of its own while it
+                // runs; the replayed history only has the script's.
+                .or_else(|| call.starts_with("exec-").then(by_time).flatten()),
+            None => by_time(),
         };
         if let Some(spot) = spot {
             items.insert(spot, ConversationItem::Decision(decision.clone()));

@@ -37,6 +37,7 @@ mod models;
 mod persistent;
 mod prompt;
 mod reattach;
+mod refusals;
 mod requests;
 mod rpc;
 mod spawn;

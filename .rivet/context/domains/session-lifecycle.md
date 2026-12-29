@@ -730,6 +730,8 @@ rather than the mode change.
   that `result` carries `is_error: true` with the agent's own closing words:
   no error. A terminal (PTY) Claude's refusals are not read; it has a
   `PermissionDenied` hook for them.
+- Codex at a sandboxed access level follows the same rule (`codex/refusals.rs`).
+  At `ask` and full access its refusals stay ordinary failures.
 - A PTY Claude's failed turn fires the `StopFailure` hook and never `Stop`.
 - A usage window past its `resets_at` is empty whatever its last percentage
   says: nothing reads an idle Session's account again (kernel `usage`).
