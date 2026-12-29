@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Reply, Settled};
 use crate::sessions::attachments::{
-    AttachmentSource, MAX_ATTACHMENT_BYTES, normalize_clipboard, thumbnail, validate_attachment,
+    AttachmentSource, normalize_clipboard, prepare, read_file, thumbnail,
 };
 use crate::sessions::checkpoints::{
     CheckpointList, RestorePlan, RestoreTarget, TurnDiff, valid_restore_id, valid_session_id,
@@ -837,7 +837,9 @@ impl Request {
                 let (name, bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
                     match source {
                         AttachmentSource::Image { name, bytes } => {
-                            normalize_clipboard(name, &bytes)
+                            let (name, bytes) = normalize_clipboard(name, &bytes)?;
+                            let bytes = prepare(&name, bytes)?;
+                            Ok((name, bytes))
                         }
                         #[cfg(target_os = "windows")]
                         AttachmentSource::WindowsClipboard => {
@@ -859,28 +861,10 @@ impl Request {
                                 image::DynamicImage::ImageRgba8(image),
                             )
                         }
-                        AttachmentSource::File(path) => {
-                            use std::io::Read;
-                            let file = std::fs::File::open(&path)?;
-                            ensure!(
-                                file.metadata()?.len() <= MAX_ATTACHMENT_BYTES as u64,
-                                "Attachment exceeds 8 MiB"
-                            );
-                            let mut bytes = Vec::new();
-                            file.take((MAX_ATTACHMENT_BYTES + 1) as u64)
-                                .read_to_end(&mut bytes)?;
-                            Ok((
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                                bytes,
-                            ))
-                        }
+                        AttachmentSource::File(path) => read_file(&path),
                     }
                 })
                 .await??;
-                validate_attachment(&name, bytes.len())?;
                 let size = bytes.len();
                 let response = backend.call(methods::FILES_UPLOAD, json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
                 let path = crate::sessions::state::Uploaded::parse(&response)
