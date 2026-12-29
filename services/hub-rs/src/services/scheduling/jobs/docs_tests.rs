@@ -99,6 +99,7 @@ fn canonical_spec_fields_and_kinds_remain_documented() {
         at: "09:00".into(),
         days: vec![1],
         once: "2026-09-01T09:00:00Z".into(),
+        event: "checks-failed".into(),
     };
     let job = Job {
         id: "fixture".into(),

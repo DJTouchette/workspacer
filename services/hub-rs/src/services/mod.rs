@@ -467,6 +467,10 @@ impl Services {
         if let (Some(jobs), Some(config)) = (&jobs, &config) {
             jobs.service.attach_config(config.clone());
         }
+        if let Some(jobs) = &jobs {
+            jobs.service
+                .attach_providers(pull_requests.clone(), tickets.clone());
+        }
 
         let outside = match (&configured, &host.home_dir) {
             (Some(directory), Some(home)) => Some(Arc::new(sessions::outside::Outside::new(

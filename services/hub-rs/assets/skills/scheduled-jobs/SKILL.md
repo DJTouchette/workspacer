@@ -1,12 +1,13 @@
 ---
 name: scheduled-jobs
-description: Create or change a Workspacer scheduled job (a recurring or one-off routine the hub runs unattended) by proposing it for the user to approve. Use whenever the user asks for something to happen on a schedule, later, or on demand without them.
+description: Create or change a Workspacer scheduled job (a recurring or one-off routine the hub runs unattended) by proposing it for the user to approve. Use whenever the user asks for something to happen on a schedule, later, when something else happens (a new pull request, failed checks, an assigned ticket, a finished session), or on demand without them.
 ---
 
 # Write a scheduled job
 
 Jobs are how Workspacer does work while nobody is watching: on an interval, at
-a daily time, once, or on demand, the hub spawns an agent with a prompt, runs a
+a daily time, once, when something happens (a pull request, failed checks, a
+ticket, a finished session), or on demand, the hub spawns an agent with a prompt, runs a
 shell command, or calls a capability. The apps only show jobs and let the user
 approve, pause, run or remove them. There is no form, so writing and changing
 a job is your part.

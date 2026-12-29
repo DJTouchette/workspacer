@@ -793,7 +793,9 @@ impl Workspace {
         self.settle_setup_terminal(cx);
         if !self.terminal.loaded {
             self.terminal.loaded = true;
-            if let Some(path) = &self.settings_path {
+            if self.owns_window()
+                && let Some(path) = &self.settings_path
+            {
                 self.terminal.remembered =
                     term::load_remembered(&term::remembered_path(path, &self.project_scope));
             }
@@ -892,7 +894,8 @@ impl Workspace {
         }
         if remembered != self.terminal.remembered {
             self.terminal.remembered = remembered;
-            if let Some(path) = &self.settings_path
+            if self.owns_window()
+                && let Some(path) = &self.settings_path
                 && let Err(error) = term::save_remembered(
                     &term::remembered_path(path, &self.project_scope),
                     &self.terminal.remembered,
@@ -963,7 +966,7 @@ impl Workspace {
             .cloned();
         let state = self.view.sessions.terminals.get(agent.as_str()).cloned();
         let view = self.terminal.views.get(agent.as_str()).cloned();
-        let height = window.viewport_size().height
+        let height = self.chat_size(window).height
             * if self.terminal.tall {
                 PANEL_SHARE_TALL
             } else {

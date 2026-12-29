@@ -252,6 +252,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PR_SEARCH,
     methods::PR_INBOX,
     methods::PR_SUBMIT_REVIEW,
+    methods::PR_MERGE,
+    methods::PR_MARK_READY,
     methods::TICKETS_PROVIDERS,
     methods::TICKETS_MINE,
     methods::TICKETS_SEARCH,
@@ -851,6 +853,10 @@ pub mod methods {
     pub const PR_INBOX: &str = "pr.inbox";
     /// `pr.submitReview`
     pub const PR_SUBMIT_REVIEW: &str = "pr.submitReview";
+    /// `pr.merge`
+    pub const PR_MERGE: &str = "pr.merge";
+    /// `pr.markReady`
+    pub const PR_MARK_READY: &str = "pr.markReady";
     /// `tickets.providers`
     pub const TICKETS_PROVIDERS: &str = "tickets.providers";
     /// `tickets.mine`

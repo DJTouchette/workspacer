@@ -602,6 +602,7 @@ impl Agent {
             TurnOutcome::Failed | TurnOutcome::SignIn => Some("failed"),
             TurnOutcome::Limit => Some("limit"),
             TurnOutcome::Interrupted => Some("interrupted"),
+            TurnOutcome::Blocked => Some("blocked"),
             TurnOutcome::Finished | TurnOutcome::Stopped => None,
         }
     }
@@ -2843,6 +2844,7 @@ mod tests {
             ("sign_in", "failed", "failed"),
             ("limit", "limit", "limit"),
             ("interrupted", "interrupted", "interrupted"),
+            ("blocked", "blocked", "blocked"),
             ("stopped", "input", "stopped"),
             ("of a newer daemon", "input", "stopped"),
         ] {

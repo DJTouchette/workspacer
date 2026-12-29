@@ -621,6 +621,18 @@
       }
     },
     {
+      "name": "toolsAsk",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Launches that read what strangers wrote (a job started by an event): this hub's tools, but for a few that read the work's own pull request or ticket, and the library's MCP servers ask before each use instead of being allowed at the launch. Boolean only; a resume, fork, provider switch, handoff or respawn keeps it, and it can only narrow what the launch may do.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::spawn_plan::resolve|if params[\"toolsAsk\"] == true"
+        ]
+      }
+    },
+    {
       "name": "trackTask",
       "rust": {
         "observed": true,

@@ -821,6 +821,15 @@ impl Fixture {
                     json!({"status": "moved", "head": FIXTURE_HEAD})
                 }
             }
+            methods::PR_MERGE if self.options.rich => match params["action"].as_str() {
+                _ if params["commit"] != FIXTURE_HEAD => {
+                    json!({"status": "moved", "head": FIXTURE_HEAD})
+                }
+                Some("now") => json!({"status": "merged"}),
+                Some("when-ready") => json!({"status": "scheduled"}),
+                _ => json!({"status": "cancelled"}),
+            },
+            methods::PR_MARK_READY if self.options.rich => json!({"status": "ready"}),
             methods::PR_THREADS if self.options.rich => json!({"truncated": false, "unresolved": 1,
                 "threads": [
                     {"id": "T1", "path": "src/main.rs", "line": 2, "resolvable": true,
@@ -978,6 +987,7 @@ impl Fixture {
         for (section, key) in [
             ("agents", "fleetFullAccess"),
             ("agents", "sharedMemory"),
+            ("agents", "keepAwake"),
             ("ui", "simpleChat"),
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),
@@ -2077,6 +2087,10 @@ fn fixture_inbox_pull_request(url: &str) -> Option<Value> {
         .clone();
     pr["headCommit"] = json!(FIXTURE_HEAD);
     pr["mergeable"] = json!("clean");
+    let draft = pr["state"] == "draft";
+    pr["merge"] = json!({"head": FIXTURE_HEAD, "target": "main", "state": if draft { "draft" } else { "ready" },
+        "methods": ["squash", "merge", "rebase"], "canSchedule": false, "queue": false,
+        "canMarkReady": draft});
     pr["body"] = json!(
         "Every launch read `config.yaml` three times. It is read once now and passed along.\n\n- Adds `LaunchSettings`\n- Keeps the file lock as it was"
     );

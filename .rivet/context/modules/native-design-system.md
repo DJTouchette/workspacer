@@ -50,3 +50,17 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
   everything. `ui/tests/heavy_chat.rs` measures and pins these.
 - `simulate_input("a")` in GPUI tests sends three keystrokes, two of them empty, and draws
   for each; use `simulate_keystrokes` to time or count frames per key.
+- Anything in the chat that is sized by the room it has uses `Workspace::chat_size` /
+  `chat_fit` (`conversation/chat_room.rs`), not `window.viewport_size()`: a chat that shares
+  the window goes by its own column. Pages, sheets and menus stay window-sized. A position
+  taken from a mouse event is in window coordinates; subtract the workspace's origin, or use
+  `gpui::anchored()`.
+- In GPUI tests `debug_bounds` keeps the last bounds of an element that is no longer drawn:
+  call `window.clear_debug_bounds()` and redraw before asserting that something is gone.
+- A chat beside the first one is a second `Workspace` with `Role::SideChat`
+  (`conversation/side_chat.rs`, which has the table of what each side owns). Code that belongs
+  to the window checks `owns_window()`, and a side chat hands such work over with
+  `ask_window`: updating the window's workspace directly panics when that one is drawing it.
+  A new action goes on one of the lists in `ui/tests/side_chat.rs`. An action a side chat
+  passes on (`cx.propagate()`) reaches the window's handlers too, so chat actions are
+  registered through `chat_action`, which skips the first chat then.

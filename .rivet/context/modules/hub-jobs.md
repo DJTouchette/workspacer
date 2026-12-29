@@ -3,6 +3,7 @@ title: "Hub Jobs: recurring/one-off tasks (spawn an agent, call a capability, ru
 tags: [hub, rust, jobs, scheduler, automation, security-invariant, desktop]
 related_paths:
   - "services/hub-rs/src/services/scheduling/jobs.rs"
+  - "services/hub-rs/src/services/scheduling/jobs/events.rs"
   - "services/hub-rs/src/services/workspace/worktrees/reuse.rs"
   - "services/hub-rs/src/services/scheduling/jobs/reference_tests.rs"
   - "services/hub-rs/src/services/scheduling/jobs/docs_tests.rs"
@@ -71,6 +72,43 @@ free a worktree by themselves; for the rest somebody has to end the session. A
 squash-merged branch whose remote-tracking ref was pruned reads as unpushed, so
 its worktree is kept.
 
+## Event triggers (`trigger.kind: "event"`)
+
+`scheduling/jobs/events.rs` asks `workspace::pull_requests` (`search`, and
+`inbox::mine` for checks) and `workspace::tickets::mine` every 2 minutes, and
+`sessions.snapshots` every 30 seconds, only while an enabled job wants it. It is
+not an adapter of the link watch: that one follows what a session is *linked*
+to, and a new pull request has no session. `jobs-events.json` holds, per job,
+since when it watches, what it has seen, what waits and its starts of the day.
+Pausing a job drops all of that, so resuming never replays.
+
+- **Loops.** `Service::whose`/`origin` say which job made a pull request or a
+  session: the row's `jobId`, through `parentSessionId` and `continuesFrom`; for
+  a pull request the sessions linked to it as author that began before it was
+  opened, else the job whose worktree is on its branch. `may_start` refuses the
+  job itself and every job with an event trigger when the maker has one too (or
+  is deleted), so a chain is one step long. A `branch` link of a session that is
+  no job's proves nothing (it only sits in the same folder). One opened during a
+  run and not known to be somebody's is held for 6 minutes; if it is the user's
+  own it is then skipped, visibly. A ticket has no link at all, so one filed
+  while any event job worked is skipped, visibly. Checks are also limited to one start until they pass again.
+- **Bursts.** One run a job, 3 at work over all event jobs, 5 an hour, 20 a day,
+  20 waiting. All of it is decided in `due_events`, under the scheduler's lock.
+- **Untrusted text.** `Happening::new` is the only way text gets in: every part
+  goes through `link_updates::quote`. It is appended after `fill_prompt`, so an
+  `{{output}}` in it stays as it is. The launch says `skipPermissions: false`:
+  neither `agents.jobFullAccess` nor `claude.skipPermissionsDefault` applies,
+  and `access` reports the same to the Jobs page. It also says
+  `toolsAsk: true`: Claude is not given `mcp__workspacer` as a whole but only
+  `UNASKED_TOOLS` (not all that are marked read-only: `read_file` opens any
+  path), Codex asks by itself,
+  and other providers get no facade. Without it an agent in `default` mode could
+  call `spawn_agent` with `skipPermissions` unasked. It is in the launch record,
+  and resumes, forks, provider switches, handoffs and respawns keep it.
+- A tracker's (or the checks') first good read is the baseline, not news, so one
+  that was signed out does not flood. A hub before this feature drops an
+  `event` row from `jobs.json` at its next save.
+
 ## Ownership and entry points
 
 The hub owns job validation, storage, scheduling, execution, and history in
@@ -115,6 +153,7 @@ spec authority; the UI is an editor over that contract.
 | `interval` | `everyMinutes >= 1`; reanchors from now after a due tick; a restart keeps the remaining wait |
 | `daily` | `at` in HH:MM, hub-local time; `days` is 0–6 (Sunday–Saturday), empty means daily |
 | `once` | `once` is RFC3339; disables at fire time even if execution fails |
+| `event` | `event` names what it waits for; see “Event triggers” |
 | `manual` | Runs through `jobs.run`, without a scheduled next time |
 
 Actions are `spawn` (cwd and prompt required), `call` (method required), or

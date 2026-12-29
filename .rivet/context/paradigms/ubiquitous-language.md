@@ -54,11 +54,11 @@ dedicated rename PRs listed in §7 of the plan.
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |
-| **Decision** | How a Pending request was settled: subject, outcome, note, answers. A `ConversationItem` (`decision`) kept with the Conversation, naming the tool call it was about. It does not say who decided, and secret answers and Elicitation answers are left out. | `verdict` for the record; `resolved` |
+| **Decision** | How a Pending request was settled: subject, outcome, note, answers. Also a tool call the provider refused by itself (`blocked`), which was never a Pending request. A `ConversationItem` (`decision`) kept with the Conversation, naming the tool call it was about. It does not say who decided, and secret answers and Elicitation answers are left out. | `verdict` for the record; `resolved` |
 | **Reaction** | One emoji of a fixed set (`workspacer_kernel::reactions`) that the user or the agent (`by`) leaves on one message of a Conversation, at most one each per message. Kept by the engine beside the Decisions, but not a `ConversationItem`: it can be changed or taken back. Names its message by `message_id`. Never starts a turn or settles a Pending request. Offered in the Lookout's chat only (`sessions.react`, `lookout.react`). | `like`, `emoji` for the thing itself |
 | **Message** / **Message queue** | Text sent to a Session. The Hub holds the per-Session **Message queue** until the turn ends. | bare `queue` |
 | **Turn** | One user message plus the agent's response, up to stop. | |
-| **Turn end** | How a Session's last Turn ended: `finished`, `failed`, `limit`, `sign_in`, `stopped` (the user) or `interrupted` (its process was stopped under it), with the reason and the time. `TurnEnd` / `TurnOutcome` in the kernel, `last_turn` on the engine's row, `lastTurn` on the Hub's. Absent while a Turn runs. | reading success off a `working → idle` change |
+| **Turn end** | How a Session's last Turn ended: `finished`, `failed`, `limit`, `sign_in`, `stopped` (the user), `interrupted` (its process was stopped under it) or `blocked` (refused a permission without anybody being asked, and nothing worked after it), with the reason and the time. `TurnEnd` / `TurnOutcome` in the kernel, `last_turn` on the engine's row, `lastTurn` on the Hub's. Absent while a Turn runs. | reading success off a `working → idle` change |
 | **Held queue** | Queued messages kept back because the last Turn did not finish (`queueHeld`). Derived from the Turn end; Send (`sessions.queueResume`) releases it. | `paused` (a refused or uncertain send) |
 | **Quiet** | A Session mid-turn with no sign of life for minutes and no tool running (`quiet_since` / `quietSince`). Shown as "No activity for N min". | `stuck`, `hung`: nobody knows that it is |
 | **Turn checkpoint** | The engine's git snapshots of a Session's work tree when a Turn starts and ends (`refs/workspacer/checkpoints/<session>/<turn>/{start,end}`), for every Provider: the Turn's diff, and "Restore files to before this turn" with Undo. Bus `sessions.checkpoints`, `sessions.turnDiff`, `sessions.restoreCheckpoint`. Not the Claude CLI's own file checkpoints behind `sessions.rewindFiles`. | `snapshot` (that is the Hub's Session projection), `rewind` for a restore |
@@ -145,7 +145,9 @@ dedicated rename PRs listed in §7 of the plan.
 | **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
 | **Layout** / **Layout preset** | The live window arrangement (`layout.*`) / a saved one (`layoutPresets.*`). | `sessions.list/save/load/delete` and `layouts.*` for presets (renamed) |
-| **Workspace** | The native window only. | |
+| **Workspace** | The native window only. In code also one chat with its connection: the window's own, or a Side chat's. | |
+| **Side chat** | A chat open beside the window's first one, on a Session of its own (`side_chat.rs`). | `pane`, `tab` |
+| **Split** | Two or three chats shown together and kept as one row. | `layout`, `group` |
 
 ## In code today
 

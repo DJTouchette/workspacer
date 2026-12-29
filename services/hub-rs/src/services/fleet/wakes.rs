@@ -1272,7 +1272,7 @@ pub fn failure_reason(row: &Value, reply: &str) -> Option<String> {
     // died failed its turn), which is told as one.
     let turn = TurnEnd::read(&row["lastTurn"]).filter(|_| !over(row));
     let raw = match &turn {
-        Some(turn) if turn.outcome.errored() => {
+        Some(turn) if turn.outcome.fell_short() => {
             let why = turn.why();
             // "Error:" is the transcript's marker, "API Error:" the provider's.
             why.strip_prefix("⚠️ Error: ").unwrap_or(why)

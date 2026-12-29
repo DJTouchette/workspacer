@@ -19,7 +19,7 @@ use super::*;
 use crate::providers::elicitation::{self, FormError};
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
 use crate::session::background_tasks;
-use crate::session::conversation::{ConversationItem, TaskFold};
+use crate::session::conversation::{ConversationItem, Outcome, TaskFold};
 use crate::session::evidence::SessionUse;
 use crate::session::inventory::enrich_inventory;
 use crate::session::state::{Pending, SessionMode};
@@ -879,6 +879,7 @@ pub(super) async fn drive(
         let initialized = replay_journal(
             records,
             store,
+            conv,
             &session_id,
             &out_tx,
             &mut live_status,
@@ -1020,6 +1021,9 @@ pub(super) async fn drive(
                     // The mode first: a row that is counted up but still at
                     // its prompt reads as a turn that came and went.
                     note_user_send(store, &session_id, &mut cur_mode);
+                    if totals.refusals.told(&text) {
+                        store.note_turn_blocked(&session_id, None);
+                    }
                     totals.used.prompt(&text);
                     totals.used.publish(store, &session_id);
                 }
@@ -1344,6 +1348,7 @@ impl crate::agent_shim::Condense for WithoutSpentDeltas {
 pub(super) fn replay_journal(
     records: Vec<Record>,
     store: &SessionStore,
+    conv: &ConversationStore,
     session_id: &str,
     out_tx: &mpsc::UnboundedSender<Value>,
     live_status: &mut crate::providers::claude_status::ClaudeStatus,
@@ -1417,6 +1422,18 @@ pub(super) fn replay_journal(
             );
         }
     }
+    // What was refused while no engine looked is in no transcript, nor stored.
+    for item in scratch_conv
+        .snapshot(session_id)
+        .map_or(Vec::new(), |(_, items)| items)
+    {
+        match item {
+            ConversationItem::Decision(decision) if decision.outcome == Outcome::Blocked => {
+                conv.keep_decision(session_id, decision)
+            }
+            _ => {}
+        }
+    }
     while let Ok(owed) = scratch_rx.try_recv() {
         if owed["type"] == "control_response" {
             let id = pending_id(&owed["response"]["request_id"]);
@@ -1457,7 +1474,11 @@ fn replay_sent(
                 totals.protocol.remember_sent(uuid.to_string(), mid_turn);
             }
             note_user_send(store, session_id, cur_mode);
-            totals.used.prompt(&sent_text(value));
+            let text = sent_text(value);
+            if totals.refusals.told(&text) {
+                store.note_turn_blocked(session_id, None);
+            }
+            totals.used.prompt(&text);
             totals.used.publish(store, session_id);
         }
         Some("control_response") => {

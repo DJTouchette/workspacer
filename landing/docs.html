@@ -147,7 +147,8 @@
 <ul>
 <li><strong>It is an alpha, made by one person.</strong> Things can break between releases.</li>
 <li><strong>The builds are not signed.</strong> Windows warns you, and macOS needs one command. <a href="#getting-started">Getting started</a> has the steps.</li>
-<li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents going with no app open, use the <a href="#background">background hub</a>.</li>
+<li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents, jobs and your phone going with no app open, run <code>workspacer service install</code> once. See <a href="#service">the hub as a service</a>.</li>
+<li><strong>A sleeping computer does no work.</strong> You can have Workspacer <a href="#keep-awake">hold off sleep</a> while agents work.</li>
 <li><strong>It is not a sandbox.</strong> A worktree separates branches. Agents still share your machine, your files and your sign-ins.</li>
 <li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise, Azure DevOps, GitLab and Gitea for pull requests; Jira, GitLab and Gitea for tickets.</li>
 <li><strong>The agents differ.</strong> Claude Code and Antigravity have five access levels and Codex has two. GitHub Copilot never asks for approval.</li>
@@ -274,7 +275,7 @@
 <h2>Undoing a turn</h2>
 <p>In a Git repository, each turn that changed files ends in a card: how many files, how many lines, and the diff of each. To take changes back:</p>
 <ul>
-<li>Open the card and choose <strong>Restore files to before this turn</strong>. It shows what would change first and warns about files edited since. <strong>Undo</strong> takes it back until the next turn starts.</li>
+<li>Open the card and choose <strong>Restore files to before this turn</strong>. It shows what would change first and warns about files edited since. Code you pulled in the meantime stays. <strong>Undo</strong> takes it back until the next turn starts.</li>
 <li><strong>Claude</strong>: you can also hover one of your messages and choose <strong>Rewind files to here</strong>. If the turn was not recorded, this is Claude's own rewind: it misses what shell commands changed and drops later edits to the same files.</li>
 <li><strong>Codex</strong>: <strong>Undo from here</strong> drops a message and everything after it from the conversation. It does not put files back, so restore them first.</li>
 </ul>
@@ -481,7 +482,7 @@
 <ul>
 <li><strong>Appearance</strong> has eight themes, <strong>Match system</strong> for one light and one dark, the interface and code fonts, and the size from 70% to 200%. <strong>Custom themes</strong> changes any color of the one you use.</li>
 <li><strong>General</strong> has the sidebar view, notifications, Keep running when closed, and the window layout. A tall window, such as a portrait monitor, puts files and background work under the chat.</li>
-<li><strong>Providers</strong> has the defaults for each agent. <strong>Assistant</strong> is <a href="#juno">Juno</a>. <strong>Background</strong> has cleaning up and keeping usage windows warm. <strong>Integrations</strong> has pull requests and tickets. <strong>Remote</strong> has phones and linked machines.</li>
+<li><strong>Providers</strong> has the defaults for each agent. <strong>Assistant</strong> is <a href="#juno">Juno</a>. <strong>Background</strong> has <a href="#keep-awake">keeping the computer awake</a>, cleaning up and keeping usage windows warm. <strong>Integrations</strong> has pull requests and tickets. <strong>Remote</strong> has phones and linked machines.</li>
 </ul>
 <p>How the app looks and which keys you use belong to this device. Projects, agents, integrations and the sidebar view belong to the hub, so every device that uses the hub sees the same.</p>
 </section>
@@ -599,6 +600,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <tr><td><code class="n">serve --detach</code></td><td>Start the background hub yourself.</td></tr>
 <tr><td><code>shutdown</code></td><td>Stop the background hub. It refuses while agents work, unless you add <code class="n">--force</code>.</td></tr>
 <tr><td><code class="n">link-app</code></td><td>Show the background hub's agents in the app.</td></tr>
+<tr><td><code>service</code></td><td>Keep the app's own hub running with the app closed. See <a href="#service">below</a>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -634,11 +636,20 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <li>The background hub runs until <code>shutdown</code>, a restart of the machine or a crash. Agents it stops read Paused, and the next <code>send</code> picks them up. Its errors are in <code class="n">background-hub.log</code> in the <a href="#configuration">config folder</a>.</li>
 <li><strong>Inside an agent's session</strong>, <code>run</code> starts a child of that session, with that session's rights.</li>
 </ul>
+<h3 id="service">The hub as a service</h3>
+<p>Quitting the app stops its hub, and with it your agents, your jobs and the phone page. Run this once and that hub runs on its own instead, on Linux with systemd and on macOS:</p>
+<pre><code>workspacer service install</code></pre>
+<ul>
+<li>It is the app's own hub: the same sessions, settings, jobs and paired phones. The app uses it from its next start, and quitting the app stops nothing.</li>
+<li>It starts when you log in, and again after a crash, with your agents still working. On Linux it stops when you log out, unless you run <code>loginctl enable-linger</code>.</li>
+<li><code>workspacer service status</code> says how it is, <code>restart</code> keeps agents running, <code>stop</code> ends them.</li>
+<li><code>workspacer service remove</code> goes back to the app running its own hub. Do that before you uninstall Workspacer.</li>
+</ul>
 </section>
 
 <section id="jobs" class="doc">
 <h2>jobs</h2>
-<p>A job is work the hub starts for you: start an agent with a prompt, run a shell command, or call one of the hub's own methods. It runs every so many minutes, at a time of day, once, or when you press a button.</p>
+<p>A job is work the hub starts for you: start an agent with a prompt, run a shell command, or call one of the hub's own methods. It runs every so many minutes, at a time of day, once, <a href="#jobs-events">when something happens</a>, or when you press a button.</p>
 <p><strong>To make one, ask any agent</strong>, for example "every weekday at 7, run the tests and wake an agent if anything fails". The agent writes the job and proposes it. It arrives switched off and does nothing until you approve it. To change a job, ask again: you see the old one next to the proposed one, and the old one keeps running until you decide.</p>
 <figure class="fig">
 <a href="shots/native-jobs.webp" target="_blank"><img src="shots/native-jobs.webp" width="1000" height="680" loading="lazy" alt="The Jobs view: jobs that need your approval first, then the scheduled ones." /></a>
@@ -654,9 +665,23 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <li><code>{"kind":"interval","everyMinutes":60}</code>: every N minutes, at least 1.</li>
 <li><code>{"kind":"daily","at":"09:00","days":[1,2,3,4,5]}</code>: at a time of day on the hub's clock. In <code>days</code>, <code>0</code> is Sunday. Leave it out for every day.</li>
 <li><code>{"kind":"once","once":"2026-09-01T09:00:00Z"}</code>: one time, then the job switches itself off. A time that has already passed still runs once.</li>
+<li><code>{"kind":"event","event":"checks-failed"}</code>: when something happens, see <a href="#jobs-events">below</a>.</li>
 <li><code>{"kind":"manual"}</code>: only when you press <strong>Run now</strong>.</li>
 </ul>
 <p>The hub looks every 30 seconds. If a job's last run is still working or waiting for you when its next time comes, that time is <strong>skipped</strong> and not saved up.</p>
+
+<h3 id="jobs-events">When something happens</h3>
+<p>An event trigger starts an agent for one of these:</p>
+<ul>
+<li><code>pull-request-opened</code>: anybody opened a pull request in the repository of the job's folder.</li>
+<li><code>checks-failed</code>: checks failed on one of your own open pull requests there. The job starts once all checks have ended, and again only after they passed in between.</li>
+<li><code>ticket-assigned</code>: an open ticket was assigned to you, in whichever <a href="#tickets">tracker</a> you use. With more than 100 open tickets, only newly filed ones count.</li>
+<li><code>session-finished</code>: a session in the same repository ended its turn and has been quiet for two minutes. Once for each session, not for the ones other agents start, but also for those of your other jobs.</li>
+</ul>
+<p>The hub looks every two minutes, with the sign-ins it already has. Nothing has to reach your computer from outside. What was there when you approved or resumed the job does not start it. A pull request opened, or a ticket assigned, while the hub was closed does when it starts again. A job that cannot look, for example because you are signed out, says why on the Jobs page.</p>
+<p><strong>What an event brings in is other people's text</strong>, and on a public repository anybody can open a pull request. The agent gets it at the end of its prompt, quoted and marked as data. That lowers the risk and does not remove it, so the settings that give sessions full access do not reach the agent. Only the job's own <code>permissionMode</code> does, which you see when you approve it. Codex takes none from a job, so there your own Codex settings decide. Workspacer's own tools ask as well, except a few such as reading the pull request or the ticket: otherwise the agent could start another one, or write to one, that may do more. OpenCode, Copilot and the others do not get those tools in such a run.</p>
+<p>A job runs for one event at a time, at most 5 times an hour and 20 a day, and at most three of these jobs work at once. The others wait. When 20 are already waiting for a job, more are left out and its runs say so. What a job's own agent does, such as opening a pull request, never starts that job again, nor another job with an event trigger. If the hub cannot tell whether a pull request of yours, opened during a run, is the agent's, it does not start the job and says so in its runs. The same goes for a ticket filed while one of these jobs works. Anybody's pull request opened during a run waits six minutes until that is clear.</p>
+<p>Such a job starts an agent on this hub: it takes no shell command, no call and no <code>host</code>.</p>
 
 <h3>Actions</h3>
 <p>And exactly one action:</p>
@@ -737,11 +762,13 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
   "createdBy": "",                // "lookout" on a job Juno wrote: then only
                                   // a plain spawn, never with full access
   "trigger": {
-    "kind": "interval",           // interval | daily | once | manual
+    "kind": "interval",           // interval | daily | once | event | manual
     "everyMinutes": 60,           // interval: at least 1
     "at": "09:00",                // daily: HH:MM on the hub's clock
     "days": [1, 2, 3, 4, 5],      // daily: 0 = Sunday; leave out for every day
-    "once": "2026-09-01T09:00:00Z" // once: RFC3339
+    "once": "2026-09-01T09:00:00Z", // once: RFC3339
+    "event": ""                   // event: pull-request-opened | checks-failed
+                                  // | ticket-assigned | session-finished
   },
   "action": {
     "kind": "spawn",              // spawn | shell | call
@@ -774,7 +801,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <p>Without <code>host</code>, a job runs the moment it is due. With it, a spawn or shell job waits in a machine's queue until the machine is not short of memory, processor or disk. A shell job also waits for a free shell slot. <code>local</code> is this machine, a name is a <a href="#machines">linked one</a> that accepts dispatched work, and <code>any</code> picks the best. Context steps still run here first. Follow the item on the <strong>Hosts</strong> page. While it is queued or running, the job's next time is skipped. If the connection drops while the job is handed over, it is reported as an error and not sent twice.</p>
 
 <h3>The jobs file</h3>
-<p>The hub keeps jobs in <code>jobs.json</code>, mode <code>0600</code>. For a hub on its own that is <code>~/.config/workspacer-hub/jobs.json</code>. For the app's hub it is <code>hub/jobs.json</code> in the app's data folder. The runs are beside it in <code class="n">jobs-history.json</code>, and the next times in <code class="n">jobs-state.json</code>. See <a href="#configuration">where everything goes</a>.</p>
+<p>The hub keeps jobs in <code>jobs.json</code>, mode <code>0600</code>. For a hub on its own that is <code>~/.config/workspacer-hub/jobs.json</code>. For the app's hub it is <code>hub/jobs.json</code> in the app's data folder. The runs are beside it in <code class="n">jobs-history.json</code>, the next times in <code class="n">jobs-state.json</code>, and what the jobs that start on events have seen in <code class="n">jobs-events.json</code>. See <a href="#configuration">where everything goes</a>.</p>
 <p>These steps are for editing jobs.json by hand. The hub notices the change and re-reads it by itself, on the same 30-second tick that starts jobs, with nothing restarted.</p>
 <ol>
 <li>Open the file. If there is none, start with <code class="n">{"jobs": []}</code>.</li>
@@ -848,6 +875,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <tr><td><code>agents.lookout.fullAccess</code></td><td>Whether <a href="#juno">Juno</a> and the agents it starts run without asking. Default <code>true</code>.</td></tr>
 <tr><td><code>agents.childFullAccess</code></td><td>Whether <a href="#spawning">sessions started by agents</a> run without asking. Default <code>false</code>.</td></tr>
 <tr><td><code>agents.jobFullAccess</code></td><td>The same for sessions started by <a href="#jobs">jobs</a>. Default <code>false</code>.</td></tr>
+<tr><td><code>agents.keepAwake</code></td><td>Whether agents at work <a href="#keep-awake">hold off sleep</a>. Default <code>false</code>.</td></tr>
 <tr><td><code>agents.binaries</code></td><td>Where to find each CLI, when it is not on <code>PATH</code>.</td></tr>
 <tr><td><code>agents.worktreeRoot</code></td><td>Where new worktrees go.</td></tr>
 <tr><td><code>acp.agents</code></td><td>The <a href="#acp">agents you add yourself</a>.</td></tr>
@@ -862,6 +890,15 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 </tbody>
 </table>
 </div>
+<h3 id="keep-awake">Keeping the computer awake</h3>
+<p>Turn on <strong>Keep the computer awake while agents work</strong> in Settings, <strong>Background</strong>. It is off until you do. The computer the hub runs on then does not go to sleep while an agent, a background task or a job works, and may again a minute after the last one stops. An agent that waits for you does not hold it off. Neither does a turn that has been silent for half an hour with no command or subagent running, nor one that rests for longer than that. A background task older than four hours no longer counts, such as a dev server left running, nor a single command that has run for as long, even if it still prints.</p>
+<ul>
+<li><strong>Do not rely on it with a laptop's lid closed.</strong> Most laptops go to sleep then whatever a program asks.</li>
+<li>The screen still turns off and locks.</li>
+<li>Linux needs systemd 257 or later, and a hub that runs in your own login session. With an older one the desktop goes to sleep all the same. While it holds, <code class="n">systemctl suspend</code> can be refused, and so can a menu that uses it, such as Omarchy's Suspend. <code class="n">systemctl suspend --check-inhibitors=no</code> goes to sleep anyway, though it may ask for your password, and <code class="n">systemd-inhibit --list</code> shows whether it holds now.</li>
+<li>If you made hypridle suspend the computer, know that it tries only once each time you go idle. Refused while agents work, it does not try again when they finish, so the computer stays awake until you have used it and gone idle again.</li>
+<li>macOS shows it in <code class="n">pmset -g assertions</code>, Windows in <code class="n">powercfg /requests</code>. A Windows laptop on battery may still go to sleep.</li>
+</ul>
 <h3>Prices</h3>
 <p>Costs in the app are estimates from list prices, never your bill. A model with no known price, such as GPT-5.6 and GPT-6, shows no cost. Add or correct prices in <code>~/.workspacer/model-rates.json</code>, in dollars per million tokens. The key is the start of the model's name:</p>
 <pre><code>{
