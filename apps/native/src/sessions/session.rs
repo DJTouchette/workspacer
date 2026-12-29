@@ -114,6 +114,10 @@ pub struct Session {
     pub prompt_cache: Option<PromptCache>,
     /// The account's usage windows as the session's status line reports them.
     pub limits: UsageWindows,
+    /// The reading of the account the session last left: a row sent while it
+    /// changes accounts still carries that one, and it says nothing of the
+    /// new account.
+    pub left_limits: Option<UsageWindows>,
     /// Messages the hub holds for this session until its turn ends; see
     /// [`crate::sessions::message_queue`].
     pub queue: crate::sessions::message_queue::Queue,
