@@ -4,7 +4,9 @@
 # "limit:<seconds>" then ends it on a usage limit that resets so much later,
 # "until-stopped" waits for an interrupt, "frozen" never reads another line,
 # "run:<command>" asks to run it, and "ask-question" parks an
-# AskUserQuestion until answered.
+# AskUserQuestion until answered. One with "account:" is also written to the
+# transcript of the account the session signed in to; a resume records which
+# account that is and what its transcript there says.
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,14 @@ def record(value):
 
 def emit(value):
     print(json.dumps(value), flush=True)
+
+
+account = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path(os.environ["HOME"]) / ".claude")
+transcript = account / "projects" / "-fixture" / (session + ".jsonl")
+if "--resume" in args:
+    with (root / ("resumed-" + session + ".jsonl")).open("a", encoding="utf-8") as out:
+        said = transcript.read_text(encoding="utf-8") if transcript.exists() else None
+        out.write(json.dumps({"account": str(account), "transcript": said}) + "\n")
 
 
 current = {"uuid": None}
@@ -65,6 +75,11 @@ for line in sys.stdin:
     else:
         prompt = "\n".join(block.get("text", "") for block in content if block.get("type") == "text")
     record({"message": prompt, "priority": frame.get("priority"), "origin": frame.get("origin")})
+    if "account:" in prompt:
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        with transcript.open("a", encoding="utf-8") as out:
+            row = {"type": "user", "uuid": frame.get("uuid"), "sessionId": session, "message": {"role": "user", "content": prompt}}
+            out.write(json.dumps(row) + "\n")
     # CLI 2.1.299's delivery receipts, keyed by the uuid the driver stamped.
     current["uuid"] = frame.get("uuid")
     if current["uuid"]:

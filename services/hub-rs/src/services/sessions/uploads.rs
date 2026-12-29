@@ -7,7 +7,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{
+    attachment::{self, AttachmentKind},
+    methods,
+};
 const MAX_BYTES: usize = 24 << 20;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,18 +49,11 @@ fn store(params: Value, dir: &Path) -> Result<Value> {
     if bytes.len() > MAX_BYTES {
         bail!("files.upload: payload exceeds 24 MiB")
     }
-    // filepath.Ext in the reference examines the final textual component.
-    // Path::file_name normalizes trailing separators and `/.`, accidentally
-    // accepting names such as `photo.png/` that have no allowed extension.
-    let ext = params
-        .name
-        .rsplit(std::path::is_separator)
-        .next()
-        .and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext))
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !["png", "jpg", "jpeg", "gif", "webp", "pdf"].contains(&ext.as_str()) {
-        bail!("files.upload: extension not allowed (png, jpg, jpeg, gif, webp, pdf)")
+    let kind = AttachmentKind::of(&params.name);
+    if kind == AttachmentKind::File && !attachment::is_text(&bytes) {
+        bail!(
+            "files.upload: this kind of file is not allowed (png, jpg, jpeg, gif, webp, pdf, or text)"
+        )
     }
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -83,15 +79,29 @@ fn store(params: Value, dir: &Path) -> Result<Value> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
-    let name = format!(
-        "m-{}-{}.{}",
-        chrono::Utc::now().timestamp_millis(),
-        &uuid::Uuid::new_v4().simple().to_string()[..8],
-        ext
-    );
+    let now = chrono::Utc::now().timestamp_millis();
+    let random = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let name = match kind {
+        AttachmentKind::File => attachment::text_file_name(now, random, &params.name),
+        // The daemon takes images by exactly this name
+        // (`claudemon::session::images`).
+        _ => format!("m-{now}-{random}.{}", attachment::extension(&params.name)),
+    };
     let path = dir.join(name);
     file.persist_noclobber(&path).map_err(|e| e.error)?;
+    sweep(dir, now - attachment::KEPT_FOR_MS);
     Ok(json!({"path":path,"size":bytes.len()}))
+}
+/// Remove the uploads in `dir` stored before `oldest`. Best effort: one that
+/// stays goes with a later upload.
+fn sweep(dir: &Path, oldest: i64) {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for file in files {
+        let name = file.file_name();
+        if attachment::stored_at(&name.to_string_lossy()).is_some_and(|at| at < oldest) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 fn within_envelope(params: &Value) -> bool {
     struct Budget(usize);
@@ -219,27 +229,52 @@ mod tests {
                 0o600
             );
         }
-        assert!(store(json!({"name":"bad.exe","dataBase64":"YQ=="}), &dir).is_err());
+        assert!(store(json!({"name":"bad.exe","dataBase64":"TVoA"}), &dir).is_err());
         assert!(store(json!({"name":"a.png","dataBase64":"bad value"}), &dir).is_err());
         let second = store(json!({"name":"same.jpg","dataBase64":"YQ=="}), &dir).unwrap();
         assert_ne!(second["path"], result["path"]);
+    }
+    #[test]
+    fn a_text_file_keeps_its_name_and_old_uploads_go() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("private");
+        let upload = |name: &str| {
+            let stored = store(json!({"name":name,"dataBase64":"aGk="}), &dir).unwrap();
+            PathBuf::from(stored["path"].as_str().unwrap())
+        };
+        let log = upload("../a [b]/build.sh");
+        let name = log.file_name().unwrap().to_str().unwrap();
+        assert_eq!(log.parent(), Some(dir.as_path()));
+        assert_eq!(attachment::shown_name(name), "build.sh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "nothing uploaded can be run");
+        }
+        let [old, own] = ["m-1000-0123abcd.png", "f-notes.txt"].map(|name| dir.join(name));
+        std::fs::write(&old, "x").unwrap();
+        std::fs::write(&own, "x").unwrap();
+        upload("next");
+        assert!(!old.exists() && log.exists() && own.exists());
     }
     #[test]
     fn refused_uploads_leave_no_spill_and_keep_reference_limits() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("private");
         for (params, message) in [
+            // "hi" and a NUL.
             (
-                json!({"name":"payload.sh","dataBase64":"aGk="}),
+                json!({"name":"payload.sh","dataBase64":"aGkA"}),
                 "not allowed",
             ),
-            (json!({"name":"payload","dataBase64":"aGk="}), "not allowed"),
+            (json!({"name":"payload","dataBase64":"aGkA"}), "not allowed"),
             (
-                json!({"name":"photo.png/","dataBase64":"aGk="}),
+                json!({"name":"photo.png/","dataBase64":"aGkA"}),
                 "not allowed",
             ),
             (
-                json!({"name":"photo.png/.","dataBase64":"aGk="}),
+                json!({"name":"photo.png/.","dataBase64":"aGkA"}),
                 "not allowed",
             ),
             (json!({"name":"a.png","dataBase64":""}), "required"),

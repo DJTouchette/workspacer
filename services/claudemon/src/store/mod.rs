@@ -740,9 +740,10 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
                 THEN excluded.requested_context_window ELSE sessions.requested_context_window END,
             transcript_path =
                 COALESCE(excluded.transcript_path, sessions.transcript_path),
-            -- First non-NULL wins and then sticks. A session cannot change
-            -- account mid-life, and later events carry no attribution at all,
-            -- so a plain assignment would blank the spawn's answer on event 2.
+            -- First non-NULL wins and then sticks. Later events carry no
+            -- attribution at all, so a plain assignment would blank the
+            -- spawn's answer on event 2. A resume on another account says so
+            -- itself (`Db::move_account`).
             config_root = COALESCE(sessions.config_root, excluded.config_root)",
         params![
             session_id,
@@ -1885,6 +1886,32 @@ mod tests {
                 .config_root
                 .as_deref(),
             Some("/home/u/.claude/accounts/work"),
+        );
+    }
+
+    /// The one thing that changes it: a resume the user asked for on another
+    /// account. What follows it does not change it back.
+    #[test]
+    fn a_session_that_moved_accounts_stays_moved() {
+        let db = Db::open(tempfile_path()).unwrap();
+        let facts = |root| SpawnFacts {
+            config_root: Some(root),
+            ..Default::default()
+        };
+        db.record_event_with_spawn_facts(&ev("SessionStart", "s1"), facts("/accounts/home"))
+            .unwrap();
+        db.move_account(
+            "s1",
+            "/accounts/work",
+            "/accounts/work/projects/-w/s1.jsonl",
+        )
+        .unwrap();
+        db.record_event(&ev("Stop", "s1")).unwrap();
+        let row = db.history_row("s1").unwrap().unwrap();
+        assert_eq!(row.config_root.as_deref(), Some("/accounts/work"));
+        assert_eq!(
+            row.transcript_path.as_deref(),
+            Some("/accounts/work/projects/-w/s1.jsonl")
         );
     }
 

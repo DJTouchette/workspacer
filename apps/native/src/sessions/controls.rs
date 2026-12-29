@@ -55,6 +55,12 @@ pub enum Action {
     /// End an agent that answers nothing and start it again on the same
     /// conversation (`sessions.endAndResume`).
     EndAndResume,
+    /// The same, signed in to another Claude account: the conversation goes
+    /// on there with launch profile `profile`, called `name`.
+    ContinueOnAccount {
+        profile: String,
+        name: String,
+    },
     Answer(String, Option<PendingRequestId>),
     Answers(Vec<String>, Option<PendingRequestId>),
     Terminate,
@@ -147,6 +153,10 @@ impl Action {
                 json!({"sessionId":id, "text":"continue", "resumePaused":true}),
             ),
             Self::EndAndResume => (methods::SESSIONS_END_AND_RESUME, json!({"sessionId":id})),
+            Self::ContinueOnAccount { profile, .. } => (
+                methods::SESSIONS_END_AND_RESUME,
+                json!({"sessionId":id, "profileId":profile}),
+            ),
             Self::Compact(instructions) => {
                 let mut params = json!({"sessionId":id});
                 if !instructions.trim().is_empty() {

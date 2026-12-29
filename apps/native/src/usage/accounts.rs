@@ -79,6 +79,26 @@ pub struct ReportedAccount {
     pub windows: Vec<ReportedWindow>,
     /// Weekly windows the plan meters per model.
     pub model_windows: Vec<ReportedWindow>,
+    /// The launch profiles that sign in to this account (Claude only; none
+    /// from a hub too old to say).
+    pub profiles: Vec<AccountProfile>,
+}
+
+/// A launch profile, as a [`ReportedAccount`] names it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountProfile {
+    pub id: String,
+    pub name: String,
+}
+
+/// Another signed-in Claude account a session could go on with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OtherAccount {
+    pub profile: AccountProfile,
+    /// "5-hour 58% left · weekly 24% left", or that it is not known.
+    pub left: String,
+    /// One of its own windows is used up as well.
+    pub spent: bool,
 }
 
 /// One window of a [`ReportedAccount`].
@@ -163,6 +183,81 @@ impl UsageReport {
             .iter()
             .filter_map(|account| account.reading(now))
             .collect()
+    }
+
+    /// The signed-in Claude accounts besides the one launch profile `current`
+    /// signs in to (the default login when empty), most left first. Empty
+    /// when the report does not say which account that is. `model` is the
+    /// session's: a plan may meter it on its own too.
+    pub fn other_claude_accounts(&self, current: &str, model: &str, now: i64) -> Vec<OtherAccount> {
+        let model = model.to_lowercase();
+        // As the kernel's `Window::spent`: a capped account may read 99.5.
+        let spent = |pct: f64| pct >= 99.5;
+        let mine = |account: &&ReportedAccount| {
+            if current.is_empty() {
+                account.is_default
+            } else {
+                account.profiles.iter().any(|profile| profile.id == current)
+            }
+        };
+        let claude = || self.accounts.iter().filter(|a| a.provider == "claude");
+        if !claude().any(|account| mine(&account)) {
+            return Vec::new();
+        }
+        let mut others: Vec<(f64, OtherAccount)> = claude()
+            .filter(|account| !mine(account))
+            .filter(|account| {
+                !matches!(
+                    account.failure_kind.as_str(),
+                    "needs_reauth" | "no_credentials"
+                )
+            })
+            .filter_map(|account| {
+                let profile = account.profiles.first()?.clone();
+                let mut read: Vec<(String, f64, Option<i64>)> = account
+                    .windows
+                    .iter()
+                    .filter_map(|w| Some((w.label.as_str(), w.reading(now)?, w.resets_at)))
+                    // Extra usage is money, not what is left of the plan.
+                    .filter_map(|(label, pct, resets_at)| match label {
+                        "5h" => Some(("5-hour".into(), pct, resets_at)),
+                        "Week" => Some(("weekly".into(), pct, resets_at)),
+                        _ => None,
+                    })
+                    .collect();
+                read.extend(
+                    account
+                        .model_windows
+                        .iter()
+                        .filter(|w| !w.label.is_empty() && model.contains(&w.label.to_lowercase()))
+                        .filter_map(|w| {
+                            Some((format!("{} weekly", w.label), w.reading(now)?, w.resets_at))
+                        }),
+                );
+                let words = |(label, pct, resets_at): &(String, f64, Option<i64>)| match resets_at
+                    .filter(|_| spent(*pct))
+                {
+                    Some(at) => format!("{label} used up, resets in {}", resets_in(at, now)),
+                    None => format!("{label} {}% left", (100. - pct).floor() as u64),
+                };
+                let most = read.iter().map(|(_, pct, _)| *pct).fold(0., f64::max);
+                let left = match read.as_slice() {
+                    [] => "what is left is not known".to_owned(),
+                    read => read.iter().map(words).collect::<Vec<_>>().join(" · "),
+                };
+                // One not read yet goes after those known to have some left.
+                let order = if read.is_empty() { 99.4 } else { most };
+                let spent = spent(most);
+                let other = OtherAccount {
+                    profile,
+                    left,
+                    spent,
+                };
+                Some((order, other))
+            })
+            .collect();
+        others.sort_by(|a, b| a.0.total_cmp(&b.0));
+        others.into_iter().map(|(_, other)| other).collect()
     }
 }
 
@@ -313,6 +408,64 @@ mod tests {
         assert_eq!(labels, ["5h", "Week", "Fable"]);
         assert_eq!(accounts[0].windows[2].pct, 61.5);
         assert_eq!(accounts[0].primary().map(|w| w.label.as_str()), Some("5h"));
+    }
+
+    #[test]
+    fn a_session_can_go_on_with_the_other_signed_in_accounts() {
+        let now = 1_000_000;
+        let ok = |pct: f64| json!({"used_percent":{"state":"ok","value":pct},"resets_at":now+7_200,"is_current":true});
+        let account = |id: &str, five: f64, week: f64| {
+            json!({"account":id,"label":id,"is_default":id == "default",
+                "model_windows":[{"name":"Opus","used_percent":{"state":"ok","value":99.6},
+                    "resets_at":now+7_200,"is_current":true}],
+                "profiles":[{"id":id,"name":id.to_uppercase()}],
+                "windows":{"five_hour":ok(five),"seven_day":ok(week),"monthly":ok(100.)}})
+        };
+        let mut expired = account("old", 1., 1.);
+        expired["failure"] = json!({"kind":"needs_reauth","detail":"x"});
+        let mut unread = account("new", 0., 0.);
+        unread["windows"] = json!({});
+        let mut unnamed = account("folder", 0., 0.);
+        unnamed["profiles"] = json!([]);
+        let report = usage_report(&json!({"providers":[
+            {"provider":"claude","accounts":[account("default", 100., 40.), account("spent", 20., 100.),
+                unread, account("work", 41.5, 76.), expired, unnamed]},
+            {"provider":"codex","accounts":[account("cx", 0., 0.)]}]}));
+        let others = |current: &str| {
+            let named = |o: OtherAccount| (o.profile.name, o.left, o.spent);
+            let others = report.other_claude_accounts(current, "claude-sonnet-5-6", now);
+            others.into_iter().map(named).collect::<Vec<_>>()
+        };
+        let from_default = others("default");
+        assert_eq!(
+            from_default,
+            [
+                (
+                    "WORK".into(),
+                    "5-hour 58% left · weekly 24% left".into(),
+                    false
+                ),
+                ("NEW".into(), "what is left is not known".into(), false),
+                (
+                    "SPENT".into(),
+                    "5-hour 80% left · weekly used up, resets in 2h 0m".into(),
+                    true
+                ),
+            ]
+        );
+        assert_eq!(others(""), from_default, "none recorded: the default login");
+        let opus = report.other_claude_accounts("default", "claude-opus-5-6", now);
+        assert!(opus.iter().all(|account| account.spent), "for this model");
+        let work = opus.iter().find(|o| o.profile.id == "work").unwrap();
+        assert_eq!(
+            work.left,
+            "5-hour 58% left · weekly 24% left · Opus weekly used up, resets in 2h 0m"
+        );
+        assert_eq!(others("work")[1].0, "DEFAULT");
+        assert!(
+            others("gone").is_empty(),
+            "whose account that is, is not known"
+        );
     }
 
     #[test]

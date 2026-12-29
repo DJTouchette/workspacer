@@ -63,7 +63,7 @@ fn pinned(args: &[String], flag: &str) -> bool {
 /// Whether a profile's (or ACP agent's) own arguments start it without
 /// permission checks, whatever mode the launch names. The session's row says
 /// so (`settings.argsSkipPermissions`), for `sessions::full_access`.
-fn args_skip_permissions(args: &[String]) -> bool {
+pub(crate) fn args_skip_permissions(args: &[String]) -> bool {
     let word = |arg: &str| {
         let arg = arg.to_ascii_lowercase();
         [

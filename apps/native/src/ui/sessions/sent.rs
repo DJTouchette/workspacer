@@ -154,6 +154,7 @@ impl Workspace {
         }
         if let Some(files) = self.extras.attachments.get_mut(session) {
             files.retain(|item| !sent.attachments.contains(item));
+            self.keep_drafts_soon(cx);
         }
         if let Some(quotes) = self.extras.quotes.get_mut(session) {
             quotes.retain(|quote| !sent.quotes.contains(quote));
