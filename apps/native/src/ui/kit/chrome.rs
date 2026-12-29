@@ -422,7 +422,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
-        let compact = unzoom(window.viewport_size().height) < 300.;
+        let height = self.chat_size(window).height;
+        let compact = unzoom(height) < 300.;
         let omitted = if self.view.conversation.transcript.omitted
             && !self.view.conversation.transcript.has_older
         {
@@ -924,12 +925,12 @@ impl Workspace {
             // Keep the full message scrollable without letting an
             // arbitrary host error cover the transcript and composer.
             .max_h(
-                (window.viewport_size().height
+                (height
                     - self.dock_height()
                     // pt_3 + pb_5 use two rems at the user's font size.
                     - px(40.) - window.rem_size() * 2.
-                    - if unzoom(window.viewport_size().height) < 300. { gpui::px(0.) } else { gpui::px(24.) })
-                .min(window.viewport_size().height * 0.35)
+                    - if compact { gpui::px(0.) } else { gpui::px(24.) })
+                .min(height * 0.35)
                 .max(gpui::px(1.)),
             )
             .overflow_y_scroll()
