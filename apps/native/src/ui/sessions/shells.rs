@@ -3,81 +3,51 @@
 //! disk too: what one chat starts, restarts or sees end is told to the
 //! others, which show that same shell and never list it as a session.
 use super::*;
-use std::collections::BTreeMap;
-use wks_native::sessions::terminal::{self as term, Status};
+use std::collections::{BTreeMap, BTreeSet};
+use wks_native::sessions::terminal as term;
 
-/// Session → its shell. `None`: it has none any more.
-type Changes = BTreeMap<String, Option<String>>;
+/// What a connection says that the list does not have, or a copy of it all.
+#[derive(Clone, Default, PartialEq)]
+pub(in crate::ui) struct Known {
+    /// Session → its shell.
+    shells: BTreeMap<String, String>,
+    /// Shells that ended or were replaced. An id is never used again, so a
+    /// late word of one of these is never news.
+    ended: Arc<BTreeSet<String>>,
+}
+
+impl Known {
+    /// Whether anything changed.
+    fn take(&mut self, news: &Known) -> bool {
+        let before = self.clone();
+        let mut ended: BTreeSet<_> = news.ended.difference(&self.ended).cloned().collect();
+        for (session, shell) in &news.shells {
+            if self.ended.contains(shell) || ended.contains(shell) {
+                continue;
+            }
+            if let Some(old) = self.shells.insert(session.clone(), shell.clone())
+                && old != *shell
+            {
+                ended.insert(old);
+            }
+        }
+        if !ended.is_empty() {
+            Arc::make_mut(&mut self.ended).extend(ended);
+            self.shells.retain(|_, shell| !self.ended.contains(shell));
+        }
+        while self.shells.len() > term::MAX_REMEMBERED {
+            self.shells.pop_first();
+        }
+        *self != before
+    }
+}
 
 #[derive(Default)]
 pub(in crate::ui) struct Shells {
-    /// Session → shell for this hub; the window's is mirrored to disk.
-    remembered: BTreeMap<String, String>,
+    /// The window's is mirrored to disk; a side chat has a copy.
+    known: Known,
     loaded: bool,
     adopted: bool,
-    /// What this connection last said of each session.
-    said: Changes,
-    /// What another chat's connection said, which this one was told: not
-    /// news when it says so too.
-    told: Changes,
-}
-
-impl Shells {
-    /// What `terminals` says that nobody knows yet.
-    fn news<'a>(
-        &mut self,
-        terminals: impl Iterator<Item = (&'a str, &'a term::Terminal)>,
-    ) -> Changes {
-        let mut news = Changes::new();
-        for (session, state) in terminals {
-            // A sign-in terminal lives only as long as its window.
-            if term::one_off(session) {
-                continue;
-            }
-            let now = match (&state.shell, state.status) {
-                (Some(shell), _) => Some(shell.clone()),
-                (None, Status::Exited | Status::Failed) => None,
-                _ => continue,
-            };
-            if self.said.get(session) == Some(&now) {
-                continue;
-            }
-            self.said.insert(session.to_owned(), now.clone());
-            if self.told.remove(session).as_ref() != Some(&now) {
-                news.insert(session.to_owned(), now);
-            }
-        }
-        news
-    }
-
-    /// Take `changes` into the list. Whether it is any different.
-    fn take(&mut self, changes: &Changes) -> bool {
-        let before = self.remembered.clone();
-        for (session, shell) in changes {
-            match shell {
-                Some(shell) => self.remembered.insert(session.clone(), shell.clone()),
-                None => self.remembered.remove(session),
-            };
-        }
-        while self.remembered.len() > term::MAX_REMEMBERED {
-            self.remembered.pop_first();
-        }
-        self.remembered != before
-    }
-
-    /// What turns this list into `other`.
-    fn until(&self, other: &BTreeMap<String, String>) -> Changes {
-        let gone = self
-            .remembered
-            .keys()
-            .filter(|session| !other.contains_key(*session))
-            .map(|session| (session.clone(), None));
-        let new = other
-            .iter()
-            .filter(|(session, shell)| self.remembered.get(*session) != Some(shell))
-            .map(|(session, shell)| (session.clone(), Some(shell.clone())));
-        gone.chain(new).collect()
-    }
 }
 
 impl Workspace {
@@ -90,14 +60,14 @@ impl Workspace {
             if self.owns_window()
                 && let Some(path) = &self.settings_path
             {
-                self.shells.remembered =
+                self.shells.known.shells =
                     term::load_remembered(&term::remembered_path(path, &self.project_scope));
             }
         }
         if self.view.shell.connected && !self.shells.adopted {
             self.shells.adopted = true;
-            if !self.shells.remembered.is_empty() {
-                let known = self.shells.remembered.clone();
+            if !self.shells.known.shells.is_empty() {
+                let known = self.shells.known.shells.clone();
                 self.command(Command::Terminal(term::Command::Adopt(known)), cx);
             }
         }
@@ -105,41 +75,46 @@ impl Workspace {
 
     /// Keep what this connection says of its shells.
     pub(in crate::ui) fn sync_shells(&mut self, cx: &mut Context<Self>) {
-        let terminals = self.view.sessions.terminals.iter();
-        let news = self.shells.news(terminals.map(|(id, t)| (id.as_str(), t)));
-        if news.is_empty() {
+        let sessions = &self.view.sessions;
+        let news = Known {
+            shells: sessions
+                .terminals
+                .iter()
+                // A sign-in terminal lives only as long as its window.
+                .filter(|(session, _)| !term::one_off(session.as_str()))
+                .filter_map(|(session, state)| Some((session.to_string(), state.shell.clone()?)))
+                .collect(),
+            ended: sessions.ended_shells.clone(),
+        };
+        if !self.keep_shells(&news) {
             return;
         }
-        let side_chat::Role::SideChat { owner, .. } = &self.role else {
-            self.keep_shells(&news);
-            return;
-        };
-        let owner = owner.clone();
-        // Known here from now on: the window's list is no news then.
-        self.shells.take(&news);
-        cx.defer(move |cx| {
-            let _ = owner.update(cx, |owner, cx| owner.shells_beside(news, cx));
-        });
-    }
-
-    /// A side chat's connection has news of its shells.
-    fn shells_beside(&mut self, news: Changes, cx: &mut Context<Self>) {
-        if self.keep_shells(&news) {
-            self.tell_connection(news, cx);
-            // The other side chats follow what the window has.
-            cx.notify();
+        if let side_chat::Role::SideChat { owner, .. } = &self.role {
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| {
+                    if owner.keep_shells(&news) {
+                        owner.tell_connection(cx);
+                        // The other side chats follow what the window has.
+                        cx.notify();
+                    }
+                });
+            });
         }
     }
 
     /// Whether anything changed.
-    fn keep_shells(&mut self, news: &Changes) -> bool {
-        if !self.shells.take(news) {
+    fn keep_shells(&mut self, news: &Known) -> bool {
+        let before = self.shells.known.shells.clone();
+        if !self.shells.known.take(news) {
             return false;
         }
-        if let Some(path) = &self.settings_path
+        if self.owns_window()
+            && self.shells.known.shells != before
+            && let Some(path) = &self.settings_path
             && let Err(error) = term::save_remembered(
                 &term::remembered_path(path, &self.project_scope),
-                &self.shells.remembered,
+                &self.shells.known.shells,
             )
         {
             eprintln!("Could not save native terminal sessions: {error}");
@@ -147,26 +122,26 @@ impl Workspace {
         true
     }
 
-    pub(in crate::ui) fn known_shells(&self) -> &BTreeMap<String, String> {
-        &self.shells.remembered
+    pub(in crate::ui) fn known_shells(&self) -> &Known {
+        &self.shells.known
     }
 
     /// A side chat takes the window's list.
-    pub(in crate::ui) fn follow_shells(
-        &mut self,
-        shells: BTreeMap<String, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let changes = self.shells.until(&shells);
-        self.shells.remembered = shells;
-        // A connection that has not adopted them yet gets them all then.
-        if !changes.is_empty() && self.shells.adopted {
-            self.tell_connection(changes, cx);
+    pub(in crate::ui) fn follow_shells(&mut self, known: Known, cx: &mut Context<Self>) {
+        if self.shells.known != known {
+            self.shells.known = known;
+            self.tell_connection(cx);
         }
     }
 
-    fn tell_connection(&mut self, changes: Changes, cx: &mut Context<Self>) {
-        self.shells.told.extend(changes.clone());
-        self.command(Command::Terminal(term::Command::Track(changes)), cx);
+    fn tell_connection(&mut self, cx: &mut Context<Self>) {
+        // One that has not adopted them yet gets them all then.
+        if self.shells.adopted {
+            let Known { shells, ended } = self.shells.known.clone();
+            self.command(
+                Command::Terminal(term::Command::Track { shells, ended }),
+                cx,
+            );
+        }
     }
 }

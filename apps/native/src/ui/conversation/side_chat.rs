@@ -43,7 +43,7 @@ pub(in crate::ui) struct Shared {
     appearance: Appearance,
     palette: Option<Palette>,
     saves: timing::SaveQueue,
-    shells: std::collections::BTreeMap<String, String>,
+    shells: sessions::shells::Known,
 }
 
 impl Screen {

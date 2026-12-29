@@ -67,4 +67,4 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
 - Which shell belongs to which session is one list per window (`ui/sessions/shells.rs`). A
   connection that hears of a shell from another chat gets `Command::Track`, which also keeps
   that shell's row off its session list. Its own late answer about the shell before is not news
-  (`Shells::told`).
+  (`Known::ended`: shell ids are never used again).

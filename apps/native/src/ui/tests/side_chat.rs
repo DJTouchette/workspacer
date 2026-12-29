@@ -405,7 +405,8 @@ fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
     assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
 }
 
-fn with_shell(id: &str, session: &str, shell: Option<&str>) -> Arc<View> {
+/// `id`'s view, where `session` has `shell` and those in `ended` are over.
+fn with_shell(id: &str, session: &str, shell: Option<&str>, ended: &[&str]) -> Arc<View> {
     use wks_native::sessions::terminal::{Status, Terminal};
     let mut view = state(id);
     view.sessions.terminals.insert(
@@ -413,32 +414,38 @@ fn with_shell(id: &str, session: &str, shell: Option<&str>) -> Arc<View> {
         Terminal {
             agent: session.into(),
             shell: shell.map(str::to_owned),
-            status: if shell.is_some() {
-                Status::Live
-            } else {
-                Status::Exited
+            status: match shell {
+                Some(_) => Status::Live,
+                None => Status::Exited,
             },
             ..Default::default()
         },
     );
+    view.sessions.ended_shells = Arc::new(ended.iter().map(|id| (*id).to_owned()).collect());
     Arc::new(view)
 }
 
-/// The shells told to a connection since the last look.
+/// The shells and endings last told to a connection since the last look, and
+/// how often it was told.
 fn tracked(
     commands: &mut tokio::sync::mpsc::Receiver<Command>,
-) -> Vec<Vec<(String, Option<String>)>> {
+) -> (usize, Vec<(String, String)>, Vec<String>) {
     use wks_native::sessions::terminal::Command as T;
-    std::iter::from_fn(|| commands.try_recv().ok())
-        .filter_map(|command| match command {
-            Command::Terminal(T::Track(changes)) => Some(changes.into_iter().collect()),
-            _ => None,
-        })
-        .collect()
+    let mut told = (0, vec![], vec![]);
+    while let Ok(command) = commands.try_recv() {
+        if let Command::Terminal(T::Track { shells, ended }) = command {
+            told = (
+                told.0 + 1,
+                shells.into_iter().collect(),
+                ended.iter().cloned().collect(),
+            );
+        }
+    }
+    told
 }
 
 /// A shell started, restarted or ended in one chat is known to every other
-/// connection of the window, once, and an old answer never undoes it.
+/// connection of the window, and an old answer never undoes it.
 #[gpui::test]
 fn every_chat_knows_the_shells_of_the_others(cx: &mut TestAppContext) {
     let (mut side, mut visual) = side(cx, None, false);
@@ -446,40 +453,72 @@ fn every_chat_knows_the_shells_of_the_others(cx: &mut TestAppContext) {
         visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
         visual.run_until_parked();
     }
-    let known = |chat: &Entity<Workspace>, visual: &VisualTestContext| {
-        chat.read_with(visual, |this, _| {
-            this.known_shells().clone().into_iter().collect::<Vec<_>>()
-        })
+    let list = |shells: &[(&str, &str)]| {
+        shells
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect::<Vec<_>>()
     };
-    let entry = |shell: &str| ("b".to_owned(), shell.to_owned());
-    show(&side.chat, &mut visual, with_shell("b", "b", Some("s1")));
-    assert_eq!(known(&side.owner, &visual), [entry("s1")]);
-    assert_eq!(known(&side.chat, &visual), [entry("s1")]);
+    let same = |visual: &VisualTestContext, side: &Side| {
+        let owner = side
+            .owner
+            .read_with(visual, |this, _| this.known_shells().clone());
+        side.chat
+            .read_with(visual, |this, _| *this.known_shells() == owner)
+    };
+    let (owner, chat) = (side.owner.clone(), side.chat.clone());
+    show(&chat, &mut visual, with_shell("b", "b", Some("s1"), &[]));
     assert_eq!(
         tracked(&mut side.owner_commands),
-        [[("b".to_owned(), Some("s1".to_owned()))]]
+        (1, list(&[("b", "s1")]), vec![])
     );
-    assert!(tracked(&mut side.chat_commands).is_empty());
-    // The window's connection has taken it, and says so.
-    show(&side.owner, &mut visual, with_shell("a", "b", Some("s1")));
-    // Restarted; the window's next view still has the shell before it.
-    show(&side.chat, &mut visual, with_shell("b", "b", Some("s2")));
-    show(&side.owner, &mut visual, with_shell("a", "b", Some("s1")));
-    assert_eq!(known(&side.owner, &visual), [entry("s2")]);
-    show(&side.owner, &mut visual, with_shell("a", "b", Some("s2")));
-    assert_eq!(known(&side.chat, &visual), [entry("s2")]);
+    // Restarted there; what the window's connection still says of the shell
+    // before is old, whether it lives or has just ended.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", Some("s2"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (1, list(&[("b", "s2")]), vec!["s1".to_owned()])
+    );
+    show(&owner, &mut visual, with_shell("a", "b", Some("s1"), &[]));
+    show(&owner, &mut visual, with_shell("a", "b", None, &["s1"]));
+    assert!(same(&visual, &side));
+    // Nobody was told anything twice, nor its own news.
+    assert_eq!(tracked(&mut side.owner_commands).0, 0);
+    assert_eq!(tracked(&mut side.chat_commands).0, 0);
     // One the window started goes the other way.
-    show(&side.owner, &mut visual, with_shell("a", "a", Some("t1")));
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "a", Some("t1"), &["s1"]),
+    );
     assert_eq!(
         tracked(&mut side.chat_commands),
-        [[("a".to_owned(), Some("t1".to_owned()))]]
+        (1, list(&[("a", "t1"), ("b", "s2")]), vec!["s1".to_owned()])
     );
-    show(&side.chat, &mut visual, with_shell("b", "b", None));
+    // Ended, and a late word of it does not bring it back.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", None, &["s1", "s2"]),
+    );
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "b", Some("s2"), &["s1"]),
+    );
     assert_eq!(
-        known(&side.owner, &visual),
-        [("a".to_owned(), "t1".to_owned())]
+        tracked(&mut side.owner_commands),
+        (
+            1,
+            list(&[("a", "t1")]),
+            vec!["s1".to_owned(), "s2".to_owned()]
+        )
     );
-    assert_eq!(known(&side.chat, &visual), known(&side.owner, &visual));
+    assert!(same(&visual, &side));
 }
 
 /// The folder of a session started from a side chat is recorded by the

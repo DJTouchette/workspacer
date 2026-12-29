@@ -3584,28 +3584,74 @@ mod federation_tests {
     }
 
     /// Another chat's shells: kept off the session list, replaced when they
-    /// are restarted there, dropped when they end, and never taken from under
-    /// a terminal on screen here.
+    /// are restarted there, dropped when they end.
     #[tokio::test]
     async fn shells_of_another_chat_are_followed() {
         use crate::sessions::terminal::{Command as T, Status};
         let mut ctl = controller_loop();
-        let track = |id: Option<&str>| T::Track([("b".into(), id.map(Into::into))].into());
-        ctl.terminal(track(Some("s1"))).await;
+        let track = |id: Option<&str>, ended: &[&str]| T::Track {
+            shells: id.map(|id| ("b".into(), id.into())).into_iter().collect(),
+            ended: Arc::new(ended.iter().map(|id| (*id).to_owned()).collect()),
+        };
+        ctl.terminal(track(Some("s1"), &[])).await;
         assert!(ctl.is_shell("s1"));
         let terminal = &ctl.view.sessions.terminals["b"];
         assert_eq!(terminal.shell.as_deref(), Some("s1"));
         assert_eq!(terminal.status, Status::Detached);
-        ctl.terminal(track(Some("s2"))).await;
+        ctl.terminal(track(Some("s2"), &["s1"])).await;
         assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
         assert!(ctl.is_shell("s1") && ctl.is_shell("s2"));
-        ctl.terminal(track(None)).await;
+        // An older word changes nothing.
+        ctl.terminal(track(Some("s1"), &[])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
+        // Left out without having ended (the list holds only so many).
+        ctl.terminal(track(None, &["s1"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
+        ctl.terminal(track(None, &["s1", "s2"])).await;
         assert!(ctl.shells.is_empty() && ctl.view.sessions.terminals.is_empty());
         assert!(ctl.is_shell("s2"));
-        ctl.terminal(track(Some("s3"))).await;
-        ctl.shells.get_mut("b").unwrap().wanted = true;
-        ctl.terminal(track(Some("s4"))).await;
+    }
+
+    /// The same terminal on screen in two chats: restarted in the other, this
+    /// one shows the new shell. One starting here is the window's to judge.
+    #[tokio::test]
+    async fn a_terminal_on_screen_follows_a_restart_in_another_chat() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let track = |id: &str, ended: &[&str]| T::Track {
+            shells: [("b".into(), id.into())].into(),
+            ended: Arc::new(ended.iter().map(|id| (*id).to_owned()).collect()),
+        };
+        let open = || T::Open {
+            agent: "b".into(),
+            cwd: "/work".into(),
+            cols: 100,
+            rows: 30,
+        };
+        ctl.terminal(track("s1", &[])).await;
+        ctl.terminal(open()).await;
+        let before = ctl.shells["b"].generation;
+        ctl.terminal(track("s2", &["s1"])).await;
+        let shell = &ctl.shells["b"];
+        assert_eq!(shell.id.as_deref(), Some("s2"));
+        assert!(shell.wanted && shell.attached && shell.generation > before);
+        assert_eq!(shell.size, (100, 30));
+        assert_eq!(ctl.view.sessions.terminals["b"].status, Status::Attaching);
+        // Ended here first, then started again there.
+        ctl.shell_ended("b", "s2").await;
+        ctl.terminal(track("s3", &["s1", "s2"])).await;
         assert_eq!(ctl.shells["b"].id.as_deref(), Some("s3"));
+        // Starting one here.
+        ctl.shells.clear();
+        ctl.view.sessions.terminals.clear();
+        ctl.terminal(open()).await;
+        ctl.terminal(track("s4", &["s1", "s2", "s3"])).await;
+        assert_eq!(ctl.shells["b"].id, None);
+        // The window kept the other's.
+        ctl.shells.get_mut("b").unwrap().id = Some("mine".into());
+        ctl.terminal(track("s4", &["mine"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s4"));
     }
 
     /// A sign-in CLI that started after its window was closed, or closed and
@@ -3635,7 +3681,10 @@ mod federation_tests {
             ShellStep::Created(Ok(json!({"sessionId":"s1","profileId":"w1"}))),
         )
         .await;
-        assert!(ctl.retired_shells.contains("s1"), "the stale CLI is ended");
+        assert!(
+            ctl.view.sessions.ended_shells.contains("s1"),
+            "the stale CLI is ended"
+        );
         assert_eq!(ctl.shells[&key].id, None, "the new request is untouched");
 
         let current = ctl.shells[&key].generation;
@@ -3646,7 +3695,7 @@ mod federation_tests {
         )
         .await;
         assert!(
-            ctl.retired_shells.contains("s2"),
+            ctl.view.sessions.ended_shells.contains("s2"),
             "an older hub's shell is ended"
         );
         let state = &ctl.view.sessions.terminals[key.as_str()];

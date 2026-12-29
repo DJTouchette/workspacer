@@ -101,6 +101,58 @@ impl ControllerLoop {
         });
     }
 
+    /// `id` is the session's shell, as the window has it. One this connection
+    /// holds and nobody has replaced stays: the window hears of it and
+    /// decides between the two.
+    async fn follow_shell(&mut self, agent: String, id: String) {
+        use crate::sessions::terminal::Status;
+        let Some(shell) = self.shells.get_mut(&agent) else {
+            self.adopt_shell(agent, id);
+            return;
+        };
+        let superseded = match &shell.id {
+            Some(old) => *old != id && self.view.sessions.ended_shells.contains(old),
+            // Not while one is starting here.
+            None => self
+                .view
+                .sessions
+                .terminals
+                .get(agent.as_str())
+                .is_some_and(|t| matches!(t.status, Status::Exited | Status::Failed)),
+        };
+        if !superseded {
+            return;
+        }
+        self.shell_generation += 1;
+        shell.generation = self.shell_generation;
+        shell.attached = false;
+        shell.input.clear();
+        shell.input_busy = false;
+        shell.resize_busy = false;
+        shell.resize_pending = true;
+        let wanted = shell.wanted;
+        let old = shell.id.replace(id.clone());
+        self.forget_shell_row(&id);
+        self.set_terminal(&agent, |t| {
+            t.shell = Some(id);
+            t.status = Status::Detached;
+            t.error = None;
+        });
+        if let Some(old) = old {
+            // Two chats started one at once: the other's was kept. (After a
+            // restart this one is gone already.)
+            self.kill_shell(old);
+        }
+        if wanted && self.view.shell.connected {
+            self.attach_shell(&agent).await;
+        }
+    }
+
+    fn shell_is_over(&mut self, id: String) {
+        std::sync::Arc::make_mut(&mut self.view.sessions.ended_shells).insert(id);
+        self.dirty = true;
+    }
+
     pub(crate) async fn terminal(&mut self, command: crate::sessions::terminal::Command) {
         use crate::sessions::terminal::{Command as T, Status};
         match command {
@@ -111,24 +163,25 @@ impl ControllerLoop {
                     }
                 }
             }
-            T::Track(changes) => {
-                for (agent, id) in changes {
-                    let known = self.shells.get(&agent);
-                    // One on screen here is this connection's to follow.
-                    if known.is_some_and(|shell| shell.wanted || shell.id == id) {
-                        continue;
-                    }
-                    if let Some(old) = self.shells.remove(&agent) {
-                        if let Some(old) = old.id {
-                            self.view.sessions.terminal_feed.forget(&old);
-                            // Its row must not come up as a session's.
-                            self.retired_shells.insert(old);
-                        }
-                        self.view.sessions.terminals.remove(agent.as_str());
-                        self.dirty = true;
-                    }
-                    if let Some(id) = id {
-                        self.adopt_shell(agent, id);
+            T::Track { shells, ended } => {
+                let known = std::sync::Arc::make_mut(&mut self.view.sessions.ended_shells);
+                known.extend(ended.iter().cloned());
+                let hidden: Vec<_> = self
+                    .shells
+                    .iter()
+                    .filter(|(_, shell)| !shell.wanted)
+                    .filter_map(|(agent, shell)| Some((agent.clone(), shell.id.clone()?)))
+                    .filter(|(_, id)| ended.contains(id))
+                    .collect();
+                for (agent, id) in hidden {
+                    self.shells.remove(&agent);
+                    self.view.sessions.terminal_feed.forget(&id);
+                    self.view.sessions.terminals.remove(agent.as_str());
+                    self.dirty = true;
+                }
+                for (agent, id) in shells {
+                    if !self.view.sessions.ended_shells.contains(&id) {
+                        self.follow_shell(agent, id).await;
                     }
                 }
             }
@@ -299,7 +352,7 @@ impl ControllerLoop {
     /// listening to it.
     fn kill_shell(&mut self, id: String) {
         self.view.sessions.terminal_feed.forget(&id);
-        self.retired_shells.insert(id.clone());
+        self.shell_is_over(id.clone());
         let backend = self.backend.clone();
         tokio::spawn(async move {
             let _ = backend
@@ -536,7 +589,7 @@ impl ControllerLoop {
             shell.attached = false;
             shell.input.clear();
         }
-        self.retired_shells.insert(id.to_owned());
+        self.shell_is_over(id.to_owned());
         self.set_terminal(agent, |t| {
             t.status = crate::sessions::terminal::Status::Exited;
             t.shell = None;
@@ -623,7 +676,7 @@ impl ControllerLoop {
                 self.shells.get_mut(&agent).unwrap().attached = false;
                 if message.contains("no PTY") || message.contains("not found") {
                     // A remembered shell that no longer exists: start over.
-                    self.retired_shells.insert(id.clone());
+                    self.shell_is_over(id.clone());
                     self.view.sessions.terminal_feed.forget(&id);
                     if self.shells[&agent].wanted {
                         self.create_shell(&agent);
