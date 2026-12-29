@@ -501,6 +501,7 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
             Some(TurnOutcome::Failed) => Some("Work failed"),
             Some(TurnOutcome::Limit) => Some("Usage limit reached"),
             Some(TurnOutcome::SignIn) => Some("Sign-in needed"),
+            Some(TurnOutcome::Blocked) => Some("An action was blocked"),
             // Whoever stopped it, or closed the app, knows.
             Some(TurnOutcome::Stopped | TurnOutcome::Interrupted) => None,
             None | Some(TurnOutcome::Finished) => new.at_prompt().then_some(WORK_COMPLETED),
@@ -631,6 +632,11 @@ mod tests {
                 TurnOutcome::SignIn,
                 Some("Sign-in needed"),
                 Some("Sign-in needed"),
+            ),
+            (
+                TurnOutcome::Blocked,
+                Some("An action was blocked"),
+                Some("An action was blocked"),
             ),
             (TurnOutcome::Stopped, None, None),
             (TurnOutcome::Interrupted, None, None),

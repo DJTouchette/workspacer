@@ -150,6 +150,7 @@ impl Queue {
             TurnOutcome::Stopped | TurnOutcome::Finished => "Stopped.",
             TurnOutcome::Interrupted => "Interrupted.",
             TurnOutcome::Failed => "The last turn failed.",
+            TurnOutcome::Blocked => "The last turn ended blocked.",
             TurnOutcome::Limit => "Usage limit reached.",
             TurnOutcome::SignIn => "A sign-in is needed.",
         };
