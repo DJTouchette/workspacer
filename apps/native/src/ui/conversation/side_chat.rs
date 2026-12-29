@@ -14,6 +14,7 @@
 //! | what it read and marked seen              | alerts and the hub's requests to the app |
 //! | its docked terminal's view                | which shell belongs to which session     |
 //! | the turn times of the session it shows    | the turn times of every other session    |
+//! | the text in its composer                  | writing down all that is not sent        |
 //!
 //! A side chat that needs one of those asks with [`Workspace::ask_window`].
 //! It never updates the window's workspace directly: that one may be in the
@@ -31,6 +32,8 @@ pub(in crate::ui) enum Role {
         /// The window's queue of finished turns to write: one queue, so two
         /// chats never write the same file at once.
         saves: timing::SaveQueue,
+        /// What is typed and not sent, one store for the window.
+        unsent: sessions::unsent::Store,
     },
 }
 
@@ -43,6 +46,7 @@ pub(in crate::ui) struct Shared {
     appearance: Appearance,
     palette: Option<Palette>,
     saves: timing::SaveQueue,
+    unsent: sessions::unsent::Store,
     shells: sessions::shells::Known,
 }
 
@@ -85,9 +89,11 @@ impl Workspace {
         let role = Role::SideChat {
             owner: window_owner.downgrade(),
             saves: shared.saves.clone(),
+            unsent: shared.unsent.clone(),
         };
         let mut chat = Self::build(controller, demo, role, window, cx);
         chat.follow_window(shared, cx);
+        chat.take_draft(window, cx);
         chat.focus_watch
             .push(cx.observe(window_owner, |this, owner, cx| {
                 let owner = owner.read(cx);
@@ -147,6 +153,7 @@ impl Workspace {
             appearance: self.appearance,
             palette: self.palette_override,
             saves: self.timing_saves.clone(),
+            unsent: self.unsent.clone(),
             shells: self.known_shells().clone(),
         }
     }

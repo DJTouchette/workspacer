@@ -967,7 +967,8 @@ pub struct Workspace {
     /// This workspace's window, for viewer actions from a popped-out window.
     main_window: Option<gpui::AnyWindowHandle>,
     list: ListState,
-    drafts: HashMap<String, String>,
+    /// What is typed and not sent, shared with the window's other chats.
+    unsent: sessions::unsent::Store,
     /// Action receipts not yet acted on, read once per view.
     receipts: ReceiptLog,
     local_notice: String,
@@ -1207,9 +1208,9 @@ impl Workspace {
                 }
             }
         });
-        let timing_saves = match &role {
-            side_chat::Role::Window => timing::SaveQueue::default(),
-            side_chat::Role::SideChat { saves, .. } => saves.clone(),
+        let (timing_saves, unsent) = match &role {
+            side_chat::Role::Window => Default::default(),
+            side_chat::Role::SideChat { saves, unsent, .. } => (saves.clone(), unsent.clone()),
         };
         let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
         let timing_queue = timing_saves.clone();
@@ -1308,6 +1309,10 @@ impl Workspace {
         }));
         focus_watch.push(cx.on_release(|this, cx| {
             this.flush_turn_saves();
+            if !this.owns_window() {
+                this.stash_answers(cx);
+                this.put_draft_away(cx);
+            }
             this.save_kept_drafts(cx);
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
@@ -1476,7 +1481,7 @@ impl Workspace {
             viewer_return: None,
             main_window: Some(window.window_handle()),
             list,
-            drafts: HashMap::new(),
+            unsent,
             receipts: ReceiptLog::default(),
             local_notice: String::new(),
             resuming: None,
@@ -1614,7 +1619,7 @@ impl Workspace {
             let typed = if open {
                 self.composer.read(cx).value().to_string()
             } else {
-                self.drafts.remove(id).unwrap_or_default()
+                self.unsent_mut().drafts.remove(id).unwrap_or_default()
             };
             let mut words = late.unsent_message.clone().unwrap_or_default();
             if !typed.trim().is_empty() {
@@ -1628,7 +1633,7 @@ impl Workspace {
                     self.composer
                         .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
                 }
-                self.drafts.insert(id.to_owned(), words);
+                self.unsent_mut().drafts.insert(id.to_owned(), words);
                 continue;
             };
             if open {
@@ -1733,7 +1738,7 @@ impl Workspace {
             };
             if let Some(to) = to {
                 let open = self.view.sessions.selected.as_ref() == Some(&from);
-                let held = self.drafts.remove(from.as_str());
+                let held = self.unsent_mut().drafts.remove(from.as_str());
                 let typed = if open {
                     self.composer.read(cx).value().to_string()
                 } else {
@@ -1743,9 +1748,9 @@ impl Workspace {
                 match &to {
                     Some(id) => {
                         if typed.trim().is_empty() {
-                            self.drafts.remove(id.as_str());
+                            self.unsent_mut().drafts.remove(id.as_str());
                         } else {
-                            self.drafts.insert(id.to_string(), typed);
+                            self.unsent_mut().drafts.insert(id.to_string(), typed);
                         }
                         launch_landed = !again;
                     }
@@ -1916,11 +1921,18 @@ impl Workspace {
                 {
                     // Ahead of anything typed since in the conversation the
                     // launch opened early, as a refused resume returns it.
-                    let message = match self.drafts.get(id.as_str()).filter(|_| launch_landed) {
+                    let message = match self
+                        .unsent()
+                        .drafts
+                        .get(id.as_str())
+                        .filter(|_| launch_landed)
+                    {
                         Some(typed) => format!("{message}\n{typed}"),
                         None => message.clone(),
                     };
-                    self.drafts.insert(id.to_string(), message.clone());
+                    self.unsent_mut()
+                        .drafts
+                        .insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
                         self.composer
                             .update(cx, |input, cx| input.set_value(message.clone(), window, cx));
@@ -1980,15 +1992,15 @@ impl Workspace {
             self.tool_expansion.clear();
             self.links = Default::default();
             if let Some(id) = &self.view.sessions.selected {
-                self.drafts
+                self.unsent_mut()
+                    .drafts
                     .insert(id.to_string(), self.composer.read(cx).value().to_string());
             }
             let draft = view
                 .sessions
                 .selected
                 .as_ref()
-                .and_then(|id| self.drafts.get(id.as_str()))
-                .cloned()
+                .and_then(|id| self.unsent().drafts.get(id.as_str()).cloned())
                 .unwrap_or_default();
             // Unchanged (a launch that landed with what was typed in its
             // composer), it is left as it is: the caret stays put.
@@ -2151,12 +2163,13 @@ impl Workspace {
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
                 } else if self
+                    .unsent()
                     .drafts
                     .get(receipt.session.as_str())
                     .map(String::as_str)
                     == Some(sent)
                 {
-                    self.drafts.remove(receipt.session.as_str());
+                    self.unsent_mut().drafts.remove(receipt.session.as_str());
                 }
             }
         }
@@ -2707,11 +2720,11 @@ impl Workspace {
                 if self.resuming.as_deref() == Some(id.as_str()) {
                     // The message shows as the user's bubble from here on;
                     // a refusal puts the draft back.
-                    self.drafts.remove(id.as_str());
+                    self.unsent_mut().drafts.remove(id.as_str());
                     self.composer
                         .update(cx, |input, cx| input.set_value("", window, cx));
                 } else {
-                    self.drafts.insert(id.to_string(), draft);
+                    self.unsent_mut().drafts.insert(id.to_string(), draft);
                 }
                 self.user_sent_to(id.as_str(), cx);
             }

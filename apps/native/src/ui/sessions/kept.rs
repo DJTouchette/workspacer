@@ -662,7 +662,7 @@ impl Workspace {
         if self.resuming.as_deref() != Some(id) {
             return false;
         }
-        self.drafts.remove(id);
+        self.unsent_mut().drafts.remove(id);
         if unchanged {
             self.composer
                 .update(cx, |input, cx| input.set_value("", window, cx));

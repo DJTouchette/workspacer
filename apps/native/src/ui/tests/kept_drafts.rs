@@ -218,7 +218,7 @@ fn quotes_above_the_composer_come_back_after_a_restart(cx: &mut TestAppContext) 
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "about this");
         assert_eq!(this.draft_quotes(), ["first passage", "second\npassage"]);
-        assert_eq!(this.extras.quotes["b"], ["only a quote"]);
+        assert_eq!(this.unsent().quotes["b"], ["only a quote"]);
     });
     click(&mut visual, "remove-quote-0");
     settle(&mut visual);
@@ -306,8 +306,8 @@ fn quotes_follow_the_draft_to_another_provider(cx: &mut TestAppContext) {
             this.hold_quote("b", "two".into(), cx);
             this.hold_quote("b", "three".into(), cx);
             this.update_view(Arc::new(view), window, cx);
-            assert_eq!(this.extras.quotes["b"], ["one", "two", "three"]);
-            assert!(!this.extras.quotes.contains_key("a"));
+            assert_eq!(this.unsent().quotes["b"], ["one", "two", "three"]);
+            assert!(!this.unsent().quotes.contains_key("a"));
         })
     });
 }

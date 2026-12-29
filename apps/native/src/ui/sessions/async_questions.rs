@@ -199,8 +199,10 @@ impl Workspace {
         }
         while self.async_questions.inputs.len() >= MAX_INPUTS && self.evict_async_drafts(key) {}
         let kept = self.kept_async(key);
-        let typed = kept.and_then(|k| k.typed.get(question)).cloned();
-        let pick = kept.and_then(|k| k.picks.get(question)?.first().copied());
+        let typed = kept.as_ref().and_then(|k| k.typed.get(question)).cloned();
+        let pick = kept
+            .as_ref()
+            .and_then(|k| k.picks.get(question)?.first().copied());
         if let Some(pick) = pick {
             self.async_questions
                 .picks

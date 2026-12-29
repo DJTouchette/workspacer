@@ -549,3 +549,105 @@ fn the_window_records_the_folder_a_side_chat_started_in(cx: &mut TestAppContext)
     assert_eq!(touches(&mut side.owner_commands), 1);
     assert_eq!(touches(&mut side.chat_commands), 0);
 }
+
+/// The unsent words, quotes and files of a session are the same in every
+/// chat: one opened beside shows them, and they are there again after it.
+#[gpui::test]
+fn what_is_typed_follows_the_session_from_chat_to_chat(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let text = |chat: &Entity<Workspace>, visual: &VisualTestContext| {
+        chat.read_with(visual, |this, cx| {
+            this.composer.read(cx).value().to_string()
+        })
+    };
+    let type_in =
+        |chat: &Entity<Workspace>, visual: &mut VisualTestContext, words: &'static str| {
+            visual.update(|window, cx| {
+                chat.update(cx, |this, cx| {
+                    this.composer
+                        .update(cx, |input, cx| input.set_value(words, window, cx));
+                    this.keep_drafts_soon(cx);
+                })
+            });
+            visual.run_until_parked();
+        };
+    let show = |chat: &Entity<Workspace>, visual: &mut VisualTestContext, id: &str| {
+        let view = Arc::new(state(id));
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    type_in(&side.owner, &mut visual, "for a");
+    side.owner.update(&mut visual, |this, cx| {
+        this.hold_quote("a", "a passage".into(), cx)
+    });
+    show(&side.owner, &mut visual, "c");
+    show(&side.chat, &mut visual, "a");
+    assert_eq!(text(&side.chat, &visual), "for a");
+    side.chat.read_with(&visual, |this, _| {
+        assert_eq!(this.draft_quotes(), ["a passage"]);
+    });
+    type_in(&side.chat, &mut visual, "for a, more");
+    // A send the first chat made of it is answered only now: the composer
+    // that still holds the words lets them go, and one with others does not.
+    let answer = |was: &'static str, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            side.owner.update(cx, |this, cx| {
+                this.unsent_mut().drafts.insert("a".into(), was.into());
+                this.set_draft_of("a", String::new(), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    answer("something else", &mut visual);
+    assert_eq!(text(&side.chat, &visual), "for a, more");
+    answer("for a, more", &mut visual);
+    assert_eq!(text(&side.chat, &visual), "");
+    type_in(&side.chat, &mut visual, "next");
+    show(&side.chat, &mut visual, "b");
+    show(&side.owner, &mut visual, "a");
+    assert_eq!(text(&side.owner, &visual), "next");
+}
+
+/// The window writes down what is typed in every chat, a closed one's too.
+#[gpui::test]
+fn the_window_keeps_what_is_typed_beside_it(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-drafts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("native-settings.json");
+    let (side, mut visual) = side(cx, Some(path.clone()), false);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("typed beside", window, cx));
+            this.keep_drafts_soon(cx);
+        })
+    });
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    use wks_native::sessions::kept_drafts as disk;
+    let saved = || {
+        disk::load(&disk::path(&path, "hub"))
+            .get(&disk::draft_key("b"))
+            .map(|kept| kept.text.clone())
+    };
+    assert_eq!(saved().as_deref(), Some("typed beside"));
+    // The window reads the composer itself when it writes on its way out.
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("and more", window, cx));
+        });
+        side.owner.update(cx, |this, cx| this.save_kept_drafts(cx));
+    });
+    assert_eq!(saved().as_deref(), Some("and more"));
+    // A chat that goes leaves its words behind.
+    side.chat
+        .read_with(&visual, |this, cx| this.put_draft_away(cx));
+    side.owner.read_with(&visual, |this, _| {
+        assert_eq!(this.unsent().drafts["b"], "and more");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

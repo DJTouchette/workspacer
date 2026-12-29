@@ -166,7 +166,7 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
-            this.extras.attachments.insert(
+            this.unsent_mut().attachments.insert(
                 "a".into(),
                 vec![
                     ("Screenshot.png".into(), shot.into()),
@@ -241,7 +241,7 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
-            this.extras.attachments["a"],
+            this.unsent().attachments["a"],
             vec![(
                 "brief.pdf".to_owned(),
                 "/hub/uploads/a/brief.pdf".to_owned()
@@ -273,7 +273,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
             });
             this.update_view(Arc::new(acknowledged), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "Beta draft");
-            assert!(!this.drafts.contains_key("a"));
+            assert!(!this.unsent().drafts.contains_key("a"));
         })
     });
 }
@@ -495,7 +495,7 @@ fn conversation_dock_wheel_never_clips_the_composer_top(cx: &mut TestAppContext)
                         } else {
                             vec![]
                         };
-                        this.extras.attachments.insert("a".into(), attached);
+                        this.unsent_mut().attachments.insert("a".into(), attached);
                         this.composer
                             .update(cx, |input, cx| input.set_value(draft, window, cx));
                     })
@@ -603,7 +603,7 @@ fn short_physical_windows_bound_long_notices_and_many_attachments(cx: &mut TestA
                     "The host returned a detailed explanation. ".repeat(40)
                 );
                 this.update_view(Arc::new(next), window, cx);
-                this.extras.attachments.insert(
+                this.unsent_mut().attachments.insert(
                     "a".into(),
                     (0..12)
                         .map(|i| {
@@ -770,7 +770,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
-            this.extras.attachments.insert(
+            this.unsent_mut().attachments.insert(
                 "a".into(),
                 vec![("screen.png".into(), "/remote/screen.png".into())],
             );
@@ -791,8 +791,8 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "other draft");
-            assert!(!this.drafts.contains_key("a"));
-            assert!(this.extras.attachments["a"].is_empty());
+            assert!(!this.unsent().drafts.contains_key("a"));
+            assert!(this.unsent().attachments["a"].is_empty());
         })
     });
     assert!(
@@ -811,7 +811,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
-            this.extras.attachments.insert(
+            this.unsent_mut().attachments.insert(
                 "a".into(),
                 vec![("screen.png".into(), "/remote/screen.png".into())],
             );
@@ -831,7 +831,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
             });
             this.update_view(Arc::new(stopped.clone()), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "inspect this");
-            assert_eq!(this.extras.attachments["a"].len(), 1);
+            assert_eq!(this.unsent().attachments["a"].len(), 1);
             // Then the send's own answer.
             let mut answered = stopped;
             answered.sessions.sending.clear();
@@ -845,7 +845,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
             });
             this.update_view(Arc::new(answered), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
-            assert!(this.extras.attachments["a"].is_empty());
+            assert!(this.unsent().attachments["a"].is_empty());
             assert!(!this.extras.sent_drafts.contains_key("a"));
         })
     });
@@ -862,7 +862,7 @@ fn receipts_settling_in_one_read_are_all_acted_on(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
-            this.extras.attachments.insert(
+            this.unsent_mut().attachments.insert(
                 "a".into(),
                 vec![("screen.png".into(), "/remote/screen.png".into())],
             );
@@ -888,7 +888,7 @@ fn receipts_settling_in_one_read_are_all_acted_on(cx: &mut TestAppContext) {
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
-            assert!(this.extras.attachments["a"].is_empty());
+            assert!(this.unsent().attachments["a"].is_empty());
         })
     });
 }
@@ -899,7 +899,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
-            this.extras.attachments.insert(
+            this.unsent_mut().attachments.insert(
                 "a".into(),
                 vec![("screen.png".into(), "/remote/screen.png".into())],
             );
@@ -917,7 +917,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "inspect this");
-            assert_eq!(this.extras.attachments["a"].len(), 1);
+            assert_eq!(this.unsent().attachments["a"].len(), 1);
         })
     });
 }
@@ -1201,7 +1201,7 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(image_sessions()), window, cx);
             for id in ["a", "b"] {
-                this.extras.attachments.insert(
+                this.unsent_mut().attachments.insert(
                     id.into(),
                     vec![
                         ("Screenshot.png".into(), shot.into()),
@@ -1210,8 +1210,10 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
                     ],
                 );
             }
-            this.extras.attachment_sizes.insert(shot.into(), 1_000);
-            this.extras.attachment_sizes.insert(
+            this.unsent_mut()
+                .attachment_sizes
+                .insert(shot.into(), 1_000);
+            this.unsent_mut().attachment_sizes.insert(
                 big.into(),
                 wks_native::sessions::attachments::MAX_IMAGE_BYTES + 1,
             );
@@ -1905,7 +1907,7 @@ fn a_message_while_a_plan_waits_keeps_planning_and_never_approves(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(plan_state()), window, cx);
-            this.extras
+            this.unsent_mut()
                 .quotes
                 .insert("a".into(), vec!["Wire the CLI".into()]);
         })
@@ -1946,7 +1948,7 @@ fn a_message_while_a_plan_waits_keeps_planning_and_never_approves(cx: &mut TestA
         });
         visual.run_until_parked();
         workspace.read_with(visual, |this, cx| {
-            let quotes = this.extras.quotes.get("a").map_or(0, Vec::len);
+            let quotes = this.unsent().quotes.get("a").map_or(0, Vec::len);
             (this.composer.read(cx).value().to_string(), quotes)
         })
     };

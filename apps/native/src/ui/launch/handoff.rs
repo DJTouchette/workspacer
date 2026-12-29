@@ -218,7 +218,7 @@ impl Workspace {
         if !receipt.switched {
             return;
         }
-        let held = self.drafts.remove(from).unwrap_or_default();
+        let held = self.unsent_mut().drafts.remove(from).unwrap_or_default();
         let mut typed = held;
         if self.view.is_selected(from) {
             typed = self.composer.read(cx).value().to_string();
@@ -230,7 +230,11 @@ impl Workspace {
             let since = if open {
                 self.composer.read(cx).value().to_string()
             } else {
-                self.drafts.get(to.as_str()).cloned().unwrap_or_default()
+                self.unsent()
+                    .drafts
+                    .get(to.as_str())
+                    .cloned()
+                    .unwrap_or_default()
             };
             if !since.trim().is_empty() {
                 typed = format!("{typed}\n{since}");
@@ -239,18 +243,9 @@ impl Workspace {
                 self.composer
                     .update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
             }
-            self.drafts.insert(to.to_string(), typed);
+            self.unsent_mut().drafts.insert(to.to_string(), typed);
         }
-        if let Some(files) = self.extras.attachments.remove(from) {
-            let kept = self.extras.attachments.entry(to.to_string()).or_default();
-            kept.extend(files);
-        }
-        if let Some(mut quotes) = self.extras.quotes.remove(from) {
-            let kept = self.extras.quotes.entry(to.to_string()).or_default();
-            kept.retain(|quote| !quotes.contains(quote));
-            quotes.append(kept);
-            *kept = quotes;
-        }
+        self.unsent_mut().carry(from, to.as_str());
         self.keep_drafts_soon(cx);
     }
 
@@ -982,7 +977,7 @@ mod tests {
             assert_eq!(this.screen, Screen::Conversation);
             assert_eq!(this.composer.read(cx).value().as_ref(), prompt);
             assert_eq!(
-                this.drafts.get("a").map(String::as_str),
+                this.unsent().drafts.get("a").map(String::as_str),
                 Some("source draft")
             );
             assert!(!this.handoff_busy());
@@ -1292,7 +1287,7 @@ mod tests {
                 this.composer
                     .update(cx, |c, cx| c.set_value("half a thought", window, cx));
                 let file = ("plan.png".to_owned(), "/work/plan.png".to_owned());
-                this.extras
+                this.unsent_mut()
                     .attachments
                     .entry("a".into())
                     .or_default()
@@ -1303,9 +1298,9 @@ mod tests {
         visual.run_until_parked();
         workspace.read_with(&visual, |this, cx| {
             assert_eq!(this.composer.read(cx).value().as_ref(), "half a thought");
-            assert!(this.drafts.get("a").is_none_or(String::is_empty));
-            assert!(!this.extras.attachments.contains_key("a"));
-            assert!(this.extras.attachments.contains_key("c"));
+            assert!(this.unsent().drafts.get("a").is_none_or(String::is_empty));
+            assert!(!this.unsent().attachments.contains_key("a"));
+            assert!(this.unsent().attachments.contains_key("c"));
         });
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
@@ -1318,7 +1313,7 @@ mod tests {
         workspace.read_with(&visual, |this, cx| {
             assert_eq!(this.composer.read(cx).value().as_ref(), "later");
             assert_eq!(
-                this.drafts.get("c").map(String::as_str),
+                this.unsent().drafts.get("c").map(String::as_str),
                 Some("half a thought")
             );
         });

@@ -35,9 +35,11 @@ impl Workspace {
                 && let Some(name) = &file.name
             {
                 if let Some(size) = file.size {
-                    self.extras.attachment_sizes.insert(file.path.clone(), size);
+                    self.unsent_mut()
+                        .attachment_sizes
+                        .insert(file.path.clone(), size);
                 }
-                self.extras
+                self.unsent_mut()
                     .attachments
                     .entry(session.clone())
                     .or_default()
@@ -226,7 +228,7 @@ impl Workspace {
             .when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(id) = &this.view.sessions.selected
-                        && let Some(files) = this.extras.attachments.get_mut(id.as_str())
+                        && let Some(files) = this.unsent_mut().attachments.get_mut(id.as_str())
                         && ix < files.len()
                     {
                         files.remove(ix);
@@ -377,14 +379,14 @@ impl Workspace {
         if !takes {
             return Vec::new();
         }
-        self.extras
+        self.unsent()
             .attachments
             .get(id)
             .into_iter()
             .flatten()
             .filter_map(|(name, path)| {
                 let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase());
-                let size = *self.extras.attachment_sizes.get(path)?;
+                let size = *self.unsent().attachment_sizes.get(path)?;
                 (matches!(
                     ext.as_deref(),
                     Some("png" | "jpg" | "jpeg" | "gif" | "webp")
@@ -422,12 +424,12 @@ impl Workspace {
         images: &[String],
     ) -> String {
         let mut result = self
-            .extras
+            .unsent()
             .quotes
             .get(id)
             .map(|quotes| wks_native::conversation::quotes::prefix(quotes))
             .unwrap_or_default();
-        for (name, path) in self.extras.attachments.get(id).into_iter().flatten() {
+        for (name, path) in self.unsent().attachments.get(id).into_iter().flatten() {
             if images.contains(path) {
                 result.push_str(&format!("[Image attached: {name}]\n"));
                 continue;

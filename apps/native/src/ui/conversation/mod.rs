@@ -1637,8 +1637,7 @@ impl Workspace {
             .sessions
             .selected
             .as_ref()
-            .and_then(|id| self.extras.attachments.get(id.as_str()))
-            .cloned()
+            .and_then(|id| self.unsent().attachments.get(id.as_str()).cloned())
             .unwrap_or_default()
             .into_iter()
             .map(|(name, path)| {

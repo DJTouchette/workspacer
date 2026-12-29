@@ -2775,7 +2775,7 @@ fn lines_picked_in_changes_go_to_the_sessions_composer_or_the_editor(cx: &mut Te
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.screen, Screen::Conversation);
         assert_eq!(
-            this.extras.quotes["a"],
+            this.unsent().quotes["a"],
             ["src/lib.rs:41 (removed line)\nold"]
         );
         assert_eq!(this.composer.read(cx).value().as_ref(), "why this?");

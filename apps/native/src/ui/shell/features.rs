@@ -206,10 +206,6 @@ pub(in crate::ui) struct Extras {
     pub uploads:
         std::collections::VecDeque<(String, wks_native::sessions::attachments::AttachmentSource)>,
     pub upload_out: bool,
-    pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
-    /// Uploaded size by hub path, from each `files.upload` result: decides
-    /// whether an image is small enough to send as real image input.
-    pub attachment_sizes: HashMap<String, u64>,
     /// The composer's `/` menu: the highlighted row, and the draft the user
     /// dismissed it for with Esc (it stays shut until the draft changes),
     /// each keyed by (session, draft).
@@ -230,9 +226,6 @@ pub(in crate::ui) struct Extras {
     /// (UTF-16): where the next change to it begins.
     pub composer_from: usize,
     pub answer_watches: Vec<gpui::Subscription>,
-    /// Passages quoted from the chat for each session's next message,
-    /// and the selection Quote would take.
-    pub quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
     /// Lines picked in a diff, in Changes or on a turn's card.
     pub diff_pick: Option<crate::ui::workspace::diff_pick::DiffPick>,
@@ -558,8 +551,6 @@ impl Extras {
             upload_receipt: 0,
             uploads: Default::default(),
             upload_out: false,
-            attachments: HashMap::new(),
-            attachment_sizes: HashMap::new(),
             slash_cursor: None,
             slash_dismissed: None,
             slash_scroll: gpui::ScrollHandle::new(),
@@ -569,7 +560,6 @@ impl Extras {
             sent_drafts: HashMap::new(),
             composer_from: 0,
             answer_watches: Vec::new(),
-            quotes: HashMap::new(),
             quote_pick: None,
             diff_pick: None,
             history_page: 0,

@@ -1185,7 +1185,7 @@ fn text_typed_while_a_launch_starts_moves_to_the_id_the_hub_chose(cx: &mut TestA
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "Hello\nand then");
             assert!(
-                !this.drafts.contains_key("proposed"),
+                !this.unsent().drafts.contains_key("proposed"),
                 "no draft for a session that never was"
             );
         })
@@ -1413,7 +1413,11 @@ fn what_was_typed_and_a_terminal_follow_a_launch_the_user_left(cx: &mut TestAppC
             receipt(&mut confirmed, 1, Some("real"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "and then");
-            assert!(!this.drafts.contains_key("proposed"), "{:?}", this.drafts);
+            assert!(
+                !this.unsent().drafts.contains_key("proposed"),
+                "{:?}",
+                this.unsent().drafts
+            );
         })
     });
     let opened = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
@@ -1440,7 +1444,7 @@ fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut Te
                 .update(cx, |input, cx| input.set_value("typed", window, cx));
             this.update_view(Arc::new(launched("two", "/work/project", true)), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
-            assert!(!this.drafts.contains_key("one"));
+            assert!(!this.unsent().drafts.contains_key("one"));
             // Sent again with no id: what was open before is open again.
             let mut out = state("a");
             out.launch.creating = true;
@@ -1450,7 +1454,11 @@ fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut Te
             receipt(&mut confirmed, 1, Some("real"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
-            assert!(!this.drafts.contains_key("two"), "{:?}", this.drafts);
+            assert!(
+                !this.unsent().drafts.contains_key("two"),
+                "{:?}",
+                this.unsent().drafts
+            );
         })
     });
 }
@@ -1476,8 +1484,11 @@ fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestA
             });
             receipt(&mut next, 1, Some("real"), None);
             this.update_view(Arc::new(next.clone()), window, cx);
-            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
-            assert!(!this.drafts.contains_key("one"));
+            assert_eq!(
+                this.unsent().drafts.get("real").map(String::as_str),
+                Some("first")
+            );
+            assert!(!this.unsent().drafts.contains_key("one"));
             assert_eq!(this.composer.read(cx).value().as_ref(), "", "two's own");
             this.composer
                 .update(cx, |input, cx| input.set_value("second", window, cx));
@@ -1485,7 +1496,10 @@ fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestA
             receipt(&mut confirmed, 2, Some("real2"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "second");
-            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
+            assert_eq!(
+                this.unsent().drafts.get("real").map(String::as_str),
+                Some("first")
+            );
         })
     });
 }
@@ -1541,7 +1555,7 @@ fn a_launch_settled_unseen_lets_go_of_what_it_held(cx: &mut TestAppContext) {
             // Nothing out, no receipt for it, its id not listed.
             this.update_view(Arc::new(state("a")), window, cx);
             assert!(this.launch_held.is_none());
-            assert!(!this.drafts.contains_key("one"));
+            assert!(!this.unsent().drafts.contains_key("one"));
             assert!(
                 this.prompt.read(cx).value().ends_with("typed"),
                 "{}",
@@ -1571,7 +1585,7 @@ fn what_was_typed_in_a_refused_launch_returns_to_the_form(cx: &mut TestAppContex
             this.update_view(Arc::new(refused), window, cx);
             assert!(this.new_session, "back on the form");
             assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello\nand then");
-            assert!(!this.drafts.contains_key("proposed"));
+            assert!(!this.unsent().drafts.contains_key("proposed"));
         })
     });
 }
