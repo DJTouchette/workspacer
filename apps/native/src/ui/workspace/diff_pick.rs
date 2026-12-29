@@ -1,7 +1,9 @@
 //! Picking lines in a diff: click one, or drag (or Shift+click) for a range
 //! inside its hunk. The lines can go to the session's composer as a quote
 //! headed by their place (`src/lib.rs:41-44`), to the clipboard, or open in
-//! the editor. The same in Changes and on a turn's card in the chat.
+//! the editor. The same in Changes and on a turn's card in the chat. Lines of
+//! an uncommitted diff can be staged, unstaged or discarded too
+//! (`review/stage_lines.rs`).
 //!
 //! A pick holds the parsed diff it was made on and counts only while that
 //! very diff is shown, so a reload never moves it onto other lines.
@@ -307,6 +309,7 @@ impl Workspace {
         let p = self.palette();
         let copy = lines.text.clone();
         let open = pick.from.open.clone().zip(lines.line);
+        let changes = self.line_buttons(&pick.from.diff, pick.rows(), cx);
         let bar = div()
             .id("diff-pick")
             .debug_selector(|| "diff-pick".into())
@@ -368,6 +371,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(changes)
             // A press elsewhere lets the lines go; Shift+click extends them.
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if !event.modifiers.shift {

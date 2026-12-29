@@ -1180,7 +1180,16 @@ be expanded, and attachment controls share the composer action row.
   unstaged changes (`git.discard`: a tracked file returns to its staged
   content, an untracked one is deleted, reading **Delete…**); it arms on the
   first click and acts only on **Discard changes**/**Delete file**. Folders
-  and path-less discards are refused by both hubs. Every write re-reads the
+  and path-less discards are refused by both hubs.
+  Part of a file: a hunk's heading in an uncommitted diff has **Stage** and
+  **Discard** (**Unstage** on the staged side), and lines picked there offer
+  **Stage lines**, **Discard lines** or **Unstage lines** (`git.applyLines`).
+  They discard at once. Every discard leaves a line above the diff with
+  **Undo** (`git.undoDiscard`), the last one first; it says so when the hub kept
+  nothing (a file over 64 MB). One that cannot be undone has another file's last
+  discard beside it, and **Dismiss** lets go of one line only. The hub refuses a diff that is no longer the file's, and the page
+  reads it again. Hidden for a diff that was sent cut short, and on a hub
+  without these methods. Every write re-reads the
   status and a landed commit clears the box. When
   the reviewed agent finishes a turn, the status (and an open commit list) is
   read again, so the page never shows what was true before it worked. **Commits** lists the last 50

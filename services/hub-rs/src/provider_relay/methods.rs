@@ -125,6 +125,8 @@ const FULL: &[&str] = &[
     "worktrees.check",
     "worktrees.restore",
     "git.discard",
+    "git.applyLines",
+    "git.undoDiscard",
     "git.init",
     "pr.providers",
     "pr.detect",
