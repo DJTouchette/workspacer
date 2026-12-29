@@ -917,6 +917,12 @@ Behaviour worth knowing before changing the driver:
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.
 - `probe_session` is the short-lived handshake behind `/providers/*/models`.
+  Its answers are cached and it drops stderr. `test_session`
+  (`/providers/acp/models?…&test=true`, Settings' Test button) always starts
+  the agent, waits `HANDSHAKE_TIMEOUT` and quotes the stderr tail, which may
+  hold what the agent's `env` gave it: the hub asks it for the owner in person
+  only (`launch/models.rs::may_test`), the engine refuses `test` over HTTP
+  (`embedded::HostCommand`) and keeps it out of its log.
 
 `acp_agent.rs` takes the agent from the host's resolver
 (`EmbeddedClient::set_acp_agents`; the hub installs one that reads `acp.agents`

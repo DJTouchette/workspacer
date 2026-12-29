@@ -1079,7 +1079,7 @@ impl Workspace {
             (
                 "usage",
                 "Usage",
-                "limits accounts quota plan window",
+                "limits accounts quota plan window cost history spend tokens",
                 "",
                 IconName::Info,
                 true,

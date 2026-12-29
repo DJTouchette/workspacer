@@ -25,6 +25,8 @@ pub(super) fn handles(name: &str) -> bool {
             | "resolve_pull_request_thread"
             | "comment_pull_request"
             | "create_pull_request"
+            | "pull_request_check_log"
+            | "rerun_pull_request_check"
     )
 }
 
@@ -37,6 +39,8 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
         "resolve_pull_request_thread" => "pr.resolve",
         "comment_pull_request" => "pr.comment",
         "create_pull_request" => "pr.create",
+        "pull_request_check_log" => "pr.checkLog",
+        "rerun_pull_request_check" => "pr.rerunCheck",
         _ => return None,
     })
 }
@@ -44,6 +48,9 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
 /// `create_pull_request` pushes and asks the provider: more than a plain
 /// call's 30 seconds.
 pub(super) const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// A long log is given more than a plain call's 30 seconds.
+const LOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The session's working directory, from its snapshot.
 async fn session_cwd(client: &Client, session: &str) -> Result<String> {
@@ -140,18 +147,19 @@ async fn target(client: &Client, session: &str) -> Result<Value> {
     if let Some(link) = &link {
         may_write(link)?;
     }
-    link.map(|link| named(&link))
-        .ok_or_else(|| {
-            anyhow!(
-                "no pull request is linked to this session; open one with create_pull_request, or link an existing one with link_pull_request"
-            )
-        })
+    link.map(|link| named(&link)).ok_or_else(unlinked)
+}
+
+fn unlinked() -> anyhow::Error {
+    anyhow!(
+        "no pull request is linked to this session; open one with create_pull_request, or link an existing one with link_pull_request"
+    )
 }
 
 fn may_write(link: &Value) -> Result<()> {
     if link["role"] == "review" {
         bail!(
-            "this session reviews the pull request: nothing is posted to it from here. Give the user your findings; they submit the review themselves"
+            "this session reviews the pull request: nothing is posted to it or run on it from here. Give the user your findings; they submit the review themselves"
         );
     }
     Ok(())
@@ -235,6 +243,25 @@ pub(super) async fn call(
             let mut call = self::target(client, &session).await?;
             call["body"] = json!(text(&params, "body")?);
             client.call(methods::PR_COMMENT, call).await
+        }
+        "pull_request_check_log" => {
+            let link = linked(client, &session).await?.ok_or_else(unlinked)?;
+            let mut call = named(&link);
+            for key in ["check", "before", "lines"] {
+                if !params[key].is_null() {
+                    call[key] = params[key].clone();
+                }
+            }
+            client
+                .call_with_timeout(methods::PR_CHECK_LOG, call, LOG_TIMEOUT)
+                .await
+        }
+        "rerun_pull_request_check" => {
+            let mut call = self::target(client, &session).await?;
+            call["check"] = params["check"].clone();
+            client
+                .call_with_timeout(methods::PR_RERUN_CHECK, call, LOG_TIMEOUT)
+                .await
         }
         "create_pull_request" => {
             if let Some(link) = linked(client, &session).await? {
