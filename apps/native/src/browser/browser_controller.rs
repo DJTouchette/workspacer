@@ -407,6 +407,11 @@ impl ControllerLoop {
 
     fn adopt_browser(&mut self, state: Browser) {
         let session = state.session.clone();
+        // One of a linked machine is told of only while it is shown: what
+        // arrives after that would never be brought up to date.
+        if host_of(&session).is_some() && !self.browsers.shown.contains_key(&session) {
+            return;
+        }
         let browsers = &mut self.view.browser.browsers;
         let was = browsers.get(&session);
         if was.is_some_and(|was| **was == state) {
@@ -467,6 +472,10 @@ impl ControllerLoop {
                 // Whether it may be watched at all is another machine's to say.
                 let refused = result.is_err() && host_of(&session).is_some();
                 let was_refused = std::mem::replace(&mut shown.unwatched, refused);
+                if result.is_err() {
+                    // The size it carried did not arrive.
+                    shown.size_due = shown.size.is_some();
+                }
                 match result {
                     Ok(reply) => {
                         if was_refused {
@@ -496,7 +505,9 @@ impl ControllerLoop {
                     }
                     Err(error) => Some(error.to_string()),
                 };
-                self.refuse(&session, error);
+                if host_of(&session).is_none() || self.browsers.shown.contains_key(&session) {
+                    self.refuse(&session, error);
+                }
             }
             Step::Input(session, result) => {
                 self.browsers.input_busy.remove(&session);

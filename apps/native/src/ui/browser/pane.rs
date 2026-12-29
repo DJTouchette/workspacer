@@ -865,7 +865,7 @@ impl BrowserPane {
             .flatten();
         let (color, who) = match state.driver {
             Driver::Agent => (p.busy, "Agent is driving"),
-            Driver::User if !self.own() => (p.accent, "You are driving"),
+            Driver::User if !self.own() => (p.accent, "Driven by hand"),
             // Nothing to say about the user's own browser at rest.
             _ if self.own() => return None,
             _ => (p.disabled, "Agent’s browser"),

@@ -2002,6 +2002,31 @@ async fn a_linked_machine_shows_an_agents_browser_only_when_its_owner_lets_it() 
 
     // The link connects again with the right.
     auth::let_show_browsers(&studio.tokens, &link.id(), true).unwrap();
+    // One that asks for more than a Workspacer hub does.
+    let (mut greedy, _) = tokio_tungstenite::connect_async(format!(
+        "{}?peer=1&hubProtocol={}&token={}",
+        studio.bus,
+        workspacer_kernel::HUB_PROTOCOL,
+        link.token
+    ))
+    .await
+    .unwrap();
+    use futures_util::{SinkExt, StreamExt};
+    let all = json!({"op": "subscribe", "topics": ["browser.*"]});
+    greedy.send(all.to_string().into()).await.unwrap();
+    let (heard, mut told) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(frame)) = greedy.next().await {
+            let frame = frame.into_text().unwrap_or_default();
+            let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
+            if frame["event"]["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("browser."))
+            {
+                let _ = heard.send(frame["event"].clone());
+            }
+        }
+    });
     let from = Instant::now();
     let mut events = owner.events();
     let key = "hub:studio/worker";
@@ -2131,7 +2156,38 @@ async fn a_linked_machine_shows_an_agents_browser_only_when_its_owner_lets_it() 
     .await;
     assert!(quiet.is_err(), "{quiet:?}");
 
-    // Taken away, it counts for the very next call.
+    // Whatever was asked for, the owner's own browser was in none of it.
+    let mut pictures = 0;
+    while let Ok(event) = told.try_recv() {
+        assert!(!event.to_string().contains("_you"), "{event}");
+        pictures += usize::from(event["type"] == "browser.frame.worker");
+    }
+    assert!(pictures > 0);
+
+    // Taken away, it counts for the very next picture, and the next call.
+    let mut shown = studio.owner.events();
+    let topics = ["browser.frame.*".into()];
+    studio.owner.topics(topics.into()).await.unwrap();
+    studio.own("watch", watch.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), told.recv())
+        .await
+        .unwrap()
+        .expect("a picture");
     auth::let_show_browsers(&studio.tokens, &link.id(), false).unwrap();
+    while shown.try_recv().is_ok() {}
+    while told.try_recv().is_ok() {}
+    // What was under way as the file changed may still arrive.
+    tokio::time::timeout(Duration::from_secs(10), shown.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut late = 0;
+        while told.recv().await.is_some() {
+            late += 1;
+        }
+        late
+    });
+    assert!(ended.await.expect("closed at once") <= 2);
     assert!(far("studio", "watch", watch).await.is_err());
 }

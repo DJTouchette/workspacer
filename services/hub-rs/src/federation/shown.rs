@@ -22,12 +22,18 @@ const MAX_BROWSERS: usize = 8;
 /// Who shows what, by the id it has at the peer: the connections here, and
 /// when each lease ends.
 #[derive(Default)]
-struct Viewers(Mutex<BTreeMap<String, BTreeMap<u64, Instant>>>);
+struct Viewers {
+    held: Mutex<BTreeMap<String, BTreeMap<u64, Instant>>>,
+    /// Held from a change of the viewers until the peer has answered for it.
+    /// The peer has one lease for all of them, so one viewer's goodbye must
+    /// not arrive after the next one's hello.
+    turn: tokio::sync::Mutex<()>,
+}
 
 impl Viewers {
     /// Whether it is newly shown; an error when `most` are already.
     fn add(&self, id: &str, viewer: u64, most: usize) -> Result<bool> {
-        let mut viewers = self.0.lock().unwrap();
+        let mut viewers = self.held.lock().unwrap();
         let new = !viewers.contains_key(id);
         if new && viewers.len() >= most {
             bail!("too many of this machine's terminals or browsers are open here");
@@ -39,7 +45,7 @@ impl Viewers {
         Ok(new)
     }
     fn renew(&self, id: &str, viewer: u64) -> bool {
-        let mut viewers = self.0.lock().unwrap();
+        let mut viewers = self.held.lock().unwrap();
         let held = viewers.get_mut(id).and_then(|v| v.get_mut(&viewer));
         held.is_some_and(|deadline| {
             *deadline = Instant::now() + LEASE;
@@ -48,7 +54,7 @@ impl Viewers {
     }
     /// Whether that was its last viewer.
     fn remove(&self, id: &str, viewer: u64) -> bool {
-        let mut viewers = self.0.lock().unwrap();
+        let mut viewers = self.held.lock().unwrap();
         let Some(held) = viewers.get_mut(id) else {
             return false;
         };
@@ -58,10 +64,14 @@ impl Viewers {
         }
         last
     }
+    fn lapses(&self, now: Instant) -> bool {
+        let held = self.held.lock().unwrap();
+        { held.values() }.any(|viewers| viewers.values().any(|deadline| *deadline < now))
+    }
     /// Drops the viewers whose lease ended; the ids left with none.
     fn lapse(&self, now: Instant) -> Vec<String> {
         let mut over = Vec::new();
-        self.0.lock().unwrap().retain(|id, held| {
+        self.held.lock().unwrap().retain(|id, held| {
             held.retain(|_, deadline| *deadline >= now);
             if held.is_empty() {
                 over.push(id.clone());
@@ -71,10 +81,10 @@ impl Viewers {
         over
     }
     fn ids(&self) -> Vec<String> {
-        self.0.lock().unwrap().keys().cloned().collect()
+        self.held.lock().unwrap().keys().cloned().collect()
     }
     fn shows(&self, id: &str) -> bool {
-        self.0.lock().unwrap().contains_key(id)
+        self.held.lock().unwrap().contains_key(id)
     }
 }
 
@@ -89,9 +99,13 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    pub(super) fn clear(&self) {
-        self.terminals.0.lock().unwrap().clear();
-        self.browsers.0.lock().unwrap().clear();
+    /// A new link: the peer dropped the leases with the last one.
+    pub(super) async fn begin(&self, client: &Client) -> Result<()> {
+        let _terminals = self.terminals.turn.lock().await;
+        let _browsers = self.browsers.turn.lock().await;
+        self.terminals.held.lock().unwrap().clear();
+        self.browsers.held.lock().unwrap().clear();
+        self.ask(client).await
     }
     /// What the link asks its peer for now.
     fn topics(&self) -> BTreeSet<String> {
@@ -108,9 +122,62 @@ impl Shown {
         topics
     }
     /// Ask `client`'s hub for what is shown now.
-    pub(super) async fn ask(&self, client: &Client) -> Result<()> {
+    async fn ask(&self, client: &Client) -> Result<()> {
         let _asking = self.asking.lock().await;
         client.topics(self.topics()).await
+    }
+    fn viewers(&self, browser: bool) -> (&Viewers, usize) {
+        match browser {
+            true => (&self.browsers, MAX_BROWSERS),
+            false => (&self.terminals, MAX_TERMINALS),
+        }
+    }
+    /// `method` attaches to a terminal or watches a browser: its viewer is
+    /// counted, and the peer asked for what it sends.
+    async fn show(
+        &self,
+        client: &Client,
+        viewer: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let browser = method == methods::BROWSER_WATCH;
+        let (viewers, most) = self.viewers(browser);
+        let id = params["sessionId"].as_str().unwrap_or_default().to_owned();
+        let _turn = viewers.turn.lock().await;
+        let new = viewers.add(&id, viewer, most)?;
+        // Asked for first: the peer sends the screen as it attaches. A browser
+        // is watched again and again, to keep its lease.
+        let asked = match new || !browser {
+            true => self.ask(client).await,
+            false => Ok(()),
+        };
+        let shown = match asked {
+            Ok(()) => call(client, method, params).await,
+            Err(error) => Err(error),
+        };
+        if shown.is_err() {
+            viewers.remove(&id, viewer);
+            let _ = self.ask(client).await;
+        }
+        shown
+    }
+    /// `method` lets it go again: with the last viewer, the peer is told.
+    async fn hide(
+        &self,
+        client: &Client,
+        viewer: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let (viewers, _) = self.viewers(method == methods::BROWSER_UNWATCH);
+        let _turn = viewers.turn.lock().await;
+        if !viewers.remove(params["sessionId"].as_str().unwrap_or_default(), viewer) {
+            return Ok(json!({"ok": true}));
+        }
+        let ended = call(client, method, params).await;
+        self.ask(client).await?;
+        ended
     }
     /// An event about a terminal or browser, as it is published here: only of
     /// one that is shown, and under the key it has here.
@@ -160,37 +227,33 @@ impl Shown {
     }
 }
 
+async fn call(client: &Client, method: &str, params: Value) -> Result<Value> {
+    client
+        .call_with_timeout(method, params, forwarding_budget(method))
+        .await
+}
+
 /// End what no viewer holds any more. The peer's own lease ends it as well,
 /// so an unanswered call is let go.
 pub(super) fn sweep(link: &Link, client: &Client) {
-    let now = Instant::now();
-    let (terminals, browsers) = (
-        link.shown.terminals.lapse(now),
-        link.shown.browsers.lapse(now),
-    );
-    if terminals.is_empty() && browsers.is_empty() {
-        return;
-    }
-    let shown = link.shown.clone();
-    let client = client.clone();
-    tokio::spawn(async move {
-        for (viewers, over, end) in [
-            (
-                &shown.terminals,
-                terminals,
-                methods::SESSIONS_DETACH_TERMINAL,
-            ),
-            (&shown.browsers, browsers, methods::BROWSER_UNWATCH),
-        ] {
-            for id in over {
-                // Shown again meanwhile.
-                if !viewers.shows(&id) {
-                    let _ = client.call(end, json!({"sessionId": id})).await;
-                }
-            }
+    for (browser, end) in [
+        (false, methods::SESSIONS_DETACH_TERMINAL),
+        (true, methods::BROWSER_UNWATCH),
+    ] {
+        if !link.shown.viewers(browser).0.lapses(Instant::now()) {
+            continue;
         }
-        let _ = shown.ask(&client).await;
-    });
+        let shown = link.shown.clone();
+        let client = client.clone();
+        tokio::spawn(async move {
+            let viewers = shown.viewers(browser).0;
+            let _turn = viewers.turn.lock().await;
+            for id in viewers.lapse(Instant::now()) {
+                let _ = call(&client, end, json!({"sessionId": id})).await;
+            }
+            let _ = shown.ask(&client).await;
+        });
+    }
 }
 
 impl Routes {
@@ -219,49 +282,23 @@ impl Routes {
         let id = terminal_id(id)?.to_owned();
         let (shown, client) = self.linked(peer)?;
         params["sessionId"] = json!(id);
-        match method {
-            methods::SESSIONS_ATTACH_TERMINAL | methods::BROWSER_WATCH => {
-                let browser = method == methods::BROWSER_WATCH;
-                let (viewers, most) = match browser {
-                    true => (&shown.browsers, MAX_BROWSERS),
-                    false => (&shown.terminals, MAX_TERMINALS),
-                };
-                let new = viewers.add(&id, viewer, most)?;
-                // Asked for first: the peer sends the screen as it attaches.
-                // A browser is watched again and again, to keep its lease.
-                let asked = match new || !browser {
-                    true => shown.ask(&client).await,
-                    false => Ok(()),
-                };
-                let attached = match asked {
-                    Ok(()) => self.forward(peer, method, params).await,
-                    Err(error) => Err(error),
-                };
-                if attached.is_err() {
-                    viewers.remove(&id, viewer);
-                    let _ = shown.ask(&client).await;
-                }
-                attached
+        if method == methods::SESSIONS_TERMINAL_KEEPALIVE {
+            if !shown.terminals.renew(&id, viewer) {
+                return Ok(json!({"ok": false}));
             }
-            methods::SESSIONS_TERMINAL_KEEPALIVE => {
-                if !shown.terminals.renew(&id, viewer) {
-                    return Ok(json!({"ok": false}));
-                }
-                self.forward(peer, method, params).await
-            }
-            _ => {
-                let viewers = match method {
-                    methods::BROWSER_UNWATCH => &shown.browsers,
-                    _ => &shown.terminals,
-                };
-                if !viewers.remove(&id, viewer) {
-                    return Ok(json!({"ok": true}));
-                }
-                let ended = self.forward(peer, method, params).await;
-                shown.ask(&client).await?;
-                ended
-            }
+            return self.forward(peer, method, params).await;
         }
+        // Carried through even if the connection that asked goes meanwhile.
+        let method = method.to_owned();
+        tokio::spawn(async move {
+            match method.as_str() {
+                methods::SESSIONS_ATTACH_TERMINAL | methods::BROWSER_WATCH => {
+                    shown.show(&client, viewer, &method, params).await
+                }
+                _ => shown.hide(&client, viewer, &method, params).await,
+            }
+        })
+        .await?
     }
     fn linked(&self, peer: &str) -> Result<(Arc<Shown>, Client)> {
         let links = self.links.lock().unwrap();

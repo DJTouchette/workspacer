@@ -680,7 +680,10 @@ impl BrowserPane {
         } else if let Some(error) = trouble {
             (
                 "browser-error",
-                "The page did not open",
+                match self.elsewhere() {
+                    Some(_) if !browser.is_some_and(|b| b.open) => "This browser is not shown here",
+                    _ => "The page did not open",
+                },
                 error.clone(),
                 None,
             )

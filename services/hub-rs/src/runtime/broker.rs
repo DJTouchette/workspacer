@@ -142,6 +142,8 @@ pub(super) struct Core {
     pub(super) mcp_ready: Arc<AtomicBool>,
     pub(super) jobs: tokio::task::JoinSet<(u64, Result<Value>)>,
     pub(super) last_revalidation: Instant,
+    /// The token file as it was when the open connections were last held to it.
+    pub(super) tokens_read: Option<(std::time::SystemTime, u64)>,
 }
 
 #[cfg(test)]
@@ -178,6 +180,7 @@ impl Core {
             mcp_ready: Arc::new(AtomicBool::new(false)),
             jobs: tokio::task::JoinSet::new(),
             last_revalidation: Instant::now(),
+            tokens_read: None,
         }
     }
 }
@@ -278,6 +281,9 @@ impl Core {
         if event.time.is_empty() || event.time == "0001-01-01T00:00:00Z" {
             event.time = now();
         }
+        if event.topic.starts_with("browser.") {
+            self.hold_links_to_their_tokens();
+        }
         let shared = SharedEvent::new(event);
         let event = &shared.event;
         for peer in self.peers.values() {
@@ -304,14 +310,16 @@ impl Core {
             {
                 continue;
             }
-            // A link carries everything of this hub, so a noisy terminal shown
-            // over it leaves half the room to the sessions.
-            let crowds = peer.identity.federated
-                && event.topic.starts_with("pty.bytes.")
-                && peer.events.capacity() <= peer.events.max_capacity() / 2;
             // Marked under the lock the reader drains its backlog under, so
             // what is told in place of this event comes after every older one.
             let mut marks = peer.desynced.lock().unwrap();
+            // A link carries everything of this hub, so a noisy terminal shown
+            // over it leaves half the room to the sessions. What follows a gap
+            // is of no use: it is told to start over once the rest is out.
+            let crowds = peer.identity.federated
+                && event.topic.starts_with("pty.bytes.")
+                && (peer.events.capacity() <= peer.events.max_capacity() / 2
+                    || marks.contains(&event.topic));
             if crowds || peer.events.try_send(shared.clone()).is_err() {
                 let repaired = event.topic.starts_with("pty.bytes.")
                     || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation."));
@@ -500,34 +508,53 @@ impl Core {
                 .is_some_and(|(token, records)| crate::auth::drives_full_access(&records, token)),
         )
     }
-    pub(super) fn sweep(&mut self) {
-        if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
-            self.last_revalidation = Instant::now();
-            if let Some(path) = &self.options.scoped_tokens {
-                // One read of the token file per pass, not one per scoped peer.
-                let records = self
-                    .peers
-                    .values()
-                    .any(|p| matches!(p.identity.kind, Kind::Scoped(_)))
-                    .then(|| crate::auth::load(path).ok())
-                    .flatten()
-                    .unwrap_or_default();
-                for peer in self.peers.values() {
-                    if let (Kind::Scoped(original), Some(token)) =
-                        (&peer.identity.kind, &peer.credential)
-                    {
-                        let valid = crate::auth::find(&records, token).is_some_and(|r| {
-                            r.scope == original.scope
-                                && r.facade_authority == original.facade_authority
-                                && r.provides() == original.provides()
-                                && r.shows_browsers() == original.shows_browsers()
-                        });
-                        if !valid {
-                            peer.closed.send_replace(true);
-                        }
+    /// What a browser shows goes to a linked hub only while the owner lets it:
+    /// taken away, it ends with the next event rather than the next pass.
+    fn hold_links_to_their_tokens(&mut self) {
+        let link =
+            |peer: &Peer| peer.identity.federated && matches!(peer.identity.kind, Kind::Scoped(_));
+        if self.peers.values().any(link) && self.tokens_now() != self.tokens_read {
+            self.revalidate_tokens();
+        }
+    }
+    fn tokens_now(&self) -> Option<(std::time::SystemTime, u64)> {
+        let file = std::fs::metadata(self.options.scoped_tokens.as_ref()?).ok()?;
+        Some((file.modified().ok()?, file.len()))
+    }
+    /// Close the connections whose credential is gone or no longer the same.
+    fn revalidate_tokens(&mut self) {
+        // Before the read: a change during it is seen as one next time.
+        self.tokens_read = self.tokens_now();
+        if let Some(path) = &self.options.scoped_tokens {
+            // One read of the token file per pass, not one per scoped peer.
+            let records = self
+                .peers
+                .values()
+                .any(|p| matches!(p.identity.kind, Kind::Scoped(_)))
+                .then(|| crate::auth::load(path).ok())
+                .flatten()
+                .unwrap_or_default();
+            for peer in self.peers.values() {
+                if let (Kind::Scoped(original), Some(token)) =
+                    (&peer.identity.kind, &peer.credential)
+                {
+                    let valid = crate::auth::find(&records, token).is_some_and(|r| {
+                        r.scope == original.scope
+                            && r.facade_authority == original.facade_authority
+                            && r.provides() == original.provides()
+                            && r.shows_browsers() == original.shows_browsers()
+                    });
+                    if !valid {
+                        peer.closed.send_replace(true);
                     }
                 }
             }
+        }
+    }
+    pub(super) fn sweep(&mut self) {
+        if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
+            self.last_revalidation = Instant::now();
+            self.revalidate_tokens();
             for peer in self.peers.values() {
                 if peer
                     .facade_access
