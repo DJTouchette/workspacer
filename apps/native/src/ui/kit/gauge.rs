@@ -227,11 +227,11 @@ pub(in crate::ui) fn hairline(gauge: Gauge, fill: f32, p: Palette) -> Div {
 
 /// The exact figures, shown beside the capsule's revealed actions, led by
 /// the cold mark when the session's prompt cache has expired, and followed by
-/// what the session has cost.
+/// what the session has cost where there is room; the tooltip always says it.
 pub(in crate::ui) fn detail(
     gauge: Gauge,
     cold: Option<String>,
-    cost: Option<(String, String)>,
+    cost: Option<(Option<String>, String)>,
     p: Palette,
 ) -> Stateful<Div> {
     let tooltip = [
@@ -267,7 +267,7 @@ pub(in crate::ui) fn detail(
                 .child(share),
         )
         .when_some(rest, |d, rest| d.child("·").child(rest))
-        .when_some(cost, |d, (cost, _)| {
+        .when_some(cost.and_then(|(short, _)| short), |d, cost| {
             d.child("·").child(
                 div()
                     .debug_selector(|| "title-context-cost".into())

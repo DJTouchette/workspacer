@@ -1338,6 +1338,9 @@ impl Fixture {
             } else {
                 snapshot
             };
+            if i == 0 && self.options.rich {
+                snapshot["usage"] = json!({"costUSD":4.12,"pricedCostUSD":4.12,"unpricedTokens":0});
+            }
             if i == 0 && self.options.plan_and_limit {
                 let reset = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

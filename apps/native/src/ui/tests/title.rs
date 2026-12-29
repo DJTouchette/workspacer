@@ -1561,3 +1561,28 @@ fn an_error_notice_offers_diagnose(cx: &mut TestAppContext) {
     );
     assert!(visual.debug_bounds("diagnosis-card").is_some());
 }
+
+/// The session's cost follows the figures only where it takes no tool's place.
+#[gpui::test]
+fn the_title_shows_the_session_cost_where_every_tool_still_fits(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut at = |width: f32| {
+        visual.simulate_resize(size(px(width), px(800.)));
+        visual.update(|window, cx| {
+            window.clear_debug_bounds();
+            workspace.update(cx, |this, cx| {
+                let mut view = state("a");
+                Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({
+                    "usage":{"costUSD":1.25,"contextTokens":1000,"contextLimit":200_000}}));
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        visual.run_until_parked();
+        reveal_title(&workspace, &mut visual);
+        let cost = visual.debug_bounds("title-context-cost").is_some();
+        let fits = workspace.read_with(&visual, |this, _| this.title_tools_that_fit());
+        (cost, fits >= chrome::TITLE_TOOLS)
+    };
+    assert_eq!(at(1800.), (true, true));
+    assert!(!at(900.).0);
+}

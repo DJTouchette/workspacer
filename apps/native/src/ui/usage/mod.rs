@@ -473,7 +473,7 @@ impl Workspace {
                                     .text_size(px(scale::META))
                                     .text_color(rgb(p.muted))
                                     .child(match &updated {
-                                        _ if history => "What sessions used, by the UTC day they started".into(),
+                                        _ if history => "Estimates at list prices, not a bill if you pay for a plan".into(),
                                         Some(updated) => format!("Rate-limit windows per account · {updated}"),
                                         None => "Rate-limit windows per account".into(),
                                     }),
@@ -603,7 +603,7 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.disabled))
                     .child(if history {
-                        "Costs are estimated from list prices. On a subscription they are not a bill: you pay for the plan, not for each token."
+                        "On a subscription you pay for the plan, not for each token. A session counts on the UTC day it started."
                     } else {
                         "Windows are account-wide: every session on a login shares them. The tick marks an even pace."
                     }),
