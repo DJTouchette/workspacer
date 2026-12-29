@@ -1086,7 +1086,7 @@ impl SpawnCoordinator {
         {
             bail!("launch integrations require an authenticated pending owner call");
         }
-        for key in ["worktree", "trackTask"] {
+        for key in ["worktree", "trackTask", "reuseWorktree"] {
             if params
                 .get(key)
                 .is_some_and(|v| !v.is_null() && !v.is_boolean())
@@ -1107,6 +1107,11 @@ impl SpawnCoordinator {
             if params["worktree"] != true {
                 bail!("worktreeBase goes with worktree: true");
             }
+        }
+        if params["reuseWorktree"] == true
+            && (params["worktree"] != true || text(&params, "jobId").is_empty())
+        {
+            bail!("reuseWorktree goes with worktree: true and a jobId");
         }
         if params
             .get("templateParams")
@@ -1336,13 +1341,16 @@ impl SpawnCoordinator {
                 let started=std::time::Instant::now();
                 let base=text(&params,"worktreeBase").trim();
                 let report=|command:&str,index:usize,total:usize|self.report_setup(&id,command,index,total);
-                let created=self.preparation(self.worktrees.create_reported(json!({"repoCwd":project,"name":worktree_name(&params),"base":base}),&report)).await;
+                let request=json!({"repoCwd":project,"name":worktree_name(&params),"base":base});
+                let created=if params["reuseWorktree"]==true{
+                    self.preparation(self.worktrees.create_for_job(request,text(&params,"jobId"),||self.lifecycle.occupants(),&report)).await
+                }else{self.preparation(self.worktrees.create_reported(request,&report)).await};
                 launch_timing("worktree",started,created.is_ok());
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
                 if result["ok"]==true{execution=text(&result,"path").into();}
                 let mut metadata=json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":result["ok"]==true,"fallback":result["ok"]!=true});
-                for key in ["branch","base","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
+                for key in ["branch","base","error","setup","reused"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
                 if admission.is_some()&&result["ok"]!=true{bail!("Workflow ship step requires successful worktree allocation");}
                 // Neither the project's folder nor another commit is what a
                 // caller that named one asked for.

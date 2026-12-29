@@ -287,6 +287,25 @@ impl Job {
         job
     }
 
+    /// It starts a session, which can work in a worktree.
+    pub fn starts_session(&self) -> bool {
+        self.spec["action"]["kind"] == "spawn" && self.spec["action"]["spawn"].is_object()
+    }
+
+    /// Its session works in a git worktree of its own, not in the folder.
+    pub fn worktree(&self) -> bool {
+        self.starts_session() && self.spec["action"]["spawn"]["worktree"] == true
+    }
+
+    /// This job with that turned on or off.
+    pub fn with_worktree(&self, on: bool) -> Self {
+        let mut job = self.clone();
+        if job.starts_session() {
+            job.spec["action"]["spawn"]["worktree"] = json!(on);
+        }
+        job
+    }
+
     pub fn proposal(&self) -> bool {
         !self.proposed_by.is_empty()
     }
@@ -360,6 +379,9 @@ impl Job {
             "spawn" => {
                 let spawn = &action["spawn"];
                 rows.push(("Session in".into(), text(spawn, "cwd")));
+                if self.worktree() {
+                    rows.push(("Worktree".into(), "one of its own".into()));
+                }
                 let using: Vec<String> = ["provider", "model", "effort"]
                     .iter()
                     .map(|key| match *key {
@@ -844,6 +866,29 @@ mod tests {
         assert_eq!(until(3 * 24 * 60 * min, 0), "in 3d");
         assert_eq!(since(0, 30_000), "just now");
         assert_eq!(since(0, 90 * min), "2h ago");
+    }
+
+    #[test]
+    fn a_job_can_work_in_a_worktree_of_its_own() {
+        let list = |action: Value| {
+            parse_list(
+                &json!({"jobs":[{"id":"a","name":"A","trigger":{"kind":"manual"},
+                "action":action,"future":1}]}),
+            )
+            .remove(0)
+        };
+        let job = list(json!({"kind":"spawn","spawn":{"cwd":"/w","prompt":"p"}}));
+        assert!(job.starts_session() && !job.worktree());
+        let on = job.with_worktree(true);
+        assert!(on.worktree());
+        assert!(on.details().iter().any(|(label, _)| label == "Worktree"));
+        assert_eq!(on.spec["action"]["spawn"]["worktree"], true);
+        assert_eq!(on.spec["future"], 1, "the rest of the spec is kept");
+        assert!(!on.with_worktree(false).worktree());
+
+        let shell = list(json!({"kind":"shell","shell":{"command":"true"}}));
+        assert!(!shell.starts_session());
+        assert_eq!(shell.with_worktree(true).spec, shell.spec);
     }
 
     #[test]
