@@ -28,6 +28,12 @@ process group, and what was a session's stays its until it exits. None of these
 is enough alone. Claude Code runs every command in a process group of its own,
 and a background server loses its parent.
 
+- The engine and every process above it are nobody's, also when an agent
+  started them (an agent that develops this app does).
+- A shim outlives its agent and still names the pid, so on reattach only the
+  shim's own child is taken (`note_shims_agent`).
+- What an agent happens to start first for everybody (a tmux server, a Gradle
+  daemon) counts as its own.
 - A pid is always kept with its start time. Pids are reused, and Windows keeps
   the number of a parent that is gone.
 - The engine's own group is never a session's: an agent started without a group
@@ -44,7 +50,7 @@ and a background server loses its parent.
   missed.
 - `proc_pid_rusage` counts in Mach time: on Apple silicon not nanoseconds.
 - Nothing is read until somebody asks, and use is the difference between two
-  calls: the first says `null`.
+  calls: the first says `null`, and so does the first after a minute without.
 
 Memory is each process's own (Linux: resident less shared; macOS: footprint;
 Windows: private bytes), so a sum does not count one program's code many times.
