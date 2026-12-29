@@ -14,6 +14,40 @@ use std::{
     sync::OnceLock,
 };
 
+mod device_key;
+pub(crate) use device_key::{DeviceKey, find_keyed, mint_keyed, refresh_keyed};
+
+/// What a connection proved who it is with: how its record is found again
+/// for as long as it is open. Only the server says a device showed its key;
+/// no string on the wire can spell one.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Credential {
+    Bearer(String),
+    /// The [`Record::id`] of a paired device whose key signed.
+    DeviceKey(String),
+}
+impl From<String> for Credential {
+    fn from(token: String) -> Self {
+        Self::Bearer(token)
+    }
+}
+impl Credential {
+    /// The `tokenId` the bus reports for it.
+    pub(crate) fn id(&self) -> String {
+        match self {
+            Self::Bearer(token) => fingerprint(token),
+            Self::DeviceKey(id) => id.clone(),
+        }
+    }
+    /// Its live record, from records already loaded.
+    pub(crate) fn find<'a>(&self, records: &'a [Record]) -> Option<&'a Record> {
+        match self {
+            Self::Bearer(token) => find(records, token),
+            Self::DeviceKey(id) => find_keyed(records, id),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -537,11 +571,11 @@ pub(crate) fn prune_dead_sessions(records: &mut Vec<Record>, now: chrono::DateTi
             || (!r.expired(now) && (r.parent.is_empty() || live_parents.contains(&r.parent)))
     });
 }
-/// Whether the credential `token` may message sessions that run with their
+/// Whether `credential` may message sessions that run with their
 /// permission checks off: its own record says so, or, for a device session
 /// exchanged from a link, the link's does.
-pub(crate) fn drives_full_access(records: &[Record], token: &str) -> bool {
-    find(records, token).is_some_and(|record| {
+pub(crate) fn drives_full_access(records: &[Record], credential: &Credential) -> bool {
+    credential.find(records).is_some_and(|record| {
         record.drives_full_access()
             || (record.scope() == Some(Scope::Triage)
                 && !record.parent.is_empty()
@@ -554,8 +588,10 @@ pub(crate) fn drives_full_access(records: &[Record], token: &str) -> bool {
 /// per session; answers the record as it now stands, or `None` when the
 /// secret is not a live device session.
 pub fn refresh_session(path: &Path, secret: &str) -> Result<Option<Record>> {
+    refresh_record(path, find(&load(path)?, secret).cloned())
+}
+fn refresh_record(path: &Path, current: Option<Record>) -> Result<Option<Record>> {
     let now = chrono::Utc::now();
-    let current = find(&load(path)?, secret).cloned();
     let Some(record) = current.filter(Record::is_session) else {
         return Ok(None);
     };
@@ -795,18 +831,21 @@ pub(crate) fn find<'a>(records: &'a [Record], token: &str) -> Option<&'a Record>
         return None;
     }
     let digest = fingerprint(token);
-    let now = chrono::Utc::now();
     records
         .iter()
         .rev()
         .find(|r| r.presents(token, &digest))
-        .filter(|r| {
-            !r.expired(now)
-                && (r.parent.is_empty()
-                    || records.iter().any(|p| {
-                        p.parent.is_empty() && !p.expired(now) && credential_eq(&p.id(), &r.parent)
-                    }))
-        })
+        .filter(|r| live(records, r))
+}
+/// Not expired, nor (for a device session exchanged from a pairing) is that
+/// pairing gone or expired.
+fn live(records: &[Record], record: &Record) -> bool {
+    let now = chrono::Utc::now();
+    !record.expired(now)
+        && (record.parent.is_empty()
+            || records.iter().any(|p| {
+                p.parent.is_empty() && !p.expired(now) && credential_eq(&p.id(), &record.parent)
+            }))
 }
 
 /// Operator-facing refusal context only; never serialize a credential Record

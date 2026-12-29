@@ -1,5 +1,6 @@
 //! Optional network adapter. The embedded runtime never calls this unless a
 //! host explicitly requests a listener.
+mod device;
 pub(crate) mod policy;
 pub(crate) mod session;
 pub mod tls;
@@ -83,6 +84,13 @@ struct Credential {
     /// What the client asks before it is connected: see [`first_frames`].
     #[serde(default)]
     first: String,
+    /// A paired device's answer to a challenge: see [`device`].
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    challenge: String,
+    #[serde(default)]
+    proof: String,
 }
 
 /// The bearer a header or query token presented. A query token that is a
@@ -163,7 +171,13 @@ async fn bus(
     ws: WebSocketUpgrade,
 ) -> Response {
     let local = socket.and_then(|socket| socket.0.local);
-    if !state.policy.host(&headers, local) || !state.policy.origin(&headers, local) {
+    if !state.policy.host(&headers, local) {
+        return (StatusCode::FORBIDDEN, "host or origin not allowed").into_response();
+    }
+    if !query.device.is_empty() {
+        return keyed_device(state, query, headers, ws).await;
+    }
+    if !state.policy.origin(&headers, local) {
         return (StatusCode::FORBIDDEN, "host or origin not allowed").into_response();
     }
     let credential = match session::source(&headers, &query.token) {
@@ -213,6 +227,39 @@ async fn bus(
     ws.max_message_size(64 << 20)
         .max_frame_size(64 << 20)
         .on_upgrade(move |socket| connected(socket, connection, wire, first, linked_hub))
+        .into_response()
+}
+
+/// `/bus` for a page of another hub, whose key signed this hub's challenge.
+/// The proof is the whole credential: a cookie or header sent along counts for
+/// nothing, and the page's origin is the one the device was paired from.
+async fn keyed_device(
+    state: ServerState,
+    query: Credential,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let proof = device::Proof {
+        id: query.device,
+        challenge: query.challenge,
+        proof: query.proof,
+    };
+    let record = match device::proven(&state.auth, &headers, device::Purpose::Bus, &proof) {
+        Ok(record) => record,
+        Err(status) => return (status, "unauthorized").into_response(),
+    };
+    if let Some(path) = state.auth.scoped_tokens.clone() {
+        let id = record.id();
+        tokio::task::spawn_blocking(move || crate::auth::refresh_keyed(&path, &id));
+    }
+    let Ok(connection) = state.hub.connect_keyed_device(record.id()).await else {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    };
+    let wire = wire::Wire::asked(&query.z, &query.rows);
+    let first = first_frames(&query.first);
+    ws.max_message_size(64 << 20)
+        .max_frame_size(64 << 20)
+        .on_upgrade(move |socket| connected(socket, connection, wire, first, false))
         .into_response()
 }
 
@@ -375,6 +422,7 @@ pub(crate) async fn serve(
         legacy: listen.legacy,
         behind_proxy: listen.behind_proxy,
         limiter: Default::default(),
+        challenges: Default::default(),
     };
     let assets = web::router(auth.clone())?;
     let idle = listen.idle;

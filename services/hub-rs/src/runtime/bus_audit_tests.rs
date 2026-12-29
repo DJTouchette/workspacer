@@ -844,7 +844,7 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
             },
             8,
         );
-        core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone());
+        core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone().into());
         if scope == Scope::Provider {
             register(&mut core, 1, "fixture.provider");
             take(&mut mailbox);
@@ -920,7 +920,7 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
         },
         8,
     );
-    core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone());
+    core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone().into());
     let mut provider = peer(&mut core, 2, Identity::host("fixture"), 8);
     register(&mut core, 2, "launch.spawn");
     take(&mut provider);

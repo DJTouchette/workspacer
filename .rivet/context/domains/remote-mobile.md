@@ -62,6 +62,15 @@ Browsers never hold a long-lived token any more (`server/session.rs`,
   request (`session::request_https`: our TLS listener or
   `X-Forwarded-Proto: https`), never from the Origin itself. Stricter than
   `policy.rs`, because another localhost port is the same site.
+- A page served by **another** hub cannot use the cookie and must not:
+  `server/device.rs` pairs a non-extractable WebCrypto key
+  (`/auth/device`) and `/bus?device=&challenge=&proof=` takes a signature
+  over a one-time challenge. The record is a device session with an empty
+  `token`, a `tokenHash` whose secret was thrown away and
+  `deviceKey: {key, page}` metadata (`auth/device_key.rs`). The broker holds
+  `auth::Credential::DeviceKey(id)`, not a string a `?token=` could spell.
+  `*.ts.net` machines are same-site with each other, so the browser sends the
+  cookie along too: when `device=` is present it is the only credential read.
 - `/auth/pair` failures are limited per client (`session::peer_key`: the
   socket address; the last `X-Forwarded-For` hop behind a loopback proxy
   such as Tailscale Serve; `Fly-Client-IP`, else the last XFF hop, when

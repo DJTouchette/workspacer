@@ -9,7 +9,8 @@
 //! origin: `Origin` present and naming exactly the `Host` it was sent to.
 //! `SameSite=Strict` alone does not, since another port on the same host
 //! (`localhost:5173`) is the same site. Native, TUI, CLI, federation and
-//! worker clients keep `Authorization: Bearer` and never use the cookie.
+//! worker clients keep `Authorization: Bearer` and never use the cookie. A
+//! page of another hub cannot use it either: see `device.rs`.
 use crate::auth::{self, Record, Scope};
 use axum::{
     Extension, Json,
@@ -103,6 +104,8 @@ pub(crate) struct Auth {
     /// A remote TLS proxy fronts this listener (see `Options::behind_proxy`).
     pub behind_proxy: bool,
     pub limiter: Arc<crate::pairing::Limiter>,
+    /// For devices that prove who they are with a key (`server::device`).
+    pub challenges: Arc<super::device::Challenges>,
 }
 
 /// Where a request's credential came from.
@@ -492,7 +495,7 @@ impl Auth {
     }
 }
 
-fn no_store(mut response: Response) -> Response {
+pub(super) fn no_store(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
@@ -501,13 +504,13 @@ fn no_store(mut response: Response) -> Response {
 
 /// Remember what kind of device this is, for the owner's list of them. Not
 /// worth failing a pairing over.
-fn note_device(path: &std::path::Path, record: &Record, user_agent: &str) {
+pub(super) fn note_device(path: &std::path::Path, record: &Record, user_agent: &str) {
     if let Err(error) = auth::note_device(path, record, user_agent) {
         eprintln!("could not note a paired device's kind: {error}");
     }
 }
 
-fn user_agent(headers: &HeaderMap) -> String {
+pub(super) fn user_agent(headers: &HeaderMap) -> String {
     let agent = headers.get(header::USER_AGENT);
     agent
         .and_then(|value| value.to_str().ok())

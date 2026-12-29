@@ -19,6 +19,8 @@ Relevant code (the Rust hub; the Go hub named in older notes below is retired):
   which routes are guarded.
 - `services/hub-rs/src/server/session.rs` — browser device sessions: the
   `/auth/pair` exchange, the session cookie, legacy `?token=` links.
+- `services/hub-rs/src/server/device.rs` — phones that use this hub from
+  another hub's page, with a key of their own.
 - `services/hub-rs/src/pairing.rs` — single-use pairing codes and the
   failed-attempt limiter.
 - `services/hub-rs/src/auth.rs` — the token store: scopes, hashed expiring
@@ -100,6 +102,7 @@ way, sharing means:
 |---|---|---|
 | Native app, TUI, CLI, federation peers, worker nodes | Host token or a scoped token | `Authorization: Bearer` header on the `/bus` handshake |
 | Phone (`/m`, `/m-next`) and browser (`/remote`) | A **device session** | An HttpOnly, `SameSite=Strict` cookie, sent with the `/bus` handshake |
+| A phone page (`/m-next`) that another hub served | A **device session** held by a key | A signature over this hub's challenge, on the `/bus` handshake |
 | Plugin webviews and sidecars | Per-plugin tokens | `?busToken=` / `?token=` on their own URLs (unchanged; see §5) |
 | Agents' MCP facade | Per-session bearer | Header, or `?t=` on the loopback facade URL (see §5) |
 
@@ -153,6 +156,42 @@ Revoking takes effect on the open connection within seconds (the broker's
 revalidation sweep). A device session exchanged from an old long-lived link
 is that link's child: revoking the link signs those devices out too.
 
+### A phone page that uses several machines
+
+The cookie belongs to the one origin that set it, and no hub accepts it from a
+page of another origin. A phone page that connects to a second machine
+therefore never uses it there. It pairs a key instead:
+
+1. The page makes an ECDSA P-256 key pair with WebCrypto, one per machine. The
+   private key is **not extractable**: the browser keeps it, scripts can ask
+   for a signature but never read the key. (WebCrypto needs a secure context,
+   so this works over HTTPS or on `localhost` only.)
+2. `POST /auth/device {code, key}` redeems a pairing code made on that
+   machine. The hub stores a device session like any other (same access
+   levels, 30 day sliding expiry, listed and revoked in the same places), with
+   the public key and the origin of the page in place of a cookie. The answer
+   holds its id, which is not a secret.
+3. To connect, the page asks `GET /auth/device?id=` for a challenge and opens
+   `/bus?device=<id>&challenge=…&proof=…`. The proof is a signature over the
+   purpose, the page's origin, the host it dialled, the id and the challenge.
+   A challenge works once and for 60 seconds, so what an access log keeps of
+   that URL opens nothing.
+4. `POST /auth/device/forget` takes a proof made for that purpose and revokes
+   the record.
+
+On these routes, and on `/bus` with `device=`, cookies are ignored: machines
+of one tailnet are the same "site" to a browser, so it may send one. Answers
+name the asking origin in `Access-Control-Allow-Origin` and never allow
+credentials. The `Origin` must be `https` (or `http` on loopback) and, once
+paired, exactly the one the key was paired from. Pairing shares the limits of
+`/auth/pair`.
+
+What this costs: the machine that serves the page decides what the page does.
+While the page is open it can act on every machine paired in it, at the access
+level each one gave. It cannot take the keys away and use them later. Pair a
+page you open from a machine you trust, and give a lower level where that is
+enough. Revoking the phone on one machine does not touch the others.
+
 **Ticket changes.** Approving what agents propose to change in Jira is one of
 two owner decisions a device can be given. `remote.setTicketApprovals {id, enabled}`
 (owner only; Settings → Remote → Paired devices) sets it on one device session
@@ -190,9 +229,10 @@ setting. Header authentication is never affected by it.
 
 | Route | Guarded? | Note |
 |---|---|---|
-| `/bus` (WebSocket) | **Yes** | The real security boundary. Bearer header, or a device session cookie from this exact origin. |
+| `/bus` (WebSocket) | **Yes** | The real security boundary. Bearer header, a device session cookie from this exact origin, or a paired page's signed challenge. |
 | `/remote` | **Yes** | Served to an operator only (bearer header, or an operator device session cookie on a same-origin navigation). Anyone else gets a small "Pair this browser" page with a `401`. |
 | `/auth/pair` | Rate limited | POST redeems a pairing code (or a bearer a page still holds) for a cookie; same origin only for browsers. GET reports this browser's own session. DELETE signs this browser out: same origin only, it revokes the session its cookie names and clears the cookie. |
+| `/auth/device`, `/auth/device/forget` | Code or signature | POST redeems a pairing code for a page's key (rate limited with `/auth/pair`). GET answers a challenge for a paired id to the page it was paired from. `forget` revokes with a signature. Readable by the asking HTTPS page, never with credentials; cookies are ignored. |
 | `/plugins/remove`, `/inspect`, `/updates`, `/setEnabled`, `/settings`, `/plugins/tokens`, `/plugins/pane-token[/revoke]` | **Yes** | Mutating / sensitive plugin routes (bearer header). |
 | `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | **Yes — the HOST token specifically** | These run code on the hub's machine, so an operator-tier scoped token is not enough. |
 | `/m`, `/m-next/` | No | An installed PWA launches with no credential; the HTML carries no secrets and pairs by cookie. |

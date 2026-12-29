@@ -10182,6 +10182,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "reqwest",
+ "ring",
  "rmcp",
  "rusqlite",
  "serde",
