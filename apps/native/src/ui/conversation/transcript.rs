@@ -4,6 +4,7 @@ use crate::ui::sessions::{async_questions, changes_card};
 use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
+use wks_native::topology::federation as fed;
 use wks_native::workspace::line_comments;
 use wks_native::{
     conversation::agent_message,
@@ -161,6 +162,7 @@ impl Workspace {
                 && state.error.is_none()
                 && let Some(counts) = turn_changes.value.as_deref()
             {
+                let cwd = fed::there(cwd);
                 let mut all_exact = true;
                 for file in &mut frozen.files {
                     let relative = file
@@ -220,7 +222,7 @@ impl Workspace {
                             WorkspaceRequest::TurnChanges {
                                 session: id.to_string(),
                                 turn,
-                                cwd: new.unwrap().cwd.to_string(),
+                                cwd: new.unwrap().folder(),
                             },
                             cx,
                         );
@@ -937,6 +939,12 @@ impl Workspace {
 
     /// The preview of an image in the chat; asked for when there is none yet.
     fn preview(&mut self, path: String) -> Option<Arc<gpui::Image>> {
+        // On the session's machine, which may not be this one.
+        let session = self.view.sessions.selected.clone().unwrap_or_default();
+        let path = fed::place(session.as_str(), &path);
+        if !fed::same_machine(session.as_str(), &path) {
+            return None;
+        }
         if self
             .chat
             .previews

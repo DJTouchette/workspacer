@@ -347,7 +347,7 @@ impl Workspace {
         let cwd = match target {
             Target::Session => self
                 .selected_session()
-                .map(|s| s.cwd.to_string())
+                .and_then(|s| s.folder_here())
                 .unwrap_or_default(),
             Target::Launch => self.projects.cwd.clone(),
         };
