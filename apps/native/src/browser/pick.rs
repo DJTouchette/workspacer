@@ -43,7 +43,7 @@ pub struct Picked {
     /// The component whose own tree it is in.
     pub host: String,
     pub shot: Option<Shot>,
-    /// There is no picture because it would show a password.
+    /// There is no picture because it could show a password.
     pub withheld: bool,
 }
 
@@ -94,9 +94,9 @@ impl Picked {
             }
         }
         if pictured {
-            quote.push_str("\nPicture: attached");
+            quote.push_str("\nPicture: the image attached for it, if there is one");
         } else if self.withheld {
-            quote.push_str("\nPicture: none, it would show a password");
+            quote.push_str("\nPicture: none, it could show a password");
         }
         quote
     }
@@ -140,7 +140,7 @@ mod tests {
              Selector: `#save`\n\
              Page: `http://localhost:3000/`\n\
              HTML: `<button id=\"save\">Save</button>`\n\
-             Picture: attached"
+             Picture: the image attached for it, if there is one"
         );
         assert_eq!(read(&quote), Some(("button#save", "Make this bigger")));
         assert_eq!(read(&button().quote("", false)), Some(("button#save", "")));
@@ -162,7 +162,7 @@ mod tests {
             html.starts_with("HTML: ```` <p>") && html.ends_with("` ````"),
             "{html}"
         );
-        assert!(quote.ends_with("Picture: none, it would show a password"));
+        assert!(quote.ends_with("Picture: none, it could show a password"));
         // It travels as one blockquote.
         let sent = crate::conversation::quotes::prefix(std::slice::from_ref(&quote));
         assert_eq!(crate::conversation::quotes::split(&sent).0, [quote]);

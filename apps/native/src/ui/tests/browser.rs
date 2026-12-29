@@ -580,7 +580,7 @@ fn an_element_is_picked_for_the_message(cx: &mut TestAppContext) {
             browser::pick::read(&quotes[0]),
             Some(("button#save", "make it bigger"))
         );
-        assert!(quotes[0].contains("Picture: attached"));
+        assert!(quotes[0].contains("Picture: the image attached for it, if there is one"));
         assert!(ws.uploading());
         assert_eq!(ws.composer.read(cx).value().as_ref(), "");
     });
@@ -612,6 +612,13 @@ fn picking_stops_with_escape_and_says_what_failed(cx: &mut TestAppContext) {
         .unwrap();
     pane.visual.run_until_parked();
     assert!(pane.on_screen("browser-pick-hint"), "it can be tried again");
+    let elsewhere = pane.at(90., 90.);
+    pane.visual
+        .simulate_mouse_move(elsewhere, None, Modifiers::none());
+    assert!(
+        pane.asked().iter().any(|ask| !ask.2),
+        "the outline follows the pointer again"
+    );
     pane.pick(60., 60., element());
     press(&mut pane.visual, "escape");
     assert!(!pane.on_screen("browser-pick-card"));
@@ -643,7 +650,7 @@ fn an_element_of_ones_own_page_goes_to_the_open_chat(cx: &mut TestAppContext) {
     pane.click("browser-pick-add");
     pane.workspace.read_with(&pane.visual, |ws, _| {
         assert_eq!(ws.extras.quotes["a"].len(), 1);
-        assert!(ws.extras.quotes["a"][0].ends_with("Picture: none, it would show a password"));
+        assert!(ws.extras.quotes["a"][0].ends_with("Picture: none, it could show a password"));
         assert!(!ws.uploading());
     });
 

@@ -713,6 +713,7 @@ impl Browsers {
             let mut world = self.world();
             let browser = world.browsers.get_mut(key)?;
             let context = browser.context.take();
+            browser.typed = Default::default();
             if context.is_some() {
                 browser.reset();
             }
@@ -819,6 +820,7 @@ impl Browsers {
                 json!({"enabled": true})
             ),
             on("Emulation.setDeviceMetricsOverride", metrics(viewport)),
+            on("Runtime.addBinding", pick::listen()),
             on("Page.addScriptToEvaluateOnNewDocument", pick::remember()),
             on("Runtime.runIfWaitingForDebugger", json!({})),
         )?;
@@ -1179,6 +1181,12 @@ impl Browsers {
                 if let Some(entry) = super::page::console_entry(&method, &params) {
                     tab.console.push(entry);
                 }
+                return;
+            }
+            "Runtime.bindingCalled" if params["name"] == pick::TYPED => {
+                browser
+                    .typed
+                    .hear(params["payload"].as_str().unwrap_or_default());
                 return;
             }
             "Network.requestWillBeSent" => {

@@ -90,8 +90,19 @@ form input { width: 150px; height: 30px }
 #said { left: 0; top: 320px; width: 400px; height: 30px }
 iframe { left: 500px; top: 0; width: 200px; height: 100px; border: 0 }
 x-box { left: 500px; top: 200px; width: 100px; height: 40px }
+#list { left: 0; top: 400px; width: 200px; list-style: none; padding: 0 } #list li, #list i { display: block; height: 20px }
+#odd { left: 250px; top: 400px; width: 200px; height: 60px; padding: 0; overflow: hidden } #odd input { width: 40px }
+#dotted { left: 250px; top: 480px; width: 150px; height: 30px }
+#login { left: 500px; top: 300px; width: 200px; height: 40px }
+x-shut { left: 500px; top: 400px; width: 150px; height: 40px }
+#far { left: 0; top: 500px; width: 240px; height: 30px } x-echo { left: 0; top: 550px; width: 240px; height: 30px }
 #tall { left: 700px; top: 500px; width: 50px; height: 3000px; background: teal }
 </style>
+<ul id=list><li data-testid=row><i>1</i><li data-testid=row><i>2</i><li data-testid=row><i>3</i></ul>
+<form id=odd><input name=id><input name=attributes><input name=parentElement><input name=getRootNode></form>
+<input id=dotted style="-webkit-text-security:disc">
+<iframe id=login srcdoc="<style>body{margin:0}input{width:180px;height:30px}</style><input type=password oninput='parent.repeat(this)'>"></iframe>
+<x-shut></x-shut><p id=far></p><x-echo></x-echo>
 <button id=save data-x="a
 b" onclick="boom()"><svg width=20 height=20><path d="M0 0h20v20H0z"/></svg> Save &lt;now&gt; ```</button>
 <p class="row first"><span>one</span><span>two</span></p>
@@ -104,6 +115,18 @@ b" onclick="boom()"><svg width=20 height=20><path d="M0 0h20v20H0z"/></svg> Save
 <script>
 customElements.define('x-box', class extends HTMLElement { connectedCallback() {
   this.attachShadow({mode: 'open'}).innerHTML = '<button part=b style="width:100px;height:40px">Shade</button>'; } });
+customElements.define('x-shut', class extends HTMLElement { connectedCallback() {
+  const root = this.attachShadow({mode: 'closed'});
+  root.innerHTML = '<input type=password style="width:140px;height:30px">';
+  root.firstChild.oninput = (e) => { e.target.setAttribute('value', e.target.value); e.target.type = 'text'; }; } });
+customElements.define('x-echo', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}); } });
+dotted.oninput = () => dotted.setAttribute('value', dotted.value);
+// What another frame's field holds, in this one's words and address.
+window.repeat = (field) => {
+  far.textContent = 'You wrote ' + field.value;
+  document.querySelector('x-echo').shadowRoot.innerHTML = '<b>' + field.value + '</b>';
+  history.replaceState(null, '', '/picks?q=' + field.value + '&password=other');
+};
 // A page that repeats a password, and shows it once it ends in "!".
 const pass = document.querySelector('[type=password]'), said = document.getElementById('said');
 pass.oninput = () => {
@@ -1475,6 +1498,58 @@ async fn the_user_picks_an_element() {
     assert_eq!(shown["withheld"], true, "{shown}");
     // Next to it, but not in the picture.
     assert!(pick(10.0, 20.0, true).await.unwrap()["picture"].is_object());
+
+    // The third of many with one name, and a form whose fields are called
+    // like what every element has.
+    let third = pick(50.0, 450.0, true).await.unwrap();
+    assert_eq!(
+        third["selector"],
+        r#"[data-testid="row"]:nth-of-type(3) > i"#
+    );
+    let odd = pick(400.0, 450.0, true).await.unwrap();
+    assert_eq!(odd["label"], "form#odd", "{odd}");
+    assert!(
+        odd["html"]
+            .as_str()
+            .unwrap()
+            .contains(r#"name="attributes""#)
+    );
+
+    let type_in = |x: i32, y: i32, text: &str| {
+        let mouse =
+            |kind: &str| json!({"type": "mouse", "kind": kind, "x": x, "y": y, "button": "left"});
+        write(json!([mouse("down"), mouse("up"), {"type": "text", "text": text}]))
+    };
+    // Drawn as dots, whatever its type.
+    type_in(300, 495, "tr0mbone").await.unwrap();
+    let dotted = pick(300.0, 495.0, true).await.unwrap();
+    assert!(!dotted.to_string().contains("tr0mbone"), "{dotted}");
+    // In a component closed to scripts, and then shown in letters.
+    type_in(550, 415, "p1ccolo").await.unwrap();
+    let shut = pick(550.0, 415.0, true).await.unwrap();
+    assert!(!shut.to_string().contains("p1ccolo"), "{shut}");
+    assert_eq!(shut["withheld"], true, "{shut}");
+    // In a frame, and repeated around it: in words, in a component, in the
+    // address.
+    type_in(550, 315, "c0rnet").await.unwrap();
+    for (x, y) in [(50.0, 510.0), (20.0, 560.0)] {
+        let said = pick(x, y, true).await.unwrap();
+        assert!(!said.to_string().contains("c0rnet"), "{said}");
+        assert_eq!(said["withheld"], true, "{said}");
+        let told = said["url"].as_str().unwrap();
+        assert!(told.ends_with("/picks?q=hidden&password=hidden"), "{told}");
+    }
+    // The next page may still have it.
+    let url = format!("http://localhost:{}/plain?t=c0rnet", world.port);
+    world
+        .own("navigate", json!({"sessionId": "_you", "url": url}))
+        .await
+        .unwrap();
+    let there = |s: &Value| s["tabs"][0]["title"] == "c0rnet" && s["tabs"][0]["loading"] == false;
+    world.when("_you", there).await;
+    let next = pick(20.0, 25.0, true).await.unwrap();
+    assert!(!next.to_string().contains("c0rnet"), "{next}");
+    assert_eq!(next["withheld"], true, "{next}");
     world.hub.shutdown().unwrap();
 }
 

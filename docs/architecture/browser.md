@@ -133,11 +133,18 @@ Picked = {
   pixels around it.
 - **Passwords**: what is typed in a password field is not in any of it. A script
   in a world of the hub's own (`services/browser/pick.rs`) notes such fields as
-  they are written, so one that is shown in letters, or whose text the page
-  repeats elsewhere, still counts. Fields that ask for codes, tokens or card
-  numbers count too, and so do the values of hidden ones. Where a picture would
-  show one in letters there is none, and `withheld` says so. A repeat of fewer
-  than four characters inside other text cannot be told apart and stays.
+  they are written and tells the hub, which keeps the values in memory until that
+  browser closes. So a field that is shown in letters still counts, and so does a
+  value the page repeats in another frame, in its next document or in its
+  address. Fields drawn as dots or asking for codes, tokens or card numbers count
+  too, and the values of hidden ones are left out.
+- `url` and `frame` go without what was typed and without the values of
+  parameters named like a password, token or code.
+- Where a picture could show one in letters there is none, and `withheld` says so.
+  That includes what the hub cannot look into: a frame of another site, and a
+  component with a closed tree that was typed in.
+- Not told apart: a repeat of fewer than four characters inside other text, and
+  what was typed in a closed component when the page repeats it outside.
 - The app puts it above the message being written as a quote
   (`browser/pick.rs`): the user's comment first, then a line that says the rest is
   the page's and is data, each value in a code span on one line. The picture is

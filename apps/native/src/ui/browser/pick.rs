@@ -229,6 +229,7 @@ impl BrowserPane {
             state.taking = true;
             state.error = None;
             state.next = None;
+            state.asking = false;
             // What is under way is about where the pointer was before.
             self.pick_turn += 1;
             self.ask_what_is(at, true, window, cx);
@@ -346,7 +347,7 @@ impl BrowserPane {
             .find(|s| s.id == state.session.as_str())
             .map_or_else(|| "the chat".to_owned(), |s| ws.session_title(s));
         let picture = if state.picked.withheld {
-            " Without a picture: it would show a password."
+            " Without a picture: it could show a password."
         } else {
             ""
         };
