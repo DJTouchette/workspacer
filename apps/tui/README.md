@@ -245,6 +245,7 @@ console on Windows may hand a paste over as typed keys instead.
 | (type) | edit the working directory |
 | `tab` | complete the path (longest common prefix; lists candidates when ambiguous) |
 | `↑` / `↓` | cycle the Claude profile |
+| `ctrl-t` | run it in a git worktree of its own: a new branch in a folder apart, so it does not touch your checkout. The hub makes it, so not with `--direct`; a launch it cannot make one for is refused |
 | `enter` | spawn |
 | `esc` | cancel |
 

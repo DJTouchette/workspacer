@@ -170,6 +170,7 @@ impl App {
             bus: self.bus.clone(),
             transport,
             hub: None,
+            worktree: false,
         }
     }
 
@@ -404,6 +405,22 @@ impl App {
         }
     }
 
+    /// A launch started without its worktree and was stopped again: its row
+    /// stays that of a failed launch, whatever the roster lists under its id.
+    pub(in crate::app) fn disown(&mut self, proposed: &str) {
+        let id = SessionId::from(proposed);
+        // Listed already, it had taken the launch's row over.
+        if let Some(at) = self.local_agents.iter().position(|a| a.session_id == id) {
+            let mut row = self.local_agents.remove(at);
+            if !self.starting.iter().any(|a| a.session_id == id) {
+                row.starting = true;
+                row.mode = crate::types::SessionMode::Unknown;
+                self.starting.push(row);
+            }
+        }
+        self.disowned.insert(id);
+    }
+
     /// Match failed launches against the local roster by their proposed id
     /// only: such a launch did start, and its row, chat, composer and tile
     /// become the agent's. Nothing else is taken for it (an agent another
@@ -468,6 +485,20 @@ impl App {
                     .to_string(),
             );
         }
+        // Nobody saw the answer that would have said so.
+        let folder = |cwd: &str| cwd.trim_end_matches('/').to_string();
+        let bare = launch.form.worktree
+            && self.local_agents.iter().any(|a| {
+                a.session_id == actual
+                    && a.cwd
+                        .as_ref()
+                        .is_some_and(|cwd| folder(cwd.as_str()) == folder(&launch.cwd))
+            });
+        let bare = if bare {
+            " WITHOUT a worktree, in the folder itself"
+        } else {
+            ""
+        };
         self.launching.insert(proposed.to_string());
         // Nothing is held for a failed launch: it went to the composer.
         let _ = self.launch_confirmed(proposed, actual.clone());
@@ -489,7 +520,7 @@ impl App {
             ""
         };
         self.set_toast(format!(
-            "The launch in {} started after all{first}{closed}",
+            "The launch in {} started after all{bare}{first}{closed}",
             launch.cwd
         ));
     }
@@ -603,12 +634,14 @@ impl App {
     }
 
     /// Record a launch being asked for (see [`App::launches`]).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn remember_launch(
         &mut self,
         proposed: &str,
         cwd: &str,
         provider: &Provider,
         profile: Option<&Profile>,
+        worktree: bool,
         initial_prompt: Option<String>,
         prompt_rides: bool,
     ) {
@@ -627,6 +660,7 @@ impl App {
                     cwd: cwd.to_string(),
                     profile_idx,
                     provider_idx,
+                    worktree,
                     completions: Vec::new(),
                     initial_prompt,
                     relaunch_of: None,

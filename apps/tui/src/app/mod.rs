@@ -317,6 +317,8 @@ pub struct App {
     /// late, or dismissed. A failed one keeps its row, marked, and its text
     /// in its chat's composer; nothing opens over what the user is doing.
     pub launches: HashMap<String, Launch>,
+    /// Agents this client stopped again at once (see [`App::disown`]).
+    pub(super) disowned: HashSet<SessionId>,
     /// A first message that went with a launch whose answer never came, by
     /// the session the launch turned out to be: it may not have arrived.
     /// Shown in that chat; `p` puts it in the composer.
@@ -462,6 +464,7 @@ impl App {
             drafts: HashMap::new(),
             composer_for: None,
             launches: HashMap::new(),
+            disowned: HashSet::new(),
             unconfirmed_first: HashMap::new(),
             armed: None,
             armed_before: None,
@@ -498,6 +501,7 @@ impl App {
             bus: self.bus.clone(),
             transport: self.transport,
             hub: None,
+            worktree: false,
         }
     }
 
@@ -883,7 +887,16 @@ impl App {
                 proposed,
                 error,
                 timed_out,
-            } => self.launch_refused(&proposed, &error, timed_out),
+                stopped,
+            } => {
+                if stopped {
+                    self.disown(&proposed);
+                }
+                self.launch_refused(&proposed, &error, timed_out);
+            }
+            AppMsg::Notice(text) => {
+                self.alerted = Some((crate::alerts::plain(&text), Instant::now(), None));
+            }
             AppMsg::FirstMessageUnsent {
                 session_id,
                 text,
