@@ -3445,6 +3445,45 @@ mod federation_tests {
             ),
             Some(Refusal::Quiet)
         );
+        // Read there, by paths keyed to that machine and no other.
+        let preview = |session: &str, path: &str| {
+            refused(
+                WorkspaceRequest::FilePreview {
+                    session: session.into(),
+                    target: crate::conversation::links::FileTarget {
+                        path: path.into(),
+                        line: None,
+                        column: None,
+                        kind: crate::conversation::links::FileKind::Text,
+                    },
+                }
+                .into(),
+            )
+        };
+        assert_eq!(preview(&remote, "hub:studio//studio/repo/a"), None);
+        assert_eq!(preview("s1", "/repo/a"), None);
+        for (session, path) in [
+            (remote.as_str(), "/studio/repo/a"),
+            (remote.as_str(), "hub:laptop//studio/repo/a"),
+            ("s1", "hub:studio//studio/repo/a"),
+        ] {
+            assert_eq!(
+                preview(session, path),
+                Some(Refusal::Explained),
+                "{session} {path}"
+            );
+        }
+        assert_eq!(
+            refused(
+                WorkspaceRequest::TurnChanges {
+                    session: remote.clone(),
+                    turn: "t".into(),
+                    cwd: "hub:studio//studio/repo".into(),
+                }
+                .into()
+            ),
+            None
+        );
         assert_eq!(
             refused(
                 WorkspaceRequest::SaveFile {

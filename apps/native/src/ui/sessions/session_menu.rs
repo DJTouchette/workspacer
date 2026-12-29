@@ -348,7 +348,7 @@ impl Workspace {
             Item::Resume => self.resume_session(&session, window, cx),
             Item::NewHere => self.new_agent_in_project(session.cwd.to_string(), window, cx),
             Item::FilterProject => {
-                self.project_filter = Some(session.cwd.to_string());
+                self.project_filter = Some(session.folder());
                 self.search
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
