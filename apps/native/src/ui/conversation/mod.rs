@@ -4,12 +4,14 @@
 //! dock keeps it only while there is no transcript to put it in.
 mod chat_room;
 pub(super) mod decisions;
+pub(super) mod find;
 pub(super) mod island;
 pub(super) mod lines;
 mod live_rail;
 pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
+pub(super) mod side_chat;
 pub(super) mod tools;
 pub(super) mod transcript;
 pub(super) mod turn_rail;
@@ -206,7 +208,7 @@ impl Workspace {
         })
         .flex_1()
         .min_h_0()
-        .pt(self.header_bounds.size.height + px(16.))
+        .pt(self.chat_top())
         // This is scrollable tail space, not a smaller viewport: history still
         // paints behind the floating dock, while the last message can clear it.
         .pb(if selected.is_some() {
@@ -271,6 +273,7 @@ impl Workspace {
                     .children(self.render_turn_rail(cx))
             })
             .child(header)
+            .children(self.render_find_bar(cx))
             .when_some(
                 selected.as_ref().filter(|_| self.live_rail_shows(narrow)),
                 |d, session| d.child(self.render_tool_rail(session, enabled, cx)),
@@ -1452,13 +1455,18 @@ impl Workspace {
         let suggested = self.offered_suggestion(cx).is_some()
             && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let slash_rows = self.slash_menu(cx);
-        // The `/` menu wins; the `#` menu shows when it is shut.
+        // The `/` menu wins; the `#` or `@` menu shows when it is shut.
         let ref_menu = slash_rows.is_empty().then(|| self.ref_menu(cx)).flatten();
-        let ref_open = ref_menu.is_some();
+        let mentions = (slash_rows.is_empty() && ref_menu.is_none())
+            .then(|| self.mention_menu(cx))
+            .flatten();
+        let ref_open = ref_menu.is_some() || mentions.is_some();
         let slash_menu = if !slash_rows.is_empty() {
             Some(self.render_slash_menu(slash_rows, window, cx))
         } else if let Some(menu) = ref_menu {
             Some(self.render_ref_menu(menu, window, cx))
+        } else if let Some(menu) = mentions {
+            Some(self.render_mention_menu(menu, window, cx))
         } else {
             self.extras.slash_menu_height = gpui::Pixels::ZERO;
             None

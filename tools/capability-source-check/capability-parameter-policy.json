@@ -8,6 +8,7 @@
     "fs.listDir": "path",
     "fs.watch": "path",
     "fs.unwatch": "path",
+    "search.files": "cwd",
     "search.project": "cwd",
     "providers.listModels": "cwd",
     "library.list": "cwd",
@@ -72,7 +73,7 @@
     "sessions.delete": "same as sessions.load",
     "layouts.save": "id is a bare name slugged into <configDir>/layouts/<slug>.yaml and re-contained there by both providers (layoutFilePath / layoutService), never a caller-chosen directory",
     "layouts.delete": "same as layouts.save",
-    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, gitServers, remote, facade, acp, browser, server.heartbeatUrl — is stripped from a bus write by dropHostTrusted. projects.*.worktreeSetup keeps its stored value instead (keep_worktree_setup). That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
+    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, gitServers, remote, facade, acp, browser, server.heartbeatUrl, sessions.idleShutdownMinutes — is stripped from a bus write by dropHostTrusted. projects.*.worktreeSetup keeps its stored value instead (keep_worktree_setup). That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
     "claude.profiles.remove": "id selects a row in the single claude-profiles.json; it is never joined into a path, so there is nothing to confine",
     "notifications.post": "the only dangerous param is `url`, which the host opens on click through openExternalUrl's scheme allowlist — the same gate the renderer's open-external path uses",
     "claude.profiles.add": "Provider configDir, extraArgs and mcpItemIds persist as explicit authenticated operator choices. These may affect later provider execution; no obsolete workspace-root grant or bypass-profile scrub is applied. init.shareAssets also WRITES: it creates configDir and puts links (junctions, or copies of two files on Windows without symlink rights) to a fixed list of items of the default Claude root in it, creating missing items there. The caller chooses only configDir, which the same tier can already point at hooks with profiles.update and fill with fs.write; nothing existing is moved or replaced (a conflict refuses the add), nested folders are refused, and a failed add undoes what it made.",
@@ -164,7 +165,8 @@
     "sessionArchive.set": "the only caller values are `sessionId`, an opaque bounded id, and the boolean `archived`. It adds or removes that id in the hub's own session-archive.json, which clients read only to decide which sidebar rows to list. Never a path, argv or policy input, and never a lifecycle action: nothing is stopped, signalled, closed or deleted",
     "sessions.forget": "the only caller value is `sessionId`, an opaque bounded id. It deletes that session's row, events and transcript copy from the engine's own permanent history store through claudemon's POST /sessions/:id/forget, which refuses a live session, then drops the id from the hub's own session-open.json and session-archive.json. Never a path, argv or policy input; it stops, signals or closes nothing, and the provider's own transcript is never touched",
     "sessions.history": "reads the engine's permanent history store through claudemon's GET /history. `cursor` is an opaque <seconds>:<id> page token, `limit` a bounded integer (1-200), `query` a plain text substring the store matches case-insensitively, and `cwd` an exact-match filter string; none is opened, joined, confined or executed. Rows disclose what sessions.recent and agent.snapshot already carry plus the hub's own archive and sidebar membership",
-    "sessions.search": "reads what was said in sessions through claudemon's GET /search: live conversation logs and the transcripts claudemon already replays for sessions.conversation (the recorded or discovered provider file, else its history copy). `query` is a bounded plain-text substring matched case-insensitively in memory and `limit` a bounded integer (1-100); neither is opened, joined, confined or executed. Results disclose snippets of text sessions.conversation already serves, with session ids, cwd and names sessions.history already carries",
+    "sessions.search": "reads what was said in sessions through claudemon's GET /search: live conversation logs and the transcripts claudemon already replays for sessions.conversation (the recorded or discovered provider file, else its history copy). `query` is bounded plain text whose words are matched case-insensitively in memory and `limit` a bounded integer (1-100); neither is opened, joined, confined or executed. Results disclose snippets of text sessions.conversation already serves, with session ids, cwd and names sessions.history already carries",
+    "sessions.find": "reads where one session's conversation says something through claudemon's GET /sessions/:id/find: the same items sessions.conversation serves for that session, live or replayed. `sessionId` is an opaque bounded id, checked before it enters the path, and `query` bounded plain text matched in memory; neither is opened, joined, confined or executed. Results disclose snippets of text sessions.conversation already serves",
     "sessions.taskStop": "sessionId plus taskId select a background task the daemon already lists as running on that session; the only effect is the CLI's own stop_task control request for that task. It can only ever STOP work, sends no signal, and takes no path, argv or policy value",
     "sessions.react": "leaves, changes or takes back the user's reaction on one message of the assistant's own chat. `sessionId` must be one of this hub's Lookout conversations (any other session is refused), `messageId` is an opaque id compared with the messages of that conversation (an id it lacks is refused) and never a path, and `emoji` is null or one of six fixed values. A Peer's call and one stamped with an agent's `callerSessionId` are refused. The message's opening words, not the caller's text, are quoted to the assistant with the user's next message; no turn starts and nothing pending is answered",
     "sessions.queueAdd": "text is a prompt for an agent that is already running, held in the hub's own message-queues.json until the hub delivers it later through this hub's own agents.sendMessage path (the same reach, the same session, and only when that session is ready for input with no approval or question open). No path, argv or policy value; holding the capability is the gate, as for agents.sendMessage, and sessions.queueAdd + claude.approve is recorded beside agents.sendMessage + claude.approve",
@@ -253,6 +255,7 @@
     "browser.watch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; takes a lease for the calling connection, width/height/scale are bounded numbers",
     "browser.unwatch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; ends the calling connection's lease",
     "browser.input": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input",
+    "browser.pick": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; x and y are finite numbers, picture a strict boolean; reads the element there with a script of the hub's own, in a world the page's scripts cannot reach, and answers bounded text without what password fields hold",
     "browser.decideSite": "the server owner's in person (bus owner gate, auth::PERSONAL_METHODS), and besides that only a paired device's the owner has given the right to answer for sites (auth::Record::decides, read from the stored record for each call; off for every device until remote.setSiteApprovals), which may not remember an answer nor answer for the owner's own browser: sessionId selects a browser the hub holds in memory; id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded",
     "browser.forgetSite": "the server owner's alone (bus owner gate): site is only compared with the stored answers and removed",
     "browser.end": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it",
@@ -775,7 +778,13 @@
     "sessions.search": {
       "query": {
         "kind": "regex",
-        "reason": "a plain substring, not a pattern: claudemon lowercases it (dropping a leading # before a number) and finds it with str::match_indices over conversation text in memory, digits matching whole numbers only; bounded to 200 bytes with control characters refused, and never reaches SQL, argv, a path or a regex engine"
+        "reason": "plain words, not a pattern: claudemon lowercases them (dropping a leading # before a number) and finds each with str::match_indices over conversation text in memory (workspacer-kernel search_text), digits matching whole numbers only; bounded to 200 bytes with control characters refused, and never reaches SQL, argv, a path or a regex engine"
+      }
+    },
+    "sessions.find": {
+      "query": {
+        "kind": "regex",
+        "reason": "plain words, not a pattern: matched as sessions.search matches them (workspacer-kernel search_text) over one conversation's text in memory; bounded to 200 bytes with control characters refused, and never reaches SQL, argv, a path or a regex engine"
       }
     },
     "sessions.delete": {
@@ -982,6 +991,12 @@
       "id": {
         "kind": "id",
         "reason": "names the item file to unlink under the library dir derived from the already-confined cwd; the unlink target is re-checked by guardLibraryFile('library.remove', libraryItemRoots(canonicalCwd))"
+      }
+    },
+    "search.files": {
+      "query": {
+        "kind": "regex",
+        "reason": "plain text, never a pattern: file_search::rank compares it with file names in the hub's own code; it never reaches argv, a path or a regex engine, and is cut to 200 characters"
       }
     },
     "search.project": {
@@ -1508,6 +1523,12 @@
       }
     },
     "browser.input": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.pick": {
       "sessionId": {
         "kind": "id",
         "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"

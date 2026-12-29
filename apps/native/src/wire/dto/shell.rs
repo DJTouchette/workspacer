@@ -123,6 +123,9 @@ impl Reply for HubSettings {
                 .unwrap_or(Provider::Claude),
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
+            idle_pause_minutes: reply["idlePauseMinutes"]
+                .as_u64()
+                .unwrap_or(crate::shell::hub_settings::DEFAULT_IDLE_PAUSE_MINUTES),
             prewarm_resume: reply["prewarmResume"] == true,
             keep_awake: reply["keepAwake"] == true,
             prompt_suggestions: reply["promptSuggestions"] == true,

@@ -243,7 +243,7 @@ impl Workspace {
         self.ref_picked(menu).unwrap_or(0)
     }
 
-    fn ref_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::ui) fn ref_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.composer
             .update(cx, |input, cx| {
                 gpui::EntityInputHandler::marked_text_range(input, window, cx)
@@ -734,6 +734,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = key.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_ticket(asked, window, cx)
+        }) {
+            return;
+        }
         self.tickets.preview = None;
         self.tickets.selected = Some(key);
         self.open_feature(Screen::Tickets, window, cx);

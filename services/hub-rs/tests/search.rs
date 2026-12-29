@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
-use workspacer_hub::services::workspace::search::search;
+use workspacer_hub::services::workspace::{file_search::Finder, search::search};
 
 fn git_init(dir: &Path) {
     assert!(
@@ -458,4 +458,149 @@ async fn a_persons_own_ignore_file_counts_from_the_project() {
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
+fn git(root: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn write(root: &std::path::Path, path: &str, text: &str) {
+    let path = root.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+async fn names(cwd: &std::path::Path, query: &str) -> Vec<String> {
+    let reply = Finder::default()
+        .find(json!({"cwd": cwd, "query": query, "limit": 100}))
+        .await
+        .unwrap();
+    let mut paths: Vec<String> = reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap().to_owned())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The finder lists what Git does: ignore files at every level,
+/// `.git/info/exclude`, files tracked in spite of a rule, new files; from the
+/// top, from a folder inside and from a worktree inside an ignored folder.
+#[tokio::test]
+async fn files_are_found_by_git_s_rules_without_ripgrep() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "--quiet"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    write(root, ".gitignore", "*.log\n/build/\n/trees/\n");
+    write(root, "web/.gitignore", "dist/\n!keep.log\n");
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::write(root.join(".git/info/exclude"), "private.txt\n").unwrap();
+    for path in [
+        "a.log",
+        "forced.log",
+        "build/out.txt",
+        "web/dist/bundle.js",
+        "web/keep.log",
+        "web/src/été page.tsx",
+        "web/private.txt",
+        ".github/workflows/ci.yml",
+        "new.txt",
+    ] {
+        write(root, path, "x");
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["add", "--force", "forced.log"]);
+    git(root, &["commit", "--quiet", "-m", "one"]);
+    write(root, "web/untracked.txt", "x");
+    git(root, &["worktree", "add", "--quiet", "trees/one"]);
+
+    let listed = |cwd: &std::path::Path| {
+        let text = git(
+            cwd,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+        );
+        let mut paths: Vec<String> = text
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect();
+        paths.sort();
+        paths
+    };
+    let all = listed(root);
+    assert!(all.contains(&"forced.log".into()) && all.contains(&"web/keep.log".into()));
+    assert!(all.contains(&"web/untracked.txt".into()));
+    for cwd in ["", "web", "trees/one"] {
+        let cwd = root.join(cwd);
+        assert_eq!(names(&cwd, "").await, listed(&cwd), "{}", cwd.display());
+    }
+    assert_eq!(names(root, "page été").await, ["web/src/été page.tsx"]);
+
+    let reply = Finder::default()
+        .find(json!({"cwd": root, "query": "txt", "limit": 1}))
+        .await
+        .unwrap();
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["more"], true);
+    assert_eq!(reply["truncated"], false);
+}
+
+/// Links to folders are not walked (a loop, or the way out of the project);
+/// a link to a file is a file, and a pipe is none.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_finder_stays_in_the_folder_and_skips_odd_files() {
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "secret.txt", "x");
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "src/a.txt", "x");
+    std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+    std::os::unix::fs::symlink(root, root.join("src/loop")).unwrap();
+    std::os::unix::fs::symlink("src/a.txt", root.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("dangling.txt")).unwrap();
+    std::fs::write(root.join("two\nlines.txt"), "x").unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(root.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(names(root, "").await, ["link.txt", "src/a.txt"]);
+}
+
+#[tokio::test]
+async fn the_finder_refuses_what_it_cannot_use() {
+    let directory = tempfile::tempdir().unwrap();
+    let finder = Finder::default();
+    write(directory.path(), "a.txt", "x");
+    for params in [
+        json!({}),
+        // There from here, but not a full path.
+        json!({"cwd": "src"}),
+        json!({"cwd": directory.path().join("missing")}),
+        json!({"cwd": directory.path().join("a.txt")}),
+        json!({"cwd": directory.path(), "query": 3}),
+        json!({"cwd": directory.path(), "limit": 0}),
+        json!({"cwd": directory.path(), "limit": "ten"}),
+    ] {
+        assert!(finder.find(params.clone()).await.is_err(), "{params}");
+    }
 }

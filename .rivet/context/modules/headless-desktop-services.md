@@ -128,6 +128,22 @@ can override. Hidden and ignored files, and matching capitals regardless of
 the query's, are opt-in (`includeHidden`, `includeIgnored`, `ignoreCase`), so
 agents' `search_project` keeps ripgrep's defaults.
 
+## Files by name (`search.files`)
+
+`services/workspace/file_search.rs` keeps each folder's list in memory and matches
+there, so a client may ask on every pause in typing. The walk is the `ignore`
+crate, with no `rg` or Git needed: Git's own rules in a repository, `.gitignore`
+plus a short list of generated folders elsewhere. It stops at a file count and a
+time and then answers `truncated`. A query with no hit on an old list walks again
+before it says so.
+A disk that never answers (a dead network mount) keeps the
+thread that asked it, so each such folder gets one thread, not one per key typed,
+and gives its walk's turn back.
+
+What the composer inserts was tried against Claude Code 2.1: `@path` is attached
+only when it starts a word, and needs `@"…"` when the path has a space or does
+not end in an ASCII letter, digit or `_`.
+
 ## Persistence and retirement
 
 Current configuration has a Rust writer and, in the deprecated Electron app, a

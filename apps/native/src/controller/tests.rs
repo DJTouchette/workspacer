@@ -465,6 +465,79 @@ mod republish_tests {
         assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
     }
 
+    /// A message far up is read back to in pages a connection can carry, past
+    /// the budget of a chat read at its end. One whose top was dropped starts
+    /// over at its end, and a read that keeps failing ends.
+    #[tokio::test]
+    async fn reads_back_to_a_message_far_up() {
+        use crate::conversation::state::ReadBackEnd;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        let page = |from: u64, count: u64, before: Option<u64>| {
+            let ids: Vec<u64> = (from..from + count).collect();
+            let items: Vec<Value> = ids
+                .iter()
+                .map(|n| json!({"kind":"user_message","text":format!("m{n}")}))
+                .collect();
+            Ok(
+                json!({"seq":4000,"first_seq":1,"window_first_seq":from,"item_ids":ids,
+                "items":items,"clipped":[],"before":before}),
+            )
+        };
+        let end = |ctl: &ControllerLoop| ctl.view.conversation.read_back.as_ref().unwrap().end;
+        let first = Completion::Conversation(ctl.epoch, ctl.selection, page(3801, 200, None));
+        ctl.complete(first).await;
+        ctl.in_flight.clear();
+        let back = |place| Command::LoadBack {
+            session: "a".into(),
+            place,
+            from_end: 4001 - place as usize,
+        };
+        ctl.handle_command(back(500)).await;
+        let mut before = 3801;
+        while end(&ctl).is_none() {
+            assert!(!ctl.in_flight.is_empty() && ctl.older_limit <= 400);
+            let limit = ctl.older_limit as u64;
+            let older = page(before - limit, limit, Some(before));
+            let older = Completion::Older(ctl.epoch, ctl.selection, before, older);
+            ctl.in_flight.clear();
+            ctl.complete(older).await;
+            before -= limit;
+        }
+        assert_eq!(end(&ctl), Some(ReadBackEnd::Reached));
+        assert!(ctl.conversation_limit <= crate::conversation::transcript::MAX_ROWS);
+        let conversation = &ctl.view.conversation;
+        assert!(!conversation.loading_older);
+        assert_eq!(conversation.transcript.rows.len() as u64, 4001 - before);
+        let ix = conversation.transcript.row_at(500).unwrap();
+        assert_eq!(conversation.transcript.rows[ix].text, "m500");
+
+        ctl.in_flight.clear();
+        ctl.handle_command(back(3)).await;
+        while end(&ctl).is_none() {
+            let failed = Completion::Older(ctl.epoch, ctl.selection, before, Err(anyhow!("gone")));
+            ctl.complete(failed).await;
+        }
+        assert_eq!(end(&ctl), Some(ReadBackEnd::Failed));
+        assert!(!ctl.view.conversation.loading_older);
+
+        // The top was dropped: there is no page to go on from.
+        ctl.view.conversation.transcript.trimmed = true;
+        ctl.in_flight.clear();
+        ctl.handle_command(back(3)).await;
+        assert!(ctl.conversation_pending && end(&ctl).is_none());
+        assert_eq!(ctl.conversation_limit, CONVERSATION_PAGE);
+        let newest = Completion::Conversation(ctl.epoch, ctl.selection, page(3801, 200, None));
+        ctl.complete(newest).await;
+        assert!(end(&ctl).is_none() && ctl.older_pending());
+    }
+
     /// Switching fast between held conversations: only the read for the
     /// selection now shown is waited on. Reads for selections already left
     /// land fenced off and change nothing (nor use up the wait), and the
@@ -3583,6 +3656,84 @@ mod federation_tests {
         assert!(ctl.shells.is_empty());
     }
 
+    /// Another chat's shells: kept off the session list, replaced when they
+    /// are restarted there, dropped when they end.
+    #[tokio::test]
+    async fn shells_of_another_chat_are_followed() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        let track = |id: Option<&str>, ended: &[&str]| T::Track {
+            shells: id.map(|id| ("b".into(), id.into())).into_iter().collect(),
+            ended: Arc::new(ended.iter().map(|id| (*id).to_owned()).collect()),
+        };
+        ctl.terminal(track(Some("s1"), &[])).await;
+        assert!(ctl.is_shell("s1"));
+        let terminal = &ctl.view.sessions.terminals["b"];
+        assert_eq!(terminal.shell.as_deref(), Some("s1"));
+        assert_eq!(terminal.status, Status::Detached);
+        ctl.terminal(track(Some("s2"), &["s1"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
+        assert!(ctl.is_shell("s1") && ctl.is_shell("s2"));
+        // An older word changes nothing.
+        ctl.terminal(track(Some("s1"), &[])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
+        // Left out without having ended (the list holds only so many).
+        ctl.terminal(track(None, &["s1"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s2"));
+        ctl.terminal(track(None, &["s1", "s2"])).await;
+        assert!(ctl.shells.is_empty() && ctl.view.sessions.terminals.is_empty());
+        assert!(ctl.is_shell("s2"));
+    }
+
+    /// The same terminal on screen in two chats: restarted in the other, this
+    /// one shows the new shell. One starting here is the window's to judge.
+    #[tokio::test]
+    async fn a_terminal_on_screen_follows_a_restart_in_another_chat() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let track = |id: &str, ended: &[&str]| T::Track {
+            shells: [("b".into(), id.into())].into(),
+            ended: Arc::new(ended.iter().map(|id| (*id).to_owned()).collect()),
+        };
+        let open = || T::Open {
+            agent: "b".into(),
+            cwd: "/work".into(),
+            cols: 100,
+            rows: 30,
+        };
+        ctl.terminal(track("s1", &[])).await;
+        ctl.terminal(open()).await;
+        let before = ctl.shells["b"].generation;
+        ctl.terminal(track("s2", &["s1"])).await;
+        let shell = &ctl.shells["b"];
+        assert_eq!(shell.id.as_deref(), Some("s2"));
+        assert!(shell.wanted && shell.attached && shell.generation > before);
+        assert_eq!(shell.size, (100, 30));
+        assert_eq!(ctl.view.sessions.terminals["b"].status, Status::Attaching);
+        // Ended here first, then started again there.
+        ctl.shell_ended("b", "s2").await;
+        ctl.terminal(track("s3", &["s1", "s2"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s3"));
+        // Starting one here.
+        ctl.shells.clear();
+        ctl.view.sessions.terminals.clear();
+        ctl.terminal(open()).await;
+        ctl.terminal(track("s4", &["s1", "s2", "s3"])).await;
+        assert_eq!(ctl.shells["b"].id, None);
+        // The connection went before it was: nothing starts any more.
+        ctl.view.shell.connected = false;
+        ctl.terminals_disconnected();
+        ctl.terminal(track("s4", &["s1", "s2", "s3"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s4"));
+        assert!(ctl.shells["b"].wanted);
+        ctl.view.shell.connected = true;
+        // The window kept the other's.
+        ctl.shells.get_mut("b").unwrap().id = Some("mine".into());
+        ctl.terminal(track("s4", &["mine"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s4"));
+    }
+
     /// A sign-in CLI that started after its window was closed, or closed and
     /// opened again, is ended; so is the shell an older hub starts in place
     /// of a sign-in it does not know.
@@ -3610,7 +3761,10 @@ mod federation_tests {
             ShellStep::Created(Ok(json!({"sessionId":"s1","profileId":"w1"}))),
         )
         .await;
-        assert!(ctl.retired_shells.contains("s1"), "the stale CLI is ended");
+        assert!(
+            ctl.view.sessions.ended_shells.contains("s1"),
+            "the stale CLI is ended"
+        );
         assert_eq!(ctl.shells[&key].id, None, "the new request is untouched");
 
         let current = ctl.shells[&key].generation;
@@ -3621,7 +3775,7 @@ mod federation_tests {
         )
         .await;
         assert!(
-            ctl.retired_shells.contains("s2"),
+            ctl.view.sessions.ended_shells.contains("s2"),
             "an older hub's shell is ended"
         );
         let state = &ctl.view.sessions.terminals[key.as_str()];

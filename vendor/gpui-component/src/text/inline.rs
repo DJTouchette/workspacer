@@ -248,8 +248,8 @@ impl Inline {
         text: &str,
         text_layout: &TextLayout,
         bounds: &Bounds<Pixels>,
+        color: Hsla,
         window: &mut Window,
-        cx: &mut App,
     ) {
         let mut start = selection.start;
         let mut end = selection.end;
@@ -277,7 +277,7 @@ impl Inline {
                     point(end_position.x, end_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                color,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -289,7 +289,7 @@ impl Inline {
                     point(bounds.right(), start_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                color,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -302,7 +302,7 @@ impl Inline {
                         point(bounds.right(), end_position.y),
                     ),
                     px(0.),
-                    cx.theme().selection,
+                    color,
                     Edges::default(),
                     gpui::transparent_black(),
                     BorderStyle::default(),
@@ -315,7 +315,7 @@ impl Inline {
                     point(end_position.x, end_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                color,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -422,11 +422,32 @@ impl Element for Inline {
 
         state.selection = selection;
 
+        // Workspacer: the words a find bar looks for, under the selection.
+        if let Some(marks) = cx.try_global::<super::TextMarks>().cloned() {
+            for place in (marks.find)(&self.text) {
+                if let Some(painted) = marks.painted.borrow_mut().as_mut()
+                    && let Some(at) = text_layout.position_for_index(place.start)
+                {
+                    painted.push(at.y);
+                }
+                let place: Selection = place.into();
+                Self::paint_selection(
+                    &place,
+                    &self.text,
+                    &text_layout,
+                    &bounds,
+                    marks.background,
+                    window,
+                );
+            }
+        }
+
         // Workspacer: the selection is painted under the glyphs (after code
         // backgrounds, before text), as Input does. Painting it on top hid
         // selected text whenever the theme's selection color was opaque.
         if let Some(selection) = &state.selection {
-            Self::paint_selection(selection, &self.text, &text_layout, &bounds, window, cx);
+            let color = cx.theme().selection;
+            Self::paint_selection(selection, &self.text, &text_layout, &bounds, color, window);
         }
         self.styled_text
             .paint(global_id, None, bounds, &mut (), &mut (), window, cx);

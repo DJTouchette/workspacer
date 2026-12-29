@@ -3,6 +3,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::requests::{Done, Slot, WorkspaceRequest};
+use crate::workspace::file_mentions::FileMatches;
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{
     BranchChanges, CardDiff, DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus,
@@ -112,6 +113,10 @@ pub struct WorkspaceState {
     pub note_forget: Slot<ProjectMemory, WorkspaceRequest>,
     /// The `#` menu's pull requests; its request names the folder and query.
     pub pr_search: Slot<crate::workspace::references::PrMatches, WorkspaceRequest>,
+    /// The `@` menu's files, and the palette's; the request names the folder
+    /// and query.
+    pub file_mentions: Slot<FileMatches, WorkspaceRequest>,
+    pub file_search: Slot<FileMatches, WorkspaceRequest>,
     /// The `#` menu's tickets; its request names the query.
     pub ticket_search: Slot<TicketList, WorkspaceRequest>,
     /// Open tickets assigned to the user.
@@ -209,6 +214,8 @@ crate::typed_slots!(WorkspaceState {
     "project-memory" => project_memory,
     "project-memory-forget" => note_forget,
     "pr-search" => pr_search,
+    "file-mentions" => file_mentions,
+    "file-search" => file_search,
     "ticket-search" => ticket_search,
     "tickets-mine" => tickets_mine,
     "ticket" => ticket,
