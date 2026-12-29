@@ -153,8 +153,14 @@ Quit asks twice (`Armed::Quit`) while there are failed launches, drafts, held
 messages, unconfirmed first messages or composer text, and a repeated `:q`
 counts as the second press. In the composer a Ctrl or Alt chord is never
 text, except Ctrl+Alt together (AltGr on Windows consoles); only the global
-bindings that keep focus there (quit, palette) run. A failed send's text goes
-back to its own session (`hand_back`), never the open composer; nothing of them is persisted. Drafts are pruned only when their session leaves the unfiltered
+bindings that keep focus there (quit, palette) run. The composer is a
+`composer::Composer`: text plus a cursor that is always on a grapheme boundary.
+It derefs to `str`, and its rows are what `ui/chat.rs` draws and Up/Down follow.
+A paste is one `Event::Paste` (bracketed paste is on for the whole app), and
+`App::handle_paste` routes it in the order of `handle_key`: a new text field
+needs a branch in both, or pasting into it does nothing. A failed send's text
+goes back to its own session (`hand_back`), never the open composer; nothing of
+them is persisted. Drafts are pruned only when their session leaves the unfiltered
 roster, not when "show all" hides it. A scroll-up read is recorded in
 `wide_reads`; a wide read landing with any other limit (asked before a close
 or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).

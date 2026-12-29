@@ -148,7 +148,9 @@ analytics and rich browser/editor workflows. See
   change before it keeps the agent planning.
 - **Questions** — `1`–`9` to pick an `AskUserQuestion` option, or type a free
   answer.
-- **Messaging** — send a prompt to an agent that's at an input prompt.
+- **Messaging** — send a prompt to an agent that's at an input prompt. The box
+  grows with the message; edit anywhere in it, paste into it, and add lines with
+  `Alt+Enter` or `Ctrl-J`.
 - **Signals** — `x` interrupt (SIGINT), `X` stop (SIGTERM).
 - **Needs you** — counts approvals and questions; an agent that finished its turn
   is idle. An agent started by another is listed under it.
@@ -216,6 +218,25 @@ only `Ctrl-]` is intercepted.
 | `1`–`9` | answer a pending question |
 | `x` / `X` | interrupt / stop |
 | `esc`/`h` back · `q` quit |
+
+**Composer** (insert mode)
+
+| Key | Action |
+|-----|--------|
+| `enter` | send |
+| `Alt+Enter` / `Ctrl-J` | new line (also `Shift+Enter`, in a terminal that tells it from `enter`) |
+| arrows | move; `↑` / `↓` go by the rows you see |
+| `Ctrl`/`Alt` + `←` / `→`, `Alt-b` / `Alt-f` | move by word |
+| `Home` / `End`, `Ctrl-A` / `Ctrl-E` | start / end of the line (`Ctrl+Home` / `Ctrl+End`: of the message) |
+| `Backspace` / `Delete` | delete a letter; with `Ctrl` or `Alt` a word |
+| `Ctrl-W` / `Ctrl-U` | delete the word / the line before the cursor |
+| `Ctrl-K` | command palette |
+| `esc` | back to normal; the text stays |
+
+Pasted text goes in at the cursor with its line breaks and is never sent or run
+as keys, in every text field. Pasting in a transcript outside insert mode opens
+the composer. In an attached terminal it reaches the program as a paste. A
+console on Windows may hand a paste over as typed keys instead.
 
 **Spawn modal** (`c`)
 

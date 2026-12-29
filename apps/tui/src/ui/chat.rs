@@ -28,7 +28,10 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     } else {
         (ask.len() as u16 + 2).min(area.height / 2)
     };
-    let composer_h = 3;
+    // As tall as what is typed, up to a third of the pane.
+    let composer_rows = app.input.height(area.width.saturating_sub(2) as usize);
+    let composer_h =
+        composer_rows.min((area.height / 3).saturating_sub(2).max(1) as usize) as u16 + 2;
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -218,7 +221,11 @@ pub(super) fn failed_launch_lines(
     lines
 }
 
-pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Option<Agent>) {
+pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &mut App, agent: &Option<Agent>) {
+    let view = app.input.view(
+        area.width.saturating_sub(2) as usize,
+        area.height.saturating_sub(2) as usize,
+    );
     let t = &app.theme;
     let (label, label_color) = if app.insert_mode {
         ("INSERT", t.accent)
@@ -273,22 +280,47 @@ pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Opti
         Some(spans) => block.title_bottom(Line::from(spans)),
         None => block,
     };
-    let text = if app.insert_mode {
-        format!("{}▏", app.input)
-    } else if app.input.is_empty() {
-        "press i to type".to_string()
+    // How much of a long message is out of sight.
+    let hidden = [('↑', view.above), ('↓', view.below)]
+        .into_iter()
+        .filter(|(_, rows)| *rows > 0)
+        .map(|(arrow, rows)| format!(" {arrow}{rows}"))
+        .collect::<String>();
+    let block = if hidden.is_empty() {
+        block
     } else {
-        app.input.clone()
+        block.title_top(
+            Line::from(Span::styled(
+                format!("{hidden} "),
+                Style::default().fg(t.dim),
+            ))
+            .right_aligned(),
+        )
     };
-    let style = if !app.insert_mode && app.input.is_empty() {
-        Style::default().fg(t.dim)
+    let lines: Vec<Line> = if !app.insert_mode && app.input.is_empty() {
+        vec![Line::from(Span::styled(
+            "press i to type",
+            Style::default().fg(t.dim),
+        ))]
     } else {
-        Style::default()
+        view.rows
+            .into_iter()
+            .map(|row| {
+                let mut spans = vec![Span::raw(row.before)];
+                if let Some(under) = row.cursor {
+                    let style = if app.insert_mode {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    spans.push(Span::styled(under, style));
+                    spans.push(Span::raw(row.after));
+                }
+                Line::from(spans)
+            })
+            .collect()
     };
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(text, style))).block(block),
-        area,
-    );
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 /// One buffered tool call in a consecutive run (see [`flush_tool_run`]).

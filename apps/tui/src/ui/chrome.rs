@@ -92,7 +92,7 @@ pub(super) fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     } else if !in_agent {
         "j/k move · / filter · enter open · ^K palette · c new · m attention · ? help · q quit"
     } else if app.insert_mode {
-        "enter send · esc normal"
+        "enter send · alt+enter or ^J new line · esc normal"
     } else if on_shell {
         "i attach · [ ] tabs · T term · ^w split · w close · x/X stop · esc back"
     } else if app.chat_mode == ChatMode::Terminal {

@@ -10,6 +10,7 @@
 mod app;
 mod bus;
 mod claudemon;
+mod composer;
 mod config;
 mod daemons;
 mod event_loop;
@@ -39,7 +40,10 @@ use std::io::{self, Stdout};
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use crossterm::event::EventStream;
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, EventStream, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -255,14 +259,30 @@ async fn run(
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
 
+/// Have a paste arrive as one event instead of as typed keys, and Shift+Enter
+/// told apart from Enter. A terminal that knows neither ignores both; on an
+/// old Windows console they are errors, and it goes without.
+fn input_modes(on: bool) {
+    let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+    if on {
+        let _ = execute!(io::stdout(), EnableBracketedPaste);
+        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(flags));
+    } else {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+    }
+}
+
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
+    input_modes(true);
     // Restore the terminal even if we panic, so the user isn't left in raw mode.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
+        input_modes(false);
         let _ = execute!(io::stdout(), LeaveAlternateScreen);
         default_hook(info);
     }));
@@ -271,6 +291,7 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
     disable_raw_mode()?;
+    input_modes(false);
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     Ok(())
