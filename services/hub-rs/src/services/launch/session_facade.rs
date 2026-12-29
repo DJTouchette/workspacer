@@ -212,6 +212,18 @@ impl SessionFacade {
         })
     }
 }
+/// What a session that reads what strangers wrote may call without asking: it
+/// reads the pull request or the ticket it works on, and tells of its own work.
+/// Not every tool marked read-only: `read_file` opens any path.
+const UNASKED_TOOLS: &[&str] = &[
+    "help",
+    "pull_request",
+    "get_ticket",
+    "search_tickets",
+    "session_references",
+    "report_progress",
+    "link_pull_request",
+];
 impl LaunchPreparation for SessionFacade {
     fn sweep<'a>(&'a self, live: &'a std::collections::BTreeSet<String>) -> Operation<'a, ()> {
         Box::pin(async move {
@@ -269,24 +281,38 @@ impl LaunchPreparation for SessionFacade {
                 false => None,
             }
             .unzip();
+            // A session that reads what strangers wrote: this hub's tools can
+            // start agents, message others and read any file, so all but
+            // [`UNASKED_TOOLS`] ask, as do the library's servers.
+            let ask = plan.metadata["settings"]["toolsAsk"] == true;
             // Claude reads its MCP servers from a per-session file.
             let mut allowed = vec![];
             let config = if plan.provider == "claude" {
                 let mut servers = json!({});
                 if let Some(token) = &token {
                     servers["workspacer"] = json!({"type":"http","url":self.endpoint.as_ref().unwrap().as_str(),"headers":{"Authorization":format!("Bearer {token}")},"timeout":workspacer_kernel::AGENT_TOOL_SECONDS*1000});
-                    allowed.push("mcp__workspacer".to_string());
+                    if ask {
+                        let tools = UNASKED_TOOLS.iter();
+                        allowed.extend(tools.map(|tool| format!("mcp__workspacer__{tool}")));
+                    } else {
+                        allowed.push("mcp__workspacer".to_string());
+                    }
                 }
                 for (id, config) in &selected {
                     servers[id] = config.clone();
-                    allowed.push(format!("mcp__{id}"));
+                    if !ask {
+                        allowed.push(format!("mcp__{id}"));
+                    }
                 }
-                (!allowed.is_empty()).then(|| {
-                    (
-                        self.directory.join(format!("{}.json", plan.session_id)),
-                        json!({"mcpServers":servers}),
-                    )
-                })
+                servers
+                    .as_object()
+                    .is_some_and(|all| !all.is_empty())
+                    .then(|| {
+                        (
+                            self.directory.join(format!("{}.json", plan.session_id)),
+                            json!({"mcpServers":servers}),
+                        )
+                    })
             } else {
                 None
             };
@@ -355,6 +381,7 @@ impl LaunchPreparation for SessionFacade {
                 // Claude is allowed the whole facade; Codex would stop at
                 // the first note and ask the user.
                 if plan.provider == "codex"
+                    && !ask
                     && let Some(extras) = plan.request["extra_args"].as_array_mut()
                 {
                     for tool in memory::TOOLS {
@@ -395,7 +422,11 @@ impl LaunchPreparation for SessionFacade {
                     argv.push(json!("--strict-mcp-config"));
                 }
                 compose_instructions(argv)?;
-            } else if let Some(token) = &token {
+            } else if let Some(token) = &token
+                // Codex asks by itself; the others either cannot ask or are
+                // not known to, so they go without.
+                && (!ask || plan.provider == "codex")
+            {
                 let mut endpoint = self.endpoint.as_ref().unwrap().clone();
                 let pairs: Vec<_> = endpoint
                     .query_pairs()

@@ -126,7 +126,7 @@ pub async fn info(cwd: &Path) -> Value {
     }
 }
 /// The Git directory every worktree of `cwd`'s repository shares.
-pub(super) async fn common_dir(cwd: &Path) -> Result<String> {
+pub(crate) async fn common_dir(cwd: &Path) -> Result<String> {
     git_text(
         cwd,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],

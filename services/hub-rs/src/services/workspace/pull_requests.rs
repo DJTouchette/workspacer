@@ -189,6 +189,8 @@ pub(crate) struct NewPullRequest<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PrQuery {
     Recent,
+    /// The open ones, newest first.
+    Newest,
     /// Digits: pull requests whose number starts with them.
     Number(u64),
     /// Words of a title, free of anything a provider's search syntax reads
@@ -243,7 +245,7 @@ impl PrQuery {
     /// list themselves.
     pub(crate) fn matches(&self, pr: &PullRequest) -> bool {
         match self {
-            PrQuery::Recent => true,
+            PrQuery::Recent | PrQuery::Newest => true,
             PrQuery::Number(n) => pr.number.to_string().starts_with(&n.to_string()),
             PrQuery::Text(words) => {
                 let title = pr.title.to_lowercase();
@@ -588,6 +590,22 @@ impl Service {
         let query = PrQuery::parse(query);
         let found = with_provider!(self, repo.kind, |p| p.search(repo, &query, limit).await)?;
         Ok((detected, found))
+    }
+
+    /// The newest open pull requests of the repository `cwd` is in.
+    pub(crate) async fn newest(&self, cwd: &Path) -> Result<Vec<PullRequest>> {
+        let detected = self.detect(cwd).await?;
+        let Some(repo) = &detected.repo else {
+            bail!(
+                "{}",
+                detected
+                    .problem
+                    .as_deref()
+                    .unwrap_or("its folder has no repository with pull requests")
+            );
+        };
+        let query = PrQuery::Newest;
+        with_provider!(self, repo.kind, |p| p.search(repo, &query, 50).await)
     }
 
     pub(crate) async fn pull_request(&self, pr: &PrRef) -> Result<PullRequest> {

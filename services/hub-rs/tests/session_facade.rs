@@ -72,6 +72,44 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
     let record = auth::load(&facade.tokens).unwrap().remove(0);
     assert_eq!(record.metadata["lookout"], json!(true));
     facade.revoke("assistant", "one").await.unwrap();
+    // One that reads what strangers wrote: only the reading tools are allowed
+    // ahead, and a provider that would not ask goes without them.
+    for provider in ["claude", "codex", "copilot"] {
+        let mut plan = spawn_plan::resolve(
+            &json!({"cwd":dir.path(),"provider":provider,"transport":"stream","toolsAsk":true}),
+            &json!({}),
+            None,
+            dir.path(),
+            "careful",
+            false,
+        )
+        .unwrap();
+        facade.prepare(&mut plan, "one").await.unwrap();
+        assert_eq!(plan.metadata["settings"]["toolsAsk"], true);
+        assert_eq!(plan.request["mcp"].is_string(), provider == "codex");
+        if provider == "codex" {
+            let args = plan.request["extra_args"].to_string();
+            assert!(!args.contains("approval_mode"), "{args}");
+        }
+        if provider == "claude" {
+            let args: Vec<_> = plan.request["extra_args"].as_array().unwrap().to_vec();
+            let at = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+            let allowed: Vec<_> = args[at + 1].as_str().unwrap().split(',').collect();
+            assert!(args.contains(&json!("--mcp-config")));
+            assert!(allowed.contains(&"mcp__workspacer__help"));
+            for tool in [
+                "",
+                "__spawn_agent",
+                "__send_message",
+                "__run_job",
+                "__read_file",
+            ] {
+                let tool = format!("mcp__workspacer{tool}");
+                assert!(!allowed.contains(&tool.as_str()), "{tool}");
+            }
+        }
+        facade.revoke("careful", "one").await.unwrap();
+    }
     let mut claude = spawn_plan::resolve(
         &json!({"cwd":dir.path()}),
         &json!({}),

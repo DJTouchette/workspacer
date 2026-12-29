@@ -395,6 +395,7 @@ impl SpawnCoordinator {
             ("contextWindow", &selection["contextWindow"]),
             ("exactModel", &selection["exactModel"]),
             ("parentSessionId", &source.metadata["parentSessionId"]),
+            ("toolsAsk", &settings["toolsAsk"]),
         ] {
             if !value.is_null() {
                 spawn[key] = value.clone();
@@ -1028,6 +1029,21 @@ impl SpawnCoordinator {
                     params[key] = value.clone();
                 }
             }
+        }
+        // What strangers wrote stays in the conversation, and a handoff or a
+        // respawn passes it on: its tools go on asking, whatever the caller
+        // says.
+        let before = [
+            text(&params, "resumeSessionId"),
+            text(&params, "continuesFrom"),
+            text(&params, "accountFrom"),
+        ];
+        if before
+            .into_iter()
+            .filter_map(|id| self.lifecycle.record(id))
+            .any(|before| before.metadata["settings"]["toolsAsk"] == true)
+        {
+            params["toolsAsk"] = json!(true);
         }
         // The planner's own fallback is stream, so a resume that names no
         // transport asks what the session ran in. One that names it (the

@@ -271,6 +271,12 @@ pub struct RestorePlan {
     /// changes a restore may take away too.
     pub shared_with: Vec<String>,
     pub head_moved: bool,
+    /// Files a pull, a rebase or a merge brought from a remote since: a
+    /// restore leaves what they changed alone. 0 from an older engine.
+    pub pulled_files: u64,
+    /// The branch the folder was on then and the one it is on now, when files
+    /// of the first come back into the second.
+    pub switched: Option<(String, String)>,
     /// The safety snapshot an applied restore took: what Undo puts back.
     pub undo: Option<String>,
     /// The snapshot a preview compared: its confirm names it, and the
@@ -314,6 +320,11 @@ impl RestorePlan {
             outside_changes: paths("outsideChanges").unwrap_or_default(),
             shared_with: session_ids(&reply["sharedWith"]),
             head_moved: reply["headMoved"].as_bool().unwrap_or(false),
+            pulled_files: reply["pulledFiles"].as_u64().unwrap_or(0),
+            switched: reply["switched"]["from"]
+                .as_str()
+                .zip(reply["switched"]["to"].as_str())
+                .map(|(from, to)| (head(from, 200), head(to, 200))),
             undo: reply["undo"]
                 .as_str()
                 .filter(|u| valid_restore_id(u))
@@ -328,6 +339,23 @@ impl RestorePlan {
     /// How many files it touches.
     pub fn count(&self) -> usize {
         self.restore.len() + self.delete.len() + self.recreate.len()
+    }
+
+    /// That pulled code stays, when there is any.
+    pub fn pulled_note(&self) -> Option<String> {
+        match self.pulled_files {
+            0 => None,
+            1 => Some("Code pulled since then stays (1 file).".into()),
+            n => Some(format!("Code pulled since then stays ({n} files).")),
+        }
+    }
+
+    /// The warning for a folder that is on another branch by now.
+    pub fn switched_note(&self) -> Option<String> {
+        let (from, to) = self.switched.as_ref()?;
+        Some(format!(
+            "This folder was on {from} then and is on {to} now. Files that only {from} has come back too."
+        ))
     }
 
     /// "2 files restored, 1 removed, 1 recreated" (or "would be").
@@ -526,9 +554,20 @@ mod tests {
         let plan = RestorePlan::parse(&json!({
             "applied": true, "restore": ["a.txt"], "delete": ["new.txt"], "recreate": [],
             "skipped": [{"path": "sub", "reason": "a submodule"}],
-            "outsideChanges": ["a.txt"], "undo": "1712345678901"
+            "outsideChanges": ["a.txt"], "undo": "1712345678901", "pulledFiles": 3,
+            "switched": {"from": "main", "to": "release"}
         }))
         .unwrap();
+        assert_eq!(
+            plan.pulled_note().as_deref(),
+            Some("Code pulled since then stays (3 files).")
+        );
+        assert_eq!(
+            plan.switched_note().as_deref(),
+            Some(
+                "This folder was on main then and is on release now. Files that only main has come back too."
+            )
+        );
         assert_eq!(plan.count(), 2);
         assert_eq!(plan.summary(), "1 file put back, 1 file removed");
         assert_eq!(plan.undo.as_deref(), Some("1712345678901"));
@@ -538,6 +577,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(odd.undo, None);
+        assert_eq!(odd.pulled_note(), None);
+        assert_eq!(odd.switched_note(), None);
         assert_eq!(plan.preview_tree, None);
         let previewed = RestorePlan::parse(&json!({
             "applied": false, "restore": [], "delete": [], "recreate": [],
