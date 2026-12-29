@@ -4,6 +4,7 @@ tags: [claudemon, processes, process-group, cpu, memory, load, macos, windows]
 related_paths:
   - "services/claudemon/src/session_load/mod.rs"
   - "services/claudemon/src/session_load/table.rs"
+  - "services/claudemon/src/session_load/end.rs"
   - "services/claudemon/src/daemon/api/load.rs"
 owner: Damien Touchette
 last_reviewed: 2026-12-29
@@ -54,3 +55,17 @@ and a background server loses its parent.
 
 Memory is each process's own (Linux: resident less shared; macOS: footprint;
 Windows: private bytes), so a sum does not count one program's code many times.
+
+## Ending what an agent leaves running
+
+An agent that ends takes its own process group along, not the builds and
+servers it ran in others. `sessions.signal {signal: "SIGTERM", processes: true}`
+(`POST /sessions/:id/signal`) ends those too; without the flag nothing changes,
+so archiving and handoff leave a dev server alone. Only a person's Stop sends it.
+
+`end.rs` names the session's processes **before** the agent is told to end:
+afterwards nothing says whose a process is. What still runs after 3 s gets
+SIGTERM, and 5 s later SIGKILL (Windows has no asking, so only the second). The
+pid and start are read again right before each signal. A session continued in
+those seconds starts new processes, which are not on the list and are left
+alone. The answer comes at once; the ending goes on behind it.
