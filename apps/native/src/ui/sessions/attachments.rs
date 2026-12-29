@@ -733,7 +733,8 @@ impl Workspace {
             .collect()
     }
 
-    /// The text a send carries: the draft's quotes
+    /// The text a send carries: the draft's review comments
+    /// ([`wks_native::workspace::line_comments::message`]), its quotes
     /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft. A
     /// real image ([`Self::attachment_images`]) is only named, so the
     /// transcript shows it was attached; anything else is a path marker the
@@ -750,12 +751,11 @@ impl Workspace {
         text: &str,
         images: &[String],
     ) -> String {
-        let mut result = self
-            .unsent()
-            .quotes
-            .get(id)
-            .map(|quotes| wks_native::conversation::quotes::prefix(quotes))
-            .unwrap_or_default();
+        let mut result =
+            wks_native::workspace::line_comments::message::write(&self.draft_comments(id));
+        if let Some(quotes) = self.unsent().quotes.get(id) {
+            result.push_str(&wks_native::conversation::quotes::prefix(quotes));
+        }
         for (name, path) in self.unsent().attachments.get(id).into_iter().flatten() {
             if images.contains(path) {
                 result.push_str(&format!("[Image attached: {name}]\n"));

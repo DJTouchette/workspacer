@@ -18,6 +18,8 @@ pub(in crate::ui) struct Unsent {
     pub drafts: HashMap<String, String>,
     /// Passages quoted above each draft.
     pub quotes: HashMap<String, Vec<String>>,
+    /// The review comments that go with each session's next message, by id.
+    pub comments: HashMap<String, Vec<String>>,
     /// Uploaded attachments waiting to be sent, by session.
     pub attachments: HashMap<String, DraftAttachments>,
     /// Uploaded size by hub path, from each `files.upload` result: decides
@@ -57,7 +59,7 @@ pub(in crate::ui) type Store = Rc<RefCell<Unsent>>;
 
 impl Unsent {
     /// All that was held for `from` goes to `to`, its quotes first; the text
-    /// is the caller's.
+    /// and the comments themselves are the caller's.
     pub fn carry(&mut self, from: &str, to: &str) {
         if let Some(files) = self.attachments.remove(from) {
             let kept = self.attachments.entry(to.to_owned()).or_default();
@@ -68,6 +70,9 @@ impl Unsent {
             kept.retain(|quote| !quotes.contains(quote));
             quotes.append(kept);
             *kept = quotes;
+        }
+        if let Some(ids) = self.comments.remove(from) {
+            self.comments.entry(to.to_owned()).or_default().extend(ids);
         }
     }
 }

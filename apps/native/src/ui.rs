@@ -135,6 +135,7 @@ bundled_icons!(
     "brand/juno.svg",
     "lucide/file-diff.svg",
     "lucide/message-square-plus.svg",
+    "lucide/message-square.svg",
     "lucide/user-round.svg",
     "lucide/reply.svg",
     "lucide/smile-plus.svg",
@@ -449,6 +450,8 @@ actions!(
         PickCancel,
         QueueEditSave,
         QueueEditCancel,
+        CommentSave,
+        CommentClose,
         SubmitAsyncAnswers,
         SubmitAnswers,
         AnswerEnter,
@@ -633,6 +636,11 @@ pub fn bind_keys(cx: &mut App) {
             Some("QueueEditor > Input"),
         ),
         KeyBinding::new("escape", QueueEditCancel, Some("QueueEditor > Input")),
+        // The editor of a comment on diff lines.
+        KeyBinding::new("ctrl-enter", CommentSave, Some("CommentForm > Input")),
+        KeyBinding::new("cmd-enter", CommentSave, Some("CommentForm > Input")),
+        KeyBinding::new("escape", CommentClose, Some("CommentForm > Input")),
+        KeyBinding::new("escape", CommentClose, Some("CommentForm")),
         // An async question card: Ctrl/Cmd+Enter sends its answers, never the
         // composer draft (the Workspace bindings above would).
         KeyBinding::new("ctrl-enter", SubmitAsyncAnswers, Some("AsyncQuestion")),
@@ -2044,6 +2052,10 @@ impl Workspace {
             self.tool_expansion.clear();
             self.links = Default::default();
             self.leave_unsent(cx);
+            if self.beside_others() {
+                // Those that go with the next message may be another chat's.
+                self.sync_review_comments();
+            }
             let draft = view
                 .sessions
                 .selected
@@ -2742,6 +2754,11 @@ impl Workspace {
             || !self.view.shell.connected
             || self.uploading()
         {
+            return;
+        }
+        if let Some(problem) = self.comments_too_long(id.as_str(), &text) {
+            self.extras.notice = problem;
+            cx.notify();
             return;
         }
         // Its resume is still on the way to the hub (the row already reads

@@ -159,6 +159,8 @@ const WINDOW: &[&str] = &[
 
 /// Handled by the card, menu or viewer that is open, or by the app itself.
 const ELSEWHERE: &[&str] = &[
+    "CommentSave",
+    "CommentClose",
     "ModelMenuClose",
     "QueueEditSave",
     "QueueEditCancel",
@@ -444,6 +446,59 @@ fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
     };
     assert!(keeps(&side.owner, "a") && !keeps(&side.chat, "a"));
     assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
+}
+
+/// The comments a session's next message carries go with it to another chat.
+#[gpui::test]
+fn attached_comments_follow_their_session(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-attached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (side, mut visual) = side(cx, Some(dir.join("settings.json")), false);
+    let mut comments = wks_native::dev::fixture_hub::review_comments().into_values();
+    let mut one = comments.next().unwrap().remove(0);
+    one.sent_at = None;
+    side.chat.update(&mut visual, |this, _| {
+        this.change_comments("b", |all| all.push(one.clone()));
+        this.comments_back("b", std::slice::from_ref(&one));
+        assert_eq!(this.draft_comments("b").len(), 1);
+    });
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert_eq!(this.draft_comments("b").len(), 1);
+        })
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Comments on a diff are kept in one place for every chat of the window, so
+/// what one sent the other does not offer again.
+#[gpui::test]
+fn a_side_chat_keeps_review_comments_where_the_window_does(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("wks-side-comments-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (side, mut visual) = side(cx, Some(dir.join("settings.json")), false);
+    let one = wks_native::dev::fixture_hub::review_comments()
+        .into_values()
+        .flatten()
+        .find(|c| c.sent_at.is_none())
+        .unwrap();
+    side.chat.update(&mut visual, |this, _| {
+        this.change_comments("b", |all| all.push(one.clone()))
+    });
+    side.owner.update(&mut visual, |this, _| {
+        this.sync_review_comments();
+        this.change_comments("b", |all| all[0].sent_at = Some(7));
+    });
+    side.chat.update(&mut visual, |this, _| {
+        this.sync_review_comments();
+        this.change_comments("b", |all| {
+            assert_eq!((all.len(), all[0].sent_at), (1, Some(7)));
+        });
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `id`'s view, where `session` has `shell` and those in `ended` are over.

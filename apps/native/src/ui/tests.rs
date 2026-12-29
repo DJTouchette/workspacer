@@ -48,6 +48,7 @@ mod images;
 mod job_list;
 mod kept_drafts;
 mod kept_sessions;
+mod line_comments;
 mod linked_machines;
 mod live_rail;
 mod long_chat;
