@@ -9,6 +9,7 @@
 // when an answer is lost, the folder is read again and says what became of it.
 import { bus, call, can } from './bus.js';
 import { qualify, hubOf, hubDown, readOnlyLookout, drafts, sessions } from './store.js';
+import { sendUnknown } from './actions.js';
 import { errText } from './util.js';
 import { notice } from './ui.js';
 
@@ -93,8 +94,8 @@ async function run(w, kind, done, fn) {
   w.redraw();
   let left = false, ok = false;
   try { ok = (await fn(() => { left = true; })) !== false; } catch (e) {
-    const text = errText(e), lost = text === 'timeout' || e.sent === true;
-    w.said = lost && left ? ['warning', `The connection went before an answer came, so this may have been ${done}. Look at what is here now before you try again.`]
+    const text = errText(e), lost = sendUnknown(e);
+    w.said = lost && left ? ['warning', `No answer came, so this may have been ${done}. Look at what is here now before you try again.`]
       : text === 'offline' || text === 'timeout' ? ['error', `The hub did not answer. Nothing was ${done}.`]
         : ['error', text.charAt(0).toUpperCase() + text.slice(1)];
     w.markers = /Conflict markers are still in/.test(text);
@@ -130,7 +131,7 @@ export function stage(w, f, on) {
     if (!on && f && f.orig_path && column(f.staged) === 'R') {
       // One is done by now, whatever becomes of the other.
       try { await call(method, { cwd: w.s.cwd, path: f.orig_path }, STAGE_MS); } catch (e) {
-        if (['offline', 'timeout'].includes(errText(e))) throw Object.assign(e, { sent: true });
+        if (sendUnknown(e) || errText(e) === 'offline') throw Object.assign(e, { sent: true });
         throw new Error(`The new name was unstaged, the old one was not: ${errText(e)}`);
       }
     }

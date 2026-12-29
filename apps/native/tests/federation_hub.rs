@@ -80,6 +80,37 @@ async fn a_linked_machines_sessions_are_listed_driven_through_it_and_kept_when_i
             record.lock().unwrap().push(params);
             async { Ok(json!({"ok": true})) }
         });
+    // Its files: what it is asked for, by the paths it knows.
+    let read_there: Arc<Mutex<Vec<Value>>> = Arc::default();
+    for (method, answer) in [
+        (
+            "git.status",
+            json!({"root": "/studio/repo", "branch": "main",
+                "files": [{"path": "a.rs", "staged": " ", "unstaged": "M"}]}),
+        ),
+        ("fs.read", json!({"contents": "there\n", "size": 6})),
+        ("fs.compareWrite", json!({"saved": true})),
+        ("config.get", json!({"terminal": {"shell": "/bin/there"}})),
+        ("terminals.create", json!({"sessionId": "t1"})),
+        ("sessions.attachTerminal", json!({"ok": true})),
+        ("sessions.terminalInput", json!({"ok": true})),
+        ("sessions.terminalResize", json!({"ok": true})),
+        ("git.stage", json!({"ok": true})),
+    ] {
+        let record = read_there.clone();
+        options = options.handler(method, move |_, params| {
+            record.lock().unwrap().push(json!([method, params]));
+            let answer = answer.clone();
+            async move { Ok(answer) }
+        });
+    }
+    let studio_tokens =
+        std::env::temp_dir().join(format!("wks-native-studio-tokens-{}", std::process::id()));
+    std::fs::create_dir_all(&studio_tokens).unwrap();
+    let tokens = studio_tokens.join("tokens.json");
+    let narrow =
+        workspacer_hub::auth::mint(&tokens, workspacer_hub::auth::Scope::Triage, "narrow").unwrap();
+    options.scoped_tokens = Some(tokens);
     options.listen = Some("127.0.0.1:0".parse().unwrap());
     options.token = "studio-owner-credential".into();
     let studio = workspacer_hub::Hub::start(options).unwrap();
@@ -185,6 +216,143 @@ async fn a_linked_machines_sessions_are_listed_driven_through_it_and_kept_when_i
     assert_eq!(delivered[0]["sessionId"], "s1");
     assert_eq!(delivered[0]["text"], "hello from here");
 
+    // Its changes and files are read there and named by that machine here.
+    use wks_native::conversation::links::{FileKind, FileTarget};
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::requests::GitAction;
+    let folder = federation::place(key.as_str(), "/studio/repo");
+    let changes = |cwd: &str| WorkspaceRequest::Changes { cwd: cwd.into() };
+    let view = run(&controller, changes(&folder)).await;
+    let status = view.workspace.changes.ready().expect("its status");
+    assert_eq!(status.root.as_deref(), Some(folder.as_str()));
+    assert_eq!(status.files[0].path, "a.rs");
+    let preview = |session: &str, path: String| WorkspaceRequest::FilePreview {
+        session: session.into(),
+        target: FileTarget {
+            path,
+            line: None,
+            column: None,
+            kind: FileKind::Text,
+        },
+    };
+    let file = format!("{folder}/a.rs");
+    let view = run(&controller, preview(key.as_str(), file.clone())).await;
+    let shown = view.workspace.file_preview.ready().expect("its file");
+    assert_eq!(shown.contents.as_deref(), Some("there\n"));
+    let asked = std::mem::take(&mut *read_there.lock().unwrap());
+    assert_eq!(
+        asked,
+        [
+            json!(["git.status", {"cwd": "/studio/repo"}]),
+            json!(["fs.read", {"path": "/studio/repo/a.rs"}]),
+        ]
+    );
+    // Nothing is changed there, and its paths are never taken for ones here.
+    let staged = run(
+        &controller,
+        WorkspaceRequest::Git(GitAction::Stage {
+            cwd: folder.clone(),
+            path: None,
+        }),
+    )
+    .await;
+    assert!(staged.workspace.git_action.failure().is_some());
+    let saved = run(
+        &controller,
+        WorkspaceRequest::SaveFile {
+            session: key.to_string(),
+            path: file.clone(),
+            contents: "here\n".into(),
+            base: "there\n".into(),
+            force: true,
+        },
+    )
+    .await;
+    assert!(saved.workspace.file_save.failure().is_some());
+    let mixed = run(&controller, preview("a-session-here", file)).await;
+    assert!(mixed.workspace.file_preview.failure().is_some());
+    assert_eq!(*read_there.lock().unwrap(), Vec::<Value>::new());
+
+    // Its terminal is a shell there, in the session's folder, and what it
+    // shows comes here.
+    use wks_native::sessions::terminal::{Command as Shell, Status};
+    controller
+        .command(Command::Terminal(Shell::Open {
+            agent: key.to_string(),
+            cwd: folder.clone(),
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap();
+    until(&controller, "the shell there is attached", |view| {
+        (view.sessions.terminals.get(key.as_str())).is_some_and(|t| t.status == Status::Live)
+    })
+    .await;
+    let asked = std::mem::take(&mut *read_there.lock().unwrap());
+    assert!(
+        asked.contains(&json!(["terminals.create",
+            {"cwd": "/studio/repo", "cols": 80, "rows": 24, "shell": "/bin/there"}])),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&json!(["sessions.attachTerminal", {"sessionId": "t1"}])));
+    let shell = federation::qualify("studio", "t1");
+    let feed = controller.views.borrow().sessions.terminal_feed.clone();
+    while feed.next(shell.as_str()).is_some() {}
+    studio
+        .handle()
+        .publish(workspacer_hub::protocol::Event::new(
+            "pty.bytes.t1",
+            "brain",
+            json!("aGk="),
+        ))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.next(shell.as_str()).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("its output");
+    controller
+        .command(Command::Terminal(Shell::Hide {
+            agent: key.to_string(),
+        }))
+        .unwrap();
+    read_there.lock().unwrap().clear();
+
+    // Linked with less than full control, that machine refuses the read, and
+    // the reason says what to change.
+    std::fs::write(config_dir.join("narrow.token"), narrow.token).unwrap();
+    run(
+        &controller,
+        TopologyRequest::PeerAction(PeerAction::Add {
+            name: "narrow".into(),
+            url: format!("http://{address}"),
+            token_file: "narrow.token".into(),
+            dispatch: false,
+        }),
+    )
+    .await;
+    until(&controller, "the narrow link is up", |view| {
+        (view.topology.peers.links.get("narrow")).is_some_and(|link| link.connected)
+    })
+    .await;
+    let view = run(&controller, changes("hub:narrow//studio/repo")).await;
+    let refused = view.workspace.changes.failure().expect("refused there");
+    assert!(
+        refused.starts_with("narrow does not let this hub read its files."),
+        "{refused}"
+    );
+    assert_eq!(*read_there.lock().unwrap(), Vec::<Value>::new());
+    let unlinked = run(
+        &controller,
+        TopologyRequest::PeerAction(PeerAction::Remove {
+            name: "narrow".into(),
+        }),
+    )
+    .await;
+    assert_eq!(unlinked.topology.peer_action.failure(), None);
+
     // The studio goes away: its session stays, unreachable.
     studio.shutdown().unwrap();
     let view = until(&controller, "the studio is unreachable", |view| {
@@ -212,4 +380,5 @@ async fn a_linked_machines_sessions_are_listed_driven_through_it_and_kept_when_i
     drop(controller);
     drop(host);
     let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(studio_tokens);
 }

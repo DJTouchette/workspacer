@@ -8,6 +8,10 @@
 //! (`git.*`, `fs.*`), and paths are joined under the repository root the hub
 //! reports, never outside it. Lines of a diff take comments for the session's
 //! agent (`comments.rs`).
+//!
+//! A linked machine's session is reviewed on that machine: its folder is a
+//! place there (`topology::federation::place`), read over the link. Nothing
+//! that changes it is offered.
 mod branch;
 mod comment_cards;
 mod comment_form;
@@ -31,6 +35,7 @@ use wks_native::{
     conversation::links,
     requests::Slot,
     requests::WorkspaceRequest,
+    topology::federation as fed,
     workspace::asks,
     workspace::git::{AgainstDefault, Conflict, DiffText, GitStatus},
     workspace::line_comments::View as MadeOn,
@@ -207,7 +212,7 @@ impl Workspace {
             Some(WorkspaceRequest::Changes { cwd }) => Some(cwd.to_string()),
             _ => None,
         }
-        .or_else(|| self.selected_session().map(|s| s.cwd.to_string()))?;
+        .or_else(|| self.selected_session().map(|s| s.folder()))?;
         // Older hubs do not report the work-tree root; the cwd then is it.
         let root = state
             .value
@@ -216,6 +221,12 @@ impl Workspace {
             .or_else(|| self.review_status_for(&cwd).map(|s| s.root.clone()))
             .unwrap_or_else(|| cwd.clone());
         Some((cwd, root))
+    }
+
+    /// The linked machine the reviewed folder is on: only read from here.
+    pub(super) fn review_elsewhere(&self) -> Option<String> {
+        let (cwd, _) = self.review_paths()?;
+        fed::machine_of(&cwd).map(str::to_owned)
     }
 
     fn review_status_for(&self, cwd: &str) -> Option<&Status> {
@@ -238,7 +249,7 @@ impl Workspace {
     }
 
     fn git_action(&mut self, action: GitAction, cx: &mut Context<Self>) {
-        if self.git_busy() {
+        if self.git_busy() || fed::machine_of(action.cwd()).is_some() {
             return;
         }
         self.request(WorkspaceRequest::Git(action), cx);
@@ -442,9 +453,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a project file in the editor, owned by the selected session.
+    /// The session `path` is opened for: the selected one, unless Review
+    /// shows a folder of another machine than that session's. Then none for a
+    /// file here, and any session there for one there.
+    fn file_owner(&self, path: &str) -> String {
+        let selected = self
+            .view
+            .sessions
+            .selected
+            .as_ref()
+            .map_or("", |s| s.as_str());
+        let others = self.view.sessions.roster.iter().map(|s| s.id.as_str());
+        [selected, ""]
+            .into_iter()
+            .chain(others)
+            .find(|session| fed::same_machine(session, path))
+            .unwrap_or(selected)
+            .to_owned()
+    }
+
+    /// Open a project file in the editor, owned by the selected session
+    /// ([`Self::file_owner`]).
     /// `line`: where to put the cursor.
-    pub(super) fn review_open_file(
+    pub(in crate::ui) fn review_open_file(
         &mut self,
         path: &str,
         line: Option<u32>,
@@ -453,7 +484,7 @@ impl Workspace {
         let links::Link::File(target) = links::tool_file("", path, line) else {
             return;
         };
-        let owner = self.view.sessions.selected.clone().unwrap_or_default();
+        let owner = self.file_owner(&target.path);
         if let Err(message) = self.request_preview(owner.as_str(), target, cx) {
             self.extras.notice = message;
             cx.notify();
@@ -692,15 +723,20 @@ impl Workspace {
                 }
             });
         let panel_open = self.settings.review_panel;
+        let elsewhere = self.review_elsewhere();
+        let editor = match elsewhere {
+            Some(_) => "Open files",
+            None => "Open editor",
+        };
         let trailing = paths.clone().map(|(cwd, root)| {
-            let session = self.view.sessions.selected.clone().unwrap_or_default();
+            let session = self.file_owner(&root);
             div()
                 .flex()
                 .items_center()
                 .gap_1()
                 .children(self.render_pr_button(cx))
                 .child(
-                    self.quiet_button("review-editor", "Open editor", IconName::FolderOpen, true)
+                    self.quiet_button("review-editor", editor, IconName::FolderOpen, true)
                         .debug_selector(|| "review-editor".into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_editor(session.as_str(), &root, window, cx)
@@ -755,9 +791,13 @@ impl Workspace {
                 )
                 .into_any_element()
         });
-        let description = paths
-            .as_ref()
-            .map(|(_, root)| SharedString::from(format!("{root} · {branch}")));
+        let description = paths.as_ref().map(|(_, root)| match &elsewhere {
+            Some(machine) => {
+                let root = fed::there(root);
+                format!("{root} · {branch} · On {machine}, read-only").into()
+            }
+            None => SharedString::from(format!("{root} · {branch}")),
+        });
         let header = self.page_header(
             Some(back),
             Some("REVIEW"),
@@ -1009,7 +1049,10 @@ impl Workspace {
     ) -> Stateful<Div> {
         self.quiet_button(
             "review-open-file",
-            "Open in editor",
+            match target.as_deref().and_then(fed::machine_of) {
+                Some(_) => "Open file",
+                None => "Open in editor",
+            },
             IconName::File,
             target.is_some(),
         )
@@ -1184,6 +1227,7 @@ impl Workspace {
     fn render_untracked_folder(&self, panel: Div, cwd: String, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let enabled = !self.git_busy() && self.view.shell.connected;
+        let here = fed::machine_of(&cwd).is_none();
         panel.debug_selector(|| "review-untracked".into()).child(
             div()
                 .flex_1()
@@ -1200,15 +1244,17 @@ impl Workspace {
                         "Changes can't be shown because this folder isn't a Git repository.",
                     ),
                 )
-                .child(
-                    self.button("review-git-init", "Start tracking with Git", enabled)
-                        .debug_selector(|| "review-git-init".into())
-                        .when(enabled, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.git_action(GitAction::Init { cwd: cwd.clone() }, cx)
-                            }))
-                        }),
-                ),
+                .when(here, |d| {
+                    d.child(
+                        self.button("review-git-init", "Start tracking with Git", enabled)
+                            .debug_selector(|| "review-git-init".into())
+                            .when(enabled, |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.git_action(GitAction::Init { cwd: cwd.clone() }, cx)
+                                }))
+                            }),
+                    )
+                }),
         )
     }
 
@@ -1221,7 +1267,11 @@ impl Workspace {
         }
         let Some(selected) = self.review.selected.clone() else {
             return panel.child(self.diff_placeholder(if loaded && changes.is_empty() {
-                "No uncommitted changes. Switch to Files to browse and edit the project, or Commits to read what landed."
+                if self.review_elsewhere().is_some() {
+                    "No uncommitted changes. Switch to Files to browse the project, or Commits to read what landed."
+                } else {
+                    "No uncommitted changes. Switch to Files to browse and edit the project, or Commits to read what landed."
+                }
             } else {
                 "Choose a changed file on the right to see its diff."
             }));
@@ -1285,7 +1335,10 @@ impl Workspace {
             header = header.child(side("review-side-staged", "Staged", true, true));
         }
         // Discard asks twice: the first click arms it for this file only.
-        if let Some(change) = change.clone().filter(Change::has_unstaged) {
+        if let Some(change) = change
+            .clone()
+            .filter(|change| change.has_unstaged() && self.review_elsewhere().is_none())
+        {
             let busy = self.git_busy() || !self.view.shell.connected;
             let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
             if self.review.confirm_discard.as_ref() == Some(&change.path) {
@@ -1661,7 +1714,10 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child("Choose a file to edit it."),
+                            .child(match fed::machine_of(root) {
+                                Some(_) => "Choose a file to read it.",
+                                None => "Choose a file to edit it.",
+                            }),
                     )
                     .child(
                         self.button_style(
@@ -1788,6 +1844,24 @@ impl Workspace {
             .min_h_0()
             .into_any_element()
         };
+        if let Some(machine) = self.review_elsewhere() {
+            let text = if changes.is_empty() {
+                format!("On {machine}, read-only.")
+            } else {
+                format!("{staged} staged · On {machine}, read-only.")
+            };
+            return card
+                .child(
+                    div()
+                        .debug_selector(|| "review-read-only".into())
+                        .px_3()
+                        .pb_1()
+                        .text_size(px(chrome::scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .child(text),
+                )
+                .child(list);
+        }
         let (stage_root, unstage_root) = (root.to_owned(), root.to_owned());
         let (stage_cwd, unstage_cwd) = (cwd.clone(), cwd.clone());
         let bulk = div()
@@ -2003,6 +2077,7 @@ impl Workspace {
         // A change with anything unstaged stages; a fully staged one unstages.
         let stage = change.has_unstaged();
         let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
+        let here = fed::machine_of(&cwd).is_none();
         let action = if stage {
             GitAction::Stage {
                 cwd,
@@ -2077,7 +2152,7 @@ impl Workspace {
             },
         )
         .child(file_letter(change.letter, p))
-        .child(toggle)
+        .when(here, |d| d.child(toggle))
     }
 
     fn render_commit_list(&mut self, cx: &mut Context<Self>) -> AnyElement {

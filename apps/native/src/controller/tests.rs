@@ -3368,6 +3368,55 @@ mod federation_tests {
         assert_eq!(ctl.sessions.len(), 2);
     }
 
+    /// A linked machine's browser is taken only from that machine, is not
+    /// lost when this hub lists its own, and goes when it is hidden.
+    #[tokio::test]
+    async fn a_linked_machines_browser_comes_from_it_alone() {
+        use crate::browser::Command as B;
+        let mut ctl = controller_loop();
+        let from = |hub: &str, session: &str| Event::Data {
+            topic: events::BROWSER_CHANGED.into(),
+            data: json!({"sessionId":session,"open":true}),
+            hub: Some(hub.into()),
+        };
+        let key = "hub:studio/s1";
+        ctl.browser(B::Watch {
+            session: key.into(),
+            size: None,
+            scale: 1.0,
+        })
+        .await;
+        for (hub, session) in [("pc", key), ("studio", "s1"), ("studio", "_you")] {
+            ctl.event(from(hub, session)).await;
+        }
+        assert!(ctl.view.browser.browsers.is_empty());
+        ctl.event(from("studio", key)).await;
+        assert!(ctl.view.browser.browser(key).is_some());
+        ctl.browser_done(crate::browser::browser_controller::Step::Listed(Ok(
+            json!({"available":true,"browsers":[{"sessionId":"s1","open":true}]}),
+        )));
+        let shown: Vec<_> = ctl.view.browser.browsers.keys().cloned().collect();
+        assert_eq!(shown, [key, "s1"]);
+        // Why it may not be watched is said even with nothing open.
+        ctl.browser_done(crate::browser::browser_controller::Step::Watched(
+            key.into(),
+            Err(anyhow::anyhow!("From studio: not yet")),
+        ));
+        assert_eq!(ctl.view.browser.refused[key], "From studio: not yet");
+        ctl.browser(B::Hide {
+            session: key.into(),
+        })
+        .await;
+        assert!(ctl.view.browser.browser(key).is_none() && ctl.view.browser.refused.is_empty());
+        // Nor does it come back with what was still under way.
+        ctl.event(from("studio", key)).await;
+        ctl.browser_done(crate::browser::browser_controller::Step::Navigated(
+            key.into(),
+            Err(anyhow::anyhow!("late")),
+        ));
+        assert!(ctl.view.browser.browser(key).is_none() && ctl.view.browser.refused.is_empty());
+    }
+
     #[tokio::test]
     async fn a_peer_going_away_keeps_its_sessions_and_a_fleet_read_keeps_them_too() {
         let mut ctl = controller_loop();
@@ -3444,6 +3493,45 @@ mod federation_tests {
                 .into()
             ),
             Some(Refusal::Quiet)
+        );
+        // Read there, by paths keyed to that machine and no other.
+        let preview = |session: &str, path: &str| {
+            refused(
+                WorkspaceRequest::FilePreview {
+                    session: session.into(),
+                    target: crate::conversation::links::FileTarget {
+                        path: path.into(),
+                        line: None,
+                        column: None,
+                        kind: crate::conversation::links::FileKind::Text,
+                    },
+                }
+                .into(),
+            )
+        };
+        assert_eq!(preview(&remote, "hub:studio//studio/repo/a"), None);
+        assert_eq!(preview("s1", "/repo/a"), None);
+        for (session, path) in [
+            (remote.as_str(), "/studio/repo/a"),
+            (remote.as_str(), "hub:laptop//studio/repo/a"),
+            ("s1", "hub:studio//studio/repo/a"),
+        ] {
+            assert_eq!(
+                preview(session, path),
+                Some(Refusal::Explained),
+                "{session} {path}"
+            );
+        }
+        assert_eq!(
+            refused(
+                WorkspaceRequest::TurnChanges {
+                    session: remote.clone(),
+                    turn: "t".into(),
+                    cwd: "hub:studio//studio/repo".into(),
+                }
+                .into()
+            ),
+            None
         );
         assert_eq!(
             refused(
@@ -3642,20 +3730,112 @@ mod federation_tests {
     }
 
     #[tokio::test]
-    async fn a_peers_session_has_no_terminal_here() {
+    async fn a_peers_session_never_gets_a_shell_on_this_machine() {
+        use crate::sessions::terminal::{Command as T, Status};
         let mut ctl = controller_loop();
         ctl.view.shell.connected = true;
         let key = qualify("studio", "s1").to_string();
-        ctl.terminal(crate::sessions::terminal::Command::Open {
+        let open = |cwd: &str| T::Open {
             agent: key.clone(),
-            cwd: "/studio/repo".into(),
+            cwd: cwd.into(),
             cols: 80,
             rows: 24,
-        })
-        .await;
+        };
+        ctl.terminal(open("/studio/repo")).await;
         let terminal = &ctl.view.sessions.terminals[key.as_str()];
-        assert_eq!(terminal.status, crate::sessions::terminal::Status::Failed);
-        assert!(ctl.shells.is_empty());
+        assert_eq!(terminal.status, Status::Failed);
+        // Its folder there: asked for, and shown by the path it has there.
+        ctl.shells.clear();
+        ctl.terminal(open("hub:studio//studio/repo")).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Starting);
+        assert_eq!(terminal.cwd, "/studio/repo");
+    }
+
+    #[tokio::test]
+    async fn a_shown_terminal_there_is_attached_when_its_machine_is_back() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        ctl.adopt_shell(key.clone(), qualify("studio", "t1").to_string());
+        let shell = ctl.shells.get_mut(&key).unwrap();
+        shell.wanted = true;
+        let generation = shell.generation;
+        let down = Err(anyhow::anyhow!("federation peer disconnected"));
+        ctl.terminal_done(key.clone(), generation, ShellStep::Attached(down))
+            .await;
+        // Its screen stands still, so nothing is typed into it.
+        let typed = T::Input {
+            agent: key.clone(),
+            bytes: b"rm".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert!(ctl.shells[&key].input.is_empty() && !ctl.shells[&key].input_busy);
+        let back = |peer: &str| Event::Data {
+            topic: events::HUB_PEER_CONNECTED.into(),
+            data: json!({"peer": peer}),
+            hub: None,
+        };
+        ctl.event(back("pc")).await;
+        assert!(!ctl.shells[&key].attached);
+        ctl.event(back("studio")).await;
+        assert!(ctl.shells[&key].attached);
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Attaching);
+        // A new link shows nothing yet; one that only fell behind still does.
+        let attaches = |ctl: &ControllerLoop| ctl.view.sessions.terminals[key.as_str()].attach;
+        let before = attaches(&ctl);
+        let mut behind = back("studio");
+        if let Event::Data { data, .. } = &mut behind {
+            data["resync"] = true.into();
+        }
+        ctl.event(behind).await;
+        assert_eq!(attaches(&ctl), before);
+        ctl.event(back("studio")).await;
+        assert_eq!(attaches(&ctl), before + 1);
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_here_waits_for_the_hub_to_come_back() {
+        use crate::sessions::terminal::Command as T;
+        let mut ctl = controller_loop();
+        ctl.adopt_shell("s1".into(), "t1".into());
+        ctl.shells.get_mut("s1").unwrap().wanted = true;
+        ctl.terminals_disconnected();
+        let typed = T::Input {
+            agent: "s1".into(),
+            bytes: b"ls".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert_eq!(ctl.shells["s1"].input, b"ls");
+    }
+
+    #[tokio::test]
+    async fn a_peer_only_speaks_for_its_own_terminals() {
+        use crate::sessions::terminal::Status;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        let shell = qualify("studio", "t1").to_string();
+        ctl.adopt_shell(key.clone(), shell.clone());
+        ctl.shells.get_mut(&key).unwrap().attached = true;
+        let said = |host: &str, topic: &str, data| Event::Data {
+            topic: topic.into(),
+            data,
+            hub: Some(host.into()),
+        };
+        let exit = json!({"sessionId": shell});
+        let bytes = format!("pty.bytes.{shell}");
+        ctl.event(said("other", &bytes, json!("aGk="))).await;
+        ctl.event(said("other", "pty.exit", exit.clone())).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_none());
+        assert_eq!(ctl.shells[&key].id.as_deref(), Some(shell.as_str()));
+        ctl.event(said("studio", &bytes, json!("aGk="))).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_some());
+        ctl.event(said("studio", "pty.exit", exit)).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Exited);
     }
 
     #[tokio::test]

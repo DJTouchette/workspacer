@@ -51,11 +51,13 @@ pub(crate) enum Refusal {
     Explained,
 }
 
-/// A request that would run on this machine (its files, its git, its
-/// uploads, its archive and seen marks, a fork launched here) for a linked
-/// machine's session. Calls that name the session reach that machine through
+/// A request that would run on this machine (a file saved, its uploads, its
+/// archive and seen marks, a fork launched here) for a linked machine's
+/// session. Calls that name the session, or read a folder or file keyed to
+/// its machine, reach that machine through
 /// [`crate::topology::federation::route`]; these name a path or run a local
-/// method, so they are refused here instead.
+/// method, so they are refused here instead. A read whose path is not on its
+/// session's machine is refused too.
 pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     use crate::requests::LaunchRequest;
     // Triage, like the archive, is this hub's view state.
@@ -65,14 +67,20 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
             .and_then(crate::topology::federation::host_of)
             .map(|_| Refusal::Explained);
     }
+    let elsewhere =
+        |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
     let (session, refusal) = match request {
-        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, .. })
-        | ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
+        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, cwd, .. }) => {
+            return elsewhere(session, cwd).then_some(Refusal::Quiet);
+        }
+        ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
+            return elsewhere(session, &target.path).then_some(Refusal::Explained);
+        }
+        ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
             (session, Refusal::Quiet)
         }
         ContextRequest::Workspace(
-            WorkspaceRequest::FilePreview { session, .. }
-            | WorkspaceRequest::SaveFile { session, .. }
+            WorkspaceRequest::SaveFile { session, .. }
             | WorkspaceRequest::CardDiff { session, .. }
             | WorkspaceRequest::PrLink { session, .. },
         )
@@ -1516,16 +1524,46 @@ impl ControllerLoop {
                 if topic == events::HUB_PEER_CONNECTED || topic == events::HUB_PEER_DISCONNECTED {
                     if hub.as_deref().is_none_or(str::is_empty) {
                         self.peer_event(&topic, &data);
+                        if topic == events::HUB_PEER_CONNECTED
+                            && let Some(host) = data["peer"].as_str()
+                        {
+                            let resync = data["resync"] == true;
+                            self.reattach_terminals_on(host, resync).await;
+                        }
                     }
                     return;
                 }
                 // A linked machine's session, republished stamped with its
                 // name: keyed to that machine, never taken as this one's.
-                // Its other events (conversation feeds included) are not
-                // followed; the open conversation is polled instead.
+                // Its terminals shown here come the same way. Its other events
+                // (conversation feeds included) are not followed; the open
+                // conversation is polled instead.
                 if let Some(host) = hub.as_deref().filter(|h| !h.is_empty()) {
                     if topic == events::SESSIONS_SNAPSHOT {
                         self.peer_snapshot(host, data);
+                    } else if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
+                        if crate::topology::federation::host_of(shell) == Some(host) {
+                            self.terminal_bytes(shell, &data).await;
+                        }
+                    } else if (topic == events::PTY_EXIT || topic == events::PTY_DESYNC)
+                        && let Some(shell) = crate::wire::dto::session::named_session(&data)
+                        && crate::topology::federation::host_of(shell.as_str()) == Some(host)
+                    {
+                        self.terminal_signal(shell.as_str(), topic == events::PTY_EXIT)
+                            .await;
+                    } else {
+                        let named = crate::wire::dto::session::named_session(&data);
+                        let shown =
+                            topic
+                                .strip_prefix(events::BROWSER_FRAME_PREFIX)
+                                .or_else(|| {
+                                    (named.as_ref().filter(|_| topic == events::BROWSER_CHANGED))
+                                        .map(|session| session.as_str())
+                                });
+                        let theirs = crate::topology::federation::host_of;
+                        if shown.is_some_and(|session| theirs(session) == Some(host)) {
+                            self.browser_event(&topic, &mut data);
+                        }
                     }
                     return;
                 }

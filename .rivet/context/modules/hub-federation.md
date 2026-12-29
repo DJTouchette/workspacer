@@ -129,6 +129,48 @@ the supplied hub routing field; preserve that provenance on follow-up actions.
 The hello method surface is not a complete live provider inventory. Do not infer
 that an advertised/allowed method necessarily has a healthy registered provider.
 
+## Terminals over a link
+
+A link carries no terminal output until a connection here attaches to one
+(`src/federation/shown.rs`). `Routes::forward_for` intercepts
+`sessions.attachTerminal`, `terminalKeepalive` and `detachTerminal`: to the peer
+the whole link is one viewer, so viewers here are counted here, each with the
+lease it would have there. The link's topics are `FORWARD_TOPICS` plus
+`pty.bytes.<id>` of what is shown; they are changed before the attach is sent,
+because the peer replays the screen as it attaches.
+
+Output arrives here as `pty.bytes.hub:<peer>/<id>`, never as `pty.bytes.<id>`: a
+peer cannot write into a terminal of this hub by using its id. Only shown
+terminals are passed on (`pty.exit` and `pty.desync` too). Plugins and other
+hubs may not subscribe to that topic (`Identity::may_consume`): consent is for
+this machine, and federation is one hop. A link's queue at the peer takes
+terminal output only while it is less than half full, so noise ends in
+`pty.desync` and a fresh attach, not in lost session events. A new link starts
+with no viewers; clients attach again on `hub.peer.connected` (not on its
+`resync`), or when a keepalive answers `ok: false`.
+
+## Browsers over a link
+
+`auth::LINKED_BROWSER` (`browser.watch`, `unwatch`, `navigate`, `input`) are the
+only `browser.*` methods a link may call, and only while its credential on the
+peer carries `showsBrowsers` (`workspacer token browsers <id>`, operator
+credentials only, off by default). Three places enforce it, all on the peer:
+`browser/handlers.rs` (`shown`), the broker's live look at the stored record for
+each call, and `Identity::may_receive` for `browser.changed` and
+`browser.frame.*`. `_you` and a `hub:` id are never shown. The Lookout's browser
+is refused for calls only (`sessions/peer_lookout.rs`): events do not look a
+session up, so a client other than a Workspacer hub that holds this right could
+still hear of it. Taking the right away
+counts for the next call, and closes the open link with the next browser event
+(or the sweep), which connects again without it. Here the methods stay owner-only: an agent of this hub with
+Full control cannot reach them.
+
+A picture comes only while a connection here watches (`federation/shown.rs`,
+like terminals), under `browser.frame.hub:<peer>/<id>`; at most two wait for a
+link. A new link starts with none; a client's next `watch` asks again. Sites are
+answered on the peer. `pick` stays there too, since its picture would have to
+go with a message, and attachments do not cross a link.
+
 ## What a link carries
 
 `Peer::link_url` asks the peer for `z=deflate` and `rows=parts`
@@ -266,16 +308,55 @@ Every hub call passes `federation::route` in `HubClient::call`: a call whose
 `sessionId`/`parentSessionId`/`resumeSessionId`/`sessionIds`/`ownerId` names a
 peer key goes to `hub:<peer>/<method>` with the bare id, and the reply's ids are
 keyed back. It refuses mixing machines in one call, a key on an already
-qualified method, and any non-`sessions.*` method (plus terminal and pull
+qualified method, and any non-`sessions.*` method (plus pull
 request link methods). One launch does pass: `launch.spawn` whose
 `resumeSessionId` is a peer key, which continues that machine's stopped session
 there (a peer does not take our `resumePaused`, so a plain message never wakes
 it, and the link needs `dispatch`). Whether such a session is Paused comes from
-its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine's files without a
-session key (turn changes, file preview/save, card diffs, uploads, archive,
-seen marks, fork) are refused in the controller (`remote_runs_here`), and the
-UI turns off Changes/Review, editor, terminal, attachments, archive and
-handoff with the `REMOTE_ONLY_THERE` tooltip. The peer link subscribes with
+its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine without a
+session key (file save, card diffs, uploads, archive, seen marks, fork) are
+refused in the controller (`remote_runs_here`), and the UI turns off attachments, archive, pull request and handoff with the
+`REMOTE_ONLY_THERE` tooltip.
+
+A peer's **folders and files** are keyed the same way: `federation::place`
+spells `/studio/repo` in a session on `studio` as `hub:studio//studio/repo`
+(`hub:pc/C:\repo` on Windows). `Session::folder()` is a session's keyed folder;
+`Session::cwd` stays the bare path, for showing. Review, the editor, project
+search, turn counts and chat image previews hold keyed paths, so their caches
+and comparisons never mix two machines, and the path helpers in
+`conversation/links.rs` (`normalize`, `parent`, `within`, `join_within`,
+`classify`) keep the key. `federation::there` gives the path to show or copy.
+Rules `route` enforces:
+
+- only the read-only methods in `reads_a_place` go to the peer, with the bare
+  path; any other method with a keyed path is refused, never sent here;
+- one call names one machine's files, and never a session key as well;
+- full paths in the answer (`root`, `entries[].path`, `results[].file`) are
+  keyed back (`keyed_places`), and one the peer already spelled `hub:…` is
+  removed.
+
+`remote_runs_here` also refuses a preview whose path is not on its session's
+machine, so a chat cannot open a third machine's file by writing its key. The
+UI hides everything that writes (`review_elsewhere`, `PreviewPane::elsewhere`)
+and sends no `git.fetch`: ahead/behind counts are as last fetched there. Both
+hubs check these reads, which are operator methods: this connection against
+the bare method, then the link's token on the peer. `explain_refusal` tells the
+two apart (our hub names the qualified method in its refusal, the peer the bare
+one) and says which side needs Full control. A new method that reads files
+goes in `reads_a_place`, and in `keyed_places` when its answer has full paths.
+
+A linked session's **terminal** is a shell there: `terminals.create` is the
+one call with a keyed `cwd` that is no read, its answer's id is keyed, and
+input, resize and keepalive follow that key. The default shell is read from the
+peer's own config. A shell is refused when its folder and its session are not
+on the same machine, so none ever starts here for a session there.
+
+Its agent's **browser** is `BrowserState` under the peer key. `Step::Listed` is
+this hub's own list and leaves peer entries alone; one goes when it is hidden.
+A refused watch is said even with nothing open (`explain_browser`), and
+`available` is about this machine only.
+
+The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the
 open peer conversation is polled (`remote_pace`) every 2 seconds while that
 session is busy (mid-turn, starting, or holding an approval or question card),
@@ -292,8 +373,7 @@ back, or a whole page came back, so older unseen items may be missing) is
 dropped and the window is read whole (`conversation_limit`, older pages
 included). A log rebuilt past the old cursor (a revert, a resumed
 transcript) is invisible to such a poll, so the session's turn ending (busy
-to idle) also reads the window whole. Inline chat image previews
-still resolve paths on this machine.
+to idle) also reads the window whole.
 
 
 ## Moving a session's work over a link

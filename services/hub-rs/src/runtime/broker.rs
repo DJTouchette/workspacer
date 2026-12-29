@@ -104,6 +104,21 @@ pub(super) struct Pending {
 const STOPS_WITH_ITS_CALL: &[&str] = &[workspacer_kernel::methods::SEARCH_PROJECT];
 /// Events a client may have waiting and still be sent a browser's picture.
 const FRAMES_WAITING: usize = 8;
+/// The same for a link, which is slower and carries everything else too.
+const LINK_FRAMES_WAITING: usize = 2;
+
+/// What a linked hub is told that may not show this machine's browsers: how
+/// the owner lets it, here.
+fn browsers_not_shown(link: &crate::auth::Identity) -> String {
+    match &link.kind {
+        Kind::Scoped(record) if record.scope() == Some(crate::auth::Scope::Operator) => format!(
+            "this machine does not show its browsers to linked machines yet; to let this one, run `workspacer token browsers {}` on it",
+            link.token_id.chars().take(12).collect::<String>()
+        ),
+        Kind::Scoped(_) => "this machine shows its browsers only to a link with Full control".into(),
+        _ => "this link uses the machine's own token, which cannot be let show browsers; link with one from `workspacer token create --scope operator --browsers`".into(),
+    }
+}
 
 pub(super) struct Core {
     pub(super) federation: crate::federation::Routes,
@@ -127,6 +142,8 @@ pub(super) struct Core {
     pub(super) mcp_ready: Arc<AtomicBool>,
     pub(super) jobs: tokio::task::JoinSet<(u64, Result<Value>)>,
     pub(super) last_revalidation: Instant,
+    /// The token file as it was when the open connections were last held to it.
+    pub(super) tokens_read: Option<(std::time::SystemTime, u64)>,
 }
 
 #[cfg(test)]
@@ -163,6 +180,7 @@ impl Core {
             mcp_ready: Arc::new(AtomicBool::new(false)),
             jobs: tokio::task::JoinSet::new(),
             last_revalidation: Instant::now(),
+            tokens_read: None,
         }
     }
 }
@@ -263,6 +281,9 @@ impl Core {
         if event.time.is_empty() || event.time == "0001-01-01T00:00:00Z" {
             event.time = now();
         }
+        if event.topic.starts_with("browser.") {
+            self.hold_links_to_their_tokens();
+        }
         let shared = SharedEvent::new(event);
         let event = &shared.event;
         for peer in self.peers.values() {
@@ -271,23 +292,35 @@ impl Core {
             if *peer.closed.borrow()
                 || !peer.identity.may_consume(&event.topic)
                 || !peer.takes(&event.topic)
+                || !peer.identity.may_receive(event)
             {
                 continue;
             }
             // Pictures are only worth the latest: a client that has not taken
             // the ones before skips this one, keeps the room for its other
             // events, and is not told that it missed something.
+            let frames = match peer.identity.federated {
+                true => LINK_FRAMES_WAITING,
+                false => FRAMES_WAITING,
+            };
             if event
                 .topic
                 .starts_with(workspacer_kernel::events::BROWSER_FRAME_PREFIX)
-                && peer.events.max_capacity() - peer.events.capacity() >= FRAMES_WAITING
+                && peer.events.max_capacity() - peer.events.capacity() >= frames
             {
                 continue;
             }
             // Marked under the lock the reader drains its backlog under, so
             // what is told in place of this event comes after every older one.
             let mut marks = peer.desynced.lock().unwrap();
-            if peer.events.try_send(shared.clone()).is_err() {
+            // A link carries everything of this hub, so a noisy terminal shown
+            // over it leaves half the room to the sessions. What follows a gap
+            // is of no use: it is told to start over once the rest is out.
+            let crowds = peer.identity.federated
+                && event.topic.starts_with("pty.bytes.")
+                && (peer.events.capacity() <= peer.events.max_capacity() / 2
+                    || marks.contains(&event.topic));
+            if crowds || peer.events.try_send(shared.clone()).is_err() {
                 let repaired = event.topic.starts_with("pty.bytes.")
                     || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation."));
                 if repaired && (marks.len() < 64 || marks.contains(&event.topic)) {
@@ -436,6 +469,23 @@ impl Core {
             .filter(|record| record.decides(right))
             .map(crate::auth::Record::device_name)
     }
+    /// Whether `caller` is a linked hub the owner lets call `method` of an
+    /// agent's browser, read from its stored record now.
+    fn shows_browsers(&self, caller: u64, method: &str) -> bool {
+        let peer = &self.peers[&caller];
+        if !crate::auth::LINKED_BROWSER.contains(&method) || !peer.identity.federated {
+            return false;
+        }
+        let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
+            return false;
+        };
+        let store = self.options.scoped_tokens.as_ref();
+        store
+            .and_then(|path| crate::auth::load(path).ok())
+            .is_some_and(|records| {
+                crate::auth::find(&records, token).is_some_and(|record| record.shows_browsers())
+            })
+    }
     /// Whether `caller`, which holds Triage, may message sessions that run
     /// with their permission checks off; `None` for any other scope. Read
     /// from the stored record now, like [`Core::decider`].
@@ -458,33 +508,53 @@ impl Core {
                 .is_some_and(|(token, records)| crate::auth::drives_full_access(&records, token)),
         )
     }
-    pub(super) fn sweep(&mut self) {
-        if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
-            self.last_revalidation = Instant::now();
-            if let Some(path) = &self.options.scoped_tokens {
-                // One read of the token file per pass, not one per scoped peer.
-                let records = self
-                    .peers
-                    .values()
-                    .any(|p| matches!(p.identity.kind, Kind::Scoped(_)))
-                    .then(|| crate::auth::load(path).ok())
-                    .flatten()
-                    .unwrap_or_default();
-                for peer in self.peers.values() {
-                    if let (Kind::Scoped(original), Some(token)) =
-                        (&peer.identity.kind, &peer.credential)
-                    {
-                        let valid = crate::auth::find(&records, token).is_some_and(|r| {
-                            r.scope == original.scope
-                                && r.facade_authority == original.facade_authority
-                                && r.provides() == original.provides()
-                        });
-                        if !valid {
-                            peer.closed.send_replace(true);
-                        }
+    /// What a browser shows goes to a linked hub only while the owner lets it:
+    /// taken away, it ends with the next event rather than the next pass.
+    fn hold_links_to_their_tokens(&mut self) {
+        let link =
+            |peer: &Peer| peer.identity.federated && matches!(peer.identity.kind, Kind::Scoped(_));
+        if self.peers.values().any(link) && self.tokens_now() != self.tokens_read {
+            self.revalidate_tokens();
+        }
+    }
+    fn tokens_now(&self) -> Option<(std::time::SystemTime, u64)> {
+        let file = std::fs::metadata(self.options.scoped_tokens.as_ref()?).ok()?;
+        Some((file.modified().ok()?, file.len()))
+    }
+    /// Close the connections whose credential is gone or no longer the same.
+    fn revalidate_tokens(&mut self) {
+        // Before the read: a change during it is seen as one next time.
+        self.tokens_read = self.tokens_now();
+        if let Some(path) = &self.options.scoped_tokens {
+            // One read of the token file per pass, not one per scoped peer.
+            let records = self
+                .peers
+                .values()
+                .any(|p| matches!(p.identity.kind, Kind::Scoped(_)))
+                .then(|| crate::auth::load(path).ok())
+                .flatten()
+                .unwrap_or_default();
+            for peer in self.peers.values() {
+                if let (Kind::Scoped(original), Some(token)) =
+                    (&peer.identity.kind, &peer.credential)
+                {
+                    let valid = crate::auth::find(&records, token).is_some_and(|r| {
+                        r.scope == original.scope
+                            && r.facade_authority == original.facade_authority
+                            && r.provides() == original.provides()
+                            && r.shows_browsers() == original.shows_browsers()
+                    });
+                    if !valid {
+                        peer.closed.send_replace(true);
                     }
                 }
             }
+        }
+    }
+    pub(super) fn sweep(&mut self) {
+        if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
+            self.last_revalidation = Instant::now();
+            self.revalidate_tokens();
             for peer in self.peers.values() {
                 if peer
                     .facade_access
@@ -843,7 +913,9 @@ impl Core {
             .is_none()
             .then(|| self.decider(caller, bare))
             .flatten();
+        let shows_browsers = qualified.is_none() && self.shows_browsers(caller, bare);
         if !self.peers[&caller].identity.may_call(bare)
+            && !shows_browsers
             && !crate::auth::may_decide_tickets(bare, decider.as_deref())
             && !crate::auth::may_decide_sites(bare, decider.as_deref())
             && !(qualified.is_none()
@@ -856,6 +928,11 @@ impl Core {
             // `desktop.*` refusal text.
             let error = if frame.method.starts_with("desktop.") {
                 "desktop services require the authenticated server owner's connection".into()
+            } else if qualified.is_none()
+                && self.peers[&caller].identity.federated
+                && crate::auth::LINKED_BROWSER.contains(&bare)
+            {
+                browsers_not_shown(&self.peers[&caller].identity)
             } else if crate::auth::owner_service(bare) {
                 "owner-only methods require the authenticated server owner's connection".into()
             } else {
@@ -1012,9 +1089,12 @@ impl Core {
             }))
         } else if let Some((peer, method)) = qualified {
             let routes = self.federation.clone();
-            Some(Arc::new(move |_, params| {
+            Some(Arc::new(move |caller: Caller, params| {
                 let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
-                Box::pin(async move { routes.forward(&peer, &method, params).await })
+                Box::pin(async move {
+                    let viewer = caller.connection_id;
+                    routes.forward_for(viewer, &peer, &method, params).await
+                })
             }))
         } else {
             self.registrar.get(&frame.method).cloned()
@@ -1160,6 +1240,7 @@ impl Core {
                 token_id: identity.token_id.clone(),
                 relay_scope: self.peers[&caller].delegated,
                 decider,
+                shows_browsers,
                 hub_service: self.peers[&caller].internal
                     && self.peers[&caller].delegated.is_none(),
             };

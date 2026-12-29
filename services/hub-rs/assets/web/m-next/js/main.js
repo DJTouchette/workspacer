@@ -6,11 +6,12 @@
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
 //   #/tickets[/<id>]      Ticket changes agents propose
+//   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
 import { bus, start, on as onBus } from './bus.js';
 import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, hubDown } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
-import { closeSheet, closeOverlay, popped, backSteps } from './ui.js';
+import { closeSheet, closeOverlay, popped, backSteps, nav } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
 import * as childView from './views/child.js';
@@ -19,6 +20,8 @@ import * as historyView from './views/history.js';
 import * as projectsView from './views/projects.js';
 import * as jobsView from './views/jobs.js';
 import * as ticketsView from './views/tickets.js';
+import * as pullView from './views/pull.js';
+import * as newPullView from './views/newpull.js';
 import * as settingsView from './views/settings.js';
 import * as briefsView from './views/briefs.js';
 import { tokenGate, machineGate } from './views/gate.js';
@@ -49,6 +52,7 @@ const ctx = {
     else location.replace(location.pathname + location.search + '#/');
   },
 };
+nav.go = ctx.go;
 
 function route() {
   closeOverlay();
@@ -70,6 +74,7 @@ function route() {
   else if (head === 'projects') view = projectsView.mount(place, ctx);
   else if (head === 'jobs') view = jobsView.mount(place, ctx);
   else if (head === 'tickets') view = ticketsView.mount(place, ctx, id || '');
+  else if (head === 'pr') view = (id === 'new' ? newPullView : pullView).mount(place, ctx, params);
   else if (head === 'settings') view = settingsView.mount(place, ctx);
   else if (head === 'briefs') view = briefsView.mount(place, ctx);
   else view = sessionsView.mount(place, ctx);

@@ -257,6 +257,7 @@ pub(super) async fn run(
         mcp_ready,
         jobs: tokio::task::JoinSet::new(),
         last_revalidation: Instant::now(),
+        tokens_read: None,
     };
     tracing::info!(
         stage = "ready",
@@ -421,10 +422,11 @@ pub(super) async fn run(
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
                     let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,version:crate::version::current().into(),scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), sleeps_when_idle:core.options.server_mode.is_some(), sends_once:true, ..Frame::op("hello") };
+                    let link = identity.federated;
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,ticket_decider,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
-                        desync_frames: VecDeque::new(), closed: closing, release: release.clone() }));
+                        desync_frames: VecDeque::new(), link, closed: closing, release: release.clone() }));
                 }
                 Command::ProviderConnection(method,reply)=>{let _=reply.send(core.providers.get(&method).copied());}
                 Command::EvictProvider(method,expected,reply)=>{

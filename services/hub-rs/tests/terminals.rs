@@ -325,3 +325,254 @@ async fn actual_shell_pty_replay_raw_input_resize_viewer_leases_and_owned_shutdo
         "owned shell child survived backend shutdown"
     );
 }
+
+#[tokio::test]
+async fn a_linked_machines_shell_is_driven_from_here_and_only_while_it_is_shown() {
+    use workspacer_hub::{
+        Hub,
+        auth::{self, Scope},
+        federation::Peer,
+    };
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let there = dir.path().join("there.json");
+    let narrow = auth::mint(&there, Scope::Triage, "narrow link").unwrap();
+    let mut options = Options::default();
+    options.home_dir = Some(dir.path().into());
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "studio-fixture".into();
+    options.scoped_tokens = Some(there);
+    let studio = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: dir.path().join("sessions.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let address = studio.handle().ready().await.unwrap().unwrap();
+    let here = dir.path().join("here.json");
+    let triage = auth::mint(&here, Scope::Triage, "phone").unwrap();
+    let mut options =
+        Options::default().plugin_token("plugin-token", "fixture", vec!["pty.bytes.*".into()]);
+    options.scoped_tokens = Some(here);
+    options.federation_peers = [
+        ("studio", "studio-fixture"),
+        ("narrow", narrow.token.as_str()),
+    ]
+    .map(|(name, token)| Peer {
+        name: name.into(),
+        url: format!("ws://{address}/bus"),
+        token: token.into(),
+        dispatch: false,
+    })
+    .into();
+    let local = Hub::start(options).unwrap();
+    local.ready().await.unwrap();
+    let first = Client::connect(&local.handle()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let peers = first.call("federation.peers", json!({})).await.unwrap();
+            let peers = peers.as_array().unwrap();
+            if peers.len() == 2 && peers.iter().all(|peer| peer["connected"] == true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let shell = json!({"shell":"/bin/sh","cwd":dir.path(),"cols":80,"rows":24});
+    // Both sides decide: a connection here with less, and a link with less.
+    let phone = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(triage.token, false)
+            .await
+            .unwrap(),
+    );
+    for (client, method) in [
+        (&phone, "hub:studio/terminals.create"),
+        (&phone, "hub:studio/sessions.attachTerminal"),
+        (&first, "hub:narrow/terminals.create"),
+        (&first, "hub:narrow/sessions.attachTerminal"),
+    ] {
+        let mut params = shell.clone();
+        params["sessionId"] = "any".into();
+        let refused = client.call(method, params).await.unwrap_err().to_string();
+        assert!(refused.contains("not authorized"), "{method}: {refused}");
+    }
+    let spawned = first
+        .call("hub:studio/terminals.create", shell)
+        .await
+        .unwrap();
+    let id = spawned["sessionId"].as_str().unwrap().to_owned();
+    let key = format!("hub:studio/{id}");
+    let topics = || {
+        [
+            format!("pty.bytes.{key}"),
+            "pty.exit".into(),
+            "pty.desync".into(),
+        ]
+        .into()
+    };
+    // A plugin hears no terminal of another machine, whatever it was allowed.
+    let plugin = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated("plugin-token".into(), false)
+            .await
+            .unwrap(),
+    );
+    let mut overheard = plugin.events();
+    plugin.topics(["pty.bytes.*".into()].into()).await.unwrap();
+
+    let target = json!({"sessionId": id});
+    let type_in = |text: &str| json!({"sessionId": id, "data": text});
+    let mut events = first.events();
+    first.topics(topics()).await.unwrap();
+    first
+        .call("hub:studio/sessions.attachTerminal", target.clone())
+        .await
+        .unwrap();
+    first
+        .call(
+            "hub:studio/sessions.terminalInput",
+            type_in("printf 'far-%s\\n' away\r"),
+        )
+        .await
+        .unwrap();
+    bytes_until(&mut events, &key, b"far-away").await;
+    first
+        .call(
+            "hub:studio/sessions.terminalResize",
+            json!({"sessionId":id,"cols":90,"rows":40}),
+        )
+        .await
+        .unwrap();
+    first
+        .call("hub:studio/sessions.terminalInput", type_in("stty size\r"))
+        .await
+        .unwrap();
+    bytes_until(&mut events, &key, b"40 90").await;
+
+    // A second window: one closing leaves it to the other.
+    let second = Client::connect(&local.handle()).await.unwrap();
+    let mut second_events = second.events();
+    second.topics(topics()).await.unwrap();
+    let keep = |client: Client| {
+        let target = target.clone();
+        async move {
+            client
+                .call("hub:studio/sessions.terminalKeepalive", target)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(keep(second.clone()).await["ok"], false);
+    second
+        .call("hub:studio/sessions.attachTerminal", target.clone())
+        .await
+        .unwrap();
+    bytes_until(&mut second_events, &key, b"far-away").await;
+    first
+        .call("hub:studio/sessions.detachTerminal", target.clone())
+        .await
+        .unwrap();
+    assert_eq!(keep(first.clone()).await["ok"], false);
+    assert_eq!(keep(second.clone()).await["ok"], true);
+    second
+        .call(
+            "hub:studio/sessions.terminalInput",
+            type_in("printf 'still-%s\\n' here\r"),
+        )
+        .await
+        .unwrap();
+    bytes_until(&mut second_events, &key, b"still-here").await;
+    // Shown by nobody, nothing of it comes over.
+    second
+        .call("hub:studio/sessions.detachTerminal", target.clone())
+        .await
+        .unwrap();
+    while second_events.try_recv().is_ok() {}
+    // Nor is it sent: that hub has output to publish only while attached.
+    let there = Client::connect(&studio.handle()).await.unwrap();
+    let mut sent = there.events();
+    there.topics(["pty.bytes.*".into()].into()).await.unwrap();
+    second
+        .call(
+            "hub:studio/sessions.terminalInput",
+            type_in("echo unheard\r"),
+        )
+        .await
+        .unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            let event = second_events.recv().await.unwrap();
+            if event.topic.starts_with("pty.") {
+                break event;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "{:?}", quiet.map(|event| event.topic));
+    assert!(sent.try_recv().is_err());
+
+    // One window goes as another comes: whoever is last keeps its stream.
+    for _ in 0..20 {
+        let attach = |client: &Client| {
+            let (client, target) = (client.clone(), target.clone());
+            async move {
+                client
+                    .call("hub:studio/sessions.attachTerminal", target)
+                    .await
+            }
+        };
+        attach(&first).await.unwrap();
+        let gone = first.call("hub:studio/sessions.detachTerminal", target.clone());
+        let (gone, came) = tokio::join!(gone, attach(&second));
+        gone.unwrap();
+        came.unwrap();
+        assert_eq!(keep(second.clone()).await["ok"], true);
+        second
+            .call("hub:studio/sessions.detachTerminal", target.clone())
+            .await
+            .unwrap();
+    }
+    while second_events.try_recv().is_ok() {}
+
+    // Attached again, the screen is replayed, and its end is told.
+    second
+        .call("hub:studio/sessions.attachTerminal", target.clone())
+        .await
+        .unwrap();
+    bytes_until(&mut second_events, &key, b"unheard").await;
+    second
+        .call("hub:studio/sessions.terminalInput", type_in("exit\r"))
+        .await
+        .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = second_events.recv().await.unwrap();
+            if event.topic == "pty.exit" {
+                break event;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.hub, "studio");
+    assert_eq!(ended.data.unwrap()["sessionId"], key);
+    while let Ok(event) = overheard.try_recv() {
+        assert!(!event.topic.starts_with("pty.bytes.hub:"));
+    }
+    local.shutdown().unwrap();
+    studio.shutdown().await.unwrap();
+}

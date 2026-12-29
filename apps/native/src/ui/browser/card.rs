@@ -368,7 +368,7 @@ impl Workspace {
         let beside = self.browser_on_screen(&state.session, cx);
         let (dot, who) = match state.driver {
             _ if ask.is_some() => (p.warning, "Waits for your answer"),
-            Driver::User => (p.accent, "You are driving"),
+            Driver::User => (p.accent, "Driven by hand"),
             Driver::Agent => (p.busy, "Agent is driving"),
             Driver::Nobody if self.turn_under_way().0 => (p.disabled, "Agent’s browser"),
             Driver::Nobody => (p.disabled, "Done. The page is still open."),
