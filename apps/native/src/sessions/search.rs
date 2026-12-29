@@ -20,6 +20,8 @@ pub struct SearchHit {
     pub kind: String,
     /// The match with some text either side, on one line.
     pub snippet: String,
+    /// When it was said, as the engine keeps it.
+    pub timestamp: Option<String>,
 }
 
 impl SearchHit {
@@ -60,6 +62,7 @@ impl Reply for SearchResults {
                         title: text(&hit["title"]),
                         kind: text(&hit["kind"]),
                         snippet: text(&hit["snippet"]),
+                        timestamp: hit["timestamp"].as_str().map(str::to_owned),
                     })
                 })
                 .collect(),

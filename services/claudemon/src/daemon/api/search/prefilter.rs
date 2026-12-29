@@ -18,6 +18,7 @@ use std::path::Path;
 
 use memchr::memmem::Finder;
 use serde_json::Value;
+use workspacer_kernel::search_text::Words;
 
 use super::searchable;
 use crate::session::conversation::{
@@ -51,8 +52,8 @@ impl Rows {
 
 /// A query's raw test; see the module docs.
 pub(super) struct Prefilter {
-    needle: String,
-    /// The needle's runs of ASCII letters and digits, longest first.
+    query: Words,
+    /// The query's runs of ASCII letters and digits, longest first.
     words: Vec<Finder<'static>>,
     /// One of them could be (part of) a number, which JSON may spell
     /// differently from the text it becomes (`1e3`, `1000.0`).
@@ -64,16 +65,16 @@ pub(super) struct Prefilter {
 }
 
 impl Prefilter {
-    /// The test for `needle` (see [`super::needle_of`]), or `None` when raw
-    /// bytes cannot answer for it.
-    pub(super) fn new(needle: &str) -> Option<Self> {
+    /// The test for `query`, or `None` when raw bytes cannot answer for it.
+    pub(super) fn new(query: &Words) -> Option<Self> {
         // A sigma's lowercase form depends on what follows it, which the
         // clipping of a long text changes.
-        if needle.contains(['σ', 'ς']) {
+        if query.iter().any(|word| word.contains(['σ', 'ς'])) {
             return None;
         }
-        let mut words: Vec<&str> = needle
-            .split(|c: char| !c.is_ascii_alphanumeric())
+        let mut words: Vec<&str> = query
+            .iter()
+            .flat_map(|word| word.split(|c: char| !c.is_ascii_alphanumeric()))
             // Any part of what is written into the text for a missing input
             // or tool name.
             .filter(|word| !["null", "tool"].iter().any(|made| made.contains(word)))
@@ -88,7 +89,7 @@ impl Prefilter {
                 && word.bytes().any(|b| b.is_ascii_digit())
         });
         Some(Self {
-            needle: needle.to_owned(),
+            query: query.clone(),
             number,
             has_i: words.iter().any(|word| word.contains('i')),
             has_k: words.iter().any(|word| word.contains('k')),
@@ -136,12 +137,15 @@ impl Prefilter {
         }
     }
 
-    /// Whether any of a row's items holds the needle. Looser than the search
+    /// Whether any of a row's items holds every word. Looser than the search
     /// itself, which also clips long texts, strips launch preambles and wants
     /// whole numbers: all of those only take matches away.
     fn holds(&self, items: &[ConversationItem]) -> bool {
         items.iter().any(|item| {
-            searchable(item).is_some_and(|(_, text, _)| text.to_lowercase().contains(&self.needle))
+            searchable(item).is_some_and(|(_, text, _)| {
+                let lower = text.to_lowercase();
+                self.query.iter().all(|word| lower.contains(word))
+            })
         })
     }
 
@@ -214,7 +218,7 @@ fn every_value(row: &[u8], key: &[u8], test: impl Fn(&[u8]) -> bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{extract, find_match, needle_of};
+    use super::super::extract;
     use super::*;
 
     /// Only these fold into ASCII: what [`Prefilter::doubtful`] looks for.
@@ -439,8 +443,8 @@ mod tests {
                 for _ in 0..8 {
                     let from = dice.roll(chars.len());
                     let piece: String = chars[from..].iter().take(2 + dice.roll(9)).collect();
-                    let needle = needle_of(&piece);
-                    if needle.chars().count() < 2 || find_match(&entry.lower, &needle).is_none() {
+                    let needle = Words::new(&piece);
+                    if needle.chars() < 2 || !needle.all_in(&entry.lower) {
                         continue;
                     }
                     let Some(prefilter) = Prefilter::new(&needle) else {
@@ -455,7 +459,7 @@ mod tests {
                 }
             }
             // And it does refuse: a word no row holds.
-            let absent = Prefilter::new("zebra crossing").unwrap();
+            let absent = Prefilter::new(&Words::new("zebra crossing")).unwrap();
             refused += usize::from(!absent.may_match(file.path(), rows));
         }
         assert!(asked > 10_000, "{asked} pieces asked about");
@@ -469,7 +473,7 @@ mod tests {
             "{{\"type\":\"user\",\"uuid\":\"u\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
             "said ".repeat(2000)
         );
-        let uuid = Prefilter::new("uuid").unwrap();
+        let uuid = Prefilter::new(&Words::new("uuid")).unwrap();
         std::fs::write(file.path(), row.repeat(3)).unwrap();
         assert!(
             !uuid.may_match(file.path(), Rows::Claude),
