@@ -173,7 +173,7 @@ async fn statuses_decide_retry_prune_or_give_up() {
             .await
             .unwrap();
     }
-    let reply = manager.broadcast(test_event()).await.unwrap();
+    let reply = manager.broadcast(test_event(), "").await.unwrap();
     assert_eq!(reply["devices"], 12);
     assert_eq!(reply["delivered"], 3);
     assert_eq!(reply["gone"], 2);
@@ -229,7 +229,7 @@ async fn retry_after_is_honoured_when_it_asks_for_longer() {
         .await
         .unwrap();
     assert_eq!(
-        manager.broadcast(test_event()).await.unwrap()["delivered"],
+        manager.broadcast(test_event(), "").await.unwrap()["delivered"],
         1
     );
     let hits = service.hits("/later");
@@ -290,12 +290,12 @@ async fn refused_credentials_are_kept_until_they_keep_failing() {
     let endpoint = "https://push.example/refused";
     manager.subscribe(caller(), row(endpoint)).await.unwrap();
     for strike in 1..AUTH_STRIKES {
-        manager.broadcast(test_event()).await.unwrap();
+        manager.broadcast(test_event(), "").await.unwrap();
         let row = listed(&manager, endpoint).expect("a 403 does not prune");
         assert_eq!(row["delivery"]["failures"], strike);
         assert_eq!(row["delivery"]["lastStatus"], 403);
     }
-    manager.broadcast(test_event()).await.unwrap();
+    manager.broadcast(test_event(), "").await.unwrap();
     assert!(listed(&manager, endpoint).is_none());
 }
 
@@ -320,7 +320,7 @@ async fn a_hung_push_service_does_not_delay_other_devices() {
     let started = Instant::now();
     let running = {
         let manager = manager.clone();
-        tokio::spawn(async move { manager.broadcast(test_event()).await })
+        tokio::spawn(async move { manager.broadcast(test_event(), "").await })
     };
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(service.hits("/fine").len(), 1);
@@ -357,13 +357,13 @@ async fn requests_carry_kind_headers_vapid_claims_and_a_capped_payload() {
         "pendingApproval":{"toolName":"Bash","toolInput":{"command":"x".repeat(9000)}}}));
     let mut needs = needs.remove(0);
     needs.title = "t".repeat(6000);
-    manager.broadcast(needs).await.unwrap();
+    manager.broadcast(needs, "").await.unwrap();
     manager.observe(&json!({"sessionId":"w","ambientState":"idle"}));
     let mut landed = test_event();
     landed.kind = Kind::Finished;
     landed.session = "w".into();
     landed.ran_for = 3_600_000;
-    manager.broadcast(landed).await.unwrap();
+    manager.broadcast(landed, "").await.unwrap();
     let seen = service.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     let (first, second) = (&seen[0], &seen[1]);
@@ -424,7 +424,7 @@ async fn a_needs_you_retry_is_dropped_once_the_session_moved_on() {
     let needs = manager.observe(&blocked).remove(0);
     let running = {
         let manager = manager.clone();
-        tokio::spawn(async move { manager.broadcast(needs).await })
+        tokio::spawn(async move { manager.broadcast(needs, "").await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(service.hits("/phone").len(), 1);
@@ -442,7 +442,7 @@ async fn a_needs_you_retry_is_dropped_once_the_session_moved_on() {
         &[Answer::Status(503, None), Answer::Status(201, None)],
     );
     let needs = manager.observe(&blocked).remove(0);
-    let reply = manager.broadcast(needs).await.unwrap();
+    let reply = manager.broadcast(needs, "").await.unwrap();
     assert_eq!(reply["delivered"], 1);
     assert_eq!(service.hits("/phone").len(), 3);
 }
@@ -482,7 +482,7 @@ async fn push_test_scoped_to_one_device_reports_why_and_unscoped_reports_counts(
     let held: Vec<_> = (0..64)
         .map(|_| manager.broadcasts.clone().try_acquire_owned().unwrap())
         .collect();
-    assert!(manager.broadcast(test_event()).await.is_err());
+    assert!(manager.broadcast(test_event(), "").await.is_err());
     assert_eq!(manager.test(&caller(), None).await.unwrap()["devices"], 2);
     drop(held);
 }

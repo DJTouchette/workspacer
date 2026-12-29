@@ -153,7 +153,7 @@ export function hosts() {
   const out = new Map();
   for (const m of machines.values()) out.set(m.name, m.connected);
   for (const [key, { doc }] of held) {
-    for (const h of list(doc && doc.hosts)) if (!(key === '' && linkedAs.has(h.name)) && !out.has(h.name)) out.set(h.name, h.reachable);
+    for (const h of list(doc && doc.hosts)) if (!linkedAs.has(key ? `${key}:${h.name}` : h.name) && !out.has(h.name)) out.set(h.name, h.reachable);
   }
   return [...out].map(([name, reachable]) => ({ name, reachable }));
 }

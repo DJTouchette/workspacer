@@ -1,11 +1,13 @@
 // Machines (from Settings): the ones this phone is paired with besides the one
 // this page comes from, each with what it answers now. Add one with a pairing
 // link made on it, or remove it.
-import { bus, machines, offlineLabel } from '../bus.js';
-import { add, remove, stateOf, unavailable, homeName } from '../machines.js';
+import { bus, can, machines, offlineLabel } from '../bus.js';
+import { add, stateOf, unavailable, homeName } from '../machines.js';
 import { distance, sessionHub } from '../store.js';
 import { esc, ic, when } from '../util.js';
 import { notice, ask, setHtml } from '../ui.js';
+import * as push from '../push.js';
+import { leave } from '../leave.js';
 
 const ACCESS = { operator: 'Full control', triage: 'Triage', view: 'Read-only' };
 const access = (scope) => ACCESS[scope] || scope;
@@ -39,7 +41,8 @@ export function mount(root, ctx) {
       return `<div class="gi" data-machine="${m.key}"><span class="ico"><span class="dot t-${tone}"></span></span><span class="tx">${esc(m.name)}<span class="s">${esc(said)}</span><span class="s">${esc(url.host)}</span>
           ${m.unpaired ? '<span class="s t-warning">It no longer knows this phone. Paste a new pairing link from it to use it again.</span>' : ''}</span>
         ${m.connected || m.unpaired ? '' : `<button class="btn sm" data-retry="${m.key}">Try again</button>`}
-        <button class="ibtn" data-remove="${m.key}" aria-label="${esc(`Remove ${m.name}`)}">${ic('x', 's16')}</button></div>`;
+        <button class="ibtn" data-remove="${m.key}" aria-label="${esc(`Remove ${m.name}`)}">${ic('x', 's16')}</button></div>
+        ${push.permission() === 'granted' && can('push.subscribe', m.key) ? `<div class="gi"><span class="ico">${ic('bell', 's16')}</span><span class="tx">Notifications from ${esc(m.name)}</span><button class="toggle${push.wantsFrom(m) ? ' on' : ''}" role="switch" aria-checked="${push.wantsFrom(m)}" aria-label="${esc(`Notifications from ${m.name}`)}" data-push="${m.key}"></button></div>` : ''}`;
     };
     setHtml($('[data-list]'), `<div class="gi"><span class="ico"><span class="dot t-${bus.connected ? 'success' : 'warning'}"></span></span><span class="tx">${esc(homeName())}
         <span class="s">${esc([bus.connected ? 'Connected' : bus.machinePaused ? 'Stopped' : offlineLabel(), access(bus.scope.name)].filter(Boolean).join(' · '))}</span><span class="s">This page comes from it</span></span></div>`
@@ -50,11 +53,12 @@ export function mount(root, ctx) {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.retry) { machines.get(b.dataset.retry)?.retry(); notice('Trying again…'); }
+    else if (b.dataset.push) { const m = machines.get(b.dataset.push); if (m) { await push.setWantsFrom(m, !push.wantsFrom(m)); update(); } }
     else if (b.dataset.remove) {
       const m = machines.get(b.dataset.remove);
-      if (!m || !await ask({ title: `Remove ${m.name}?`, body: 'This phone loses its access there, and its sessions leave this list. They keep running.', confirm: 'Remove', danger: true })) return;
+      if (!m || !await ask({ title: `Remove ${m.name}?`, body: 'This phone loses its access there and stops getting its notifications. Its sessions leave this list, with what you wrote to them and did not send. They keep running.', confirm: 'Remove', danger: true })) return;
       b.disabled = true;
-      const left = await remove(m.key);
+      const left = await leave(m);
       notice(left || `Removed ${m.name}`, left ? 'warning' : '');
     }
   });

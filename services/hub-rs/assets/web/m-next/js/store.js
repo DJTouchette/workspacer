@@ -66,8 +66,8 @@ const directly = (hub) => !!hub && machineKey(hub) === hub;
 export const distance = (hub) => (!hub || directly(hub) ? 0 : machineKey(hub) ? 2 : 1);
 /** Moves when a session is told by another machine than before (sidebar.js). */
 export let ownersMoved = 0;
-/** This hub's name for a machine -> that machine's key, once a session came
- *  both ways: they are the same one. */
+/** What a link is called ("<name>", "<key>:<name>") -> the key of the machine
+ *  behind it, '' for this page's own, once a session came both ways. */
 export const linkedAs = new Map();
 const answers = (hub) => (machineKey(hub) || !hub ? linkFor(hub).connected : bus.connected) && !offlineHubs.has(hub);
 /** Whether `hub` may tell of session `id`; takes it over where it does. */
@@ -75,7 +75,7 @@ function tells(id, hub) {
   const held = sessionHub.get(id) || '';
   if (sessions.has(id) && held !== hub && (machineKey(held) || machineKey(hub))) {
     const [near, far] = distance(hub) < distance(held) ? [hub, held] : [held, hub];
-    if (directly(near) && distance(far) === 1) linkedAs.set(far, near);
+    if (!distance(near) && distance(far)) linkedAs.set(far, near);
     if (near === held && answers(held)) return false;
     // Nothing of the other's copy is mixed into this one's.
     sessions.delete(id); rowHashes.delete(id);
@@ -338,7 +338,7 @@ onBus('other', (m) => {
   if (!machines.has(m.key)) {
     for (const [id, h] of [...sessionHub]) if (mine(h)) forgetRow(id);
     for (const h of [...offlineHubs.keys()]) if (mine(h)) offlineHubs.delete(h);
-    for (const [name, key] of linkedAs) if (key === m.key) linkedAs.delete(name);
+    for (const [name, key] of linkedAs) if (key === m.key || machineKey(name) === m.key) linkedAs.delete(name);
   } else if (m.connected) offlineHubs.delete(m.key);
   else for (const h of [m.key, ...[...sessionHub.values()].filter(mine)]) if (!offlineHubs.has(h)) offlineHubs.set(h, m.lastSeen);
   // Another machine may tell of its sessions meanwhile.

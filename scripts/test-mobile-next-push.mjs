@@ -11,6 +11,9 @@
 //     one, and a duplicate does not alert again
 //   - pushsubscriptionchange re-subscribes even without an old subscription
 //   - a needs-you notice is closed once its session waits no more
+//   - another machine this phone is paired with has a registration and
+//     subscription of its own, sent to that machine alone, and the hub that
+//     tells of its sessions too is told not to
 //   - a tap on an /m notification never focuses an /m-next window
 import fs from 'node:fs';
 import path from 'node:path';
@@ -80,10 +83,11 @@ const registration = {
   },
   update: async () => {},
 };
+const others = new Map();   // scope -> the registration of another machine
 const handlers = new Map();
 const target = () => ({ addEventListener(type, fn) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push(fn); } });
 globalThis.WebSocket = FakeSocket;
-globalThis.location = { search: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/' };
+globalThis.location = { search: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/', href: 'https://hub.example/m-next/', origin: 'https://hub.example' };
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
@@ -98,7 +102,17 @@ Object.defineProperty(globalThis, 'navigator', {
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
     serviceWorker: {
       controller: null,
-      async register() { return registration; },
+      async register(url, { scope }) {
+        if (scope === './') return registration;
+        const at = new URL(scope, 'https://hub.example/m-next/').href;
+        let sub = null;
+        if (!others.has(at)) others.set(at, { scope: at, url, async unregister() { others.delete(at); }, async getNotifications() { return []; }, pushManager: {
+          async getSubscription() { return sub; },
+          async subscribe({ applicationServerKey: key }) { return (sub = makeSub(b64(key), 'https://web.push.apple.com/' + at.split('/').at(-2))); },
+        } });
+        return others.get(at);
+      },
+      async getRegistration(at) { return others.get(at) || registration; },
       addEventListener(type, fn) { if (!swListeners.has(type)) swListeners.set(type, []); swListeners.get(type).push(fn); },
     },
   },
@@ -193,8 +207,43 @@ for (const fn of swListeners.get('message') || []) fn({ data: { type: 'push-resu
 await settle();
 check('push-resubscribe re-sends', calls.filter((c) => c.method === 'push.subscribe').length === before + 1);
 
+// 6. Another machine this phone is paired with.
+{
+  const there = [];
+  let record = {};
+  const m = { key: '@0a0b0c0d', name: 'den', connected: true, scope: { name: 'triage', methods: ['push.*'] }, record: () => record, async remember(more) { record = { ...record, ...more }; },
+    async call(method, params) { there.push({ method, params }); return method === 'push.key' ? { publicKey: KEY_OLD } : method === 'push.test' ? { results: [{ service: 'x', delivered: true }] } : { ok: true }; } };
+  const here = () => calls.filter((c) => c.method === 'push.subscribe').at(-1).params;
+  const told = () => there.filter((c) => c.method === 'push.subscribe').at(-1).params;
+  bus.machines.set(m.key, m);
+  bus.emit('other-open', m);
+  await settle();
+  const at = 'https://hub.example/m-next/machine/0a0b0c0d/';
+  check('it has a registration of its own', others.has(at) && others.get(at).url.includes('n=den'), JSON.stringify([...others.keys()]));
+  check('its subscription goes to that machine alone', told().endpoint === 'https://web.push.apple.com/0a0b0c0d' && here().endpoint !== told().endpoint);
+  check('under its own key, kept apart', cacheStore.get('wks-push /__wks-push-key@0a0b0c0d') === KEY_OLD && cacheStore.get('wks-push /__wks-push-key') === KEY_NEW);
+  check('its tickets are not for this page', told().prefs.tickets === false && here().prefs.tickets === true);
+  check('nothing is skipped before a link is known', here().prefs.skipHosts.length === 0);
+  push.sameMachines(new Map([['den-pc', m.key], [m.key + ':hub', '']]));
+  await settle();
+  check('a linked machine heard from directly is skipped here', JSON.stringify(here().prefs.skipHosts) === '["den-pc"]', JSON.stringify(here().prefs));
+  check('and this one there', JSON.stringify(told().prefs.skipHosts) === '["hub"]', JSON.stringify(told().prefs));
+  const all = await push.testPush();
+  check('a test goes to each', /^hub: .*\nden: Sent to x/.test(all), all);
+  await push.setWantsFrom(m, false);
+  await settle();
+  check('switched off: its registration goes, and the link tells again', !others.has(at) && here().prefs.skipHosts.length === 0);
+  await push.setWantsFrom(m, true);
+  await settle();
+  check('switched on again', others.has(at) && here().prefs.skipHosts.length === 1);
+  bus.machines.delete(m.key);
+  bus.emit('other', m);
+  await settle();
+  check('removed: nothing of it is left', !others.has(at) && here().prefs.skipHosts.length === 0);
+}
+
 // ── the service workers ───────────────────────────────────────────────────
-function worker(file, scope) {
+function worker(file, scope, search = '') {
   const listeners = new Map();
   const shown = [];
   const posted = [];
@@ -220,7 +269,7 @@ function worker(file, scope) {
   };
   const self = {
     registration: reg,
-    location: { origin: 'https://hub.example' },
+    location: { origin: 'https://hub.example', search },
     addEventListener(type, fn) { listeners.set(type, fn); },
     skipWaiting() {},
     clients: {
@@ -230,7 +279,7 @@ function worker(file, scope) {
     },
   };
   const sandbox = {
-    self, URL, Response, console, Date,
+    self, URL, URLSearchParams, Response, console, Date,
     caches: {
       async open(name) {
         return {
@@ -291,6 +340,22 @@ for (const [file, scope, home] of [['sw.js', 'https://hub.example/', '/m'], ['m-
   await w.change({ oldSubscription: null });
   check(`${file}: re-subscribes with the saved key`, w.reg.pushManager.sub && w.reg.pushManager.sub.key === KEY_NEW);
   check(`${file}: asks pages to re-send`, open.messages.some((m) => m.type === 'push-resubscribe'));
+}
+
+// Another machine's worker: its name first, its own key, and the tap opens the
+// page, which its scope is not. The shell is not its concern.
+{
+  const w = worker('m-next/sw.js', 'https://hub.example/m-next/machine/0a0b0c0d/', '?m=%400a0b0c0d&n=den');
+  await w.push({ title: 'repo needs you', body: 'x', sessionId: 's1', kind: 'needs', at: 1 });
+  check('its machine is named', w.shown[0].title === 'den · repo needs you', w.shown[0].title);
+  await w.click({ sessionId: 's1' });
+  check('a tap opens the page', w.opened[0] === 'https://hub.example/m-next/?agent=s1', w.opened[0]);
+  const open = w.window('https://hub.example/m-next/#/');
+  await w.click({ sessionId: 's1' });
+  check('or tells the open one', open.focused === 1 && open.messages[0].sessionId === 's1');
+  w.swCaches.set('wks-push /__wks-push-key', KEY_NEW); w.swCaches.set('wks-push /__wks-push-key@0a0b0c0d', KEY_OLD);
+  await w.change({ oldSubscription: null });
+  check('subscribes again under its own key', w.reg.pushManager.sub.key === KEY_OLD);
 }
 
 // Sound off on this phone.

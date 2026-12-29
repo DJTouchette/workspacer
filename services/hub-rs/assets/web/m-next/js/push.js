@@ -9,7 +9,12 @@
 // device id: the hub keeps one subscription per device and pairing, so a
 // phone that turned notifications on in both clients gets each one once
 // (whichever client subscribed last delivers).
-import { call, on as onBus } from './bus.js';
+//
+// Every other machine this phone is paired with (machines.js) signs with a key
+// of its own, and a registration holds one subscription: each has a worker of
+// its own, the same file with the scope ./machine/<id>/, which no page is in.
+import { bus, call, can, on as onBus, machines, machineKey } from './bus.js';
+import { known, homeName } from './machines.js';
 import { errText } from './util.js';
 
 export const pushOk = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
@@ -20,6 +25,19 @@ export async function registerSW() {
   if (!('serviceWorker' in navigator)) return null;
   if (swReg) return swReg;
   try { swReg = await navigator.serviceWorker.register('./sw.js', { scope: './' }); return swReg; } catch { return null; }
+}
+
+/** The registration for `m`'s notifications. */
+const placeOf = (m) => `./machine/${m.key.slice(1)}/`;
+async function registerFor(m) {
+  if (!m) return registerSW();
+  try { return await navigator.serviceWorker.register(`./sw.js?${new URLSearchParams({ m: m.key, n: m.name })}`, { scope: placeOf(m) }); } catch { return null; }
+}
+/** …if there is one. The browser answers with a wider one when there is not. */
+async function registrationOf(m) {
+  if (!m) return swReg;
+  const at = new URL(placeOf(m), location.href).href, reg = await navigator.serviceWorker.getRegistration(at).catch(() => null);
+  return reg && reg.scope === at ? reg : null;
 }
 
 const PUSH_PREF_KEY = 'pushPrefs';
@@ -124,8 +142,8 @@ export function sameKey(subscription, publicKey) {
 
 /** Saved where the worker can read it, for a `pushsubscriptionchange` that
  *  brings no old subscription. */
-async function rememberKey(publicKey) {
-  try { await (await caches.open('wks-push')).put('/__wks-push-key', new Response(publicKey)); } catch { /* no Cache API */ }
+async function rememberKey(publicKey, m) {
+  try { await (await caches.open('wks-push')).put('/__wks-push-key' + (m ? m.key : ''), new Response(publicKey)); } catch { /* no Cache API */ }
 }
 
 /** Subscribe (asking permission unless `silent`) and send prefs along.
@@ -137,12 +155,52 @@ export async function ensurePush(silent) {
     if (silent) return '';
     if ((await Notification.requestPermission()) !== 'granted') return 'Notifications were not allowed';
   }
-  const reg = await registerSW();
+  // The others go their own way: one that is off holds nothing up.
+  known().then(() => { for (const m of machines.values()) subscribe(m, true); });
+  return subscribe(null, silent);
+}
+/** Whether the sessions of `m` may notify this phone. */
+export const wantsFrom = (m) => m.record().push !== false;
+export async function setWantsFrom(m, on) {
+  await m.remember({ push: on, subscribed: false });
+  if (on) await subscribe(m, true); else await dropFor(m);
+  if (pushOk && Notification.permission === 'granted') subscribe(null, true);
+}
+/** The names under which `m` (null: this page's own hub) knows machines that
+ *  send this phone their own news: it need not tell theirs as well. */
+const links = new Map();   // "<key>:<name>", or a name here -> the machine's key, '' for this page's
+function skippedBy(m) {
+  const names = [], key = m ? m.key : '';
+  for (const [name, near] of links) {
+    const teller = near && machines.get(near);
+    if (machineKey(name) === key && (!near || (teller && wantsFrom(teller) && teller.record().subscribed))) names.push(key ? name.slice(key.length + 1) : name);
+  }
+  return names;
+}
+/** store.js found out that these are the same machine. Kept, so that a page
+ *  that opens does not ask for the news twice until it finds out again. */
+export function sameMachines(found) {
+  for (const [name, near] of found) {
+    if (links.get(name) === near) continue;
+    links.set(name, near);
+    const m = machines.get(near) || machines.get(machineKey(name));
+    if (!m) continue;
+    m.remember({ links: [...links].filter(([n, k]) => k === m.key || machineKey(n) === m.key) });
+    const by = machines.get(machineKey(name)) || null;
+    if (pushOk && Notification.permission === 'granted' && (by || !machineKey(name))) subscribe(by, true);
+  }
+}
+async function subscribe(m, silent) {
+  await known();
+  for (const o of machines.values()) for (const [name, near] of o.record().links || []) if (!links.has(name)) links.set(name, near);
+  if (m && (!m.connected || !wantsFrom(m) || !can('push.subscribe', m.key))) return '';
+  const ask = m ? m.call : call;
+  const reg = await registerFor(m);
   if (!reg) return silent ? '' : 'The service worker did not register';
   try {
-    const r = await call('push.key', {});
+    const r = await ask('push.key', {});
     if (!r || !r.publicKey) return silent ? '' : 'This hub has no push key';
-    rememberKey(r.publicKey);
+    rememberKey(r.publicKey, m);
     let sub = await reg.pushManager.getSubscription();
     if (sub && !sameKey(sub, r.publicKey)) {
       try { await sub.unsubscribe(); } catch { /* replaced below either way */ }
@@ -150,7 +208,7 @@ export async function ensurePush(silent) {
     }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
     // Prefs ride on push.subscribe: no extra bus surface; an older hub ignores them.
-    await call('push.subscribe', Object.assign(sub.toJSON(), {
+    await ask('push.subscribe', Object.assign(sub.toJSON(), {
       client: clientLabel(navigator.userAgent, '/m-next'),
       device: deviceId(),
       prefs: {
@@ -160,14 +218,25 @@ export async function ensurePush(silent) {
         finishedAfterSec: finishedAfter(),
         preview: prefOn('preview'),
         checkpoints: prefOn('checkpoints'),
-        tickets: prefOn('tickets'),
+        // Another machine's are decided there.
+        tickets: !m && prefOn('tickets'),
         sound: prefOn('sound'),
         muted: mutedSessions(),
         quiet: quietForHub(),
+        skipHosts: skippedBy(m),
       },
     }));
+    if (m && !m.record().subscribed) {
+      await m.remember({ subscribed: true });
+      if ([...links.values()].includes(m.key)) subscribe(null, true);
+    }
     return silent ? '' : 'Notifications on';
   } catch (e) { return silent ? '' : "Couldn't enable: " + errText(e); }
+}
+
+/** No more notifications from `m`. */
+export async function dropFor(m) {
+  try { const reg = await registrationOf(m); if (reg) await reg.unregister(); } catch { /* its hub drops a subscription nobody answers for */ }
 }
 
 /** Signed out: this device takes no more notifications. */
@@ -196,11 +265,17 @@ export function testMessage(r) {
 
 /** Report what HAPPENED to THIS device. */
 export async function testPush() {
+  await known();
+  const asked = [...machines.values()].filter((m) => m.connected && wantsFrom(m) && can('push.test', m.key));
+  if (!asked.length) return testOne(null);
+  return (await Promise.all([null, ...asked].map(async (m) => `${m ? m.name : homeName()}: ${await testOne(m)}`))).join('\n');
+}
+async function testOne(m) {
   try {
-    const reg = await registerSW();
+    const reg = await registerFor(m);
     const sub = reg && (await reg.pushManager.getSubscription());
     if (!sub) return 'This device is not subscribed — turn notifications on again';
-    return testMessage(await call('push.test', { endpoint: sub.endpoint }));
+    return testMessage(await (m ? m.call : call)('push.test', { endpoint: sub.endpoint }));
   } catch (e) { return 'Test failed: ' + errText(e); }
 }
 
@@ -222,7 +297,15 @@ export function onOpenTicket(fn) {
   });
 }
 
-onBus('open', () => { if (pushOk && Notification.permission === 'granted') ensurePush(true); });
+onBus('open', () => { if (pushOk && Notification.permission === 'granted') subscribe(null, true); });
+onBus('other-open', (m) => { if (pushOk && Notification.permission === 'granted') subscribe(m, true); });
+onBus('other', (m) => {
+  if (!pushOk || machines.has(m.key)) return;
+  // Removed: its worker and subscription go, and a link tells of it again.
+  dropFor(m);
+  for (const [name, near] of links) if (near === m.key || machineKey(name) === m.key) links.delete(name);
+  if (bus.connected && Notification.permission === 'granted') subscribe(null, true);
+});
 
 // ── settled notices ───────────────────────────────────────────────────────
 // A "needs you" stays on the screen until it is dealt with, so one answered on
@@ -238,7 +321,9 @@ export function closeSettled(settled) {
     settling = null;
     let young = false;
     try {
-      for (const n of await swReg.getNotifications()) {
+      const regs = await Promise.all([null, ...machines.values()].map(registrationOf));
+      const notices = await Promise.all(regs.filter(Boolean).map((reg) => reg.getNotifications()));
+      for (const n of notices.flat()) {
         const d = n.data || {};
         if (d.kind !== 'needs' || d.proposalId || !d.sessionId || !settled(d.sessionId)) continue;
         if (Date.now() - (d.at || 0) < FRESH_NOTICE_MS) young = true; else n.close();

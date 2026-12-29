@@ -86,7 +86,7 @@ function connection(rec) {
     /** It was stopped on purpose; dialling it might start it again. */
     stopped: rec.stopped === true,
     lastSeen: rec.lastSeen || 0,
-    call, dial, drop, wake, tick, retry, record: () => rec,
+    call, dial, drop, wake, tick, retry, record: () => rec, remember,
   };
   const changed = () => emit('other', m);
   function remember(more) { if (over) return; rec = { ...rec, ...more }; keep(rec).catch(() => { /* this visit only */ }); }
@@ -240,15 +240,17 @@ function connection(rec) {
 // ── all of them ───────────────────────────────────────────────────────────
 const each = (fn) => { for (const m of machines.values()) fn(m); };
 let read = null;
+/** Resolves once the machines kept here are known. */
+export const known = () => (read ||= readKept());
+const readKept = () => (typeof indexedDB === 'undefined' ? Promise.resolve() : stored('readonly', (s) => s.getAll()).then((list) => {
+  for (const rec of list || []) machines.set('@' + rec.id, connection(rec));
+  nameAll();
+  each((m) => emit('other', m));
+}).catch((e) => console.error('[machines]', e)));
 /** Connect to every machine this phone is paired with; until `stop`. */
 export async function start() {
   running = true;
-  read ||= typeof indexedDB === 'undefined' ? Promise.resolve() : stored('readonly', (s) => s.getAll()).then((list) => {
-    for (const rec of list || []) machines.set('@' + rec.id, connection(rec));
-    nameAll();
-    each((m) => emit('other', m));
-  }).catch((e) => console.error('[machines]', e));
-  await read;
+  await known();
   if (running) each((m) => m.wake());
 }
 /** Let go of all of them, as long as this page's own machine does not know
@@ -282,6 +284,7 @@ export async function add(text) {
   const no = unavailable();
   if (no) return no;
   let url, code;
+  await known();
   try { url = new URL(String(text || '').trim()); code = new URLSearchParams(url.hash.slice(1)).get('pair'); } catch { /* said below */ }
   if (!url || !/^https?:$/.test(url.protocol)) return 'Paste the whole pairing link, with the address of the machine.';
   if (url.origin === location.origin) return 'That is the machine this page comes from. It is paired already.';
@@ -296,7 +299,7 @@ export async function add(text) {
     // Paired again: the machine keeps its place, and drops the old key.
     const held = [...machines.values()].find((m) => m.url === url.origin), old = held && held.record();
     const id = old ? old.id : [...crypto.getRandomValues(new Uint8Array(4))].map((x) => x.toString(16).padStart(2, '0')).join('');
-    const rec = { id, url: url.origin, device: said.id, key: pair.privateKey, scope: said.scope || '', lastSeen: 0 };
+    const rec = { id, url: url.origin, device: said.id, key: pair.privateKey, scope: said.scope || '', lastSeen: 0, ...(old && old.push === false ? { push: false } : {}) };
     try { await keep(rec); }
     catch { await forget(rec).catch(() => {}); return 'This browser could not keep the pairing, so nothing was paired.'; }
     if (held) { held.end(); forget(old).catch(() => { /* it ends by itself, unused */ }); }

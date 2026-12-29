@@ -122,7 +122,8 @@ export function take(id) {
   changed(e.s);
   return e;
 }
-export function clearOutbox() { entries = []; tries.clear(); save(); }
+/** Those of session `s` and machine `hub` that `gone` says. */
+export function clearOutbox(gone = () => true) { entries = entries.filter((e) => !gone(e.s, e.hub)); if (!entries.length) tries.clear(); save(); }
 
 /** The next message for session `id`, or null when it has to wait. */
 function next(id) {

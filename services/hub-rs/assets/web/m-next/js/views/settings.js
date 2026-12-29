@@ -2,8 +2,8 @@
 // themes rendered from their real tokens, Match the phone, text size, reduce
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
-import { bus, machines, can, isOperator, signOut, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
-import { peers, proposals, seesJobs, sessions, refresh, drafts,
+import { bus, machines, can, isOperator, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
+import { peers, proposals, seesJobs, sessions, refresh,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
@@ -14,7 +14,8 @@ import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import { simpleChat, simpleShared, setSimpleChat } from '../simple.js';
 import * as push from '../push.js';
-import { clearOutbox } from '../outbox.js';
+import { homeName } from '../machines.js';
+import { signOutHere } from '../leave.js';
 import * as tickets from '../tickets.js';
 
 export function mount(root, ctx) {
@@ -274,10 +275,13 @@ export function mount(root, ctx) {
       try { await navigator.clipboard.writeText('Viewport diagnostics: ' + JSON.stringify(d)); notice('Copied — paste it to an agent'); }
       catch { alert(JSON.stringify(d, null, 2)); }
     } else if (b.hasAttribute('data-signout')) {
-      if (await ask({ title: 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
-        const err = await signOut();
+      const all = !machines.size || await pick('Sign out on this phone', [
+        { value: 'here', label: `Only ${homeName()}`, detail: `The others stay paired and still notify you. Their sessions show here again once you pair with ${homeName()}.` },
+        { value: 'all', label: 'All machines' }]);
+      if (all && await ask({ title: machines.size ? `Sign out of ${all === 'here' ? homeName() : 'all machines'}?` : 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
+        const err = await signOutHere(all === 'all');
         if (err) notice('Still signed in: ' + err, 'error');
-        else { drafts.clear(); clearOutbox(); await push.stopPush(); location.replace(location.pathname); return; }
+        else { location.replace(location.pathname); return; }
       }
     }
     update();

@@ -10,9 +10,9 @@
 //   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
 import { bus, start, on as onBus, machines } from './bus.js';
 import * as others from './machines.js';
-import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online } from './store.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online, linkedAs } from './store.js';
 import { apply as applyTheme } from './theme.js';
-import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
+import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled, sameMachines } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps, nav } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
@@ -103,12 +103,11 @@ onChange((ids) => { if (view && view.update) view.update(ids); });
 /** Whether session `id` waits on nobody any more, as far as this phone can
  *  tell now: one it does not have may be a linked machine's. */
 function settled(id) {
-  if (!bus.connected || !seeded) return false;
   const s = sessions.get(id);
-  if (!s) return !peers.length && !machines.size;
+  if (!s) return bus.connected && seeded && !peers.length && !machines.size;
   return online(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
-onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
+onChange(() => { if (seeded || machines.size) closeSettled(settled); if (linkedAs.size) sameMachines(linkedAs); });
 // The others are used through this page: not without its own machine's say.
 onBus('unauthorized', () => { others.stop(); route(); });
 onBus('hello', () => others.start());

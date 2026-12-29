@@ -236,7 +236,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     assert!(listed.get("keys").is_none());
     let second = row("https://push.example/two");
     manager.subscribe(caller(), second.clone()).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert_eq!(fake.sent.lock().unwrap().len(), 1);
     let sent = fake.sent.lock().unwrap()[0].1.clone();
     assert!(sent["body"].as_str().unwrap().contains("private words"));
@@ -248,7 +248,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
         .lock()
         .unwrap()
         .insert("https://push.example/one".into(), 410);
-    let response = manager.broadcast(event(Kind::Test)).await.unwrap();
+    let response = manager.broadcast(event(Kind::Test), "").await.unwrap();
     assert_eq!(response["devices"], 2);
     assert_eq!(response["delivered"], 1);
     assert_eq!(response["gone"], 1);
@@ -259,7 +259,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     assert!(listed["delivery"]["lastSuccess"].is_string());
     valid.store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
-        manager.broadcast(event(Kind::Test)).await.unwrap()["devices"],
+        manager.broadcast(event(Kind::Test), "").await.unwrap()["devices"],
         0
     );
     assert_eq!(manager.list()["subscriptions"][0]["revoked"], true);
@@ -288,7 +288,7 @@ async fn history_persists_survives_resubscribe_and_resets_for_new_keys() {
     .unwrap();
     let one = row("https://push.example/one");
     manager.subscribe(caller(), one.clone()).await.unwrap();
-    manager.broadcast(event(Kind::Test)).await.unwrap();
+    manager.broadcast(event(Kind::Test), "").await.unwrap();
     manager.persist().await.unwrap();
     // The same subscription again (each page connect sends it) keeps history.
     manager.subscribe(caller(), one.clone()).await.unwrap();
@@ -370,7 +370,7 @@ async fn one_browser_keeps_one_subscription_per_pairing() {
         ]
     );
     // So one notification reaches that browser once.
-    manager.broadcast(event(Kind::Test)).await.unwrap();
+    manager.broadcast(event(Kind::Test), "").await.unwrap();
     assert_eq!(
         fake.sent
             .lock()
@@ -826,7 +826,7 @@ async fn a_lagged_observer_re_reads_sessions_and_notifies() {
     assert_eq!(missed.len(), 1);
     assert_eq!(missed[0].kind, Kind::Needs);
     assert!(manager.current(&missed[0]));
-    manager.broadcast(missed[0].clone()).await.unwrap();
+    manager.broadcast(missed[0].clone(), "").await.unwrap();
     assert_eq!(fake.sent.lock().unwrap()[0].1["kind"], "needs");
     assert!(
         manager
@@ -965,10 +965,10 @@ async fn a_ticket_change_reaches_only_devices_that_may_decide_it() {
         "write": {"op": "comment", "key": "PROJ-7", "body": "private words"}}]});
     let mut fresh = manager.tickets.lock().unwrap().read(&proposal, 0, 9);
     let event = fresh.pop().unwrap();
-    let devices = manager.broadcast(event.clone()).await.unwrap()["devices"].clone();
+    let devices = manager.broadcast(event.clone(), "").await.unwrap()["devices"].clone();
     assert_eq!(devices, 0, "off until the owner lets a device decide");
     may.store(true, std::sync::atomic::Ordering::SeqCst);
-    manager.broadcast(event.clone()).await.unwrap();
+    manager.broadcast(event.clone(), "").await.unwrap();
     {
         let sent = fake.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
@@ -993,7 +993,7 @@ async fn a_ticket_change_reaches_only_devices_that_may_decide_it() {
     let mut quiet = row("https://push.example/phone");
     quiet["prefs"] = json!({"tickets": false});
     manager.subscribe(caller(), quiet).await.unwrap();
-    assert_eq!(manager.broadcast(event).await.unwrap()["devices"], 0);
+    assert_eq!(manager.broadcast(event, "").await.unwrap()["devices"], 0);
 }
 #[test]
 fn quiet_hours_follow_the_phones_clock() {
@@ -1042,34 +1042,60 @@ async fn a_phone_mutes_a_session_and_its_sound_and_keeps_quiet_hours() {
     phone["device"] = "phone-0001".into();
     phone["prefs"] = json!({"sound": false, "muted": ["other"]});
     manager.subscribe(caller(), phone.clone()).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert_eq!(sent()[0].1["silent"], true);
 
     phone["prefs"] = json!({"sound": true, "muted": ["other", session]});
     manager.subscribe(caller(), phone.clone()).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert!(sent().is_empty(), "muted");
     // `/m` takes the subscription over without a word about either.
     let mut older = row("https://push.example/two");
     older["device"] = "phone-0001".into();
     older["prefs"] = json!({"needs": true});
     manager.subscribe(caller(), older).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert!(sent().is_empty(), "still muted");
-    manager.broadcast(event(Kind::Test)).await.unwrap();
+    manager.broadcast(event(Kind::Test), "").await.unwrap();
     assert!(sent()[0].1.get("silent").is_none());
 
     phone["prefs"] = json!({"muted": [],
         "quiet": {"from": 0, "to": 1440, "tz": "UTC", "offsetMin": 0}});
     manager.subscribe(caller(), phone.clone()).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert!(sent().is_empty(), "quiet hours");
-    manager.broadcast(event(Kind::Test)).await.unwrap();
+    manager.broadcast(event(Kind::Test), "").await.unwrap();
     assert_eq!(sent().len(), 1, "a test is sent in quiet hours");
     phone["prefs"] = json!({"quiet": {"from": 0, "to": 0}});
     manager.subscribe(caller(), phone).await.unwrap();
-    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "").await.unwrap();
     assert_eq!(sent().len(), 1);
+}
+/// A phone paired with a linked machine too hears of it from that machine.
+#[tokio::test]
+async fn a_linked_machine_the_phone_hears_from_itself_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let manager = Manager::open(
+        root.path().into(),
+        Arc::new(|_| true),
+        Arc::new(|_| false),
+        fake.clone(),
+        quick(),
+    )
+    .unwrap();
+    let mut phone = row("https://push.example/one");
+    phone["prefs"] = json!({"skipHosts": ["den", ""]});
+    manager.subscribe(caller(), phone.clone()).await.unwrap();
+    for (host, expected) in [("den", 0), ("work", 1), ("", 1)] {
+        manager.broadcast(event(Kind::Needs), host).await.unwrap();
+        let sent = std::mem::take(&mut *fake.sent.lock().unwrap());
+        assert_eq!(sent.len(), expected, "{host}");
+    }
+    phone["prefs"] = json!({"skipHosts": []});
+    manager.subscribe(caller(), phone).await.unwrap();
+    manager.broadcast(event(Kind::Needs), "den").await.unwrap();
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
 }
 #[test]
 fn muted_sessions_are_bounded_and_the_oldest_go_first() {
