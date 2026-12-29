@@ -466,6 +466,31 @@ async fn the_built_in_browser_shows_a_board_and_holds_it_in() {
     .unwrap();
     assert!(open.ends_with("\"The shop\""), "{open}");
 
+    // The user points at a part of it.
+    let look_at = r#"(() => { document.querySelector('.viewer').close();
+        const b = document.querySelector('figure img').getBoundingClientRect();
+        return [b.x + 9, b.y + 9].join(); })()"#;
+    let at = look(look_at).await.unwrap();
+    let at = at.rsplit(['"', '\n']).find(|s| s.contains(',')).unwrap();
+    let (x, y) = at.split_once(',').unwrap();
+    let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+    let picked = owner
+        .call(
+            "browser.pick",
+            json!({"sessionId":"one","x":x,"y":y,"picture":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(picked["url"], gallery, "{picked}");
+    assert_eq!(picked["board"]["title"], "Shop");
+    let id = picked["board"]["id"].as_str().unwrap();
+    let read = world.tool("read_board", json!({"id":id})).await.unwrap();
+    assert!(read.contains("Shop"), "{read}");
+    assert!(
+        picked["html"].as_str().unwrap().starts_with("<img"),
+        "{picked}"
+    );
+    assert!(picked["picture"]["data"].is_string());
     // The user points at their own pages, whose key is in the address.
     for page in ["all", "design"] {
         let opened = owner.call("boards.open", json!({"page":page})).await;
@@ -486,6 +511,7 @@ async fn the_built_in_browser_shows_a_board_and_holds_it_in() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         };
         assert!(!picked.to_string().contains(key), "{picked}");
+        assert!(picked.get("board").is_none());
         assert!(picked["url"].as_str().unwrap().ends_with("/hidden"));
     }
 

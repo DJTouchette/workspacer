@@ -135,7 +135,7 @@ fn verdict(verdict: &str, url: &str, commit: &str, body: &str) -> super::review:
 
 /// Read until `done`: a server works some things out after it answered.
 async fn until<T, F: Future<Output = T>>(read: impl Fn() -> F, done: impl Fn(&T) -> bool) -> T {
-    for _ in 0..30 {
+    for _ in 0..90 {
         let value = read().await;
         if done(&value) {
             return value;
@@ -447,4 +447,262 @@ async fn pull_requests(live: Live) {
     let missing = dj.parse(&url.replace(&format!("/{}", pr.number), "/999999"), None);
     let error = dj.pull_request(&missing.unwrap()).await.unwrap_err();
     assert!(error.to_string().contains("404"), "{error}");
+}
+
+/// Merging, drafts, job logs and new runs, on a server with an Actions runner
+/// labelled `host`. It protects the project's `main` branch for a while.
+#[tokio::test]
+#[ignore = "needs a real server: see the top of this file"]
+async fn live_gitea_merges_and_check_logs() {
+    use super::{
+        merge::{Merge, mark_ready, merge},
+        review::tests::caller,
+    };
+    let live = Live::new(Kind::Gitea);
+    let dj = Arc::new(live.service("dj"));
+    let branches = [unique(), unique()];
+    let clone = live.clone(&branches[0]);
+    let open = async |branch: &str, draft: bool| {
+        let request = create::Request {
+            base: None,
+            title: branch,
+            body: "",
+            draft,
+            session: None,
+            branch: Some(branch),
+            source: super::links::Source::User,
+        };
+        let made = create::create(&dj, &clone, request).await.unwrap();
+        let url = made["pullRequest"]["url"].as_str().unwrap().to_owned();
+        dj.parse(&url, None).unwrap()
+    };
+    let order = |url: String, action: &str, commit: &str| -> Merge {
+        serde_json::from_value(
+            json!({"url": url, "action": action, "commit": commit, "method": "squash",
+            "target": "main", "requestId": unique()}),
+        )
+        .unwrap()
+    };
+
+    let left = live.api("dj", "GET", "/branch_protections", Value::Null);
+    if left.await.as_array().is_some_and(|rules| !rules.is_empty()) {
+        // By a run that failed.
+        live.api("dj", "DELETE", "/branch_protections/main", Value::Null)
+            .await;
+    }
+    // Gitea refuses any while it looks for conflicts, as after a change.
+    let ordered = async |pr: &super::PrRef, action: &str, commit: &str| {
+        let ask = || merge(dj.clone(), caller(), order(pr.url(), action, commit));
+        let busy = |e: &anyhow::Error| e.to_string().contains("try again later");
+        let done = until(ask, |done| !done.as_ref().is_err_and(busy)).await;
+        done.unwrap()["status"].as_str().unwrap().to_owned()
+    };
+    // A draft is no merge; made ready, it is one, of this commit only.
+    let pr = open(&branches[0], true).await;
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let options = async || dj.merge_options(&pr).await.unwrap().unwrap();
+    let draft = options().await;
+    assert_eq!(
+        (draft.state, draft.can_mark_ready),
+        (MergeState::Draft, true)
+    );
+    let ready = json!({"url": pr.url(), "commit": head, "requestId": unique()});
+    let ready = mark_ready(dj.clone(), caller(), serde_json::from_value(ready).unwrap()).await;
+    assert_eq!(ready.unwrap()["status"], "ready");
+    let options = until(options, |o| o.state == MergeState::Ready).await;
+    assert_eq!(options.methods.len(), 3, "{options:?}");
+    let other = "1".repeat(40);
+    let moved = merge(dj.clone(), caller(), order(pr.url(), "now", &other)).await;
+    assert_eq!(moved.unwrap()["status"], "moved");
+    // Gitea itself refuses a commit that is not the head.
+    let stale = super::MergeOrder {
+        commit: &other,
+        method: MergeMethod::Squash,
+        later: false,
+    };
+    dj.gitea.merge(&pr, &options, &stale).await.unwrap_err();
+    assert_eq!(ordered(&pr, "now", &head).await, "merged");
+    assert_eq!(dj.pull_request(&pr).await.unwrap().state, State::Merged);
+
+    // Not while a required check is missing: then it is left to Gitea.
+    let rule = json!({"rule_name": "main", "enable_status_check": true,
+        "status_check_contexts": ["ci / test*"], "enable_push": true});
+    live.api("dj", "POST", "/branch_protections", rule).await;
+    git(&clone, &["checkout", "-qb", &branches[1]]);
+    std::fs::create_dir_all(clone.join(".gitea/workflows")).unwrap();
+    let flow = format!(
+        "name: ci\non: pull_request\njobs:\n  test:\n    runs-on: host\n    steps:\n      - name: Unit\n        run: |\n          if [ -f /tmp/{0} ]; then exit 0; fi\n          touch /tmp/{0}\n          echo DB_PASSWORD=hunter22\n          echo it went boom\n          exit 3\n",
+        branches[1]
+    );
+    std::fs::write(clone.join(".gitea/workflows/ci.yml"), flow).unwrap();
+    let head = commit(&clone, &branches[1]);
+    let pr = open(&branches[1], false).await;
+    let options = async || dj.merge_options(&pr).await.unwrap().unwrap();
+    let blocked = until(options, |o| o.state == MergeState::Blocked).await;
+    assert!(blocked.can_schedule && blocked.scheduled.is_none());
+    let now = merge(dj.clone(), caller(), order(pr.url(), "now", &head)).await;
+    assert_eq!(now.unwrap()["status"], "blocked");
+    // An administrator's own merge is refused too, without force.
+    let direct = super::MergeOrder {
+        commit: &head,
+        method: MergeMethod::Squash,
+        later: false,
+    };
+    dj.gitea.merge(&pr, &blocked, &direct).await.unwrap_err();
+    for (action, status, left) in [
+        ("when-ready", "scheduled", true),
+        ("cancel", "cancelled", false),
+        ("when-ready", "scheduled", true),
+    ] {
+        assert_eq!(ordered(&pr, action, &head).await, status);
+        let options = options().await;
+        assert_eq!(
+            options.scheduled.map(|s| s.by),
+            left.then(|| "dj".to_owned())
+        );
+    }
+
+    // The check fails the first time, with a log; run again it passes, and
+    // Gitea merges by itself.
+    let failing = |pr: &PullRequest| pr.checks.as_ref().is_some_and(|c| c.settled());
+    let read = until(|| async { dj.pull_request(&pr).await.unwrap() }, failing).await;
+    let checks = read.checks.unwrap();
+    assert_eq!(checks.state, CheckState::Failing, "{checks:?}");
+    let log = dj.read_check_log(&pr, None, None, None).await.unwrap();
+    let text = log["text"].as_str().unwrap();
+    assert!(text.contains("it went boom"), "{log}");
+    assert!(!text.contains("hunter22"), "{log}");
+    assert_eq!(log["failedStep"], "Unit", "{log}");
+    let excerpts = dj.log_excerpts(&pr, &checks, Duration::from_secs(20)).await;
+    assert!(excerpts[0].text.contains("it went boom"));
+    dj.rerun(&pr, None).await.unwrap();
+    let merged = |pr: &PullRequest| pr.state == State::Merged;
+    until(|| async { dj.pull_request(&pr).await.unwrap() }, merged).await;
+    live.api("dj", "DELETE", "/branch_protections/main", Value::Null)
+        .await;
+    // The other tests here know of no checks.
+    let flow = "/contents/.gitea/workflows/ci.yml";
+    let file = live.api("dj", "GET", flow, Value::Null).await;
+    let gone = json!({"sha": file["sha"], "message": "Remove the workflow"});
+    live.api("dj", "DELETE", flow, gone).await;
+}
+
+/// The same on GitLab, with a runner that takes jobs without a tag and runs
+/// them in a shell. It changes the project's merge settings for a while.
+#[tokio::test]
+#[ignore = "needs a real server: see the top of this file"]
+async fn live_gitlab_merges_and_check_logs() {
+    use super::{
+        merge::{Merge, mark_ready, merge},
+        review::tests::caller,
+    };
+    let live = Live::new(Kind::Gitlab);
+    let dj = Arc::new(live.service("dj"));
+    let branches = [unique(), unique()];
+    let clone = live.clone(&branches[0]);
+    let open = async |branch: &str, draft: bool| {
+        let request = create::Request {
+            base: None,
+            title: branch,
+            body: "",
+            draft,
+            session: None,
+            branch: Some(branch),
+            source: super::links::Source::User,
+        };
+        let made = create::create(&dj, &clone, request).await.unwrap();
+        let url = made["pullRequest"]["url"].as_str().unwrap().to_owned();
+        dj.parse(&url, None).unwrap()
+    };
+    let order = |url: String, action: &str, commit: &str| -> Merge {
+        serde_json::from_value(
+            json!({"url": url, "action": action, "commit": commit, "method": "squash",
+            "target": "main", "requestId": unique()}),
+        )
+        .unwrap()
+    };
+
+    // Left on by a run that failed.
+    let rule = json!({"only_allow_merge_if_pipeline_succeeds": false});
+    live.api("dj", "PUT", "", rule).await;
+    let pr = open(&branches[0], true).await;
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let options = async || dj.merge_options(&pr).await.unwrap().unwrap();
+    let draft = until(options, |o| o.state == MergeState::Draft).await;
+    assert!(draft.can_mark_ready);
+    let ready = json!({"url": pr.url(), "commit": head, "requestId": unique()});
+    let ready = mark_ready(dj.clone(), caller(), serde_json::from_value(ready).unwrap()).await;
+    assert_eq!(ready.unwrap()["status"], "ready");
+    let options = until(options, |o| o.state == MergeState::Ready).await;
+    assert_eq!(options.methods.len(), 2, "{options:?}");
+    let other = "1".repeat(40);
+    let stale = super::MergeOrder {
+        commit: &other,
+        method: MergeMethod::Squash,
+        later: false,
+    };
+    dj.gitlab.merge(&pr, &options, &stale).await.unwrap_err();
+    let done = merge(dj.clone(), caller(), order(pr.url(), "now", &head)).await;
+    assert_eq!(done.unwrap()["status"], "merged");
+
+    let rule = json!({"only_allow_merge_if_pipeline_succeeds": true});
+    live.api("dj", "PUT", "", rule).await;
+    git(&clone, &["checkout", "-qb", &branches[1]]);
+    // Each commit's job fails the first time.
+    let flow = "unit:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n  script:\n    - if [ -f /tmp/$CI_COMMIT_SHA ]; then exit 0; fi\n    - touch /tmp/$CI_COMMIT_SHA\n    - sleep 25\n    - echo DB_PASSWORD=hunter22\n    - echo it went boom\n    - exit 3\n";
+    std::fs::write(clone.join(".gitlab-ci.yml"), flow).unwrap();
+    let head = commit(&clone, &branches[1]);
+    let pr = open(&branches[1], false).await;
+    let options = async || dj.merge_options(&pr).await.unwrap().unwrap();
+    until(options, |o| {
+        o.state == MergeState::Blocked && o.can_schedule
+    })
+    .await;
+    let now = merge(dj.clone(), caller(), order(pr.url(), "now", &head)).await;
+    assert_eq!(now.unwrap()["status"], "blocked");
+    for (action, status, left) in [
+        ("when-ready", "scheduled", true),
+        ("cancel", "cancelled", false),
+        ("when-ready", "scheduled", true),
+    ] {
+        let done = merge(dj.clone(), caller(), order(pr.url(), action, &head)).await;
+        assert_eq!(done.unwrap()["status"], status);
+        let options = options().await;
+        assert_eq!(
+            options.scheduled.map(|s| s.by),
+            left.then(|| "dj".to_owned())
+        );
+    }
+    // A push takes it back.
+    let head = commit(&clone, "more");
+    git(&clone, &["push", "-q", "origin", &branches[1]]);
+    let moved = |o: &MergeOptions| o.head == head && o.scheduled.is_none();
+    until(options, moved).await;
+
+    let failing = |pr: &PullRequest| pr.checks.as_ref().is_some_and(|c| c.settled());
+    let read = async || dj.pull_request(&pr).await.unwrap();
+    let checks = loop {
+        let now = until(read, failing).await;
+        if now.head_commit.as_deref() == Some(&head) {
+            break now.checks.unwrap();
+        }
+    };
+    assert_eq!(checks.state, CheckState::Failing, "{checks:?}");
+    let log = dj.read_check_log(&pr, None, None, None).await.unwrap();
+    let text = log["text"].as_str().unwrap();
+    assert!(text.contains("it went boom") && !text.contains("hunter22"));
+    dj.rerun(&pr, None).await.unwrap();
+    let passing = |pr: &PullRequest| {
+        let state = pr.checks.as_ref().map(|c| c.state);
+        state == Some(CheckState::Passing)
+    };
+    until(read, passing).await;
+    until(options, |o| o.state == MergeState::Ready).await;
+    let done = merge(dj.clone(), caller(), order(pr.url(), "now", &head)).await;
+    assert_eq!(done.unwrap()["status"], "merged");
+    let rule = json!({"only_allow_merge_if_pipeline_succeeds": false});
+    live.api("dj", "PUT", "", rule).await;
+    let file = "/repository/files/.gitlab-ci.yml";
+    let gone = json!({"branch": "main", "commit_message": "Remove the pipeline"});
+    live.api("dj", "DELETE", file, gone).await;
 }

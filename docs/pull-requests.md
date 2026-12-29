@@ -88,33 +88,33 @@ each pull request and thread keeps its own.
 
 ## Merge, and end a draft
 
-The **Merge** card on a pull request's page works for GitHub. On the other
-providers use **Open in browser**. What it offers is what the repository
-allows and your account may do.
+The **Merge** card on a pull request's page offers what the repository allows
+and your account may do. How much of it a provider knows is under
+[What each provider can't do](#what-each-provider-cant-do).
 
 - **Merge now** names the commit and asks once more before it merges. You pick
   the way (merge commit, squash, rebase) among those the repository and the
   target branch's rules allow.
-- **Merge when checks pass** turns on GitHub's auto-merge: GitHub merges once
-  the checks and reviews the branch *requires* are in. Commits pushed until
-  then are merged too. It needs auto-merge allowed in the repository's
-  settings, and a branch that requires something. Where the branch has a merge
-  queue, the button adds the pull request to it. **Don't merge by itself**
-  takes either back.
+- **Merge when checks pass** leaves it to the provider, which merges once the
+  checks and reviews the branch *requires* are in. Commits pushed until then
+  are merged too, except on GitLab, where a push takes it back. On GitHub it
+  needs auto-merge allowed in the repository's settings, and a branch that
+  requires something. Where a GitHub branch has a merge queue, the button adds
+  the pull request to it. **Don't merge by itself** takes either back.
 - **Ready for review** ends a draft.
 
 As with a review, nothing is sent when new commits arrived since the page was
 read, or when the pull request goes into another branch by now. Each press is
 sent once, and an answer that never came is said to be uncertain. A rule of the
 target branch that is not met stops the merge from here, also when you are an
-administrator who could get past it on GitHub. Only the hub's owner can do any
+administrator who could get past it there. Only the hub's owner can do any
 of this: no agent, plugin, job or other device.
 
 ## Failed checks
 
 When a check fails on a session's own pull request, its agent is told once
-all checks have ended. On GitHub, for a check that GitHub Actions ran, the
-message quotes the last lines of the failed job's log, for up to three checks.
+all checks have ended. For a check that the provider's own CI ran, the message
+quotes the last lines of the failed job's log, for up to three checks.
 The agent can read more of a log and run a failed check once more, as you and
 at most three times for each check and commit. It hears how that run ended.
 
@@ -128,7 +128,7 @@ A log is whatever the branch and its build printed, so Workspacer
   plain word or a hexadecimal key without its name, gets through;
 - sends the end of it only, cut to size.
 
-A check another service reported to GitHub has only its link. A session that
+A check another service reported has only its link. A session that
 reviews somebody else's pull request can read a log but not run a check.
 
 `pullRequests.notifyAgent: false` in `config.yaml` turns the messages off.
@@ -178,3 +178,16 @@ This remains, and it is why the form warns you:
 - The agent reads the author's text and code, which may try to talk it into
   something. The message marks it as information, not as instructions.
 - Files kept in Git LFS stay pointers, and no dependencies are installed.
+
+## What each provider can't do
+
+| | Merge | Failed checks |
+|---|---|---|
+| **GitHub** | Nothing missing | Logs and new runs of GitHub Actions only |
+| **GitLab** | It isn't added to a merge train while its pipeline is not running. Whether the project merges with a merge commit, semi-linear or by fast-forward is the project's setting, so the only choice is to squash or not; one set to be squashed is squashed, unless you change that on GitLab. Before GitLab 17, **Merge when checks pass** only works while its pipeline runs. A draft is one by its title, and that is what **Ready for review** changes | Logs and new runs of the project's own CI jobs, not of a status set from outside |
+| **Gitea** | Commits pushed after **Merge when checks pass** are merged too. *Rebase, then merge commit* and *fast-forward only* are not offered. Some rules of a branch are shown to administrators only: then you learn of them when Gitea refuses. A draft is one by its title (`WIP:` or `[WIP]`); a server's own prefixes are not known | Logs need Gitea 1.25, new runs 1.26. Forgejo has neither |
+| **Azure DevOps** | Commits pushed after **Merge when checks pass** are merged too. It does not say whether you may merge until it refuses. *Semi-linear* is not offered | A check is a whole build: the log is that of its first failed step, and a new run is one of all its failed jobs. Statuses set from outside have no log |
+
+Gitea and Azure DevOps don't tie a merge left to them to a commit. Workspacer
+looks once more right after it asked, and takes it back when somebody pushed in
+between.
