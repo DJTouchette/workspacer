@@ -8,6 +8,7 @@ use gpui::{AnyElement, FontStyle, FontWeight, Keystroke, Pixels, TextRun, Underl
 use std::{cell::RefCell, rc::Rc};
 use wks_native::requests::LaunchRequest;
 use wks_native::sessions::terminal::{self as term, Status};
+use wks_native::topology::federation;
 
 /// Panel height as a share of the window, normal and enlarged.
 const PANEL_SHARE: f32 = 0.4;
@@ -600,10 +601,6 @@ impl Workspace {
             cx.notify();
             return;
         };
-        // A linked machine's shell would be there; it is not forwarded.
-        if self.refuse_remote(cx) {
-            return;
-        }
         if self.raise_terminal_popout(session.id.as_str(), cx) {
             return;
         }
@@ -612,7 +609,7 @@ impl Workspace {
         self.terminal.agent = Some(session.id.clone());
         self.terminal.run_for = None;
         self.screen = Screen::Conversation;
-        self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
+        self.start_terminal(session.id.as_str(), &session.folder(), cx);
         self.focus_docked_terminal(window, cx);
         cx.notify();
     }
@@ -820,13 +817,13 @@ impl Workspace {
             .roster
             .iter()
             .find(|s| s.id == agent)
-            .map(|s| s.cwd.to_string())
+            .map(|s| s.folder())
             .or_else(|| {
                 self.view
                     .sessions
                     .terminals
                     .get(agent.as_str())
-                    .map(|t| t.cwd.clone())
+                    .map(|t| federation::place(agent.as_str(), &t.cwd))
             })
             .unwrap_or_default();
         let (cols, rows) = self
@@ -924,9 +921,9 @@ impl Workspace {
             && let Some(run) =
                 { self.terminal.agent.as_ref() }.and_then(|key| term::SavedRun::of(key.as_str()))
         {
-            let same = self.selected_session().is_some_and(|s| {
-                wks_native::workspace::projects::same_dir(&run.cwd, s.cwd.as_str())
-            });
+            let same = self
+                .selected_session()
+                .is_some_and(|s| wks_native::workspace::projects::same_dir(&run.cwd, &s.folder()));
             self.terminal.run_for = self.view.sessions.selected.clone().filter(|_| same);
         }
         // The panel follows the selected agent: its own shell, if it has one.
@@ -954,7 +951,7 @@ impl Workspace {
                     .get(&session.id)
                     .is_some_and(term::Terminal::running)
             {
-                self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
+                self.start_terminal(session.id.as_str(), &session.folder(), cx);
                 if focused && let Some(view) = self.terminal.views.get(session.id.as_str()) {
                     view.read(cx).focus(window);
                 }
@@ -982,7 +979,7 @@ impl Workspace {
                 self.terminal.deferred = None;
                 self.terminal.agent = Some(session.id.clone());
                 self.terminal.run_for = None;
-                self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
+                self.start_terminal(session.id.as_str(), &session.folder(), cx);
             }
         }
         // Only the panel's terminal and a popped-out one stream. Any other
@@ -1104,6 +1101,7 @@ impl Workspace {
             .as_ref()
             .map(|s| self.session_title(s))
             .unwrap_or_else(|| "Session".into());
+        let machine = federation::host_of(agent.as_str()).map(|host| format!("On {host}"));
         let header = div()
             .flex_shrink_0()
             .h(px(36.))
@@ -1139,6 +1137,14 @@ impl Workspace {
                         .child(title),
                 )
             })
+            .children(machine.map(|machine| {
+                div()
+                    .debug_selector(|| "terminal-machine".into())
+                    .flex_shrink_0()
+                    .text_size(px(scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(machine)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -1272,32 +1278,35 @@ impl Workspace {
                 } else if state.as_ref().is_some_and(|t| t.status == Status::Exited) {
                     "The shell exited. Start a new one in this session’s folder."
                 } else {
-                    "This session has no terminal yet. Start a shell in its folder on the hub’s machine."
+                    "This session has no terminal yet. Start a shell in its folder, on its machine."
                 })
-                .when(run.is_none() || state.is_some(), |d| d.child(
-                    self.primary_button(
-                        "terminal-start",
-                        if run.is_some() {
-                            "Run again"
-                        } else {
-                            "Start terminal"
-                        },
-                        can_start,
-                    )
+                .when(run.is_none() || state.is_some(), |d| {
+                    d.child(
+                        self.primary_button(
+                            "terminal-start",
+                            if run.is_some() {
+                                "Run again"
+                            } else {
+                                "Start terminal"
+                            },
+                            can_start,
+                        )
                         .debug_selector(|| "terminal-start".into())
                         .when(can_start, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(run) = &run {
                                     this.run_in_chat(run, window, cx);
                                 } else if let Some(session) = this.selected_session().cloned() {
-                                    this.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
-                                    if let Some(view) = this.terminal.views.get(session.id.as_str()) {
+                                    this.start_terminal(session.id.as_str(), &session.folder(), cx);
+                                    if let Some(view) = this.terminal.views.get(session.id.as_str())
+                                    {
                                         view.read(cx).focus(window);
                                     }
                                 }
                             }))
                         }),
-                ))
+                    )
+                })
                 .into_any_element(),
         };
         Some(
