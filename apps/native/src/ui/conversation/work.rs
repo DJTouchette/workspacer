@@ -395,7 +395,7 @@ impl Workspace {
                             div()
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(p.error))
-                                .child(format!("{} denied", summary.denied)),
+                                .child(format!("{} not allowed", summary.denied)),
                         )
                     })
                     .when_some(summary.duration_ms, |d, ms| {

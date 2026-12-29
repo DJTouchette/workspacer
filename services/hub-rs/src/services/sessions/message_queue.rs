@@ -303,9 +303,10 @@ impl Queue {
         let holds = match turn.outcome {
             TurnOutcome::Finished => false,
             TurnOutcome::Limit | TurnOutcome::SignIn => true,
-            TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted => {
-                head.created_at <= turn.at
-            }
+            TurnOutcome::Failed
+            | TurnOutcome::Stopped
+            | TurnOutcome::Interrupted
+            | TurnOutcome::Blocked => head.created_at <= turn.at,
         };
         (holds && self.released != Some(turn.at)).then_some(turn)
     }
@@ -1940,6 +1941,7 @@ mod tests {
             ("failed", true, false),
             ("stopped", true, false),
             ("interrupted", true, false),
+            ("blocked", true, false),
         ] {
             let queues = Queues::default();
             let first = queues.add("s1", "first").await.unwrap();

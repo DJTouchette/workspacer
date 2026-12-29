@@ -71,6 +71,11 @@
 //! cannot confirm was not ignored). An unreadable record refuses the
 //! restore.
 //!
+//! **Pulled code.** A restore takes back what was done here, not what a pull,
+//! a rebase or a merge brought from a remote since: it goes to the snapshot
+//! with upstream's changes carried onto it (see [`upstream`]). A file both
+//! changed in the same place is left as it is and listed as skipped.
+//!
 //! **Restore** previews first; it is refused while the session works (and
 //! re-checked under the session's capture lock just before applying, which
 //! a new turn's start capture also takes). The preview returns a confirm
@@ -90,6 +95,9 @@
 pub(crate) mod git;
 #[cfg(test)]
 mod tests;
+mod upstream;
+#[cfg(test)]
+mod upstream_tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -106,6 +114,7 @@ use self::git::{
     Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Save, Skip, Snapshot, Stored,
     Untracked, REF_ROOT,
 };
+use self::upstream::Since;
 use super::conversation::ConversationStore;
 use super::state::{SessionMode, SessionState};
 use super::store::SessionStore;
@@ -1040,7 +1049,31 @@ impl Checkpoints {
                 CheckpointError::failed(format!("cannot take the safety snapshot first: {skip}"))
             })?;
         let current = snapshot.tree.clone();
-        let plan = plan(&repo, &current, &target.tree, &target_untracked, deadline).await?;
+        // Code pulled since the snapshot is not the agent's to take back: go
+        // to the snapshot with it on top. Where the two cannot be split, the
+        // file stays as it is.
+        let since = Since {
+            tree: &target.tree,
+            head: target_meta.head.as_deref(),
+            at: target_meta.started_at.unwrap_or(target_meta.at),
+        };
+        let carried = upstream::carry(&repo, since, snapshot.head.as_deref(), &current, deadline)
+            .await
+            .map_err(|skip| {
+                CheckpointError::failed(format!("cannot tell pulled code apart: {skip}"))
+            })?;
+        let goal = carried.tree.as_str();
+        let mut plan = plan(
+            &repo,
+            &current,
+            goal,
+            (&target.tree, &target_untracked),
+            deadline,
+        )
+        .await?;
+        let overlaps = carried.overlaps.iter().cloned();
+        plan.skipped
+            .extend(overlaps.map(|path| (path, PULLED_OVER)));
         let outside = match from_turn {
             Some(turn) => outside_changes(&repo, &turns, turn, &current, deadline).await?,
             None => match &target_meta.restored_tree {
@@ -1072,9 +1105,16 @@ impl Checkpoints {
         out["outsideChanges"] = json!(outside);
         out["sharedWith"] = json!(shared);
         out["headMoved"] = json!(head != target_meta.head);
+        out["pulledFiles"] = json!(carried.pulled.len());
+        out["switched"] = json!(carried
+            .switched
+            .as_ref()
+            .map(|(from, to)| json!({"from": from, "to": to})));
         // The confirm token (named for the tree it began as): the snapshot
-        // compared and the files the plan deletes.
-        let token = repo.preview_token(&current, &plan.delete, deadline).await?;
+        // compared, the one to go to and the files the plan deletes.
+        let token = repo
+            .preview_token(&current, goal, &plan.delete, deadline)
+            .await?;
         out["previewTree"] = json!(token);
         out["applied"] = json!(false);
         if !request.apply {
@@ -1101,7 +1141,7 @@ impl Checkpoints {
             at,
             worktree: repo.top.to_string_lossy().into_owned(),
             head,
-            restored_tree: Some(target.tree.clone()),
+            restored_tree: Some(goal.to_owned()),
             ..Meta::default()
         };
         // It keeps the target's tree too: the target may be pruned, and
@@ -1113,7 +1153,7 @@ impl Checkpoints {
                 tree: &current,
                 meta: &meta.to_json(),
                 untracked: snapshot.record.as_deref(),
-                restored: Some(&target.tree),
+                restored: Some(goal),
                 replaces: None,
             },
             deadline,
@@ -1124,7 +1164,7 @@ impl Checkpoints {
         if store.get(id).is_some_and(|s| is_working(s.mode)) {
             return Err(working_conflict());
         }
-        let applied = apply(&repo, &plan, &target.tree, &target_untracked, deadline).await;
+        let applied = apply(&repo, &plan, goal, &target_untracked, deadline).await;
         let _ = prune_repo(
             &repo,
             id,
@@ -1668,6 +1708,8 @@ const CASE_IN_THE_WAY: &str = "a file whose name differs only in letter case is 
 const IGNORED_IN_THE_WAY: &str = "an ignored file is in the way";
 const IGNORED_BY_ITS_RULES: &str =
     "the snapshot's ignore rules cover it, so it may have been there, ignored, when the snapshot was taken";
+const PULLED_OVER: &str =
+    "code pulled since then changed it too, and the two cannot be told apart, so it stays as it is now";
 const IGNORE_UNCHECKED: &str =
     "the snapshot's ignore rules could not be read to confirm it was not there, ignored, when the snapshot was taken";
 
@@ -1689,15 +1731,17 @@ impl Held {
 }
 
 /// Compare the current snapshot with the target and sort every difference
-/// into restore / delete / recreate, or skipped with a reason. `untracked`
-/// is the target's record: a file it had ignored is never deleted.
+/// into restore / delete / recreate, or skipped with a reason. `before` is the
+/// snapshot itself (its tree, without what was pulled since) and its record: a
+/// file ignored then is never deleted.
 async fn plan(
     repo: &Repo,
     current: &str,
     target: &str,
-    untracked: &Untracked,
+    before: (&str, &Untracked),
     deadline: Instant,
 ) -> Result<Plan, Skip> {
+    let (snapshot, untracked) = before;
     let entries = repo.raw(current, target, deadline).await?;
     // A record too long to keep names nothing: ask the ignore rules in
     // force when the target was taken (its tree's and what its record kept)
@@ -1709,7 +1753,7 @@ async fn plan(
             .map(|entry| entry.path.clone())
             .collect();
         match repo
-            .ignored_by(target, untracked.rules(), &deleting, deadline)
+            .ignored_by(snapshot, untracked.rules(), &deleting, deadline)
             .await
         {
             Ok(ignored) => Held::Ignored(ignored),
