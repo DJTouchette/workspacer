@@ -22,8 +22,8 @@ last_reviewed: 2026-12-29
 # Session move
 
 A move continues a session on another machine, with its uncommitted work: a new
-session starts in a new worktree there, and the old one stays as it is, marked
-with where it went on. It is not a **Handoff**, which continues a Session with
+session starts in a new worktree there, and the old one stays, marked with where
+it went on. It is not a **Handoff**, which continues a Session with
 another Provider. No app shows it yet.
 
 ## The hub's part
@@ -36,6 +36,12 @@ other one over the link as `hub:<peer>/moves.*`. No link back is needed.
 `look`, `folders` (the check) -> `brief` -> `have` -> `pack` -> `receive` ->
 `read`/`write` -> `unpack` -> `start` -> `release`. The brief comes before the
 pack, because the agent that writes it may change files.
+
+**What the source sees of it.** The hub does not write to the source's folder or
+end its session. But with the brief `agent`, the default, that agent writes the
+notes: one more turn in its conversation, which uses tokens, and in which it
+could change files. `sessions.moveCheck` takes `brief` too and says so in
+`notes`. `summary` and `digest` leave the conversation alone.
 
 **An answer says who decided.** A part method answers `{"done": ...}`,
 `{"refused": "sentence"}` or `"working"`; a bus error therefore means that
@@ -51,13 +57,28 @@ hub asks its lifecycle record and the engine about that id: running, never
 started, or not known, which is an error and not a guess. `Journal::change`
 is an atomic write that is synced.
 
+**Nothing starts that the source does not know of.** Only `moves.brief` without
+a `digest` opens a move on the source. Before the launch the driver sends the
+digest along, and the source refuses unless that move is open still and packed
+as that. After a launch whose answer was lost, the driver first asks the target
+with `moves.start` without a `launch`, which starts nothing.
+
+**Notes that may not have arrived are kept.** The launch receipt says whether the
+first message got to the agent. If not, or if nobody knows, the target keeps it
+as `target/<id>/notes.md` for 7 days, the move's `notesFile` names it, and a
+note tells the user. The agent is never started again for it.
+
 **The source is marked last.** `moves.release` needs the digest the target
 reported, the same as was packed, and then a fresh fingerprint, the same last
 turn and an idle session. Otherwise it answers `changed` and marks nothing.
-`continuedOn` and `movedFrom` reach the rows through `journal::Marks`.
+`continuedOn` and `movedFrom` reach the rows through `journal::Marks`. If the
+source has forgotten the move, or its link is gone, the move still ends as
+`done`, with a note that the original could not be marked. An answer that is
+only lost stops the move, and it can go on.
 
 **A restart continues nothing.** The driver turns unfinished moves into
-`stopped`. A cancel discards on the target and then on the source. It is
+`stopped`. Whether a move goes on is what `Driver::running` says, not the saved
+state: that it stopped may not have reached the disk. A cancel discards on the target and then on the source. It is
 refused once a session started there; while that is not known, the move stays
 `stopped` and says so. `discard` keeps a worktree somebody has used (compared
 with `traces`, taken when the hub last did something there).
@@ -68,9 +89,17 @@ agent's `session:` token, a facade token, a plugin and a client's own
 `hub:<peer>/moves.*` are refused. Each row belongs to the credential that
 opened it. Sending to a hub also needs its link's `dispatch`.
 
-**Access.** The new session gets the source's permission mode. Full access goes
+**Access.** `host::access` lists the permission modes of each provider and is the
+only place that says which are full access. Both sides use it, and a mode that
+is not on it, or not spelled exactly so, is refused: providers read modes more
+freely than this. The new session gets the source's permission mode. Full access goes
 along only with `fullAccess: true` from the user, else the new session asks.
 Profile, MCP items, account and parent stay behind.
+
+**Answers are cleaned.** `driver::received` takes control characters and marks
+that turn text around out of every answer, and bounds its texts and lists. Only
+what passes through to the target as it is (manifest, data, commit ids) is left
+alone, and the target checks that.
 
 On disk: `<config dir>/session-moves/`: `moves.json` (driver), `source.json`,
 `target.json`, and one folder of data for each open move in `source/` and

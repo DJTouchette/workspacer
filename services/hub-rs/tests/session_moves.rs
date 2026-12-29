@@ -24,7 +24,7 @@ use workspacer_hub::{
         scheduling::work_queue::project_links::Link,
         topology::{
             remote_dispatch::{Capabilities, Directory, Provider},
-            session_move::{Activity, Brief, Host, Launch, Session, Started},
+            session_move::{Activity, Brief, Host, Launch, Session, Started, Told},
         },
     },
 };
@@ -82,6 +82,8 @@ struct Fake {
     /// The next launch fails, before or after it started a session.
     fail_start: AtomicBool,
     lose_start: AtomicBool,
+    /// The agents that start do not get their first message.
+    deaf: AtomicBool,
     in_use: AtomicBool,
     /// Called when work is about to be unpacked, and when a session started.
     unpacks: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -109,6 +111,7 @@ impl Fake {
             reached: watch::channel("").0,
             fail_start: AtomicBool::default(),
             lose_start: AtomicBool::default(),
+            deaf: AtomicBool::default(),
             in_use: AtomicBool::default(),
             unpacks: Mutex::default(),
             starts: Mutex::default(),
@@ -125,6 +128,13 @@ impl Fake {
             .await
             .unwrap_or_else(|_| panic!("never at {step}"))
             .unwrap();
+    }
+    fn told(&self) -> Told {
+        if self.deaf.load(SeqCst) {
+            Told::Unsure
+        } else {
+            Told::Yes
+        }
     }
     fn launches(&self) -> Vec<(String, PathBuf, Launch, String)> {
         self.launched.lock().unwrap().clone()
@@ -203,7 +213,7 @@ impl Host for Fake {
         folder: &'a Path,
         launch: &'a Launch,
         message: String,
-    ) -> Operation<'a, ()> {
+    ) -> Operation<'a, Told> {
         Box::pin(async move {
             self.at("start").await;
             if self.fail_start.swap(false, SeqCst) {
@@ -218,13 +228,13 @@ impl Host for Fake {
                 anyhow::bail!("the engine did not answer");
             }
             self.at("started").await;
-            Ok(())
+            Ok(self.told())
         })
     }
     fn started<'a>(&'a self, id: &'a str) -> Operation<'a, Started> {
         Box::pin(async move {
             Ok(if self.launches().iter().any(|launch| launch.0 == id) {
-                Started::Yes
+                Started::Yes(self.told())
             } else {
                 Started::No
             })
@@ -1282,6 +1292,10 @@ async fn a_linked_hub_reaches_only_its_own_moves_and_cannot_send_too_much() {
     let project = json!({"project": world.there.project});
     let have = part(&one, "moves.have", project).await.unwrap();
     let source = json!({"moveId": id, "sessionId": SESSION, "have": have["ids"]});
+    // Only the first step opens a move.
+    let why = part(&one, "moves.pack", source.clone()).await.unwrap_err();
+    assert!(why.contains("not known here"), "{why}");
+    part(&one, "moves.brief", source.clone()).await.unwrap();
     let packed = part(&one, "moves.pack", source.clone()).await.unwrap();
     let manifest = packed["manifest"].clone();
     let digest = manifest["digest"].clone();
@@ -1290,18 +1304,19 @@ async fn a_linked_hub_reaches_only_its_own_moves_and_cannot_send_too_much() {
     let read = json!({"moveId": id, "offset": 0});
     let release =
         json!({"moveId": id, "sessionId": "new", "digest": digest, "offset": 0, "have": []});
-    for method in ["moves.pack", "moves.read", "moves.release"] {
+    let marked = part(&two, "moves.release", release.clone()).await.unwrap();
+    assert_eq!(marked["released"], false);
+    assert_eq!(marked["unknown"], true);
+    for method in ["moves.brief", "moves.pack", "moves.read"] {
         let mut params = release.clone();
-        if method == "moves.pack" {
-            params["sessionId"] = json!(SESSION);
-        }
+        params["sessionId"] = json!(SESSION);
         let why = part(&two, method, params).await.unwrap_err();
         assert!(why.contains("not known here"), "{method}: {why}");
     }
     part(&two, "moves.drop", read.clone()).await.unwrap();
     let why = part(
         &two,
-        "moves.pack",
+        "moves.brief",
         json!({"moveId": uuid::Uuid::new_v4().to_string(), "sessionId": SESSION, "have": []}),
     );
     assert!(why.await.unwrap_err().contains("already being moved"));
@@ -1380,7 +1395,240 @@ async fn a_linked_hub_reaches_only_its_own_moves_and_cannot_send_too_much() {
     let launch = json!({"provider": "claude", "permissionMode": "bypassPermissions"});
     let ask = json!({"moveId": target, "brief": "", "launch": launch});
     assert!(part(&one, "moves.start", ask).await.is_err());
+    // Nor in one that is padded, or that nobody here knows.
+    for mode in [
+        "bypassPermissions ",
+        "\u{a0}yolo",
+        "acceptEdits ",
+        "",
+        "newMode",
+    ] {
+        let launch = json!({"provider": "claude", "permissionMode": mode});
+        let ask = json!({"moveId": target, "brief": "", "launch": launch});
+        let why = part(&one, "moves.start", ask).await.unwrap_err();
+        assert!(why.contains("does not know the permission mode"), "{why}");
+    }
     assert_eq!(world.there.fake.launches().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_is_not_on_the_list_is_refused_both_ways() {
+    let world = World::new().await;
+    for (side, way) in [(&world.here, "to"), (&world.there, "from")] {
+        world.session(side);
+        for (provider, mode) in [
+            ("claude", "bypassPermissions "),
+            ("antigravity", "bypassPermissions "),
+            ("codex", " yolo"),
+            ("claude", "newMode"),
+        ] {
+            side.fake.change(|session| {
+                session.launch.provider = provider.into();
+                session.launch.permission_mode = mode.into();
+            });
+            for fake in [&world.here.fake, &world.there.fake] {
+                fake.provider.lock().unwrap().provider = provider.into();
+            }
+            let mut ask = json!({"sessionId": SESSION});
+            ask[way] = json!("box");
+            for method in ["sessions.moveCheck", "sessions.move"] {
+                let why = world.refused(method, ask.clone()).await;
+                assert!(
+                    why.contains("does not know the permission mode"),
+                    "{method} {provider} {mode:?}: {why}"
+                );
+            }
+        }
+    }
+    world.here.assert_clean();
+    world.there.assert_clean();
+}
+
+/// Make the rows of a hub that is off older.
+fn age(side: &Side, part: &str, by: i64) {
+    let file = side.home.join(format!("config/session-moves/{part}.json"));
+    let mut rows: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for row in rows.as_array_mut().unwrap() {
+        row["at"] = json!(row["at"].as_i64().unwrap() - by);
+    }
+    std::fs::write(&file, rows.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_once_the_source_has_forgotten_the_move() {
+    let mut world = World::new().await;
+    world.session(&world.here);
+    world.there.fake.fail_start.store(true, SeqCst);
+    let id = world.begin(json!({"to": "box"})).await;
+    let row = world.settles(&id, "stopped").await;
+    assert_eq!(row["reached"], "unpacked");
+    world.here.hub = None;
+    age(&world.here, "source", 2 * 60 * 60 * 1000);
+    world.start_here().await;
+    // Another hub moves the same session in the meantime.
+    let token = auth::mint(&world.here.tokens(), Scope::Operator, "other hub").unwrap();
+    let other = with_token(&world.here, &token.token, true).await;
+    let ask = json!({"moveId": uuid::Uuid::new_v4().to_string(), "sessionId": SESSION});
+    part(&other, "moves.brief", ask).await.unwrap();
+
+    world.go("sessions.moveResume", &id).await;
+    let row = world.settles_again(&id, "stopped").await;
+    assert!(row["why"].as_str().unwrap().contains("not known here"));
+    assert_eq!(world.there.fake.launches().len(), 0, "a second agent");
+    world.go("sessions.moveCancel", &id).await;
+    world.settles_again(&id, "cancelled").await;
+    world.there.assert_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_ends_when_its_source_can_never_be_marked() {
+    // While the agent started, the source forgot the move or lost its link.
+    for forgotten in [true, false] {
+        let mut world = World::new().await;
+        let (source, target, way) = match forgotten {
+            true => (&world.here, &world.there, "to"),
+            false => (&world.there, &world.here, "from"),
+        };
+        world.session(source);
+        let target = target.fake.clone();
+        target.hold.send_replace("started");
+        let mut ask = json!({});
+        ask[way] = json!("box");
+        let id = world.begin(ask).await;
+        target.wait_at("started").await;
+        world.here.hub = None;
+        target.hold.send_replace("");
+        if forgotten {
+            let file = world.here.home.join("config/session-moves/source.json");
+            std::fs::write(file, "[]").unwrap();
+            world.start_here().await;
+        } else {
+            let hub = Hub::start(world.here.options()).unwrap();
+            hub.ready().await.unwrap();
+            world.client = Some(Client::connect(&hub.handle()).await.unwrap());
+            world.here.hub = Some(hub);
+        }
+        world.go("sessions.moveResume", &id).await;
+        let row = world.settles_again(&id, "done").await;
+        let notes = row["notes"].to_string();
+        assert!(notes.contains("could not be marked"), "{notes}");
+        assert_eq!(row["sourceChanged"], false);
+        assert_eq!(target.launches().len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_that_did_not_arrive_are_kept_and_nothing_starts_again() {
+    // Also when it is a cancel that finds out that the session started.
+    for cancelled in [false, true] {
+        let mut world = World::new().await;
+        world.session(&world.here);
+        world.there.fake.deaf.store(true, SeqCst);
+        if cancelled {
+            world.there.fake.hold.send_replace("started");
+        }
+        let id = world.begin(json!({"to": "box"})).await;
+        if cancelled {
+            world.there.fake.wait_at("started").await;
+            world.cable.unplug();
+            world.there.hub = None;
+            world.settles(&id, "stopped").await;
+            world.there.fake.hold.send_replace("");
+            world.start_there().await;
+            world.connected().await;
+            world.go("sessions.moveCancel", &id).await;
+            world.settles_again(&id, "stopped").await;
+            world.go("sessions.moveResume", &id).await;
+        }
+        let row = world.settles_again(&id, "done").await;
+        assert!(
+            row["notes"]
+                .to_string()
+                .contains("may not have got its notes")
+        );
+        let file = PathBuf::from(row["notesFile"].as_str().unwrap());
+        let launches = world.there.fake.launches();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), launches[0].3);
+        // A restart keeps them, and seven days do not.
+        world.there.hub = None;
+        world.start_there().await;
+        assert!(file.exists());
+        world.there.hub = None;
+        age(&world.there, "target", 8 * 24 * 60 * 60 * 1000);
+        world.start_there().await;
+        assert!(!file.exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_could_not_be_saved_can_still_be_continued() {
+    let world = World::new().await;
+    world.session(&world.here);
+    world.there.fake.hold.send_replace("start");
+    world.there.fake.fail_start.store(true, SeqCst);
+    let id = world.begin(json!({"to": "box"})).await;
+    world.there.fake.wait_at("start").await;
+    let going_on = world
+        .refused("sessions.moveResume", json!({"moveId": id}))
+        .await;
+    assert!(going_on.contains("going on already"), "{going_on}");
+    // Nothing can be written over a folder.
+    let file = world.here.home.join("config/session-moves/moves.json");
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    world.there.fake.hold.send_replace("");
+    let row = world.settles(&id, "stopped").await;
+    assert!(row["why"].as_str().unwrap().contains("could not be saved"));
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    world.go("sessions.moveResume", &id).await;
+    let row = world.settles_again(&id, "done").await;
+    assert_moved(&world, &world.here, &world.there, &row);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_other_hub_says_is_cleaned_before_it_is_shown() {
+    let world = World::new().await;
+    world.session(&world.there);
+    let nasty = format!("\u{1b}[2Jno\u{202e}pe {}", "x".repeat(10_000));
+    *world.there.fake.refuse.lock().unwrap() = Some(nasty.clone());
+    let ask = json!({"sessionId": SESSION, "from": "box"});
+    let why = world.refused("sessions.moveCheck", ask.clone()).await;
+    let bad = |c: char| c.is_control() || c == '\u{202e}';
+    assert!(why.contains("pe xx") && !why.contains(bad), "{why}");
+    assert!(why.chars().count() < 4200);
+    *world.there.fake.refuse.lock().unwrap() = None;
+
+    let name = format!("a\u{1b}[31m\u{202e}{}.env", "n".repeat(100));
+    std::fs::write(world.there.project.join(".git/info/exclude"), "*.env").unwrap();
+    std::fs::write(world.there.project.join(&name), "x").unwrap();
+    git(&world.there.project, &["branch", "side\u{202e}ways"]);
+    let checked = world.call("sessions.moveCheck", ask).await.unwrap();
+    let stays = &checked["staysBehind"];
+    assert_eq!(stays["ignored"]["count"], 2);
+    assert!(!checked.to_string().contains("\\u001b"), "{checked:#}");
+    assert!(!checked.to_string().contains('\u{202e}'), "{checked:#}");
+    for key in ["lfsFiles", "emptyFolders", "unmarkedFiles", "lineEndings"] {
+        assert!(!stays[key].is_null(), "{key}: {stays:#}");
+    }
+    assert_eq!(stays["ignored"]["bytesComplete"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_says_that_the_agent_writes_the_notes() {
+    let world = World::new().await;
+    world.session(&world.here);
+    let mut ask = json!({"sessionId": SESSION, "to": "box"});
+    let words = "adds a turn to its conversation";
+    let checked = world.call("sessions.moveCheck", ask.clone()).await.unwrap();
+    assert!(checked["notes"].to_string().contains(words), "{checked:#}");
+    for brief in ["summary", "digest"] {
+        ask["brief"] = json!(brief);
+        let checked = world.call("sessions.moveCheck", ask.clone()).await.unwrap();
+        assert!(!checked["notes"].to_string().contains(words), "{checked:#}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

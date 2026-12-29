@@ -33,7 +33,7 @@ mod tests;
 
 pub use error::MoveError;
 pub use have::{have, known};
-pub use host::{Activity, Brief, Host, Launch, Session, Started};
+pub use host::{Activity, Brief, Host, Launch, Session, Started, Told};
 pub(crate) use journal::Marks;
 use journal::Released;
 pub use pack::{Look, look, pack};
