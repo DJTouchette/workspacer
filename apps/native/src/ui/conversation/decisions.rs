@@ -649,6 +649,8 @@ impl Workspace {
             && !self.usage_open
             && self.extras.closing.asking.is_none()
             && self.view.sessions.child.is_none()
+            // A chat beside it that is still opening is the one in use.
+            && !self.side_in_use()
             && self.focus.is_focused(window)
             && self
                 .selected_session()

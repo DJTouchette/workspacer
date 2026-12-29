@@ -1759,7 +1759,7 @@ impl Workspace {
                     .iter()
                     .any(|s| s.id == *session_id && s.parent_session_id == owner && !s.stopped())
                 {
-                    self.command(Command::Select(session_id.as_str().into()), cx);
+                    self.go_to_session(session_id.as_str().into(), window, cx);
                 } else {
                     self.local_notice =
                         "That session is not a live worker of this conversation.".into();

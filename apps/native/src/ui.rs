@@ -503,6 +503,10 @@ actions!(
         ToggleBrowser,
         SwitchSession,
         SearchEnter,
+        OpenBeside,
+        PreviousChat,
+        NextChat,
+        CloseChat,
         Quit
     ]
 );
@@ -529,6 +533,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", SwitchSession, Some("Workspace")),
         KeyBinding::new("ctrl-k", SwitchSession, Some("Workspace > Input")),
         KeyBinding::new("cmd-k", SwitchSession, Some("Workspace > Input")),
+        KeyBinding::new("ctrl-\\", OpenBeside, Some("Workspace")),
+        KeyBinding::new("cmd-\\", OpenBeside, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-left", PreviousChat, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-right", NextChat, Some("Workspace")),
+        KeyBinding::new("ctrl-w h", PreviousChat, Some("VimNormal && Chats")),
+        KeyBinding::new("ctrl-w l", NextChat, Some("VimNormal && Chats")),
+        KeyBinding::new("ctrl-w k", PreviousChat, Some("VimNormal && Chats")),
+        KeyBinding::new("ctrl-w j", NextChat, Some("VimNormal && Chats")),
+        KeyBinding::new("ctrl-w q", CloseChat, Some("VimNormal && Chats")),
         KeyBinding::new("ctrl-=", ZoomIn, Some("Workspace")),
         KeyBinding::new("ctrl-+", ZoomIn, Some("Workspace")),
         KeyBinding::new("ctrl--", ZoomOut, Some("Workspace")),
@@ -1334,6 +1347,8 @@ impl Workspace {
                 {
                     this.hold_viewer_focus(window, cx);
                     cx.stop_propagation();
+                } else if this.in_split() && split::steps_between_chats(&event.keystroke) {
+                    // Out of a terminal or a page too.
                 } else if this.terminal_keystroke(&event.keystroke, window, cx) {
                     // A focused terminal takes keys ahead of every binding.
                     cx.stop_propagation();
@@ -3177,15 +3192,12 @@ impl Workspace {
         if stops == 0 {
             return;
         }
-        let selected = self
-            .navigation_selected
-            .as_ref()
-            .or(self.view.sessions.selected.as_ref());
+        let selected = self.session_in_use();
         let current = if lookout == 1 && self.lookout_active() {
             Some(0)
         } else {
             rows.iter()
-                .position(|&ix| Some(&self.view.sessions.roster[ix].id) == selected)
+                .position(|&ix| Some(self.view.sessions.roster[ix].id.as_str()) == selected)
                 .map(|ix| ix + lookout)
         };
         let stop = current

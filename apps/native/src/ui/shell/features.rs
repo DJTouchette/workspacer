@@ -1360,7 +1360,7 @@ impl Workspace {
         }
         self.project_filter = None;
         self.show_screen(Screen::Conversation, window, cx);
-        self.command(Command::Select(id.into()), cx);
+        self.go_to_session(id.into(), window, cx);
     }
     /// The request's loading or error line, toned; empty when settled.
     pub(in crate::ui) fn feature_message(&self, key: &str) -> Div {

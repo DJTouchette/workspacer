@@ -288,7 +288,7 @@ impl Workspace {
                 .when(enabled, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(rgb(p.selected)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if this.view.selected_id() != Some(&owner) || !this.view.shell.connected
                             {
                                 return;
@@ -299,7 +299,7 @@ impl Workspace {
                                         && (s.parent_session_id.is_empty()
                                             || s.parent_session_id == owner)
                                 }) {
-                                    this.command(Command::Select(id.clone()), cx);
+                                    this.go_to_session(id.clone(), window, cx);
                                 }
                             } else {
                                 this.child_ui.page = 0;
@@ -472,7 +472,7 @@ impl Workspace {
                         .debug_selector(|| "open-child-chat".into())
                         .when(self.view.shell.connected, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_sidebar_child(&owner, &target, cx)
+                                this.view_child(&owner, &target, cx)
                             }))
                         })
                     })

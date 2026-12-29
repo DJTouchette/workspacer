@@ -21,6 +21,7 @@ pub(in crate::ui) use wks_native::kernel::sidebar::menu::{Facts, Item, TriageFac
 fn icon(item: Item) -> IconName {
     match item.icon() {
         "arrow-right" => IconName::ArrowRight,
+        "panel-right" => IconName::PanelRight,
         "replace" => IconName::Replace,
         "circle-x" => IconName::CircleX,
         "redo" => IconName::Redo,
@@ -190,6 +191,7 @@ impl Workspace {
             resumable: session.provider.resumable(),
             pinned: self.requested_session.is_some(),
             archived: self.archived(session.id.as_str()),
+            beside: self.may_open_beside(session.id.as_str()),
             finished_child: !session.parent_session_id.is_empty()
                 && wks_native::sessions::child_agents::session_finished(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
@@ -310,6 +312,14 @@ impl Workspace {
         };
         match item {
             Item::Open => self.open_from_menu(&id, cx),
+            Item::Beside => self.open_beside(id.as_str(), window, cx),
+            // Its chat is on screen: the page is shown there.
+            Item::Rename if self.in_open_split(id.as_str()) => {
+                self.go_to_session(id, window, cx);
+                self.with_chat_in_use(window, cx, |chat, window, cx| {
+                    chat.open_feature(Screen::Session, window, cx)
+                });
+            }
             Item::Rename => {
                 if self.view.sessions.selected.as_ref() == Some(&id)
                     && self.view.sessions.child.is_none()

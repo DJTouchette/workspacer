@@ -450,11 +450,9 @@ impl Workspace {
         .text_size(px(scale::CAPTION))
         .debug_selector(move || format!("sidebar-continue-{ix}"))
         .when(can, |d| {
-            d.on_click(cx.listener(move |this, _, _, cx| {
+            d.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.new_session = false;
-                this.screen = Screen::Conversation;
-                this.command(Command::Select(id.clone()), cx);
+                this.pick_session(id.clone(), false, window, cx);
                 let action = Action::Continue;
                 this.command(
                     Command::Act {
@@ -619,8 +617,8 @@ impl Workspace {
                     .when(running, |d| d.child(rail_spinner(p))),
                 )
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_sidebar_child(&parent, &agent, cx);
+                    d.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_sidebar_child(&parent, &agent, window, cx);
                     }))
                 }),
             );
@@ -744,8 +742,8 @@ impl Workspace {
                 .when(self.view.shell.connected, |d| {
                     d.cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.surface)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_sidebar_child(&parent, &agent, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_sidebar_child(&parent, &agent, window, cx);
                         }))
                 }),
             )
@@ -963,13 +961,50 @@ impl Workspace {
         }
     }
 
-    /// Open a provider-native subagent as its own (read-only) chat.
-    pub(in crate::ui) fn open_sidebar_child(
+    /// The middle button on `session`'s row opens it beside the chat in use.
+    fn opens_beside(
+        &self,
+        row: Stateful<Div>,
+        session: &wks_native::kernel::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !self.splits_on() {
+            return row;
+        }
+        let session = session.clone();
+        row.on_mouse_down(
+            gpui::MouseButton::Middle,
+            cx.listener(move |this, _, window, cx| {
+                this.pick_session(session.clone(), true, window, cx);
+                // The window behind the row would take the keyboard.
+                cx.stop_propagation();
+            }),
+        )
+    }
+
+    /// Open a subagent from the list: in its session's chat when that is on
+    /// screen.
+    fn open_sidebar_child(
         &mut self,
         parent: &str,
         agent: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_open_split(parent) {
+            self.go_to_session(parent.into(), window, cx);
+            let (parent, agent) = (parent.to_owned(), agent.to_owned());
+            self.with_chat_in_use(window, cx, |chat, _, cx| {
+                chat.view_child(&parent, &agent, cx)
+            });
+        } else {
+            self.leave_split_for_one(cx);
+            self.view_child(parent, agent, cx);
+        }
+    }
+
+    /// Open a provider-native subagent as its own (read-only) chat.
+    pub(in crate::ui) fn view_child(&mut self, parent: &str, agent: &str, cx: &mut Context<Self>) {
         if !self.view.shell.connected {
             return;
         }
@@ -1217,11 +1252,11 @@ impl Workspace {
                                             }
                                         }),
                                     )
+                                    .map(|d| this.opens_beside(d, &id, cx))
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.new_session = false;
-                                            this.screen = Screen::Conversation;
-                                            this.command(Command::Select(id.clone()), cx);
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            let beside = event.modifiers().secondary();
+                                            this.pick_session(id.clone(), beside, window, cx)
                                         },
                                     )),
                                 )
@@ -1924,11 +1959,11 @@ impl Workspace {
                                                 this.open_session_menu(id.clone(), event.position, cx);
                                             }
                                         }))
+                                        .map(|d| this.opens_beside(d, &id, cx))
                                         .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.new_session = false;
-                                                this.screen = Screen::Conversation;
-                                                this.command(Command::Select(id.clone()), cx)
+                                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                                let beside = event.modifiers().secondary();
+                                                this.pick_session(id.clone(), beside, window, cx)
                                             }),
                                         ),
                                     )

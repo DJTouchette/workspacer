@@ -424,7 +424,7 @@ impl Workspace {
                 .debug_selector(move || format!("worktree-open-{ix}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_screen(Screen::Conversation, window, cx);
-                    this.command(Command::Select(id.clone()), cx);
+                    this.go_to_session(id.clone(), window, cx);
                 })),
             );
         }

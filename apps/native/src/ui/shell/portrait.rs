@@ -389,26 +389,25 @@ impl Workspace {
             return;
         }
         let rows = self.visible_sessions(cx);
-        let open = self
-            .navigation_selected
-            .as_ref()
-            .or(self.view.sessions.selected.as_ref());
+        let open = self.session_in_use();
         let chosen = rows
             .iter()
-            .find(|&&ix| Some(&self.view.sessions.roster[ix].id) == open)
+            .find(|&&ix| Some(self.view.sessions.roster[ix].id.as_str()) == open)
             .or(rows.first())
             .map(|&ix| self.view.sessions.roster[ix].id.clone());
         let Some(id) = chosen else {
             return;
         };
+        if Some(id.as_str()) != open {
+            self.go_to_session(id, window, cx);
+        }
         self.new_session = false;
         self.screen = Screen::Conversation;
-        if Some(&id) != open {
-            self.command(Command::Select(id), cx);
-        }
         self.close_peek(window, cx);
-        self.composer
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.with_chat_in_use(window, cx, |chat, window, cx| {
+            chat.composer
+                .update(cx, |input, cx| input.focus(window, cx))
+        });
         cx.notify();
     }
 

@@ -21,7 +21,14 @@ const ACTIVE_LINE: f32 = 2.;
 /// What the close button takes from the title row.
 pub(in crate::ui) const CLOSE_ROOM: f32 = 40.;
 
+const OPENING: &str = "That chat is still opening. Try again in a moment.";
 const FULL: &str = "A split holds three chats. Close one to open another beside them.";
+
+/// Ctrl+Alt+Left or Right.
+pub(in crate::ui) fn steps_between_chats(key: &gpui::Keystroke) -> bool {
+    let m = &key.modifiers;
+    m.control && m.alt && !m.shift && !m.platform && matches!(key.key.as_str(), "left" | "right")
+}
 
 /// A chat in a workspace of its own.
 struct SideChat {
@@ -138,8 +145,222 @@ impl Workspace {
         !self.owns_window() || self.split_showing()
     }
 
+    /// The conversation of `session` is one of the open split's.
+    pub(in crate::ui) fn in_open_split(&self, session: &str) -> bool {
+        self.open_split()
+            .is_some_and(|split| split.place(session).is_some())
+    }
+
+    /// The session the window is on: the one in use of several.
+    pub(in crate::ui) fn session_in_use(&self) -> Option<&str> {
+        let open = self
+            .navigation_selected
+            .as_ref()
+            .or(self.view.sessions.selected.as_ref());
+        match self.open_split() {
+            Some(split) => split.active(),
+            None => open.map(|id| id.as_str()),
+        }
+    }
+
+    /// The session on screen: the one in use of several.
+    pub(in crate::ui) fn session_on_screen(&self) -> Option<&str> {
+        match self.open_split() {
+            Some(split) => split.active(),
+            None => self.view.sessions.selected.as_ref().map(|id| id.as_str()),
+        }
+    }
+
+    /// A chat beside the window's own is the one in use.
+    pub(in crate::ui) fn side_in_use(&self) -> bool {
+        let active = self.open_split().and_then(Split::active);
+        active.is_some_and(|id| self.split.home.as_deref() != Some(id))
+    }
+
+    /// The chat in use, when that is not the window's own.
+    pub(in crate::ui) fn chat_in_use(&self) -> Option<&Entity<Workspace>> {
+        let active = self.open_split().and_then(Split::active)?;
+        self.side_showing(active)
+    }
+
+    /// `session` can be opened next to what is on screen.
+    pub(in crate::ui) fn may_open_beside(&self, session: &str) -> bool {
+        self.splits_on()
+            && !self.in_open_split(session)
+            && self.session_in_use().is_some_and(|open| open != session)
+    }
+
+    /// Do `act` in the chat in use, which may be one beside the window's own
+    /// and is then shown, whatever page covers it.
+    pub(in crate::ui) fn with_chat_in_use(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        if !self.side_in_use() {
+            act(self, window, cx);
+            return;
+        }
+        match self.chat_in_use().cloned() {
+            Some(chat) => {
+                if !self.split_showing() {
+                    self.show_screen(Screen::Conversation, window, cx);
+                }
+                // Not under the form of a session being started.
+                if self.split_showing() {
+                    chat.update(cx, |chat, cx| act(chat, window, cx));
+                }
+            }
+            // It has no connection yet. Another chat is not the one meant.
+            None => {
+                self.extras.notice = OPENING.into();
+                cx.notify();
+            }
+        }
+    }
+
+    /// A session is being started: its form stays until that is done.
+    fn launching(&self) -> bool {
+        self.spawn_pending || self.view.launch.creating
+    }
+
+    /// Show `session`: where it is, when its chat is on screen, else by
+    /// itself, under whatever page is open.
+    pub(in crate::ui) fn go_to_session(
+        &mut self,
+        session: wks_native::kernel::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = session.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.go_to_session(asked, window, cx)
+        }) {
+            return;
+        }
+        if !self.in_open_split(session.as_str()) {
+            self.command(Command::Select(session), cx);
+            return;
+        }
+        let covered = self.launching() && self.new_session;
+        if !covered {
+            self.new_session = false;
+            self.screen = Screen::Conversation;
+        }
+        self.close_peek(window, cx);
+        self.use_chat(session.as_str(), cx);
+        if covered {
+            return;
+        }
+        self.with_chat_in_use(window, cx, |chat, _, cx| {
+            chat.screen = Screen::Conversation;
+            if chat.view.sessions.child.is_some() {
+                chat.command(Command::ViewChild(None), cx);
+            }
+            cx.notify();
+        });
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// A session picked in a list: with Ctrl (Cmd on a Mac) or the middle
+    /// button it opens beside the chat in use.
+    pub(in crate::ui) fn pick_session(
+        &mut self,
+        session: wks_native::kernel::SessionId,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if beside && self.splits_on() {
+            self.open_beside(session.as_str(), window, cx);
+        } else {
+            self.new_session = false;
+            self.screen = Screen::Conversation;
+            self.go_to_session(session, window, cx);
+        }
+    }
+
+    /// The keyboard goes to the chat `step` places on.
+    pub(in crate::ui) fn step_chat(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.split_showing() {
+            cx.propagate();
+            return;
+        }
+        let split = self.open_split();
+        let to = split.and_then(|split| {
+            let ix = split.active.checked_add_signed(step)?;
+            split.chats.get(ix).cloned()
+        });
+        if let Some(to) = to {
+            let normal = self.in_normal_mode(window, cx);
+            self.use_chat(&to, cx);
+            self.focus_active_in(normal, window, cx);
+        }
+    }
+
+    /// Take the chat in use off the screen.
+    pub(in crate::ui) fn close_chat_in_use(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let showing = self.split_showing();
+        let active = self.open_split().filter(|_| showing);
+        match active.and_then(Split::active).map(str::to_owned) {
+            Some(session) => {
+                let normal = self.in_normal_mode(window, cx);
+                self.close_in_split(&session, window, cx);
+                self.focus_active_in(normal, window, cx);
+            }
+            None => cx.propagate(),
+        }
+    }
+
+    /// Choose a chat to open beside the one in use.
+    pub(in crate::ui) fn choose_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.splits_on() {
+            cx.propagate();
+            return;
+        }
+        let full = self
+            .open_split()
+            .is_some_and(|split| split.chats.len() >= splits::MOST);
+        if full {
+            self.extras.notice = FULL.into();
+            cx.notify();
+        } else if self.session_in_use().is_some() {
+            self.toggle_omni_beside(window, cx);
+        }
+    }
+
+    /// The same from the switcher, which has the keyboard to give back.
+    pub(in crate::ui) fn choose_beside_here(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_beside(window, cx);
+        // Full: the switcher did not open.
+        if self.split_showing() && !self.omni.open {
+            self.focus_active(window, cx);
+        }
+    }
+
+    /// The keyboard goes back to the chat it came from.
+    fn say_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.extras.notice = FULL.into();
+        if self.split_showing() {
+            self.focus_active(window, cx);
+        } else {
+            window.focus(&self.focus);
+        }
+        cx.notify();
+    }
+
     /// Open `session` beside the chat in use.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::ui) fn open_beside(
         &mut self,
         session: &str,
@@ -149,16 +370,19 @@ impl Workspace {
         if !self.splits_on() {
             return;
         }
-        let Some(shown) = self.view.sessions.selected.clone() else {
+        let shown = self.navigation_selected.clone();
+        let Some(shown) = shown.or_else(|| self.view.sessions.selected.clone()) else {
+            self.pick_session(session.into(), false, window, cx);
             return;
         };
+        self.close_peek(window, cx);
         match self.split.saved.beside(shown.as_str(), session) {
             Beside::Shown => self.show_split(window, cx),
-            Beside::Full => {
-                self.extras.notice = FULL.into();
-                cx.notify();
+            Beside::Full => self.say_full(window, cx),
+            Beside::Same => {
+                self.pick_session(session.into(), false, window, cx);
+                self.focus_active(window, cx);
             }
-            Beside::Same => {}
         }
     }
 
@@ -273,7 +497,8 @@ impl Workspace {
     /// The window's workspace is told to open a chat: it opens by itself, and
     /// the split stays in the list.
     pub(in crate::ui) fn leave_split_for_one(&mut self, cx: &mut Context<Self>) {
-        if self.split.saved.open.take().is_some() {
+        // Another window's splits are not this one's to change.
+        if self.splits_on() && self.split.saved.open.take().is_some() {
             self.split.home = None;
             self.split.drag = None;
             self.rest_all(&[], cx);
@@ -403,6 +628,7 @@ impl Workspace {
         let watch = cx.observe_in(&chat, window, |this, chat, window, cx| {
             this.follow_beside(chat.entity_id(), window, cx);
             this.follow_child(&chat, cx);
+            this.run_pending_command(window, cx);
             if this.split.chats.iter().any(|side| side.resting) {
                 this.drop_rested(cx);
             }
@@ -426,6 +652,10 @@ impl Workspace {
         if !self.splits_on() {
             if !self.split.chats.is_empty() {
                 self.arrange_split(window, cx);
+            }
+            if !self.settings.side_by_side {
+                // Switched on again, the window stays where it is by then.
+                self.split.saved.open = None;
             }
             return;
         }
@@ -495,11 +725,31 @@ impl Workspace {
         }
     }
 
+    /// Single keys are commands where the keyboard is.
+    fn in_normal_mode(&self, window: &Window, cx: &App) -> bool {
+        let sides = self.split.chats.iter();
+        self.settings.vim_navigation
+            && (self.focus.is_focused(window) || { sides }
+                .any(|side| side.chat.read(cx).focus.is_focused(window)))
+    }
+
+    /// To the chat in use, in Normal mode still when it was `normal`.
+    fn focus_active_in(&mut self, normal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_active(window, cx);
+        if normal {
+            let active = self.open_split().and_then(Split::active);
+            let side = active.and_then(|id| self.split.side(id));
+            window.focus(&side.map_or(self.focus.clone(), |s| s.chat.read(cx).focus.clone()));
+        }
+    }
+
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.open_split().and_then(Split::active);
         let side = active.and_then(|id| self.split.side(id));
         match side.map(|side| side.chat.clone()) {
             Some(chat) => chat.update(cx, |chat, cx| chat.take_keyboard(window, cx)),
+            // Still opening: what is typed is not for another chat.
+            None if self.side_in_use() => window.focus(&self.focus),
             None => self.take_keyboard(window, cx),
         }
     }
@@ -643,6 +893,7 @@ impl Workspace {
             || extras.resume_out.is_some()
             || !extras.resumed.is_empty()
             || !extras.background.is_empty()
+            || self.review_out()
             || self.resuming.is_some()
             || self.spawn_pending;
         let windows = self.viewer_popped_out()

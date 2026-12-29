@@ -186,7 +186,7 @@ impl Workspace {
             self.open_task_log(&task.id, task.first_source(), cx);
         } else if let Some(agent) = task.subagent_id.clone() {
             let parent = self.tasks.session.clone();
-            self.open_sidebar_child(&parent, &agent, cx);
+            self.view_child(&parent, &agent, cx);
         }
         cx.notify();
     }

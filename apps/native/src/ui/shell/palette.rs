@@ -14,6 +14,9 @@ use wks_native::{
     workspace::tickets::Summary as TicketSummary,
 };
 
+const PLACEHOLDER: &str = "Search sessions, files, messages, tickets, PRs, projects, commands…";
+const BESIDE: &str = "Open a chat beside this one…";
+
 /// Delay after typing stops before asking the hub for tickets and pull requests.
 const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
 /// Approximate row height used to scroll the highlighted row into view.
@@ -75,11 +78,14 @@ enum OmniIcon {
     Provider(Provider),
 }
 
+type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
 #[derive(Clone)]
 enum OmniAction {
     NewSession,
     NewSessionInProject(String),
     SelectSession(SessionId),
+    OpenBeside(SessionId),
     /// A Messages hit: its session, from the roster or (history only) as
     /// the hub named it.
     OpenSearchHit(wks_native::sessions::search::SearchHit),
@@ -94,8 +100,10 @@ enum OmniAction {
     ToggleSidebar,
     /// One setting, found by name.
     OpenSetting(SettingsSection, &'static str),
+    /// What the chat in use does.
+    InChat(Act),
     /// A command with a shortcut of its own.
-    Run(fn(&mut Workspace, &mut Window, &mut Context<Workspace>)),
+    Run(Act),
 }
 
 #[derive(Clone)]
@@ -116,6 +124,8 @@ struct OmniItem {
 
 pub(in crate::ui) struct OmniUi {
     pub open: bool,
+    /// What is picked opens beside the chat in use.
+    beside: bool,
     pub query: Entity<InputState>,
     _watch: gpui::Subscription,
     pub cursor: usize,
@@ -128,10 +138,7 @@ pub(in crate::ui) struct OmniUi {
 
 impl OmniUi {
     pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let query = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search sessions, files, messages, tickets, PRs, projects, commands…")
-        });
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
         let _watch = cx.subscribe_in(
             &query,
             window,
@@ -155,6 +162,7 @@ impl OmniUi {
         );
         Self {
             open: false,
+            beside: false,
             query,
             _watch,
             cursor: 0,
@@ -198,6 +206,15 @@ fn match_rank(query: &str, primary: &str, haystacks: &[&str]) -> Option<u8> {
     }
 }
 
+/// The last part of a path.
+fn folder_of(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_owned()
+}
+
 impl Workspace {
     /// Open or close the `Ctrl+K` omni palette.
     pub(in crate::ui) fn toggle_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,7 +225,26 @@ impl Workspace {
         }
     }
 
+    /// The palette with only the sessions that can open beside the chat in
+    /// use; closed again when it is up.
+    pub(in crate::ui) fn toggle_omni_beside(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.omni.open && self.omni.beside {
+            self.close_omni(window, cx);
+            return;
+        }
+        self.open_omni(window, cx);
+        self.omni.beside = true;
+        self.omni
+            .query
+            .update(cx, |input, cx| input.set_placeholder(BESIDE, window, cx));
+    }
+
     pub(in crate::ui) fn open_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.omni.beside = false;
         self.links.menu = None;
         self.tickets.writes.menu = None;
         self.nav_menu = None;
@@ -224,6 +260,7 @@ impl Workspace {
         self.omni.scroll.set_offset(gpui::Point::default());
         self.omni.query.update(cx, |input, cx| {
             input.set_value("", window, cx);
+            input.set_placeholder(PLACEHOLDER, window, cx);
             input.focus(window, cx);
         });
         // Warm assigned tickets if a tracker is signed in and the list isn't loaded yet.
@@ -251,8 +288,10 @@ impl Workspace {
             .query
             .update(cx, |input, cx| input.set_value("", window, cx));
         if self.screen == Screen::Conversation && !self.new_session {
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
+            self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.composer
+                    .update(cx, |input, cx| input.focus(window, cx))
+            });
         } else {
             window.focus(&self.focus);
         }
@@ -279,7 +318,10 @@ impl Workspace {
     }
 
     fn omni_pr_cwd(&self) -> Option<String> {
-        self.selected_session()
+        let open = self.session_on_screen()?;
+        let mut roster = self.view.sessions.roster.iter();
+        roster
+            .find(|s| s.id.as_str() == open)
             .map(|s| s.cwd.to_string())
             .filter(|cwd| !cwd.is_empty() && self.view.may_call(methods::PR_SEARCH))
     }
@@ -287,7 +329,7 @@ impl Workspace {
     fn schedule_omni_search(&mut self, cx: &mut Context<Self>) {
         let raw = self.omni.query.read(cx).value().trim().to_owned();
         let search_q = raw.trim_start_matches('#').trim().to_owned();
-        if search_q.is_empty() {
+        if search_q.is_empty() || self.omni.beside {
             self.omni.pending = None;
             return;
         }
@@ -296,7 +338,7 @@ impl Workspace {
         if cwd.is_none()
             && !tickets
             && !self.omni_messages_ready(&raw)
-            && !self.omni_files_ready(&raw)
+            && !self.omni_files_ready(&raw, cx)
         {
             self.omni.pending = None;
             return;
@@ -357,6 +399,9 @@ impl Workspace {
         let searching = !query.is_empty();
         let mut items = Vec::new();
         let has_session = self.selected_session().is_some();
+        if self.omni.beside {
+            return self.omni_sessions(query, FILTERED_CAP);
+        }
 
         // 1. Actions
         if !self.demo
@@ -479,7 +524,7 @@ impl Workspace {
 
         let waiting = self
             .next_needing_you(cx)
-            .is_some_and(|id| Some(&id) != self.view.sessions.selected.as_ref());
+            .is_some_and(|id| Some(id.as_str()) != self.session_on_screen());
         // Listed unasked only while there is somewhere to jump.
         if (waiting || searching)
             && let Some(rank) = match_rank(
@@ -504,68 +549,20 @@ impl Workspace {
             });
         }
         if searching {
-            items.extend(self.omni_commands(query));
+            items.extend(self.omni_commands(query, cx));
         }
 
         // 2. Live sessions
-        let p = self.palette();
-        let folder_of = |path: &str| {
-            path.trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(path)
-                .to_owned()
-        };
-        let session_cap = if searching {
+        let cap = if searching {
             FILTERED_CAP
         } else {
             DEFAULT_SESSIONS
         };
-        let mut session_hits = Vec::new();
-        for session in self
-            .view
-            .sessions
-            .roster
-            .iter()
-            .filter(|s| !self.archived(s.id.as_str()))
-        {
-            let title = self.session_title(session);
-            let folder = folder_of(session.cwd.as_str());
-            let provider = session.provider.as_str();
-            let status = self.status_of(session, p).0;
-            if let Some(rank) = match_rank(
-                query,
-                &title,
-                &[&title, &folder, session.cwd.as_str(), provider, status],
-            )
-            // A pasted session id (or its first 8+ characters) finds it;
-            // shorter fragments of an id would match almost anything.
-            .or_else(|| id_matches(session.id.as_str(), query).then_some(4))
-            {
-                let badge = if self.view.sessions.selected.as_ref() == Some(&session.id) {
-                    "Current".into()
-                } else {
-                    status.to_owned()
-                };
-                session_hits.push(OmniItem {
-                    id: format!("session-{}", session.id),
-                    section: OmniSection::Sessions,
-                    title,
-                    subtitle: folder,
-                    badge,
-                    key_prefix: String::new(),
-                    icon: OmniIcon::Provider(session.provider.clone()),
-                    action: OmniAction::SelectSession(session.id.clone()),
-                    rank,
-                });
-            }
-        }
-        session_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
-        items.extend(session_hits.into_iter().take(session_cap));
+        items.extend(self.omni_sessions(query, cap));
 
         // 2a. Files of the project (`search.files`)
         if searching {
-            items.extend(self.omni_files(query));
+            items.extend(self.omni_files(query, cx));
         }
 
         // 2b. Messages: what was said in any session (`sessions.search`).
@@ -943,10 +940,60 @@ impl Workspace {
         items
     }
 
+    fn omni_sessions(&self, query: &str, cap: usize) -> Vec<OmniItem> {
+        let p = self.palette();
+        let mut session_hits = Vec::new();
+        for session in self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .filter(|s| !self.archived(s.id.as_str()))
+            .filter(|s| !self.omni.beside || self.may_open_beside(s.id.as_str()))
+        {
+            let title = self.session_title(session);
+            let folder = folder_of(session.cwd.as_str());
+            let provider = session.provider.as_str();
+            let status = self.status_of(session, p).0;
+            if let Some(rank) = match_rank(
+                query,
+                &title,
+                &[&title, &folder, session.cwd.as_str(), provider, status],
+            )
+            // A pasted session id (or its first 8+ characters) finds it;
+            // shorter fragments of an id would match almost anything.
+            .or_else(|| id_matches(session.id.as_str(), query).then_some(4))
+            {
+                let badge = if self.session_on_screen() == Some(session.id.as_str()) {
+                    "Current".into()
+                } else {
+                    status.to_owned()
+                };
+                session_hits.push(OmniItem {
+                    id: format!("session-{}", session.id),
+                    section: OmniSection::Sessions,
+                    title,
+                    subtitle: folder,
+                    badge,
+                    key_prefix: String::new(),
+                    icon: OmniIcon::Provider(session.provider.clone()),
+                    action: if self.omni.beside {
+                        OmniAction::OpenBeside(session.id.clone())
+                    } else {
+                        OmniAction::SelectSession(session.id.clone())
+                    },
+                    rank,
+                });
+            }
+        }
+        session_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
+        session_hits.truncate(cap);
+        session_hits
+    }
+
     /// Commands that otherwise only have a shortcut or a place of their own.
-    fn omni_commands(&self, query: &str) -> Vec<OmniItem> {
-        type Command = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
-        let zoom: [Command; 3] = [
+    fn omni_commands(&self, query: &str, cx: &App) -> Vec<OmniItem> {
+        let zoom: [Act; 3] = [
             |this, window, cx| {
                 let next = wks_native::shell::navigation::step_interface_scale(
                     this.settings.interface_scale,
@@ -971,7 +1018,16 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 15] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Act); 16] = [
+            (
+                "open-beside",
+                "Open a chat beside this one",
+                "split side by side two chats pane column",
+                "Ctrl+\\",
+                IconName::PanelRight,
+                self.splits_on() && has_session,
+                Workspace::choose_beside_here,
+            ),
             (
                 "open-assistant",
                 &assistant,
@@ -1035,7 +1091,10 @@ impl Workspace {
                 "find text in files code grep",
                 "Ctrl+Shift+F",
                 IconName::Search,
-                self.project_search_reachable(),
+                self.chat_in_use().map_or_else(
+                    || self.project_search_reachable(),
+                    |chat| chat.read(cx).project_search_reachable(),
+                ),
                 Workspace::open_project_search,
             ),
             (
@@ -1102,7 +1161,7 @@ impl Workspace {
                 "Ctrl+R",
                 IconName::Redo,
                 true,
-                |this, _, cx| this.command(crate::ui::Command::Refresh, cx),
+                |this, _, cx| this.command(Command::Refresh, cx),
             ),
             (
                 "quit",
@@ -1127,7 +1186,12 @@ impl Workspace {
                     badge: shortcut.into(),
                     key_prefix: String::new(),
                     icon: OmniIcon::Name(icon),
-                    action: OmniAction::Run(run),
+                    action: match id {
+                        "find-in-chat" | "open-editor" | "search-project" | "focus-composer" => {
+                            OmniAction::InChat(run)
+                        }
+                        _ => OmniAction::Run(run),
+                    },
                     rank,
                 })
             })
@@ -1181,7 +1245,7 @@ impl Workspace {
         self.show_screen(Screen::Conversation, window, cx);
         let id: SessionId = hit.session_id.as_str().into();
         if self.view.sessions.roster.iter().any(|s| s.id == id) {
-            self.command(Command::Select(id), cx);
+            self.go_to_session(id, window, cx);
         } else {
             // Only History knows it: open it as History does.
             self.command(
@@ -1197,10 +1261,14 @@ impl Workspace {
         }
         if hit.kind == "reference" {
             // An attached issue or pull request: no message says it.
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
+            self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.composer
+                    .update(cx, |input, cx| input.focus(window, cx))
+            });
         } else {
-            self.find_hit(hit, query, window, cx);
+            self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.find_hit(hit, query, window, cx)
+            });
         }
     }
 
@@ -1216,10 +1284,13 @@ impl Workspace {
             OmniAction::NewSessionInProject(path) => self.new_agent_in_project(path, window, cx),
             OmniAction::SelectSession(id) => {
                 self.show_screen(Screen::Conversation, window, cx);
-                self.command(Command::Select(id), cx);
-                self.composer
-                    .update(cx, |input, cx| input.focus(window, cx));
+                self.go_to_session(id, window, cx);
+                self.with_chat_in_use(window, cx, |chat, window, cx| {
+                    chat.composer
+                        .update(cx, |input, cx| input.focus(window, cx))
+                });
             }
+            OmniAction::OpenBeside(id) => self.open_beside(id.as_str(), window, cx),
             OmniAction::OpenSearchHit(hit) => {
                 let found = self.view.sessions.search.ready();
                 let query = found.map_or_else(String::new, |found| found.query.clone());
@@ -1229,6 +1300,11 @@ impl Workspace {
             OmniAction::OpenScreen(screen) => match screen {
                 Screen::Projects | Screen::Settings | Screen::DesignSystem => {
                     self.show_screen(screen, window, cx)
+                }
+                other if other.of_session() => {
+                    self.with_chat_in_use(window, cx, |chat, window, cx| {
+                        chat.open_feature(other, window, cx)
+                    })
                 }
                 other => self.open_feature(other, window, cx),
             },
@@ -1244,7 +1320,13 @@ impl Workspace {
                 }
                 window.focus(&self.focus);
             }
-            OmniAction::ToggleTerminal => self.toggle_terminal(window, cx),
+            OmniAction::ToggleTerminal => self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.toggle_terminal(window, cx)
+            }),
+            OmniAction::InChat(command) => self.with_chat_in_use(window, cx, |chat, window, cx| {
+                window.focus(&chat.focus);
+                command(chat, window, cx)
+            }),
             OmniAction::OpenSetting(section, title) => {
                 self.open_setting(section, title, window, cx)
             }
@@ -1331,9 +1413,19 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_omni_action(action.clone(), window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            let action = match action.clone() {
+                                OmniAction::SelectSession(id)
+                                    if event.modifiers().secondary() && this.splits_on() =>
+                                {
+                                    OmniAction::OpenBeside(id)
+                                }
+                                action => action,
+                            };
+                            this.run_omni_action(action, window, cx)
+                        }),
+                    )
                     .child(icon_el)
                     .when(!item.key_prefix.is_empty(), |d| {
                         d.child(
@@ -1403,7 +1495,9 @@ impl Workspace {
                 .gap_2()
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
-                .child(if remote_loading {
+                .child(if self.omni.beside && query.is_empty() {
+                    "There is no other session to open.".to_owned()
+                } else if remote_loading {
                     "Searching…".to_owned()
                 } else {
                     format!("Nothing matches “{query}”.")
@@ -1483,7 +1577,11 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
                     .child("↑↓ navigate · Enter open · Esc close")
-                    .child(self.omni_scopes()),
+                    .child(if self.omni.beside {
+                        "Sessions".to_owned()
+                    } else {
+                        self.omni_scopes(cx)
+                    }),
             );
         // Sit the search field around eye level (~22% down) rather than hugging
         // the title bar. The card stays top-anchored so it doesn't jump as the

@@ -129,7 +129,10 @@ shares of the room, the one in use), in `native-splits.json` beside the settings
   keep their own rows. `on_screen_as` says which sessions the list marks: the chat in use,
   and more quietly those beside it.
 - `Workspace::on_screen` is what counts as looking at a session (finished-turn marks).
-- `Command::Select` through `Workspace::command` opens a chat by itself and leaves the
-  split; `select_session` does not.
+- To show a session, use `go_to_session`: its chat when that is on screen, else it opens by
+  itself. `Command::Select` through `Workspace::command` always leaves the split;
+  `select_session` never does.
+- What acts on "this chat" from the window (the switcher's commands, the keyboard after a
+  dialog) goes through `with_chat_in_use`; `session_in_use` is the session it is on.
 - To see one: `native-harness serve --rich-transcript --sidebar-mix --sessions 6`, then
   `scripts/smoke.py --bus ... --no-input --split demo-0000 demo-0002`.

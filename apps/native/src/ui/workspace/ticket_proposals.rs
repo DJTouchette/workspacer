@@ -764,11 +764,11 @@ impl Workspace {
                             true,
                         )
                         .debug_selector(|| "proposal-session".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.new_session = false;
-                            this.screen = Screen::Conversation;
-                            this.command(Command::Select(session.clone()), cx);
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.pick_session(session.clone(), false, window, cx);
+                            },
+                        ))
                     })),
             )
             .child(reason)
