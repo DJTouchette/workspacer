@@ -50,6 +50,9 @@ export const files = (w) => (w.st && w.st.files) || [];
 export const stagedCount = (w) => files(w).filter(hasStaged).length;
 /** What Stage all would take: not a conflict nobody resolved. */
 export const stageable = (w) => files(w).filter((f) => hasUnstaged(f) && (!f.conflict || f.conflict === 'resolved')).length;
+/** Whether `branch`'s `head` is what is checked out as last read. Before the
+ *  first commit the status names no branch, and there is only the one. */
+export const isAt = (w, branch, head) => (w.st.head || null) === (head || null) && (!head || (w.st.branch || null) === (branch || null));
 export const unpublished = (w) => !!w.st && !!w.st.branch && !!w.st.head && !w.st.upstream;
 
 /** Why nothing can be committed yet, when a conflict is why. */
@@ -126,7 +129,10 @@ export function stage(w, f, on) {
     // A rename is two files to git: the new name, and the old one gone.
     if (!on && f && f.orig_path && column(f.staged) === 'R') {
       // One is done by now, whatever becomes of the other.
-      try { await call(method, { cwd: w.s.cwd, path: f.orig_path }, STAGE_MS); } catch (e) { throw Object.assign(e, { sent: true }); }
+      try { await call(method, { cwd: w.s.cwd, path: f.orig_path }, STAGE_MS); } catch (e) {
+        if (['offline', 'timeout'].includes(errText(e))) throw Object.assign(e, { sent: true });
+        throw new Error(`The new name was unstaged, the old one was not: ${errText(e)}`);
+      }
     }
     const left = r && Array.isArray(r.skipped) ? r.skipped.length : 0;
     if (left) w.said = ['warning', `Staged everything but ${left === 1 ? '1 file whose conflicts' : `${left} files whose conflicts`} are not resolved.`];

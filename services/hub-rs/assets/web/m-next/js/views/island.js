@@ -15,7 +15,7 @@ import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } fr
 import { openTasks } from './tasks.js';
 import { filePatch } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
-import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork } from '../work.js';
+import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork, isAt } from '../work.js';
 import { workSheet, remoteBar } from './commit.js';
 
 /** What the session's menu in the list offers and this one does not have in
@@ -323,7 +323,7 @@ function showChanges(s, now, branch, base) {
     for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => {
       picked.set(s.cwd, b.dataset.view); close();
       // Committed or pulled meanwhile: what the branch changes is read again.
-      if (b.dataset.view === 'branch' && w && w.st && (w.st.head !== branch.head || w.st.branch !== branch.branch || JSON.stringify(w.st.files) !== was)) openChanges(s);
+      if (b.dataset.view === 'branch' && w && w.st && (!isAt(w, branch.branch, branch.head) || JSON.stringify(w.st.files) !== was)) openChanges(s);
       else showChanges(s, now, branch);
     };
     for (const b of el.querySelectorAll('[data-base]')) b.onclick = async () => {

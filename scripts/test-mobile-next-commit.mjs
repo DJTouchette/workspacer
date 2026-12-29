@@ -96,6 +96,9 @@ check('the Branch view pushes the branch it names', /data-push/.test(bar()));
 folder.branch = 'main'; await work.read(w);
 check('and no other at the same commit', !/data-push/.test(bar()) && /Look again/.test(bar()), bar());
 
+w = await reset({ branch: null, head: null, upstream: null, ahead: 0 });
+check('a repository without a commit has not moved', !/Look again/.test(remoteBar(w, { branch: 'main', head: null }, () => {}).html));
+
 // ── refusals and lost answers ─────────────────────────────────────────────
 w = await reset(); replies.set('git.push', () => { throw new Error('Push was rejected because the remote has changes this branch does not have.'); });
 check('a refused push says why', !await work.push(w) && w.said[0] === 'error' && /rejected/.test(w.said[1]) && of('git.push').length === 1);
@@ -122,6 +125,9 @@ check('a rename is unstaged by both its names', JSON.stringify(of('git.unstage')
 replies.set('git.unstage', ({ path: p }) => { if (p === 'old.js') throw new Error('offline'); return { ok: true }; });
 await work.stage(w, w.st.files[0], false);
 check('half of one is not called nothing', /may have been unstaged/.test(w.said[1]), w.said);
+replies.set('git.unstage', ({ path: p }) => { if (p === 'old.js') throw new Error('index.lock: File exists'); return { ok: true }; });
+await work.stage(w, w.st.files[0], false);
+check('and what git refused of it is said', w.said[0] === 'error' && /old one was not: index.lock/.test(w.said[1]), w.said);
 calls.length = 0; await work.stage(w, null, true);
 check('all of it is the whole repository', of('git.stage')[0].path === '/r');
 replies.set('git.stage', () => ({ ok: true, skipped: ['x', 'y'] })); await work.stage(w, null, true);

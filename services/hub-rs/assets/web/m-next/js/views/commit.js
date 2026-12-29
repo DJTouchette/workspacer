@@ -140,7 +140,7 @@ function follow(w, draw) {
  *  first: what is pushed is the branch the sheet names. */
 export function remoteBar(w, { branch, head }, again) {
   let stop = () => {};
-  const html = () => (w.busy || !w.st || (w.st.head === head && (w.st.branch || null) === (branch || null)) ? actionsHtml(w, false)
+  const html = () => (w.busy || !w.st || work.isAt(w, branch, head) ? actionsHtml(w, false)
     : `${w.said ? actionsHtml({ ...w, st: {} }, false) : ''}<button class="btn block" data-again>What is checked out has moved. Look again</button>`);
   return {
     html: `<div class="chgdo" data-actions>${html()}</div>`,
