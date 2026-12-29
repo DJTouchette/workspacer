@@ -256,7 +256,11 @@ impl SettingsSection {
             ),
         ];
         const BACKGROUND: &[SettingsGroup] = &[
-            group("SESSIONS", HUB, &["prewarm-resume", "artifact-cleanup"]),
+            group(
+                "SESSIONS",
+                HUB,
+                &["keep-awake", "prewarm-resume", "artifact-cleanup"],
+            ),
             group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
         ];
         const INTEGRATIONS: &[SettingsGroup] = &[
@@ -1099,6 +1103,15 @@ impl Workspace {
             "artifact cleanup worktree disk space node_modules target build dist delete reclaim prune cleanup-agents",
             Layout::Block,
             self.render_artifact_cleanup(cx),
+        ));
+        entries.push(Entry::new(
+            S::Background,
+            "keep-awake",
+            "Keep the computer awake while agents work",
+            "The hub's computer does not go to sleep while an agent, a background task or a job works, and may again a minute after the last one stops. Waiting for you does not count. The screen still turns off and locks. Don't rely on it with a laptop's lid closed: most go to sleep anyway. Linux needs systemd 257 or later.",
+            "keep awake stay awake sleep suspend standby hibernate inhibit caffeinate caffeine power battery laptop lid overnight",
+            Layout::Row,
+            self.render_keep_awake(cx),
         ));
         entries.push(Entry::new(
             S::Background,

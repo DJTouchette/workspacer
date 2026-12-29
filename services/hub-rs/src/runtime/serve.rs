@@ -74,6 +74,7 @@ pub(super) async fn run(
         quiescence,
         quiescence_task: sampler_task,
         idle_host,
+        keep_awake,
         mut relay_owner,
         remote,
         upstream_caller,
@@ -530,6 +531,9 @@ pub(super) async fn run(
     quiescence.close();
     if let Some(task) = quiescence_task {
         let _ = task.await;
+    }
+    if let Some(owner) = keep_awake {
+        owner.close().await;
     }
     if let Some((owner, task)) = idle_host {
         owner.close();
