@@ -78,13 +78,23 @@ static AGENTS: Mutex<Vec<(Id, String)>> = Mutex::new(Vec::new());
 static METER: Mutex<Option<Meter>> = Mutex::new(None);
 
 /// The engine started, or picked up again, the process `pid` for `session`.
-/// Call while the process cannot have been replaced: right after starting it,
-/// or on the word of the shim that still holds it.
+/// Call while the process cannot have been replaced: right after starting it.
 pub(crate) fn note_agent(session: &str, pid: u32) {
-    let Some(process) = table::one(pid) else {
-        return;
-    };
-    let id = id(&process);
+    if let Some(process) = table::one(pid) {
+        note(session, id(&process));
+    }
+}
+
+/// [`note_agent`] for the agent `pid` of the shim `shim`. The shim outlives
+/// its agent and goes on naming the pid, which may be a stranger's by then:
+/// only the shim's own child counts.
+pub(crate) fn note_shims_agent(session: &str, pid: u32, shim: u32) {
+    if let Some(process) = table::one(pid).filter(|process| process.parent == shim) {
+        note(session, id(&process));
+    }
+}
+
+fn note(session: &str, id: Id) {
     let mut agents = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
     agents.retain(|(known, _)| *known != id);
     agents.push((id, session.to_owned()));
@@ -158,6 +168,9 @@ struct Meter {
     /// Whose each process was at the last read.
     owners: HashMap<Id, String>,
     trails: HashMap<String, VecDeque<Reading>>,
+    /// Time counted for children that were gone at the last read, whose
+    /// parents had not shown it as collected yet.
+    owed: HashMap<Id, u64>,
     loads: Vec<Load>,
 }
 
@@ -187,9 +200,18 @@ impl Meter {
                 .extend(read.get(*id).filter(|p| !p.exited));
         }
 
+        let over = |last: &Read| read.at.saturating_duration_since(last.at);
+        // A mean over a longer time than that says nothing about now, so
+        // measuring starts again.
+        if self.last.as_ref().is_some_and(|last| over(last) > WINDOW) {
+            self.last = None;
+            self.trails.clear();
+            self.owed.clear();
+        }
         if let Some(last) = &self.last {
-            let over = read.at.saturating_duration_since(last.at);
-            let used = used(last, &read);
+            let over = over(last);
+            let (used, owed) = used(last, &read, &self.owed);
+            self.owed = owed;
             let mut by_session: HashMap<&str, HashMap<String, u64>> = HashMap::new();
             for (id, session) in &owners {
                 let programs = by_session.entry(session).or_default();
@@ -204,11 +226,9 @@ impl Meter {
                     over,
                     used,
                 });
-                // The newest stays however long ago the last read was.
-                while trail.len() > 1
-                    && trail
-                        .front()
-                        .is_some_and(|r| read.at.saturating_duration_since(r.at) >= WINDOW)
+                while trail
+                    .front()
+                    .is_some_and(|r| read.at.saturating_duration_since(r.at) >= WINDOW)
                 {
                     trail.pop_front();
                 }
@@ -296,16 +316,24 @@ fn owners(
     before: &HashMap<Id, String>,
     engine: u32,
 ) -> HashMap<Id, String> {
+    // The engine and what runs it are no session's, also when an agent
+    // started them: a session's use, and stopping it, must not reach them.
+    let mut host: HashSet<u32> = HashSet::from([engine]);
+    let mut above = read.processes.get(&engine).and_then(|p| read.parent(p));
+    while let Some(process) = above.filter(|process| host.insert(process.pid)) {
+        above = read.parent(process);
+    }
     let mut owners: HashMap<Id, String> = before
         .iter()
         .chain(agents.iter().map(|(id, session)| (id, session)))
-        .filter(|(id, _)| read.has(**id))
+        .filter(|(id, _)| read.has(**id) && !host.contains(&id.0))
         .map(|(id, session)| (*id, session.clone()))
         .collect();
     let engine_group = read.processes.get(&engine).map_or(0, |p| p.group);
     // Oldest first, so that whose a shared group is never depends on the
     // order of a map.
     let mut processes: Vec<&Process> = read.processes.values().collect();
+    processes.retain(|p| !host.contains(&p.pid));
     processes.sort_by_key(|p| (p.started, p.pid));
     loop {
         let known = owners.len();
@@ -320,7 +348,7 @@ fn owners(
                 }
                 // Whatever the engine started that is not an agent (git, a
                 // version check) is no session's.
-                if process.pid == engine
+                if host.contains(&process.pid)
                     || no_ones.contains(&process.pid)
                     || line.len() > read.processes.len()
                 {
@@ -362,8 +390,13 @@ fn owners(
 }
 
 /// The CPU time each process used between two reads, with that of children
-/// it collected meanwhile.
-fn used(last: &Read, read: &Read) -> HashMap<Id, u64> {
+/// it collected meanwhile; and what is still owed (see [`Meter::owed`]).
+///
+/// A read takes a while: a child can be gone when its turn comes and not yet
+/// be in what its parent, read before, had collected. What was counted of it
+/// is then subtracted at the next read; no later, because some parents never
+/// collect.
+fn used(last: &Read, read: &Read, owed: &HashMap<Id, u64>) -> (HashMap<Id, u64>, HashMap<Id, u64>) {
     // What a parent collects is a child's whole life, of which the part up
     // to the last read was counted while it ran.
     let mut counted: HashMap<Id, u64> = HashMap::new();
@@ -382,24 +415,31 @@ fn used(last: &Read, read: &Read) -> HashMap<Id, u64> {
             at = last.parent(parent);
         }
     }
-    read.processes
+    let mut still_owed = HashMap::new();
+    let used = read
+        .processes
         .values()
         .map(|process| {
             let id = id(process);
             let used = match last.get(id) {
                 Some(before) => {
+                    let collected = process.waited.saturating_sub(before.waited);
+                    let of = |map: &HashMap<Id, u64>| map.get(&id).copied().unwrap_or(0);
+                    let collected_now = collected.saturating_sub(of(owed));
+                    let left = of(&counted).saturating_sub(collected_now);
+                    if left > 0 {
+                        still_owed.insert(id, left);
+                    }
                     process.cpu.saturating_sub(before.cpu)
-                        + process
-                            .waited
-                            .saturating_sub(before.waited)
-                            .saturating_sub(counted.get(&id).copied().unwrap_or(0))
+                        + collected_now.saturating_sub(of(&counted))
                 }
                 // It started since.
                 None => process.cpu + process.waited,
             };
             (id, used)
         })
-        .collect()
+        .collect();
+    (used, still_owed)
 }
 
 #[cfg(test)]

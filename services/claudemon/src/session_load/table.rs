@@ -43,10 +43,10 @@ mod platform {
     }
 
     pub fn one(pid: u32) -> Option<Process> {
-        parse(
-            pid,
-            &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
-        )
+        // A name need not be text: the kernel cuts it at 15 bytes, which can
+        // be in the middle of a character.
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        parse(pid, &String::from_utf8_lossy(&stat))
     }
 
     /// `pid (comm) state ppid pgrp …`. The name may hold anything, spaces
@@ -233,7 +233,16 @@ mod platform {
         list(Some(pid)).pop()
     }
 
+    /// Now, as `FILETIME` counts: 100 ns since 1601.
+    fn now() -> u64 {
+        const TO_1970: u64 = 116_444_736_000_000_000;
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(u64::MAX, |since| TO_1970 + (since.as_nanos() / 100) as u64)
+    }
+
     fn list(only: Option<u32>) -> Vec<Process> {
+        let asked = now();
         // SAFETY: no pointers.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
@@ -248,7 +257,9 @@ mod platform {
         let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) };
         while more != 0 {
             if only.is_none_or(|pid| pid == entry.th32ProcessID) {
-                found.extend(timed(&entry));
+                // One created since took over a listed pid: the entry's
+                // name and parent are not its.
+                found.extend(timed(&entry).filter(|p| p.started <= asked));
             }
             more = unsafe { Process32NextW(snapshot.0, &mut entry) };
         }

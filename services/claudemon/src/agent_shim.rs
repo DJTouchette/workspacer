@@ -1623,7 +1623,11 @@ pub mod shim {
         tokio::spawn(write_loop(write, command_rx, stdin_pump));
         tokio::spawn(read_loop(lines, carry, stdout_pump, stderr_pump, exit_tx));
         note_live(&found.record.session_id, true);
-        crate::session_load::note_agent(&found.record.session_id, child_pid);
+        crate::session_load::note_shims_agent(
+            &found.record.session_id,
+            child_pid,
+            found.info.shim_pid,
+        );
         Ok((
             ShimProcess {
                 session_id: found.record.session_id.clone(),
