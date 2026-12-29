@@ -213,6 +213,9 @@ jobs:
           cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust
           cargo build --locked --release --manifest-path services/claudemon/Cargo.toml
           cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+          # From its own folder: .cargo/config.toml there links the CRT
+          # statically on Windows, and Cargo looks for it from where it runs.
+          (cd crates/workspacer-shim && cargo build --locked --release)
 
       # Shared Rust backend: one standalone executable, plus the separately
       # usable claudemon executable and the plugin examples.
@@ -232,6 +235,7 @@ jobs:
           mkdir -p "$dir"
           cp "services/hub-rs/target/release/workspacer-rust$ext" \
              "services/claudemon/target/release/claudemon$ext" \
+             "crates/workspacer-shim/target/release/wks-shim$ext" \
              "apps/tui/target/release/wks-tui$ext" "$dir/"
           cp "$dir/workspacer-rust$ext" "$dir/workspacer$ext"
           cp -r "plugins/examples" "$dir/examples"
@@ -263,6 +267,10 @@ jobs:
           (/m-next/). examples/ contains optional plugins. External
           provider CLIs and plugin sidecars may need their own runtimes,
           including Node.
+
+          Each agent runs under wks-shim, so it keeps working if the hub
+          crashes and is there again when the hub is back (within 30 minutes).
+          Keep it beside `workspacer`.
 
               ./workspacer status
               ./workspacer install-cli
