@@ -550,7 +550,17 @@ async fn the_session_on_screen_rings_only_while_the_user_is_away() {
     assert_eq!(app.toast(), Some("something said once"));
     app.toast = None;
     assert_eq!(app.toast(), Some("Work completed: /repo"));
-    app.alerted = None;
+    for (mode, shown) in [
+        ("approval", Some("Approval needed: /repo")),
+        ("responding", None),
+    ] {
+        app.set_agents(vec![
+            agent_cwd("s1", "/repo", mode),
+            agent_cwd("s2", "/api", "input"),
+        ]);
+        assert_eq!(app.toast(), shown, "answered, it is over");
+    }
+    app.rings.clear();
     app.alerts = Alerts::Off;
     assert_eq!(turn_ends(&mut app), 0);
     assert_eq!(app.toast(), None);

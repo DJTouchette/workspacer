@@ -48,6 +48,8 @@ pub struct Alert {
     pub about: Option<String>,
 }
 
+const SITE: &str = "A site needs your OK";
+
 /// What became of `new` since it was `old` that the user should hear of.
 pub fn alert(old: &Agent, new: &Agent, fleet: &[Agent]) -> Option<Alert> {
     // A linked machine out of reach: this is its last known state.
@@ -57,7 +59,10 @@ pub fn alert(old: &Agent, new: &Agent, fleet: &[Agent]) -> Option<Alert> {
     if new.is_waiting() {
         return request(old, new).map(|title| Alert {
             title,
-            about: wants(new),
+            about: match new.site.as_deref() {
+                Some(site) if new.site != old.site && title == SITE => Some(asks_site(site)),
+                _ => wants(new),
+            },
         });
     }
     let was_working = old.is_busy() || old.is_waiting();
@@ -94,19 +99,25 @@ pub fn alert(old: &Agent, new: &Agent, fleet: &[Agent]) -> Option<Alert> {
 fn request(old: &Agent, new: &Agent) -> Option<&'static str> {
     // The mode may come ahead of the request itself: that is told once.
     let told = |mode| old.mode == mode && old.pending.is_none();
-    if new.approval().is_some() {
-        let news = !same_approval(old, new) && !told(SessionMode::Approval);
-        return news.then_some("Approval needed");
+    if new.approval().is_some() && !same_approval(old, new) && !told(SessionMode::Approval) {
+        return Some("Approval needed");
     }
     if let Some(questions) = new.questions().filter(|questions| !questions.is_empty()) {
         let before = old.questions().map(question_fingerprint);
-        let news = before != Some(question_fingerprint(questions)) && !told(SessionMode::Question);
-        return news.then_some("Your answer is needed");
+        if before != Some(question_fingerprint(questions)) && !told(SessionMode::Question) {
+            return Some("Your answer is needed");
+        }
+    }
+    if new.site.is_some() && new.site != old.site {
+        return Some(SITE);
+    }
+    if new.pending.is_some() || old.is_waiting() {
+        return None;
     }
     match new.mode {
-        SessionMode::Approval => (!old.is_waiting()).then_some("Approval needed"),
-        SessionMode::Question => (!old.is_waiting()).then_some("Your answer is needed"),
-        _ => (new.site != old.site).then_some("A site needs your OK"),
+        SessionMode::Approval => Some("Approval needed"),
+        SessionMode::Question => Some("Your answer is needed"),
+        _ => None,
     }
 }
 
@@ -247,6 +258,8 @@ pub enum Around {
     Terminal,
     /// tmux passes on only what is wrapped for it.
     Tmux,
+    /// GNU screen, or a tmux that calls itself that: only the bell is sure.
+    Screen,
     /// The Linux console: it has no notifications, and prints what it does
     /// not know.
     Console,
@@ -256,10 +269,18 @@ impl Around {
     pub fn read() -> Self {
         if std::env::var_os("TMUX").is_some() {
             Self::Tmux
-        } else if std::env::var_os("TERM").is_some_and(|term| term == "linux") {
-            Self::Console
         } else {
-            Self::Terminal
+            Self::of(&std::env::var("TERM").unwrap_or_default())
+        }
+    }
+
+    /// By `TERM`, which unlike `TMUX` comes along over ssh.
+    fn of(term: &str) -> Self {
+        match term {
+            "linux" => Self::Console,
+            _ if term.starts_with("tmux") => Self::Tmux,
+            _ if term.starts_with("screen") => Self::Screen,
+            _ => Self::Terminal,
         }
     }
 
@@ -287,7 +308,7 @@ impl Command for Rung {
             match self.1 {
                 Around::Terminal => write!(f, "\x1b]9;{text}\x1b\\")?,
                 Around::Tmux => write!(f, "\x1bPtmux;\x1b\x1b]9;{text}\x1b\x1b\\\x1b\\")?,
-                Around::Console => {}
+                Around::Console | Around::Screen => {}
             }
         }
         f.write_char('\x07')
@@ -377,6 +398,8 @@ mod tests {
         both.site = site.site.clone();
         assert_eq!(title(&site, &both), Some("Approval needed"));
         assert_eq!(title(&both, &site), None);
+        // The site comes while the approval is still open.
+        assert_eq!(title(&asks, &both), Some("A site needs your OK"));
     }
 
     #[test]
@@ -485,6 +508,15 @@ mod tests {
             "\x1bPtmux;\x1b\x1b]9;hi\x1b\x1b\\\x1b\\\x07"
         );
         assert_eq!(written(Some("hi"), Around::Console), "\x07");
+        for (term, around) in [
+            ("xterm-ghostty", Around::Terminal),
+            ("tmux-256color", Around::Tmux),
+            ("screen-256color", Around::Screen),
+            ("linux", Around::Console),
+        ] {
+            assert_eq!(Around::of(term), around);
+            assert_eq!(around.reports_focus(), around == Around::Terminal);
+        }
     }
 
     #[test]

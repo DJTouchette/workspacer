@@ -95,7 +95,7 @@ in `fold_fleet` over the list before and after, so a row seen for the first time
 `App::rings`, which only `event_loop::run` hands to the terminal, after a draw:
 nothing else may write to stdout while ratatui owns it. Whether the user is there
 is `Presence`: the terminal's focus events, assumed focused until the first one,
-or under tmux (which passes none on by default) a key in the last minute. The
+or under tmux and screen (which pass none on by default) a key in the last minute. The
 header shows `App::alerted` under any live toast, so an alert never hides an
 error that is said once. Session names and questions are agent-written, so all text for an
 escape sequence goes through `alerts::plain`.
