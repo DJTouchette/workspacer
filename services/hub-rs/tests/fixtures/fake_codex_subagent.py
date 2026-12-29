@@ -118,6 +118,8 @@ class Server(http.server.BaseHTTPRequestHandler):
                     # As the real one does: the source is read, and the copy
                     # is a rollout of its own.
                     source = rollout(params["threadId"])
+                    with (root / "codex-forks.jsonl").open("a") as output:
+                        output.write(json.dumps(params) + "\n")
                     if (root / "codex-cannot-fork").exists() or source is None:
                         send({"jsonrpc": "2.0", "id": request["id"], "error": {
                             "code": -32600, "message": "Invalid request: unknown variant `thread/fork`"}})

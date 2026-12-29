@@ -81,9 +81,11 @@ impl ProviderAdapter for CodexAdapter {
         }
         let access = launch_access(payload);
         // A thread that was ever at another level keeps that sandbox when it is
-        // resumed or forked, so `ask` has to be stated there.
+        // resumed or forked, so `ask` has to be stated there. One from outside
+        // Workspacer may have been at any level.
         let source = payload.resume.as_deref();
         let left_ask = access != CodexAccess::Ask
+            || payload.outside.is_some()
             || source.is_some_and(|source| codex_rollout::access_for(source).is_some());
         codex_rollout::record_access(session_id, left_ask.then_some(access));
         if let Some(tid) = &resume_thread {

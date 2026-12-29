@@ -918,7 +918,9 @@ continues one, always as a fork, never as a resume: `--resume <id>` and
 `thread/resume` append to the original, and the original must keep its bytes and
 mtime. The spawn payload's `outside: {session, transcript}` makes the engine
 refuse anything but a fork of that file (`daemon/outside.rs`), and a Codex
-without `thread/fork` is refused with "Update Codex". Claude writes a fork's
+without `thread/fork` is refused with "Update Codex". Codex gives a fork the
+access its source ran with, unknown here, so a copy from outside always states its
+own level, `ask` included (`providers/codex/adapter.rs`). Claude writes a fork's
 transcript only with the first message, so a copy closed before that has
 nothing to resume: the launch record keeps `metadata.forkedFrom.outside`, each
 resume repeats it, and the engine copies the original again while the copy is

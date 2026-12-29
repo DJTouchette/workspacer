@@ -500,6 +500,15 @@ async fn run(root: PathBuf) {
     fixture.send(&thread, "and in French?").await.unwrap();
     until("second codex turn", async || fixture.turns().len() == 2).await;
     assert_eq!(fixture.turns()[0], fixture.turns()[1]);
+    // Codex gives a copy the access its original had, so each says its own.
+    let log = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let forked: Value = serde_json::from_str(log("codex-forks.jsonl").trim()).unwrap();
+    assert_eq!(forked["sandbox"], "workspace-write", "{forked}");
+    assert_eq!(forked["approvalPolicy"], "on-request", "{forked}");
+    for turn in log("codex-turns.jsonl").lines() {
+        let turn: Value = serde_json::from_str(turn).unwrap();
+        assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite", "{turn}");
+    }
     originals.unchanged("resuming the Codex copy");
     assert_eq!(fixture.listed().await, [SECOND, GONE]);
 
