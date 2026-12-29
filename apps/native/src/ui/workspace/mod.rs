@@ -8,6 +8,7 @@ pub(super) mod drafts;
 pub(super) mod explorer;
 pub(super) mod file_viewer;
 pub(super) mod merged;
+mod pr_comments;
 pub(super) mod pr_diff;
 pub(super) mod pr_inbox;
 pub(super) mod pr_merge;

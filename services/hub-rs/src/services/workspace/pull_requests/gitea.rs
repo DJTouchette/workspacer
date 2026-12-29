@@ -549,6 +549,7 @@ impl GitProvider for Gitea {
         target: &ReviewTarget,
         review: &NewReview<'_>,
     ) -> Result<Sent> {
+        let comments: Vec<Value> = review.comments.iter().map(|c| c.gitea()).collect();
         let node = self
             .post(
                 pr,
@@ -561,6 +562,7 @@ impl GitProvider for Gitea {
                     },
                     "body": review.body,
                     "commit_id": target.head,
+                    "comments": comments,
                 }),
             )
             .await?;

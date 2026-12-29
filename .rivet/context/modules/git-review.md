@@ -429,6 +429,15 @@ request service or a ticket service.
   of the hub's configured projects plus the folders the client names, asks
   each provider host once, and reports a failure per source, never for the
   whole answer. Nothing polls it.
+- `pr.diff` (`pull_requests/diff.rs`) reads the head before and after the files
+  and answers for one commit. Azure DevOps serves no patches: it compares the
+  blobs of the newest iteration itself.
+- `pr.submitReview`'s `comments` (`pull_requests/line_comments.rs`): GitHub and
+  Gitea take them inside the review. GitLab and Azure DevOps take them one by
+  one before it, and a stop half way answers `partial` with how many are there,
+  never an error, which would invite sending them twice. GitLab names an
+  unchanged line by both sides' numbers (`otherLine`); Azure DevOps wants the
+  file's `changeTrackingId` in the newest iteration.
 - `pr.submitReview` (`pull_requests/review.rs`) is owner only: an
   authenticated host connection, trusted, operator scope, no plugin. A session
   token is operator scope too, so scope alone never decides. It is one of

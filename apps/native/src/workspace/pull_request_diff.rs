@@ -1,5 +1,6 @@
 //! What a pull request changes, as `pr.diff` answers.
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// The most of its files kept from one answer.
 const MAX_FILES: usize = 3000;
@@ -11,6 +12,8 @@ pub struct PrDiff {
     pub files: Vec<PrFile>,
     /// It changes more files than are here.
     pub truncated: bool,
+    /// The hub can post comments on its lines.
+    pub line_comments: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +57,18 @@ impl PrDiff {
             head: value["head"].as_str().unwrap_or_default().to_owned(),
             files: rows.iter().take(MAX_FILES).filter_map(file).collect(),
             truncated: value["truncated"] == true || rows.len() > MAX_FILES,
+            line_comments: value["lineComments"] == true,
         })
+    }
+
+    /// Paths with more than one entry: a file that became a link.
+    pub fn listed_twice(&self) -> HashSet<&str> {
+        let mut seen = HashSet::new();
+        self.files
+            .iter()
+            .map(|file| file.path.as_str())
+            .filter(|path| !seen.insert(*path))
+            .collect()
     }
 
     /// Lines added and deleted, as far as they are known.

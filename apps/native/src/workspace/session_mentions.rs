@@ -487,6 +487,7 @@ mod tests {
             sent_at: None,
             outdated: false,
             repeated: false,
+            posting: None,
         };
         let roster = [session("me", "", 2), session("x", "One", 1)];
         let offer = offers(&roster, "me", "", |s| s.title().into(), |_| true).remove(0);

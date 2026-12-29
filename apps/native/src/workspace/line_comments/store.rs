@@ -89,6 +89,18 @@ fn merge(base: &LineComment, mine: &LineComment, theirs: &LineComment) -> LineCo
     } else {
         theirs.sent_at
     };
+    merged.posting = if mine.body == theirs.body {
+        // Settled here, it may be out again with another window's review.
+        let newer = mine.posting.is_none() && theirs.posting != base.posting;
+        match mine.posting == base.posting || newer {
+            true => theirs.posting.clone(),
+            false => mine.posting.clone(),
+        }
+    } else if merged.body == mine.body {
+        mine.posting.clone()
+    } else {
+        theirs.posting.clone()
+    };
     let found = |c: &LineComment| (c.lines, c.view.clone(), c.outdated, c.repeated);
     if found(mine) != found(base) {
         (merged.lines, merged.view, merged.outdated, merged.repeated) = found(mine);
@@ -194,6 +206,7 @@ pub fn save(path: &Path, before: &Comments, now: &Comments, at: i64) -> anyhow::
 mod tests {
     use super::super::tests::comment;
     use super::*;
+    use crate::workspace::line_comments::Posting;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("wks-comments-{name}-{}", std::process::id()));
@@ -281,6 +294,24 @@ mod tests {
         // Deleting what one knows of leaves what one does not.
         let after = save(&path, &start, &Comments::new(), 5).unwrap();
         assert_eq!(after, of(&[three, four]));
+    }
+
+    #[test]
+    fn a_settled_review_does_not_clear_a_newer_one() {
+        let sent = |request: Option<&str>| {
+            let mut all = one("pr:x", "Why?");
+            all.get_mut("pr:x").unwrap()[0].posting = request.map(|request| Posting {
+                request: request.into(),
+                nth: 0,
+            });
+            all
+        };
+        let path = scratch("posting");
+        save(&path, &Comments::new(), &sent(Some("new")), 1).unwrap();
+        let kept = save(&path, &sent(Some("old")), &sent(None), 2).unwrap();
+        assert_eq!(kept, sent(Some("new")));
+        let kept = save(&path, &kept, &sent(None), 3).unwrap();
+        assert_eq!(kept, sent(None));
     }
 
     #[test]

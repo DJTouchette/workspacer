@@ -11,10 +11,10 @@
 mod branch;
 mod comment_cards;
 mod comment_form;
-mod comment_list;
+pub(in crate::ui) mod comment_list;
 mod comments;
 mod create_pr;
-mod gutter;
+pub(in crate::ui) mod gutter;
 mod stage_lines;
 pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
 pub(in crate::ui) use comments::counted;

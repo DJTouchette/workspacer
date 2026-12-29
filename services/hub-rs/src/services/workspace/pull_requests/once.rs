@@ -102,6 +102,26 @@ impl Once {
         }
     }
 
+    /// What became of `id`: its result, `sending` while something is being
+    /// sent to `url`, or `unknown` when it was refused, never came, or was
+    /// before the hub last started.
+    pub(super) fn outcome(&self, id: &str, url: &str) -> Result<Value> {
+        let id = id.trim();
+        if id.is_empty() {
+            bail!("requestId is required");
+        }
+        let state = self.0.lock().unwrap();
+        if let Some((_, result)) = state.done.iter().find(|(known, _)| known == id) {
+            return Ok(result.clone());
+        }
+        let url = url.to_lowercase();
+        let status = match state.sending.contains(&url) {
+            true => "sending",
+            false => "unknown",
+        };
+        Ok(json!({"status": status}))
+    }
+
     #[cfg(test)]
     pub(super) fn begin(&self, url: &str) {
         self.0.lock().unwrap().sending.push(url.to_lowercase());

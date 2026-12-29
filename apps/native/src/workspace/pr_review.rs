@@ -2,6 +2,7 @@
 //! the user's own (`pr.inbox`), the review the user submits
 //! (`pr.submitReview`), and the message a reviewing agent starts with.
 use crate::requests::Reply;
+use crate::workspace::line_comments::Side;
 use crate::workspace::pull_requests::{Details, Link, Target};
 use serde_json::{Value, json};
 
@@ -145,6 +146,35 @@ impl Verdict {
     }
 }
 
+/// A comment on lines of the diff, as `pr.submitReview` takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedComment {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub side: Side,
+    pub lines: (u32, u32),
+    /// The last line as the old side counts, when it is unchanged.
+    pub other_line: Option<u32>,
+    pub body: String,
+}
+
+impl PostedComment {
+    fn wire(&self) -> Value {
+        let mut value = json!({"path": self.path, "side": self.side, "line": self.lines.1,
+            "body": self.body});
+        if self.lines.0 != self.lines.1 {
+            value["startLine"] = json!(self.lines.0);
+        }
+        if let Some(path) = &self.old_path {
+            value["oldPath"] = json!(path);
+        }
+        if let Some(line) = self.other_line {
+            value["otherLine"] = json!(line);
+        }
+        value
+    }
+}
+
 /// `pr.submitReview`: the user's own review, sent once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submit {
@@ -153,29 +183,62 @@ pub struct Submit {
     pub body: String,
     /// The commit the user reviewed: the hub refuses when the head moved.
     pub commit: String,
+    pub comments: Vec<PostedComment>,
     /// New for every press of the button, so one press is one review.
     pub request_id: String,
+    /// Send nothing: ask what became of `request_id`.
+    pub check: bool,
 }
 
 impl Submit {
     /// `None` when this machine gives out no random numbers to name it by.
-    pub fn new(pr: Target, verdict: Verdict, body: String, commit: String) -> Option<Self> {
+    pub fn new(
+        pr: Target,
+        verdict: Verdict,
+        body: String,
+        commit: String,
+        comments: Vec<PostedComment>,
+    ) -> Option<Self> {
         Some(Self {
             pr,
             verdict,
             body,
             commit,
+            comments,
             request_id: crate::launch::launch_controller::mint_uuid()?,
+            check: false,
         })
     }
 
+    /// What became of the review sent as `request_id`.
+    pub fn check(pr: Target, request_id: String) -> Self {
+        Self {
+            pr,
+            verdict: Verdict::Comment,
+            body: String::new(),
+            commit: String::new(),
+            comments: Vec::new(),
+            request_id,
+            check: true,
+        }
+    }
+
     pub fn params(&self) -> Value {
-        self.pr.params(json!({
+        let mut params = json!({
             "verdict": self.verdict.wire(),
             "body": self.body.trim(),
             "commit": self.commit,
             "requestId": self.request_id,
-        }))
+        });
+        // An older hub refuses a field it does not know.
+        if !self.comments.is_empty() {
+            let comments: Vec<Value> = self.comments.iter().map(PostedComment::wire).collect();
+            params["comments"] = json!(comments);
+        }
+        if self.check {
+            params["check"] = json!(true);
+        }
+        self.pr.params(params)
     }
 }
 
@@ -187,8 +250,20 @@ pub enum Submitted {
     CommentOnly(String),
     /// Nothing was sent: the pull request is at this commit now.
     Moved(String),
+    /// The first `posted` of `total` line comments arrived, and nothing after them:
+    /// `uncertain` when the next thing sent may have too.
+    Partial {
+        posted: usize,
+        total: usize,
+        message: String,
+        uncertain: bool,
+    },
     /// It may or may not have arrived.
     Uncertain(String),
+    /// Answers to [`Submit::check`]: the hub is still at it, or does not know
+    /// of it (it restarted since, or refused it).
+    Sending,
+    Unknown,
 }
 
 impl Reply for Submitted {
@@ -196,7 +271,15 @@ impl Reply for Submitted {
         let message = || text(reply, "message", 2000);
         match reply["status"].as_str() {
             Some("submitted") => Some(Self::Done),
+            Some("partial") => Some(Self::Partial {
+                posted: reply["posted"].as_u64()? as usize,
+                total: reply["total"].as_u64()? as usize,
+                message: message(),
+                uncertain: reply["uncertain"] == true,
+            }),
             Some("comment-only") => Some(Self::CommentOnly(message())),
+            Some("sending") => Some(Self::Sending),
+            Some("unknown") => Some(Self::Unknown),
             Some("moved") => Some(Self::Moved(text(reply, "head", 64))),
             // An answer this build does not know is no proof either way.
             _ => Some(Self::Uncertain(message())),
