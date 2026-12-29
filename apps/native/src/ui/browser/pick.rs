@@ -296,10 +296,12 @@ impl BrowserPane {
     /// What to do next, and the comment on what was picked.
     pub(super) fn pick_card(&self, ws: &Workspace, cx: &Context<Self>) -> Option<Div> {
         let p = ws.palette();
-        // Out of the way of what it is about.
+        // Out of the way of what it is about, and of the agent asking for a
+        // site, whose card is at the top.
+        let asked = self.browser().is_some_and(|b| !b.asks.is_empty());
         let low = |area: Area| {
             let placed = self.placement();
-            placed.is_some_and(|at| area.y + area.height / 2. > at.height / at.scale / 2.)
+            !asked && placed.is_some_and(|at| area.y + area.height / 2. > at.height / at.scale / 2.)
         };
         let (top, card) = match &self.picking {
             Picking::Off => return None,
