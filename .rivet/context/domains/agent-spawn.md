@@ -355,7 +355,9 @@ records `settings.acpAgent` and `settings.acpAgentName`; a resume refills
 (`spawn_remote` refuses `acp`), and the native app refuses to queue one.
 `launch.models` takes `acpAgent`; `launch.providers` adds one row per agent
 after the built-ins (`check_all` itself is unchanged, so remote readiness still
-sees only built-ins). `acp` is a host-trusted config section:
+sees only built-ins). The native form (`apps/native/src/shell/acp_agents.rs`)
+builds the whole list from a fresh `config.get`, because a save replaces it; it
+never takes env values into its state. `acp` is a host-trusted config section:
 `drop_host_trusted` removes it from a bus `config.save`. Its `env` values are
 the owner's alone: `config::redact_host_secrets` (in the `config.get`,
 `config.reload` and `config.save` handlers, keyed on

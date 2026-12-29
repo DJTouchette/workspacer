@@ -304,6 +304,8 @@ pub(in crate::ui) struct Extras {
     pub jira_jql: Entity<InputState>,
     pub jira_api: String,
     pub jira_applied: Option<wks_native::shell::hub_settings::JiraSettings>,
+    /// Settings' list of ACP agents and the form open on one of them.
+    pub acp: crate::ui::shell::acp_agents::AcpUi,
     /// The GitLab and Gitea forms, in the order of `GitServer::ALL`.
     pub git_servers: [crate::ui::shell::git_servers::GitServerForm; 2],
     /// Settings' "Assistant name" field (`agents.lookout.name`), and the
@@ -610,6 +612,7 @@ impl Extras {
             }),
             jira_api: String::new(),
             jira_applied: None,
+            acp: Default::default(),
             git_servers: crate::ui::shell::git_servers::forms(window, cx),
             assistant_name: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1105,6 +1108,7 @@ impl Workspace {
                 self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
                 self.sync_git_servers(next, window, cx);
+                self.sync_acp_agents(next);
                 self.sync_assistant_folder(window, cx);
                 self.sync_browser_path(window, cx);
                 if matches!(

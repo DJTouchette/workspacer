@@ -234,6 +234,9 @@ fn provider_request(
     };
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("cwd", &cwd.to_string_lossy());
+    if agent.is_some() && params["test"] == true {
+        query.append_pair("test", "true");
+    }
     match &agent {
         Some(agent) => query.append_pair("agent", agent),
         None => query.append_pair("bin", &resolve_spawn_binary(provider, config)),
@@ -247,6 +250,17 @@ fn provider_request(
             payload: None,
         },
     ))
+}
+
+/// `test: true` starts a configured ACP agent on every call and quotes its
+/// stderr, which may hold what its `env` gave it: for the owner alone.
+fn may_test(caller: &crate::Caller, params: &Value) -> anyhow::Result<()> {
+    let owner = caller.keeps_host_trusted_config()
+        && crate::services::workspace::tickets::write::in_person(caller);
+    if params["test"] == true && !owner {
+        anyhow::bail!("Only the server's owner can test an ACP agent.");
+    }
+    Ok(())
 }
 
 fn provider_rows(value: Value) -> Option<Vec<Value>> {
@@ -463,11 +477,12 @@ pub(crate) fn install(
     // One model catalog for every provider. Without `provider` (or with
     // `claude`) it answers Claude's alias catalog object; for another
     // provider, that Provider CLI's typed rows.
-    registrar.handler(methods::LAUNCH_MODELS, move |_, params| {
+    registrar.handler(methods::LAUNCH_MODELS, move |caller, params| {
         let (engine, config) = (engine.clone(), cfg.get());
         let home = home.clone();
         let coordinator = coordinator.clone();
         async move {
+            may_test(&caller, &params)?;
             match params["provider"].as_str().unwrap_or("") {
                 "" | "claude" => {
                     // `profileId`, or the `sessionId` whose account to list.
@@ -731,6 +746,58 @@ mod tests {
         assert_eq!(query["agent"], "gem");
         assert!(!query.contains_key("bin"));
         assert!(!path.contains("opt"));
+        assert!(!query.contains_key("test"));
+        let test =
+            json!({"provider":"acp","acpAgent":"gem","cwd":"","useHomeDirectory":true,"test":true});
+        let (_, command) = provider_request(&test, &config, Some(home.path())).unwrap();
+        let Command::Request { path, .. } = command else {
+            panic!("wrong engine command")
+        };
+        assert!(path.contains("test=true") && path.contains("agent=gem"));
+        // Only the owner's own connection starts one and reads its stderr.
+        let owner = || crate::Caller {
+            call_id: 0,
+            activity_seq: 0,
+            federated: false,
+            connection_id: 0,
+            authenticated_host: true,
+            trusted: true,
+            scope: "operator".into(),
+            plugin_id: String::new(),
+            token_id: String::new(),
+            relay_scope: None,
+            decider: None,
+            hub_service: false,
+        };
+        may_test(&owner(), &test).unwrap();
+        let phone = crate::Caller {
+            authenticated_host: false,
+            ..owner()
+        };
+        may_test(&phone, &json!({"provider":"acp"})).unwrap();
+        for caller in [
+            phone,
+            crate::Caller {
+                federated: true,
+                ..owner()
+            },
+            crate::Caller {
+                plugin_id: "p".into(),
+                ..owner()
+            },
+            // A relay that offers only shared stores.
+            crate::Caller {
+                relay_scope: Some(crate::provider_relay::Scope::Catalog),
+                ..owner()
+            },
+            // A job, which may be an agent's.
+            crate::Caller {
+                hub_service: true,
+                ..owner()
+            },
+        ] {
+            assert!(may_test(&caller, &test).is_err());
+        }
         // A caller cannot name an agent the config does not have, nor hand
         // over a command of its own.
         for params in [
