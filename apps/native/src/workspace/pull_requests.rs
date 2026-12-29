@@ -1,5 +1,6 @@
 //! A session's linked pull request (the hub's `pullRequest` snapshot field)
 //! and the discussion `pr.threads` returns, whichever provider it is on.
+use crate::workspace::pr_merge::MergeOptions;
 use serde_json::Value;
 
 /// Where a link came from: a person, the session's branch, or the agent.
@@ -463,6 +464,8 @@ pub struct Details {
     /// Submitted reviews, oldest first.
     pub reviews: Vec<Review>,
     pub reviews_truncated: bool,
+    /// How the user can finish it; `None` where the hub cannot.
+    pub merge: Option<MergeOptions>,
 }
 
 const MAX_REVIEWS: usize = 100;
@@ -495,6 +498,7 @@ impl Details {
                 .filter(|r| r.verdict != Verdict::Commented || !r.body.is_empty())
                 .collect(),
             reviews_truncated: value["reviewsTruncated"] == true || reviews.len() > MAX_REVIEWS,
+            merge: MergeOptions::parse(&value["merge"]),
         })
     }
 }

@@ -210,7 +210,7 @@ impl Workspace {
                     .when(!open, |d| d.child(summary)),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_plan(compact, cx)));
-        let list_max = (window.viewport_size().height * 0.3).min(px(220.));
+        let list_max = (self.chat_size(window).height * 0.3).min(px(220.));
         Some(
             div()
                 .debug_selector(|| "pinned-plan".into())
