@@ -1535,16 +1535,33 @@ impl ControllerLoop {
                 if topic == events::HUB_PEER_CONNECTED || topic == events::HUB_PEER_DISCONNECTED {
                     if hub.as_deref().is_none_or(str::is_empty) {
                         self.peer_event(&topic, &data);
+                        if topic == events::HUB_PEER_CONNECTED
+                            && let Some(host) = data["peer"].as_str()
+                        {
+                            let resync = data["resync"] == true;
+                            self.reattach_terminals_on(host, resync).await;
+                        }
                     }
                     return;
                 }
                 // A linked machine's session, republished stamped with its
                 // name: keyed to that machine, never taken as this one's.
-                // Its other events (conversation feeds included) are not
-                // followed; the open conversation is polled instead.
+                // Its terminals shown here come the same way. Its other events
+                // (conversation feeds included) are not followed; the open
+                // conversation is polled instead.
                 if let Some(host) = hub.as_deref().filter(|h| !h.is_empty()) {
                     if topic == events::SESSIONS_SNAPSHOT {
                         self.peer_snapshot(host, data);
+                    } else if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
+                        if crate::topology::federation::host_of(shell) == Some(host) {
+                            self.terminal_bytes(shell, &data).await;
+                        }
+                    } else if (topic == events::PTY_EXIT || topic == events::PTY_DESYNC)
+                        && let Some(shell) = crate::wire::dto::session::named_session(&data)
+                        && crate::topology::federation::host_of(shell.as_str()) == Some(host)
+                    {
+                        self.terminal_signal(shell.as_str(), topic == events::PTY_EXIT)
+                            .await;
                     }
                     return;
                 }

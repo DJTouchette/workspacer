@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::controller::*;
 use crate::kernel::{SessionId, methods};
+use crate::topology::federation;
 
 pub(crate) enum ShellStep {
     Created(Result<Value>),
@@ -71,7 +72,7 @@ impl ControllerLoop {
 
     /// Take on a running shell this connection did not start. Shown, it
     /// attaches; until then only its row is kept off the session list.
-    fn adopt_shell(&mut self, agent: String, id: String) {
+    pub(crate) fn adopt_shell(&mut self, agent: String, id: String) {
         use crate::sessions::terminal::{DEFAULT_COLS, DEFAULT_ROWS, Status};
         if id.is_empty() || crate::sessions::terminal::one_off(&agent) {
             return;
@@ -210,15 +211,6 @@ impl ControllerLoop {
                 if self.launching(&agent.as_str().into()) {
                     return;
                 }
-                // A linked machine's session: its shell would be there, and
-                // shell output is not forwarded between hubs.
-                if crate::topology::federation::host_of(&agent).is_some() {
-                    self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some(crate::topology::federation::REMOTE_ONLY_THERE.into());
-                    });
-                    return;
-                }
                 let shell = self.shells.entry(agent.clone()).or_insert_with(|| Shell {
                     id: None,
                     cwd: cwd.clone(),
@@ -286,6 +278,15 @@ impl ControllerLoop {
                 let Some(shell) = self.shells.get_mut(&agent) else {
                     return;
                 };
+                // Its machine is out of reach and its screen stands still:
+                // nothing is typed there unseen.
+                if federation::host_of(&agent).is_some()
+                    && shell.wanted
+                    && shell.id.is_some()
+                    && !shell.attached
+                {
+                    return;
+                }
                 if shell.input.len() + bytes.len() > MAX_TERMINAL_INPUT {
                     self.set_terminal(&agent, |t| {
                         t.error = Some(
@@ -395,10 +396,18 @@ impl ControllerLoop {
             t.error = None;
             t.shell = None;
         });
-        let shown = cwd.clone();
+        let shown = federation::there(&cwd).to_owned();
         self.set_terminal(agent, |t| t.cwd = shown);
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
+        // Its folder names the machine it is on, or it would start here.
+        if federation::machine_of(&cwd) != federation::host_of(&agent) {
+            self.set_terminal(&agent, |t| {
+                t.status = Status::Failed;
+                t.error = Some("This session’s folder is not known.".into());
+            });
+            return;
+        }
         if let Some((params, _)) = crate::sessions::terminal::one_off_params(&agent, cols, rows) {
             self.push_in_flight(Box::pin(async move {
                 let result = backend.call(methods::TERMINALS_CREATE, params).await;
@@ -410,7 +419,12 @@ impl ControllerLoop {
             // The shared default shell, read fresh: a change in Settings (here
             // or on desktop) applies to the next shell; running ones keep theirs.
             // An unreadable setting fails the start rather than guessing a shell.
-            let result = match backend.call(methods::CONFIG_GET, json!({})).await {
+            // A linked machine's shell is the one set there.
+            let config = match federation::host_of(&agent) {
+                Some(host) => format!("hub:{host}/{}", methods::CONFIG_GET),
+                None => methods::CONFIG_GET.to_owned(),
+            };
+            let result = match backend.call(&config, json!({})).await {
                 Ok(config) => {
                     let shell = crate::sessions::terminal::configured_shell(&config);
                     let params = crate::sessions::terminal::create_params(&cwd, cols, rows, &shell);
@@ -759,6 +773,23 @@ impl ControllerLoop {
             {
                 self.create_shell(&agent);
             }
+        }
+    }
+
+    /// A linked machine is back: what is shown of it is attached again, since
+    /// the new link shows nothing yet. A `resync` of the same link still
+    /// shows what was attached.
+    pub(crate) async fn reattach_terminals_on(&mut self, host: &str, resync: bool) {
+        let shown: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(agent, s)| {
+                s.wanted && !(resync && s.attached) && federation::host_of(agent) == Some(host)
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in shown {
+            self.attach_shell(&agent).await;
         }
     }
 
