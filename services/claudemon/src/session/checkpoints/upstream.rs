@@ -67,6 +67,36 @@ pub(crate) struct Carried {
     pub switched: Option<(String, String)>,
 }
 
+/// `carried` less the files that are in the tree `now` as they were in
+/// `since`: what upstream did to those never reached the work tree. HEAD
+/// can move without it (`git reset --soft`), a submodule's checkout is not
+/// moved by a pull, and what was ignored at the start is in neither snapshot.
+pub(crate) async fn landed(
+    repo: &Repo,
+    since: &str,
+    mut carried: Carried,
+    now: &str,
+    deadline: Instant,
+) -> Result<Carried, Skip> {
+    if carried.tree == since {
+        return Ok(carried);
+    }
+    let (upstream, here) = tokio::try_join!(
+        entries(repo, since, &carried.tree, deadline),
+        entries(repo, since, now, deadline),
+    )?;
+    let back: Entries = upstream
+        .into_iter()
+        .filter(|(path, _)| !here.contains_key(path))
+        .map(|(path, (before, _))| (path, before))
+        .collect();
+    if !back.is_empty() {
+        carried.tree = with_entries(repo, &carried.tree, &back, deadline).await?;
+        carried.pulled.retain(|path| !back.contains_key(path));
+    }
+    Ok(carried)
+}
+
 /// Bring what upstream changed between `since` and `head` onto `since`'s
 /// tree. A file that cannot be split keeps the version in the tree
 /// `overlaps_from`.

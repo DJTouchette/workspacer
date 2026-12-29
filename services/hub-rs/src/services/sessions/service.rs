@@ -11,6 +11,7 @@ mod pull_requests;
 mod queue;
 mod references;
 mod send;
+mod sent;
 pub(crate) use send::resume_params;
 mod sidebar_fill;
 mod ticket_decisions;
@@ -74,6 +75,8 @@ struct Sessions {
     /// The resumes of stopped sessions messages started (see
     /// `send::resume_stopped`).
     idle_resumes: send::Resumes,
+    /// Messages sent under their caller's UUID (see `sent`).
+    sent: Arc<sent::Sent>,
     /// Pull request links (see `pull_requests`).
     pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
     /// The ticket changes agents proposed (see `ticket_decisions`).
@@ -121,6 +124,12 @@ pub(crate) async fn install(
         queue: queues,
         announced: Default::default(),
         idle_resumes: Default::default(),
+        sent: Arc::new(sent::Sent::open(
+            options
+                .data_dir
+                .as_ref()
+                .map(|directory| directory.join("sent-messages.json")),
+        )),
         evicted: Default::default(),
         usage_pending: Default::default(),
         turn_ends: Default::default(),
@@ -1507,6 +1516,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
@@ -1639,6 +1649,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
@@ -1741,6 +1752,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
@@ -1859,6 +1871,7 @@ mod projection_tests {
                 queue: Default::default(),
                 announced: Default::default(),
                 idle_resumes: Default::default(),
+                sent: Default::default(),
                 evicted: Arc::new(evicted),
                 usage_pending: Default::default(),
                 turn_ends: Default::default(),
@@ -2028,6 +2041,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
@@ -2222,6 +2236,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
@@ -2327,6 +2342,7 @@ mod projection_tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),

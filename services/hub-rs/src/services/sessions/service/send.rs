@@ -444,7 +444,7 @@ impl Sessions {
             // A spawn that errored may still have started (timeout): never
             // claim the message was refused outright.
             Err(error) => MessageOutcome::Uncertain(anyhow!(
-                "resuming the paused session failed; check it before resending: {error:#}"
+                "resuming the paused session failed; outcome is unknown, check it before resending: {error:#}"
             )),
         })
     }

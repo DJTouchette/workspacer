@@ -175,6 +175,8 @@ export const bus = {
    *  this page detaches when backgrounded and reads a failed dial as a
    *  cold start ("waking"), not an outage. From the bus hello. */
   sleepsWhenIdle: false,
+  /** The hub delivers a message sent twice under one id once. From the hello. */
+  sendsOnce: false,
   /** Dialling a sleep-on-idle host that has not answered yet. */
   waking: false,
   /** Nothing has answered for AWAY_MS of trying. */
@@ -296,6 +298,7 @@ function killSocket(sock) {
 function setConnected(on) {
   if (bus.connected === on) return;
   bus.connected = on;
+  if (on) bus.sendsOnce = false;   // until this hub's hello
   if (on) { clearTimeout(awayTimer); awayTimer = null; bus.away = false; } else { rememberHeard(); lookAway(); }
   emit('state', on);
 }
@@ -525,6 +528,7 @@ function received(text) {
   if (f.op === 'hello') {
     bus.scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
     learnSleepMode(f.sleepsWhenIdle);
+    bus.sendsOnce = f.sendsOnce === true;
     emit('hello', bus.scope);
     // Whoever wanted a first read has claimed it by now: a later call of the
     // same shape is a new question.
