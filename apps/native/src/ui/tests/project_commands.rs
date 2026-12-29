@@ -282,6 +282,10 @@ fn a_command_run_from_the_new_session_form_is_shown(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.show_new_session(window, cx);
             assert!(this.new_session);
+            this.spawn_pending = true;
+            this.run_in_chat(&dev("/work/app"), window, cx);
+            assert!(this.new_session && !this.terminal.open);
+            this.spawn_pending = false;
             this.run_in_chat(&dev("/work/app"), window, cx);
             assert!(!this.new_session && this.terminal.open);
         })

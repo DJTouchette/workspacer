@@ -91,7 +91,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.terminal.menu = None;
-        if self.refuse_remote(cx) {
+        // The form shows what became of a launch on its way: it stays.
+        if self.refuse_remote(cx) || (self.new_session && self.launching()) {
             return;
         }
         let key = run.key();
