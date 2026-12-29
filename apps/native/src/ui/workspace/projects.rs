@@ -16,7 +16,7 @@ pub(in crate::ui) enum PickRow {
     /// The chosen folder, when it is not one of the listed projects, so
     /// reopening the list never hides what is selected.
     Current(String),
-    Project(KnownProject),
+    Project(Box<KnownProject>),
 }
 
 impl PickRow {
@@ -89,6 +89,10 @@ pub(in crate::ui) struct IdentityEditor {
     pub git_base: GitSettings,
     pub git_provider: String,
     pub remote: Entity<InputState>,
+    /// The commands a new worktree is set up with, one per line; `None` when
+    /// the hub has one of several lines, which such a field would break up.
+    pub setup: Option<Entity<InputState>>,
+    pub setup_base: Vec<String>,
 }
 
 /// Picker rows are this tall; the list shows at most this many before it
@@ -260,7 +264,7 @@ impl Workspace {
                         p.matches(&query)
                     }
                 })
-                .map(PickRow::Project),
+                .map(|project| PickRow::Project(Box::new(project))),
         );
         rows
     }
@@ -631,7 +635,7 @@ impl Workspace {
                         }
                         .into();
                     }
-                    (None, Patch::Git(_) | Patch::Settings(..)) => {
+                    (None, Patch::Git(_) | Patch::Setup { .. } | Patch::Settings(_)) => {
                         if self
                             .projects
                             .editor
@@ -784,6 +788,18 @@ impl Workspace {
             .map(|p| p.git.clone())
             .unwrap_or_default();
         let remote = input(&git_base.remote, "origin", window, cx);
+        let setup_base = self
+            .known_project(&path)
+            .map(|p| p.setup)
+            .unwrap_or_default();
+        let setup = setup_base.iter().all(|c| !c.contains('\n')).then(|| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(2, 10)
+                    .placeholder("npm ci")
+                    .default_value(setup_base.join("\n"))
+            })
+        });
         // What the hub sees in the folder, and whether its CLIs are signed in.
         if self.view.shell.connected && !self.demo {
             self.request(WorkspaceRequest::PrDetect { cwd: path.clone() }, cx);
@@ -798,6 +814,8 @@ impl Workspace {
             git_provider: git_base.provider.clone(),
             git_base,
             remote,
+            setup,
+            setup_base,
         });
         cx.notify();
     }
@@ -840,7 +858,7 @@ impl Workspace {
                 return;
             }
         };
-        // Reset clears the name and icon; the git settings stay as they are.
+        // Reset clears the name and icon; the other settings stay as they are.
         let git = if reset {
             editor.git_base.clone()
         } else {
@@ -857,15 +875,31 @@ impl Workspace {
                 }
             }
         };
-        let change = match (identity != editor.base, git != editor.git_base) {
-            (false, false) => {
+        let setup = match &editor.setup {
+            Some(field) if !reset => projects::parse_setup(&field.read(cx).value()),
+            _ => editor.setup_base.clone(),
+        };
+        let mut changes = Vec::new();
+        if identity != editor.base {
+            changes.push(Patch::Identity(identity.clone()));
+        }
+        if git != editor.git_base {
+            changes.push(Patch::Git(git));
+        }
+        if setup != editor.setup_base {
+            changes.push(Patch::Setup {
+                was: editor.setup_base.clone(),
+                commands: setup,
+            });
+        }
+        let change = match changes.len() {
+            0 => {
                 self.projects.notice = "No changes to save.".into();
                 cx.notify();
                 return;
             }
-            (true, false) => Patch::Identity(identity.clone()),
-            (false, true) => Patch::Git(git),
-            (true, true) => Patch::Settings(identity.clone(), git),
+            1 => changes.remove(0),
+            _ => Patch::Settings(changes),
         };
         let path = editor.path.clone();
         self.projects.notice = if identity.icon_file.is_empty()
@@ -901,6 +935,7 @@ impl Workspace {
             worktree: false,
             configured: false,
             git: Default::default(),
+            setup: Vec::new(),
         });
         let name = editor.name.read(cx).value().trim().to_owned();
         let icon = editor.icon.read(cx).value().trim().to_owned();
@@ -968,6 +1003,7 @@ impl Workspace {
                 )
                 .child(field("Icon URL", &editor.favicon, "project-identity-favicon"))
                 .child(self.render_project_git(editor, can_write, cx))
+                .child(self.render_project_setup(editor))
                 .child(
                     div()
                         .text_size(px(chrome::scale::CAPTION))
@@ -1774,6 +1810,41 @@ pub(in crate::ui) fn section_label(label: &'static str, p: Palette) -> Div {
 }
 
 impl Workspace {
+    /// The commands the hub runs in the project's new worktrees.
+    fn render_project_setup(&self, editor: &IdentityEditor) -> Div {
+        let p = self.palette();
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let section = div()
+            .debug_selector(|| "project-setup".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(section_label("New worktrees", p));
+        let Some(field) = &editor.setup else {
+            return section.child(note(
+                "One of this project's setup commands has several lines. Edit worktreeSetup in config.yaml on the hub's machine to change it.",
+            ));
+        };
+        section
+            .child(
+                div()
+                    .debug_selector(|| "project-setup-input".into())
+                    .font_family(mono_font())
+                    .child(Input::new(field)),
+            )
+            .child(note(
+                "Run on the hub's machine in each new worktree, before the agent starts: one command per line, stopping at the first that fails. $SOURCE is this folder and $WORKTREE the new one; script:name runs one of the project's scripts. Only the hub's owner can change them.",
+            ))
+    }
+
     /// The project's pull request provider: automatic (from the remote) or
     /// chosen, which matters when a repository has remotes on both services.
     fn render_project_git(

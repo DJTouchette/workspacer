@@ -242,3 +242,32 @@ fn a_git_server_is_filled_in_saved_and_tested(cx: &mut TestAppContext) {
         "https://gitlab.com"
     );
 }
+
+/// The hub's idle pause: a time set in the config is offered beside the
+/// usual ones, and Never is saved as 0.
+#[gpui::test]
+fn quiet_sessions_are_paused_after_the_chosen_minutes(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.workspace.update_in(&mut page.visual, |this, _, cx| {
+        this.enter_settings_section(SettingsSection::Background, cx)
+    });
+    let hub = |minutes: u64| hub_settings(&json!({"sessions": {"idleShutdownMinutes": minutes}}));
+    page.answer(ShellRequest::HubSettings { set: None }, 15, hub(45));
+    // Never, 5, 15, 30, 45, 1 h, 4 h.
+    assert!(page.visual.debug_bounds("idle-pause-6").is_some());
+    effects(&mut page.commands);
+    tap(&mut page.visual, "idle-pause-0");
+    let change = effects(&mut page.commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Request(ContextRequest::Shell(ShellRequest::HubSettings { set })) => set,
+            _ => None,
+        })
+        .expect("a save");
+    assert_eq!(change.pointer, "/sessions/idleShutdownMinutes");
+    assert_eq!(change.value, json!(0));
+    page.visual.update(|window, _| window.clear_debug_bounds());
+    page.answer(ShellRequest::HubSettings { set: Some(change) }, 16, hub(0));
+    assert!(page.visual.debug_bounds("idle-pause-5").is_some());
+    assert!(page.visual.debug_bounds("idle-pause-6").is_none());
+}

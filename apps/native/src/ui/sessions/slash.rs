@@ -273,7 +273,7 @@ impl Workspace {
     }
 
     /// The room a menu above the composer's input (the `/` or `#` menu)
-    /// has for its list: what the window has left once the cards and the
+    /// has for its list: what the chat has left once the cards and the
     /// rest of the composer have theirs (the same top reserve as
     /// `dock_cards_budget`), less the menu's own frame (`pb_1`, its border)
     /// and the composer's `gap_2` above the input. Also the least the list
@@ -285,10 +285,10 @@ impl Workspace {
         row: gpui::Pixels,
         window: &Window,
     ) -> (gpui::Pixels, gpui::Pixels) {
-        let viewport = window.viewport_size().height;
+        let height = self.chat_size(window).height;
         let others = self.composer_dock_bounds.size.height - self.slash_menu_footprint(window);
         let frame = window.rem_size() * 0.75 + gpui::px(1.);
-        let room = viewport - px(104.) - gpui::px(24.) - others - frame;
+        let room = height - px(104.) - gpui::px(24.) - others - frame;
         let least = (room + gpui::px(24.)).min(row).max(gpui::Pixels::ZERO);
         (room, least)
     }

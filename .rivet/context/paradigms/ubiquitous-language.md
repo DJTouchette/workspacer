@@ -145,7 +145,9 @@ dedicated rename PRs listed in §7 of the plan.
 | **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
 | **Layout** / **Layout preset** | The live window arrangement (`layout.*`) / a saved one (`layoutPresets.*`). | `sessions.list/save/load/delete` and `layouts.*` for presets (renamed) |
-| **Workspace** | The native window only. | |
+| **Workspace** | The native window only. In code also one chat with its connection: the window's own, or a Side chat's. | |
+| **Side chat** | A chat open beside the window's first one, on a Session of its own (`side_chat.rs`). | `pane`, `tab` |
+| **Split** | Two or three chats shown together and kept as one row. | `layout`, `group` |
 
 ## In code today
 
