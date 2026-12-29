@@ -66,11 +66,15 @@ impl Workspace {
     }
 
     /// The folders the sidebar's project filter covers: a group's folders,
-    /// or the one filtered folder.
+    /// or the one filtered folder. None for a folder on a linked machine:
+    /// nothing here can start in it.
     pub(in crate::ui) fn filter_folders(&self) -> Vec<String> {
         match self.project_filter.as_deref() {
             Some(f) if f.starts_with(GROUP_FILTER) => {
                 self.filter_group().map(|g| g.folders).unwrap_or_default()
+            }
+            Some(path) if wks_native::topology::federation::machine_of(path).is_some() => {
+                Vec::new()
             }
             Some(path) => vec![path.to_owned()],
             None => Vec::new(),
@@ -96,9 +100,7 @@ impl Workspace {
                     .of_session(sessions, ix, self.worktree_root())
                     .is_some_and(|g| g.id == id)
             }
-            Some(path) => {
-                wks_native::workspace::projects::same_dir(sessions[ix].cwd.as_str(), path)
-            }
+            Some(path) => wks_native::workspace::projects::same_dir(&sessions[ix].folder(), path),
         }
     }
 
@@ -119,6 +121,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value("", window, cx));
         let root = self.worktree_root();
         let session = (0..self.view.sessions.roster.len())
+            .filter(|ix| self.view.sessions.roster[*ix].folder_here().is_some())
             .find(|ix| {
                 groups
                     .of_session(&self.view.sessions.roster, *ix, root)

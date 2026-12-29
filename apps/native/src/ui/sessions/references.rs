@@ -82,8 +82,8 @@ impl Workspace {
     fn ref_sources(&self) -> (Option<String>, bool) {
         let cwd = self
             .selected_session()
-            .map(|s| s.cwd.to_string())
-            .filter(|cwd| !cwd.is_empty() && self.view.may_call(methods::PR_SEARCH));
+            .and_then(|s| s.folder_here())
+            .filter(|_| self.view.may_call(methods::PR_SEARCH));
         let tickets = self.view.may_call(methods::TICKETS_SEARCH)
             && self
                 .view

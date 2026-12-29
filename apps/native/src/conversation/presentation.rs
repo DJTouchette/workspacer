@@ -477,8 +477,15 @@ pub fn absolute(path: &str) -> bool {
                 .get(2)
                 .is_some_and(|b| *b == b'/' || *b == b'\\'))
 }
+/// `path` written in `cwd`, on the machine `cwd` is on (see
+/// `topology::federation::place`).
 pub fn resolve_path(cwd: &str, path: &str) -> String {
-    if absolute(path) {
+    use crate::topology::federation::{place_on, split_place};
+    if split_place(path).0.is_some() {
+        path.into()
+    } else if let (Some(host), cwd) = split_place(cwd) {
+        place_on(host, &resolve_path(cwd, path))
+    } else if absolute(path) {
         path.into()
     } else {
         format!(
