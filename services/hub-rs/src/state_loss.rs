@@ -19,13 +19,16 @@ use std::{
 /// of nothing. Never add a file a hub writes.
 const CLIENT_FILES: &[&str] = &[
     // apps/native: `shell::appearance`, `shell::navigation`,
-    // `launch::model_catalog`, `conversation::timing`, `sessions::terminal`.
+    // `launch::model_catalog`, `conversation::timing`, `sessions::terminal`,
+    // `sessions::kept_drafts`, `workspace::line_comments`.
     "native-settings.json",
     "native-theme.json",
     "native-custom-themes.json",
     "native-model-versions.json",
     "native-turn-timings",
     "native-terminals",
+    "native-drafts",
+    "native-review-comments",
     // apps/tui.
     "tui.json",
     "tui-names.json",

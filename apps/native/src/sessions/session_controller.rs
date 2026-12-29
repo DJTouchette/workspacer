@@ -500,6 +500,7 @@ impl ControllerLoop {
                             | Action::React { .. }
                             | Action::Continue
                             | Action::ContinueOnAccount { .. }
+                            | Action::CompactByMessage
                     )
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
@@ -508,6 +509,7 @@ impl ControllerLoop {
                         Action::Approve(..) => s.approval.is_some(),
                         Action::ApproveSame(cards) => s.approval.is_some() && !cards.is_empty(),
                         Action::Continue => !s.working(),
+                        Action::CompactByMessage => s.provider == Provider::Claude && !s.working(),
                         Action::EndAndResume => s.provider.resumable(),
                         Action::ContinueOnAccount { .. } => {
                             s.provider == Provider::Claude && !s.working()
@@ -1058,7 +1060,9 @@ impl ControllerLoop {
                 crate::sessions::session_controls::STALE_NOTICE.into()
             }
             Action::SetPlanMode { .. } => format!("Plan mode change refused: {error}"),
-            Action::Compact(_) => format!("Compaction refused: {error}"),
+            Action::Compact(_) | Action::CompactByMessage => {
+                format!("Compaction refused: {error}")
+            }
             Action::Revert(_) => format!("Undo refused: {error}"),
             Action::Review(_) => format!("Review not started: {error}"),
             Action::Goal(_) => format!("Goal change refused: {error}"),
@@ -1118,7 +1122,7 @@ impl ControllerLoop {
                     Action::ApproveSame(cards) => format!("Allowed for {}", cards.len()),
                     Action::EndAndResume => "The agent was ended and started again".into(),
                     Action::ContinueOnAccount { name, .. } => format!("Continuing on {name}"),
-                    Action::Compact(_) => "Compacting context…".into(),
+                    Action::Compact(_) | Action::CompactByMessage => "Compacting context…".into(),
                     Action::Revert(_) => {
                         "Undone: the conversation now ends before that message".into()
                     }
