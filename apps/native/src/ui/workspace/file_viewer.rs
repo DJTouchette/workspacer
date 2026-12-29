@@ -2663,8 +2663,9 @@ impl Workspace {
         }
         let pane = self.chat.viewer.pane.clone()?;
         let p = self.palette();
-        let viewport = window.viewport_size();
-        let width = (viewport.width - px(24.)).min(px(820.)).max(px(280.));
+        let width = (self.chat_size(window).width - px(24.))
+            .min(px(820.))
+            .max(px(280.));
         pane.update(cx, |pane, _| {
             pane.presentation = Presentation::Sheet;
             pane.width = width;

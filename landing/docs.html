@@ -147,7 +147,7 @@
 <ul>
 <li><strong>It is an alpha, made by one person.</strong> Things can break between releases.</li>
 <li><strong>The builds are not signed.</strong> Windows warns you, and macOS needs one command. <a href="#getting-started">Getting started</a> has the steps.</li>
-<li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents going with no app open, use the <a href="#background">background hub</a>.</li>
+<li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents, jobs and your phone going with no app open, run <code>workspacer service install</code> once. See <a href="#service">the hub as a service</a>.</li>
 <li><strong>A sleeping computer does no work.</strong> You can have Workspacer <a href="#keep-awake">hold off sleep</a> while agents work.</li>
 <li><strong>It is not a sandbox.</strong> A worktree separates branches. Agents still share your machine, your files and your sign-ins.</li>
 <li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise, Azure DevOps, GitLab and Gitea for pull requests; Jira, GitLab and Gitea for tickets.</li>
@@ -600,6 +600,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <tr><td><code class="n">serve --detach</code></td><td>Start the background hub yourself.</td></tr>
 <tr><td><code>shutdown</code></td><td>Stop the background hub. It refuses while agents work, unless you add <code class="n">--force</code>.</td></tr>
 <tr><td><code class="n">link-app</code></td><td>Show the background hub's agents in the app.</td></tr>
+<tr><td><code>service</code></td><td>Keep the app's own hub running with the app closed. See <a href="#service">below</a>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -634,6 +635,15 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <li><strong>To outlive the app</strong>, run <code>workspacer serve --detach</code> before you open the app. Then run <code class="n">workspacer link-app</code> once: the agents appear in the app under a machine called <em>background</em>.</li>
 <li>The background hub runs until <code>shutdown</code>, a restart of the machine or a crash. Agents it stops read Paused, and the next <code>send</code> picks them up. Its errors are in <code class="n">background-hub.log</code> in the <a href="#configuration">config folder</a>.</li>
 <li><strong>Inside an agent's session</strong>, <code>run</code> starts a child of that session, with that session's rights.</li>
+</ul>
+<h3 id="service">The hub as a service</h3>
+<p>Quitting the app stops its hub, and with it your agents, your jobs and the phone page. Run this once and that hub runs on its own instead, on Linux with systemd and on macOS:</p>
+<pre><code>workspacer service install</code></pre>
+<ul>
+<li>It is the app's own hub: the same sessions, settings, jobs and paired phones. The app uses it from its next start, and quitting the app stops nothing.</li>
+<li>It starts when you log in, and again after a crash, with your agents still working. On Linux it stops when you log out, unless you run <code>loginctl enable-linger</code>.</li>
+<li><code>workspacer service status</code> says how it is, <code>restart</code> keeps agents running, <code>stop</code> ends them.</li>
+<li><code>workspacer service remove</code> goes back to the app running its own hub. Do that before you uninstall Workspacer.</li>
 </ul>
 </section>
 

@@ -946,6 +946,8 @@ pub fn owner_methods() -> impl Iterator<Item = &'static str> {
 /// A method that lets an agent's proposal through is one of these.
 pub const PERSONAL_METHODS: &[&str] = &[
     workspacer_kernel::vocabulary::methods::PR_SUBMIT_REVIEW,
+    workspacer_kernel::vocabulary::methods::PR_MERGE,
+    workspacer_kernel::vocabulary::methods::PR_MARK_READY,
     workspacer_kernel::vocabulary::methods::TICKETS_COMMENT,
     workspacer_kernel::vocabulary::methods::TICKETS_TRANSITION,
     workspacer_kernel::vocabulary::methods::TICKETS_CREATE,

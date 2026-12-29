@@ -1080,7 +1080,7 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
-        let width = (window.viewport_size().width - px(24.))
+        let width = (self.chat_size(window).width - px(24.))
             .min(px(640.))
             .max(px(280.));
         Some(

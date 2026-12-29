@@ -85,6 +85,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in, or on GitLab or Gitea with a token. Agents can open one with `create_pull_request` | Partial (tried against real GitLab and Gitea servers, not yet against live GitHub or Azure DevOps) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks, conflicts and the merge while it is idle, and can answer threads | Working |
 | Review pull requests | The ones waiting for your review and your own. Comment, approve or request changes. "Review with an agent" checks it out in a worktree without its hooks or project settings, and drafts only. See [pull-requests.md](pull-requests.md) | Partial (tested against stand-ins only) |
+| Merge a pull request | Merge now or when the required checks pass, with a method the repository allows, and mark a draft ready. GitHub only | Partial (tested against stand-ins only) |
 | Tickets from Jira, GitLab or Gitea | Read, comment, move and create tickets. "Start work" fills in a session from one. A linked session's agent is told what others change. See [tickets.md](tickets.md) | Partial (tested against real GitLab and Gitea servers, but only against a stand-in for Jira) |
 | Ticket changes from agents | An agent proposes, you approve the exact version shown, in the app or on a phone you allowed to. This covers Workspacer's tools, and not an agent's own shell | Partial (as above) |
 | Files and terminal | A file tree with a code editor and Markdown preview, and one shell per session in its folder | Working |
@@ -116,6 +117,7 @@ had is listed under [What is not here](#what-is-not-here).
 |---|---|---|
 | Agent commands | `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, with `--json` and fixed exit codes. See [background-agents-cli.md](background-agents-cli.md) | Working |
 | Background hub | `run` starts one when none runs. `serve --detach` and `shutdown` control it, and `link-app` shows its agents in the app | Working |
+| The app's hub as a service | `workspacer service install` keeps the app's own hub running with the app closed, from login on. systemd or launchd, not Windows. See [hub-service.md](hub-service.md) | Working |
 | Server | `workspacer serve` runs the whole backend in one process. It listens on this machine by default and refuses plain HTTP beyond it and the tailnet, unless `--allow-insecure-remote`. `--tls-cert` and `--tls-key` serve HTTPS | Working |
 | Sleep when idle | `--server-mode` goes quiet when nothing runs, so a host such as Railway can sleep. See [the recipe](../deploy/railway/README.md) | Working |
 | Terminal client | `wks-tui`: list, chat, approvals, starting agents, live terminals and splits. In every download, with the `workspacer` command. See [its README](../apps/tui/README.md) | Working |
