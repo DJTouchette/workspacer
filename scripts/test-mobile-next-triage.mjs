@@ -547,6 +547,11 @@ relist();
   relist({ rows: { ...rows, tpin: { ...rows.tpin, by: 'Juno', why: 'Pinned by Juno: Keep an eye on it' } } });
   const noted = await render();
   check('a root the assistant placed is tagged with its name', /data-open="tpin"[^>]*aria-label="[^"]*Pinned by Juno: Keep an eye on it[^"]*"[^]*?<span class="tag">by Juno<\/span>/.test(noted.html));
+  // An open chat says what the list says of a turn that did not finish.
+  for (const word of ['Blocked', 'Failed', 'Limit', 'Interrupted', 'Stopped']) {
+    relist({ rows: { ...rows, tpin: { ...rows.tpin, status: word, tone: 'warning' } } });
+    check(`the chat says ${word} too`, S.status(S.sessions.get('tpin')).label === word, S.status(S.sessions.get('tpin')).label);
+  }
   relist();
 }
 socket.onclose({ code: 1006 });

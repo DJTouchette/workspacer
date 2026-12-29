@@ -200,8 +200,9 @@ prefix that fits several is refused and lists them.
 `ps`, its `state` in `--json`, `wait` and `--wait` go by the engine's record of
 the last turn (`lastTurn` on a session row). An agent whose turn finished is
 `idle`. Otherwise it is `failed` (an error, a missing sign-in, or its process
-died), `limit` (a usage limit), `stopped` (you interrupted it) or `interrupted`
-(it was stopped mid-turn with the app or the hub), and `ps` prints the reason
+died), `limit` (a usage limit), `stopped` (you interrupted it), `interrupted`
+(it was stopped mid-turn with the app or the hub) or `blocked` (it was refused a
+permission without anybody being asked, and nothing worked after that), and `ps` prints the reason
 under it. Waiting on any of these returns 1 with that reason.
 
 A turn that did not finish also holds the messages queued behind it: `ps` and

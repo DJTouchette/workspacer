@@ -41,6 +41,9 @@ pub enum Outcome {
     Answered,
     /// An elicitation turned down.
     Declined,
+    /// Refused without asking anybody: Claude's Auto mode, a deny rule. The
+    /// record's `note` says why.
+    Blocked,
 }
 
 /// One question as it was asked, and what was answered.
@@ -200,6 +203,25 @@ impl Decision {
         })
     }
 
+    /// The provider refused `call` by itself, for `why`. `summary` and the
+    /// call's place in the log are known for the session's own calls only,
+    /// not for a subagent's (`own` false).
+    pub fn blocked(call: &str, tool: &str, summary: Option<&str>, why: &str, own: bool) -> Self {
+        let call = Some(call).filter(|id| !id.is_empty()).map(str::to_owned);
+        Self {
+            subject: Subject::Approval,
+            outcome: Outcome::Blocked,
+            tool_use_id: call.clone().filter(|_| own),
+            request_id: call,
+            tool: clip(tool),
+            summary: summary.and_then(clip),
+            rule: None,
+            note: clip(why),
+            questions: Vec::new(),
+            timestamp: now(),
+        }
+    }
+
     pub(super) fn at(&self) -> Option<time::OffsetDateTime> {
         at(self.timestamp.as_ref())
     }
@@ -208,10 +230,15 @@ impl Decision {
         self.request_id == other.request_id
             && self.tool_use_id == other.tool_use_id
             && self.subject == other.subject
-            && match (at(self.timestamp.as_ref()), at(other.timestamp.as_ref())) {
+            // A call is refused once: an agent's journal read again by the
+            // next engine says so again, however much later.
+            && (self.outcome == Outcome::Blocked
+                && other.outcome == Outcome::Blocked
+                && self.request_id.is_some()
+                || match (at(self.timestamp.as_ref()), at(other.timestamp.as_ref())) {
                 (Some(a), Some(b)) => (a - b).whole_seconds().abs() < SAME_DECISION_SECS,
                 _ => true,
-            }
+            })
     }
 
     /// Whether `item` is the call this settled, for a card that names none.
@@ -344,6 +371,23 @@ impl ConversationStore {
             vec![ConversationItem::Decision(decision.clone())],
         );
         Some(decision)
+    }
+
+    /// Where [`Self::keep_decision`] stores what it records. Set once, before
+    /// any session runs.
+    pub fn set_decision_store(&self, keep: impl Fn(&str, &Decision) + Send + Sync + 'static) {
+        let _ = self.decision_store.set(Box::new(keep));
+    }
+
+    /// [`Self::record_decision`], also kept for a later replay: for one that
+    /// comes with the provider's stream, not through a card's route.
+    pub(crate) fn keep_decision(&self, session_id: &str, decision: Decision) {
+        if let (Some(kept), Some(keep)) = (
+            self.record_decision(session_id, decision),
+            self.decision_store.get(),
+        ) {
+            keep(session_id, &kept);
+        }
     }
 
     /// The newest unanswered tool call that raised `decision`'s card.
