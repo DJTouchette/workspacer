@@ -67,6 +67,10 @@ pub struct LineComment {
     /// Its lines were not in the diff when that was last read.
     #[serde(default)]
     pub outdated: bool,
+    /// The same text was on that side of the file more than once when its
+    /// lines were last found, so text alone does not say which is meant.
+    #[serde(default)]
+    pub repeated: bool,
 }
 
 impl LineComment {
@@ -149,6 +153,21 @@ pub fn mark_sent(comments: &mut Vec<LineComment>, sent: &[LineComment], at: i64)
     }
 }
 
+/// `back` did not go out after all, so they wait again: also one cleared
+/// from the list since, but not one rewritten and sent on its own.
+pub fn mark_unsent(comments: &mut Vec<LineComment>, back: &[LineComment]) {
+    for back in back {
+        match comments.iter_mut().find(|c| c.id == back.id) {
+            Some(comment) if comment.body == back.body => comment.sent_at = None,
+            Some(_) => {}
+            None => comments.push(LineComment {
+                sent_at: None,
+                ..back.clone()
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,7 +183,25 @@ mod tests {
             body: body.into(),
             sent_at: None,
             outdated: false,
+            repeated: false,
         }
+    }
+
+    #[test]
+    fn what_did_not_go_out_waits_again_unless_rewritten() {
+        let first = comment("1", "a", 1, "one");
+        let mut all = vec![first.clone(), comment("2", "a", 2, "two")];
+        let went = all.clone();
+        mark_sent(&mut all, &went, 7);
+        all[1].body = "rewritten, and sent".into();
+        let mut gone = comment("3", "a", 3, "cleared since");
+        gone.sent_at = Some(7);
+        let mut back = went;
+        back.push(gone);
+        mark_unsent(&mut all, &back);
+        let sent: Vec<_> = all.iter().map(|c| c.sent_at).collect();
+        assert_eq!(sent, [None, Some(7), None]);
+        assert_eq!(all[2].body, "cleared since");
     }
 
     #[test]

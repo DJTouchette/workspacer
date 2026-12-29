@@ -137,6 +137,10 @@ lines: `apps/native/src/workspace/line_comments/` (no UI).
 - Comments are looked for again in `diff_body`, once per parsed diff, view and
   change of the comments (`mark_comments`). A diff that was cut short answers
   `Unknown`, which leaves a comment as it was; only a whole diff outdates one.
+- Every `diff`/`show` in the hub passes `--src-prefix=a/ --dst-prefix=b/`
+  (`git.rs::command`), or `diff.noprefix` would change the names in a patch.
+- `store::save` merges by comment id: what this window last read, what it has,
+  and what the file holds. It returns the result, which becomes the memory.
 - The old side is removed lines only, so a context line has one side.
 - `message::split` must undo `message::write` for any comment. Everything a
   person or a file wrote is indented by two spaces; the closing sentence is not.

@@ -57,6 +57,8 @@ pub(in crate::ui) struct QueueUi {
     shown: Option<wks_native::kernel::SessionId>,
     /// Entries shown in full.
     expanded: std::collections::BTreeSet<String>,
+    /// Changes on their way that take messages back, and those messages.
+    taking: Vec<(wks_native::kernel::SessionId, Op, Vec<String>)>,
 }
 
 impl QueueUi {
@@ -70,6 +72,7 @@ impl QueueUi {
             edits: HashMap::new(),
             shown: None,
             expanded: Default::default(),
+            taking: Vec::new(),
         }
     }
 }
@@ -111,6 +114,7 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
         }
+        self.settle_taken_back();
         let fresh = &self.receipts.fresh;
         let mut done = Vec::new();
         for (session, edit) in self.queue.edits.iter_mut() {
@@ -162,7 +166,49 @@ impl Workspace {
         }
     }
 
+    /// A message taken back before it was sent gives its review comments
+    /// back. One sent while that was on its way has had them read.
+    fn settle_taken_back(&mut self) {
+        if self.queue.taking.is_empty() {
+            return;
+        }
+        for receipt in self.receipts.fresh.clone() {
+            let Action::Queue(op) = &receipt.action else {
+                continue;
+            };
+            let ours =
+                |(session, taken, _): &(_, Op, _)| *session == receipt.session && taken == op;
+            let texts = self.queue.taking.iter().find(|t| ours(t));
+            let mut texts = texts.map(|t| t.2.clone()).unwrap_or_default();
+            self.queue.taking.retain(|t| !ours(t));
+            if receipt.error.is_none() {
+                if self.view.is_selected(receipt.session.as_str()) {
+                    texts.retain(|text| !self.queue_text_sent(text));
+                }
+                self.comments_unqueued(receipt.session.as_str(), &texts);
+            }
+        }
+    }
+
     pub(in crate::ui) fn queue_op(&mut self, op: Op, cx: &mut Context<Self>) {
+        if let Some(session) = self.selected_session() {
+            let entries = session.queue.entries.iter();
+            let texts: Vec<String> = entries
+                .filter(|entry| match &op {
+                    Op::Clear => true,
+                    Op::Remove(id) => entry.id == *id,
+                    _ => false,
+                })
+                .map(|entry| entry.text.clone())
+                .collect();
+            let taken = (session.id.clone(), op.clone(), texts);
+            if !taken.2.is_empty() {
+                self.queue
+                    .taking
+                    .retain(|t| (&t.0, &t.1) != (&taken.0, &taken.1));
+                self.queue.taking.push(taken);
+            }
+        }
         let sent = matches!(op, Op::Add(_) | Op::SendNow(_));
         self.act(Action::Queue(op), cx);
         // A message the user queues or sends on brings a set-aside lineage

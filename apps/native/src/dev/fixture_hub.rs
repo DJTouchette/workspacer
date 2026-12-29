@@ -1960,6 +1960,7 @@ pub fn review_comments() -> crate::workspace::line_comments::store::Comments {
         body: body.into(),
         sent_at: None,
         outdated: false,
+        repeated: false,
     };
     let mut comments = vec![
         comment(

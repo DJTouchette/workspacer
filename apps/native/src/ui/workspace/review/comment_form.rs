@@ -95,6 +95,18 @@ impl CommentForm {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// Ask before what was written is lost.
+    pub fn ask(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.asking = true;
+        self.focus(window, cx);
+    }
+
+    /// Take the question back.
+    pub fn go_on(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.asking = false;
+        self.focus(window, cx);
+    }
+
     /// Closing it now would lose something that was written.
     pub fn unsaved(&self, cx: &App) -> bool {
         let text = self.input.read(cx).value();
