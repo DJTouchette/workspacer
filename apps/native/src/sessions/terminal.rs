@@ -332,6 +332,12 @@ pub enum Command {
     },
     /// Shells remembered from an earlier run of this client on this hub.
     Adopt(BTreeMap<String, String>),
+    /// The window's list, after another of its chats changed it: the shell
+    /// of each session, and the shells that ended.
+    Track {
+        shells: BTreeMap<String, String>,
+        ended: Arc<std::collections::BTreeSet<String>>,
+    },
     /// End the terminal's process and forget it (a sign-in terminal's window
     /// closed: nothing should keep running behind it).
     Close {

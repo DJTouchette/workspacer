@@ -455,7 +455,6 @@ pub(crate) struct ControllerLoop {
     pub(crate) browsers: crate::browser::browser_controller::Browsers,
     pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
-    pub(crate) retired_shells: BTreeSet<String>,
     pub(crate) shell_generation: u64,
     /// When this connection came up, and which first replies since then have
     /// been logged, so the native log shows how long the window waited.
@@ -551,7 +550,6 @@ impl ControllerLoop {
             transcript_epoch: 0,
             browsers: Default::default(),
             shells: BTreeMap::new(),
-            retired_shells: BTreeSet::new(),
             shell_generation: 0,
             connected_at: Instant::now(),
             first_replies: BTreeSet::new(),
