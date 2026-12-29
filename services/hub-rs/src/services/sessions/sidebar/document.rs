@@ -14,7 +14,9 @@ use workspacer_kernel::sidebar::list::{
 };
 use workspacer_kernel::sidebar::menu::{self, TriageFacts};
 use workspacer_kernel::sidebar::status::{self, Word};
-use workspacer_kernel::sidebar::triage::{Later, LookoutMarks, Pin, Triage, TriageSet};
+use workspacer_kernel::sidebar::triage::{
+    Later, LookoutMarks, MERGED_NOTE, Pin, Triage, TriageSet,
+};
 use workspacer_kernel::sidebar::{
     CHILDREN_CAPPED, ClearMark, Row as _, clear_key_provider, clear_key_session, delegated,
     project_label, session_finished, subagent_title, title,
@@ -122,6 +124,10 @@ pub(super) fn triage_set(document: &Value) -> TriageSet {
             later: by_lookout("later"),
             done: by_lookout("done"),
         },
+        by_merge: entries("done")
+            .filter(|(_, entry)| entry["by"] == super::super::session_triage::BY_MERGE)
+            .map(|(id, _)| id)
+            .collect(),
     }
 }
 
@@ -491,6 +497,10 @@ impl Draw<'_> {
                     Some(Triage::Done(_)) => put("done", json!(true)),
                     _ => {}
                 }
+            }
+            if depth == 0 && self.context.triage.merged(&root.key, self.context.now) {
+                put("why", json!(MERGED_NOTE));
+                put("merged", json!(true));
             }
             if let Some(note) = note.filter(|_| depth == 0) {
                 put("why", json!(note));

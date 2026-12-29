@@ -17,6 +17,7 @@ use wks_native::{
 
 mod acp_agents;
 mod archiving;
+mod attachments;
 mod background_tasks;
 mod boards;
 mod branch_review;

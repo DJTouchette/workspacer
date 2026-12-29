@@ -127,7 +127,7 @@ fn idle(row: &Value) -> bool {
         && row["pendingQuestions"].is_null()
 }
 
-fn live(row: &Value) -> bool {
+pub(super) fn live(row: &Value) -> bool {
     let row = SessionRow::new(row);
     !row.ended() && !row.is_remote()
 }
@@ -325,6 +325,7 @@ impl Sessions {
                 })
                 .await;
                 watch.pass(&*self, pull_requests).await;
+                contained("merged sessions", self.finish_merged(&watch.pace)).await;
             }
             if !ticked {
                 continue;

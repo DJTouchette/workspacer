@@ -382,3 +382,37 @@ fn picks_follow_the_draft_to_another_provider(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn attached_files_come_back_after_a_restart(cx: &mut TestAppContext) {
+    use wks_native::sessions::kept_drafts::KeptFile;
+    let home = Home::new("files");
+    let file = |name: &str, at: i64| KeptFile {
+        name: name.into(),
+        path: format!("/up/f-{at}-0123abcd-{name}"),
+        size: Some(7),
+    };
+    let now = wks_native::conversation::timing::now_ms();
+    let held = [file("build.log", now)];
+    {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        home.open(&workspace, &mut visual, state("a"));
+        workspace.update(&mut visual, |this, _| {
+            this.hold_files("a", &held);
+            // The hub removed this one since.
+            this.hold_files("a", &[file("old.log", 1000)]);
+            this.hold_files("new", &held);
+        });
+        type_in(&workspace, &mut visual, "");
+    }
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, state("a"));
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.held_files("a"), held);
+        assert_eq!(this.held_files("new"), held);
+    });
+    // Removed, nothing of it stays on the disk.
+    workspace.update(&mut visual, |this, _| this.extras.attachments.clear());
+    type_in(&workspace, &mut visual, "");
+    assert_eq!(home.file(), "");
+}

@@ -7,6 +7,7 @@ pub(super) mod ticket;
 pub(super) mod worktree;
 use super::*;
 use crate::ui::conversation::work;
+use crate::ui::sessions::attachments::DraftFile;
 use crate::ui::topology::hosts::pill as host_pill;
 use crate::ui::workspace::projects;
 use gpui_component::{scroll::ScrollableElement, select::SelectItem};
@@ -310,12 +311,12 @@ impl Workspace {
         if !self.spawn_pending {
             return None;
         }
-        let text = self.prompt.read(cx).value().trim().to_owned();
+        let text = self.launch_message(cx).trim().to_owned();
         (!text.is_empty()).then_some(text)
     }
 
     pub(super) fn render_new_session(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -324,7 +325,8 @@ impl Workspace {
         let launching = self
             .launching_message(cx)
             .map(|text| self.render_launching_message(&text, window, cx));
-        let can_create = self.view.shell.connected && !busy && !self.demo;
+        let can_create = self.view.shell.connected && !busy && !self.demo && !self.uploading();
+        let files = self.draft_files(cx);
         let resume = self.extras.resume.is_some();
         // Short windows give the page, not its margins, the height.
         let short = window.viewport_size().height < px(620.);
@@ -348,7 +350,7 @@ impl Workspace {
         let panel = || chrome::card(p).w_full().max_w(px(PANEL_WIDTH)).p_4();
         let title = self.render_launch_title(peer.as_deref(), busy, cx);
         let composer =
-            self.render_launch_composer(busy, can_create, short, launching.is_some(), cx);
+            self.render_launch_composer(busy, can_create, short, launching.is_some(), files, cx);
         let stage: Vec<gpui::AnyElement> = if details {
             vec![self.render_launch_details(busy, cx).into_any_element()]
         } else {
@@ -494,6 +496,7 @@ impl Workspace {
                     ),
             )
             .children(chrome::page_drag_strip())
+            .child(self.render_file_drop(cx))
     }
 
     /// The title capsule of a conversation that has no title yet: the
@@ -906,10 +909,12 @@ impl Workspace {
         short: bool,
         // The first message is on screen as a bubble: not here as well.
         sent: bool,
+        files: Vec<DraftFile>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
         let open = self.launch_details_open;
+        let can_attach = self.can_attach();
         let uncertain = wks_native::launch::uncertain_outcome(&self.spawn_error);
         let detailed =
             uncertain || self.missing_provider() || self.spawn_error.chars().count() > 72;
@@ -980,17 +985,19 @@ impl Workspace {
                 d.child(self.render_launch_error(uncertain, short, cx))
             })
             .when(!sent, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "launch-prompt".into())
-                        // Send with Enter applies to the first message too. The
-                        // context is the prompt's alone: the model menu's search
-                        // beside it keeps its own Enter.
-                        .when(self.settings.enter_sends, |d| {
-                            d.key_context("ComposerEnter")
-                        })
-                        .child(Input::new(&self.prompt).appearance(false).disabled(busy)),
-                )
+                let height = px(if short { 40. } else { 116. });
+                d.children(self.render_draft_attachments(files, height, cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "launch-prompt".into())
+                            // Send with Enter applies to the first message too. The
+                            // context is the prompt's alone: the model menu's search
+                            // beside it keeps its own Enter.
+                            .when(self.settings.enter_sends, |d| {
+                                d.key_context("ComposerEnter")
+                            })
+                            .child(Input::new(&self.prompt).appearance(false).disabled(busy)),
+                    )
             })
             .child(
                 div()
@@ -1006,6 +1013,20 @@ impl Workspace {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
+                            .child(
+                                self.icon_button(
+                                    "launch-attach-file",
+                                    "Attach files (or drop them here, or paste an image)",
+                                    IconName::Plus,
+                                    can_attach,
+                                )
+                                .debug_selector(|| "launch-attach-file".into())
+                                .when(can_attach, |d| {
+                                    d.on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_attachment(window, cx)
+                                    }))
+                                }),
+                            )
                             // Harness, model, thinking level and access: one
                             // pill, one menu (`model_menu`).
                             .child(self.render_launch_model_pill(busy, cx))
@@ -2076,6 +2097,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if host != HostChoice::Local && !self.held_files(NEW_SESSION).is_empty() {
+            self.spawn_error = "The attached files are on this hub's machine, and a session on another one can't read them. Remove them, or start it here.".into();
+            cx.notify();
+            return;
+        }
         let cwd = if matches!(host, HostChoice::Peer(_)) {
             self.extras.launch_host_cwd.clone()
         } else {
@@ -2103,7 +2129,7 @@ impl Workspace {
             host,
             provider: self.provider.clone(),
             cwd,
-            prompt: self.prompt.read(cx).value().to_string(),
+            prompt: self.launch_message(cx),
             model,
             effort: self.effort.clone(),
             permission_mode: self
