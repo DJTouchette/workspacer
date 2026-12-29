@@ -1557,11 +1557,12 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def do_GET(self):
         if self.path == '/event':
+            # Subscribed before the client is told so, or it misses a reply.
+            q = queue.Queue()
+            with lock: subscribers.append(q)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
-            q = queue.Queue()
-            with lock: subscribers.append(q)
             try:
                 while True:
                     self.wfile.write(('data: ' + json.dumps(q.get()) + '\n\n').encode())
