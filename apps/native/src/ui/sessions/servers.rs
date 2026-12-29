@@ -48,6 +48,8 @@ impl Workspace {
         if self.extras.servers.poll.is_some() || !self.can_list_servers() {
             return;
         }
+        // Also after a lost connection, whose list may be old.
+        self.extras.servers.soon = true;
         self.extras.servers.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(EVERY).await;
@@ -77,8 +79,7 @@ impl Workspace {
         if self.screen == Screen::Servers {
             return true;
         }
-        // A hub that cannot say is not asked over and over beside a chat.
-        if self.screen != Screen::Conversation || slot.failure().is_some() {
+        if self.screen != Screen::Conversation {
             return false;
         }
         let watch = &mut self.extras.servers;
@@ -127,7 +128,7 @@ impl Workspace {
             (Some(_), _, Some(title)) => format!("Started by {title}"),
             (Some(_), _, None) => "Started by a session that is gone".into(),
             (None, Some(_), _) => "In a terminal".into(),
-            (None, None, _) => "In this folder, started outside Workspacer".into(),
+            (None, None, _) => "Found by its folder".into(),
         }
     }
 

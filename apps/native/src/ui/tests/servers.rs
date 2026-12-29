@@ -128,6 +128,18 @@ fn the_list_is_read_only_while_something_shows_it(cx: &mut TestAppContext) {
     assert!(busy);
     assert_eq!(after(&mut visual, 1), 1);
 
+    // A read that failed is tried again, or the button would stay as it was.
+    let mut failed = view(serde_json::json!([]));
+    failed.put_request(RequestState {
+        number: 2,
+        request: SessionsRequest::Servers.into(),
+        loading: false,
+        value: Default::default(),
+        error: Some("took too long".into()),
+    });
+    show(&workspace, &mut visual, failed);
+    assert_eq!(after(&mut visual, 7), 2);
+
     let go = |screen, visual: &mut VisualTestContext| {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| this.open_feature(screen, window, cx))

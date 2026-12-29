@@ -20,7 +20,11 @@ session or terminal a listening port belongs to. What was not obvious:
   `workspacer` command acts as the session named there. Terminals are found by
   ancestry from `shell_jobs::shell_pid`.
 - Agent CLIs listen too (editor bridges, app servers). A direct child of the
-  hub is the agent itself, and `claude` and `codex` are known by name.
+  hub, or of a `wks-shim` (the default), is the agent itself, and `claude` and
+  `codex` are known by name. On Windows the shim listens as well, with the
+  session's environment.
+- One listening socket can be held by several processes (`uvicorn --reload`,
+  pre-fork servers). The server is the one whose parent does not hold it.
 - A session whose folder is the home folder would claim every desktop program,
   so a working directory proves nothing there.
 - A dead parent's process id is reused, on Windows soon: a parent must have

@@ -13,6 +13,8 @@ pub struct Servers {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Server {
     pub port: u16,
+    /// `localhost`, or the one address it listens on.
+    pub host: String,
     /// Other machines can reach it.
     pub exposed: bool,
     pub pid: u32,
@@ -33,7 +35,7 @@ pub struct Server {
 impl Server {
     /// `localhost:5173`, as seen from the hub's machine.
     pub fn address(&self) -> String {
-        format!("localhost:{}", self.port)
+        format!("{}:{}", self.host, self.port)
     }
 
     pub fn url(&self) -> String {
@@ -79,7 +81,7 @@ mod tests {
             {"port": 4000, "exposed": false, "pid": 8, "program": "api", "cwd": null,
              "sessionId": null, "terminalId": "t", "command": {"project": "/app", "name": "dev"},
              "folder": "/app/", "sessions": ["a", "b"]},
-            {"port": 5000, "pid": 9, "program": "x", "folder": "/tree", "sessions": []},
+            {"port": 5000, "host": "192.168.1.5", "pid": 9, "program": "x", "folder": "/tree", "sessions": []},
             {"port": 70000, "program": "no such port"},
         ]}))
         .unwrap()
@@ -94,6 +96,7 @@ mod tests {
         assert_eq!(ports("c"), [0u16; 0]);
         assert_eq!(servers.rows[1].command.as_deref(), Some("dev"));
         assert_eq!(servers.rows[0].url(), "http://localhost:3000/");
+        assert_eq!(servers.rows[2].address(), "192.168.1.5:5000");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -37,6 +37,9 @@ const SCAN: Duration = Duration::from_secs(10);
 #[serde(rename_all = "camelCase")]
 struct Server {
     port: u16,
+    /// Where a browser on this machine finds it: `localhost`, or the one
+    /// address it listens on.
+    host: String,
     /// Other machines can reach it: it listens beyond this one's loopback.
     exposed: bool,
     pid: u32,
@@ -68,6 +71,8 @@ struct Process {
     parent: Option<u32>,
     /// Seconds since the epoch.
     started: u64,
+    /// The program file's name.
+    name: String,
     argv: Vec<String>,
     cwd: Option<PathBuf>,
     session: Option<String>,
@@ -79,6 +84,8 @@ struct Place {
     id: String,
     cwd: String,
     folder: PathBuf,
+    /// Long over: it owns what it started, and no longer its folder.
+    archived: bool,
 }
 
 struct Terminal {
@@ -119,9 +126,14 @@ impl Evidence {
         line
     }
 
+    /// The process that starts and holds an agent, so it outlives the hub.
+    fn is_shim(&self, pid: u32) -> bool {
+        { self.processes.get(&pid) }.is_some_and(|process| stem(&process.name) == "wks-shim")
+    }
+
     /// The sessions whose folder is `folder`.
     fn sessions_at(&self, folder: &Path) -> Vec<String> {
-        let here = self.sessions.iter().filter(|s| s.folder == folder);
+        let here = { self.sessions.iter() }.filter(|s| !s.archived && s.folder == folder);
         here.map(|session| session.id.clone()).collect()
     }
 
@@ -129,7 +141,7 @@ impl Evidence {
     fn holding(&self, cwd: &Path) -> Option<&Place> {
         self.sessions
             .iter()
-            .filter(|s| cwd.starts_with(&s.folder) && !self.too_wide(&s.folder))
+            .filter(|s| !s.archived && cwd.starts_with(&s.folder) && !self.too_wide(&s.folder))
             .max_by_key(|s| s.folder.components().count())
     }
 
@@ -140,28 +152,32 @@ impl Evidence {
 
     fn servers(&self) -> Vec<Server> {
         // By port and program: one address each for IPv4 and IPv6 is normal.
-        let mut found: BTreeMap<(u16, u32), bool> = BTreeMap::new();
+        let mut found: BTreeMap<(u16, u32), Vec<IpAddr>> = BTreeMap::new();
         for (address, pid) in &self.listening {
-            let exposed = found.entry((address.port(), *pid)).or_default();
-            *exposed |= !address.ip().to_canonical().is_loopback();
+            let ips = found.entry((address.port(), *pid)).or_default();
+            ips.push(address.ip().to_canonical());
         }
         let mut servers = Vec::new();
-        for (&(port, pid), &exposed) in &found {
+        for (&(port, pid), ips) in &found {
             let line = self.lineage(pid);
             // Workers that share their parent's socket.
             if pid == self.hub || line[1..].iter().any(|up| found.contains_key(&(port, *up))) {
                 continue;
             }
-            servers.extend(self.server(port, pid, exposed, &line));
+            servers.extend(self.server(port, pid, ips, &line));
         }
         servers
     }
 
-    fn server(&self, port: u16, pid: u32, exposed: bool, line: &[u32]) -> Option<Server> {
+    fn server(&self, port: u16, pid: u32, ips: &[IpAddr], line: &[u32]) -> Option<Server> {
         let process = self.processes.get(&pid)?;
+        if self.is_shim(pid) || is_agent(&process.argv) {
+            return None;
+        }
         let mut server = Server {
             port,
-            exposed,
+            host: host(ips),
+            exposed: ips.iter().any(|ip| !ip.is_loopback()),
             pid,
             program: program(&process.argv),
             cwd: process.cwd.as_ref().map(|cwd| text(cwd)),
@@ -176,13 +192,11 @@ impl Evidence {
             server.command =
                 { terminal.command.clone() }.map(|(project, name)| SavedCommand { project, name });
             &terminal.place
-        } else if is_agent(&process.argv) {
-            return None;
         } else if let Some(id) = &process.session
             && let Some(session) = self.sessions.iter().find(|session| session.id == *id)
         {
             // The agent's own process.
-            if process.parent == Some(self.hub) {
+            if { process.parent }.is_some_and(|parent| parent == self.hub || self.is_shim(parent)) {
                 return None;
             }
             server.session_id = Some(id.clone());
@@ -199,6 +213,21 @@ impl Evidence {
     }
 }
 
+/// `localhost` when that leads to one of `ips`, else the first of them as it is
+/// written in a URL.
+fn host(ips: &[IpAddr]) -> String {
+    let local = |ip: &IpAddr| {
+        ip.is_unspecified() || *ip == Ipv4Addr::LOCALHOST || *ip == Ipv6Addr::LOCALHOST
+    };
+    match ips.first() {
+        Some(ip) if !ips.iter().any(local) => match ip {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        },
+        _ => "localhost".into(),
+    }
+}
+
 /// The agent CLIs open ports for their own editors and tools.
 fn is_agent(argv: &[String]) -> bool {
     let named = argv.first().map(|program| stem(program));
@@ -211,7 +240,9 @@ fn is_agent(argv: &[String]) -> bool {
 /// A program's file name, without what says it is a program.
 fn stem(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let ends = [".exe", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb"];
+    let ends = [
+        ".exe", ".js", ".mjs", ".cjs", ".ts", ".mts", ".py", ".rb", ".php",
+    ];
     let end = ends.iter().find(|end| name.to_lowercase().ends_with(*end));
     match end {
         Some(end) if name.len() > end.len() => name[..name.len() - end.len()].to_owned(),
@@ -219,38 +250,110 @@ fn stem(program: &str) -> String {
     }
 }
 
+/// How an interpreter reads its short options.
+struct Options {
+    /// Take code or something else that is not the program.
+    code: &'static str,
+    /// Take a value, in the same word or the next.
+    value: &'static str,
+    /// Names the module to run.
+    module: Option<char>,
+}
+
+fn options(interpreter: &str) -> Option<Options> {
+    let (code, value, module) = match interpreter {
+        "node" | "bun" | "deno" => ("ep", "rC", None),
+        "python" | "Python" => ("c", "WX", Some('m')),
+        "ruby" => ("e", "IrC", None),
+        "php" => ("rSBRF", "dtcz", None),
+        _ => return None,
+    };
+    Some(Options {
+        code,
+        value,
+        module,
+    })
+}
+
+/// Long options of `node` and `bun` that take the next word.
+const TAKES_WORD: [&str; 8] = [
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--env-file",
+    "--conditions",
+    "--cwd",
+    "--config",
+];
+
 /// What a person would call the program: the script or module an interpreter
-/// runs, else the program itself. Never its other arguments, which can hold a
-/// password.
+/// runs, else the program itself. A command line can hold a password, so a
+/// word that may be something else is never used: then it is the interpreter.
 fn program(argv: &[String]) -> String {
     let Some(first) = argv.first() else {
         return String::new();
     };
     // A program can write its own title there, version and all.
-    let first = first.split(" (").next().unwrap_or(first);
-    let own = stem(first);
-    let interpreter = own.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    let known = ["node", "bun", "deno", "python", "Python", "ruby", "php"];
-    if !known.contains(&interpreter) {
+    let first = stem(first.split(" (").next().unwrap_or(first));
+    let own = first.split_whitespace().next().unwrap_or("").to_owned();
+    let Some(options) = options(own.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+    else {
         return own;
-    }
+    };
+    let named = |word: &str| {
+        let name = stem(word);
+        let plain = |c: char| c.is_alphanumeric() || "._-@".contains(c);
+        { !name.is_empty() && name.chars().all(plain) }.then_some(name)
+    };
+    // Whether a word may belong to an option before it.
+    let mut unsure = false;
     let mut args = argv[1..].iter();
     while let Some(arg) = args.next() {
-        if arg == "-m" {
-            return args.next().cloned().unwrap_or(own);
-        }
-        // Code, not a file.
-        if matches!(arg.as_str(), "-c" | "-e" | "-p" | "--eval" | "--print") {
+        if let Some(long) = arg.strip_prefix("--") {
+            if matches!(long, "eval" | "print") {
+                return own;
+            }
+            if TAKES_WORD.contains(&arg.as_str()) {
+                args.next();
+            }
+            unsure = true;
+        } else if let Some(short) = arg.strip_prefix('-') {
+            for (at, option) in short.char_indices() {
+                let rest = &short[at + option.len_utf8()..];
+                if options.code.contains(option) {
+                    return own;
+                }
+                if options.module == Some(option) {
+                    let module = Some(rest).filter(|rest| !rest.is_empty());
+                    let module = module.or_else(|| args.next().map(String::as_str));
+                    return module.and_then(named).unwrap_or(own);
+                }
+                if options.value.contains(option) {
+                    if rest.is_empty() {
+                        args.next();
+                    }
+                    break;
+                }
+            }
+            unsure = true;
+        } else if matches!(own.as_str(), "bun" | "deno") && matches!(arg.as_str(), "run" | "x") {
+        } else if !unsure || is_script(arg) {
+            return named(arg).unwrap_or(own);
+        } else {
             return own;
-        }
-        // Options that take a file or name first.
-        if matches!(arg.as_str(), "-r" | "--require" | "--import" | "--loader") {
-            args.next();
-        } else if !arg.starts_with('-') && !matches!(arg.as_str(), "run" | "x") {
-            return stem(arg);
         }
     }
     own
+}
+
+/// Whether `word` names a program by the look of it.
+fn is_script(word: &str) -> bool {
+    let word = word.replace('\\', "/");
+    let ends = [
+        ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".py", ".rb", ".php",
+    ];
+    ends.iter().any(|end| word.ends_with(end)) || word.contains("/bin/") || word.contains("/.bin/")
 }
 
 fn text(path: &Path) -> String {
@@ -281,6 +384,7 @@ fn processes(listening: &BTreeSet<u32>) -> BTreeMap<u32, Process> {
             let mut read = Process {
                 parent: process.parent().map(Pid::as_u32),
                 started: process.start_time(),
+                name: process.name().to_string_lossy().into_owned(),
                 ..Process::default()
             };
             if listening.contains(&pid.as_u32()) {
@@ -402,7 +506,7 @@ impl RunningServers {
             .engine
             .request(Command::Request {
                 method: "GET".into(),
-                path: "/sessions?state_only=true&include_empty=true".into(),
+                path: "/sessions?state_only=true&include_empty=true&include_archived=true".into(),
                 payload: None,
             })
             .await?;
@@ -426,10 +530,16 @@ impl RunningServers {
                 else {
                     continue;
                 };
+                let archived = row["archived"] == true;
                 let place = Place {
                     id: id.to_owned(),
                     cwd: cwd.to_owned(),
-                    folder: on_disk(Path::new(cwd)),
+                    // There can be thousands of those.
+                    folder: match archived {
+                        true => cwd.into(),
+                        false => on_disk(Path::new(cwd)),
+                    },
+                    archived,
                 };
                 if !owned.contains(id) {
                     sessions.push(place);
@@ -454,7 +564,7 @@ impl RunningServers {
     }
 }
 
-/// Registers `sessions.servers`: `{servers: [{port, exposed, pid, program,
+/// Registers `sessions.servers`: `{servers: [{port, host, exposed, pid, program,
 /// cwd, sessionId, terminalId, command, folder, sessions}]}`, by port.
 pub(crate) fn install(
     registrar: &mut crate::Registrar,

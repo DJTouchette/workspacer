@@ -1322,6 +1322,7 @@ impl crate::requests::Reply for crate::sessions::servers::Servers {
             let text = |value: &Value| value.as_str().map(str::to_owned);
             Some(crate::sessions::servers::Server {
                 port: u16::try_from(row["port"].as_u64()?).ok()?,
+                host: text(&row["host"]).unwrap_or_else(|| "localhost".into()),
                 exposed: row["exposed"] == true,
                 pid: { row["pid"].as_u64() }.and_then(|pid| pid.try_into().ok())?,
                 program: text(&row["program"]).unwrap_or_default(),

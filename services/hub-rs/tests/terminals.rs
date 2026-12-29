@@ -456,6 +456,7 @@ async fn a_saved_command_runs_in_a_terminal_of_its_own() {
     .unwrap();
     assert_eq!(server["program"], "http.server");
     assert_eq!(server["exposed"], false);
+    assert_eq!(server["host"], "localhost");
     assert_eq!(server["command"]["name"], "web");
     assert_eq!(server["folder"], json!(worktree));
     let port = server["port"].as_u64().unwrap() as u16;
