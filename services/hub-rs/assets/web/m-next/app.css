@@ -729,3 +729,26 @@ textarea.input { height: auto; padding: 10px 14px; line-height: 1.4; resize: non
 .tk-banner { display: flex; align-items: center; gap: 10px; margin: 0 16px 8px; padding: 0 12px; min-height: 44px; border: 1px solid var(--wks-border); border-radius: 12px; background: var(--wks-base); font-size: 14px; font-weight: 500; text-align: left; }
 .tk-banner[hidden] { display: none; }
 .tk-banner span { flex: 1; min-width: 0; }
+
+/* ── a pull request (js/views/pull.js, newpull.js) ─────────────────────── */
+.page > [data-head], .page > [data-reviews], .page > [data-threads], .page > [data-say], .page > [data-form], .page > [data-state], .page [data-left] { display: flex; flex-direction: column; gap: 12px; }
+.page a.btn { text-decoration: none; }
+.page > div:empty, .page [data-left]:empty, .page [data-note]:empty, .page [data-form][hidden] { display: none; }
+.ptitle h1.prtitle { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
+.prcard { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.prchecks { border-top: 1px solid var(--wks-border); margin: 0 -14px -12px; }
+.prchecks .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 6px 14px; font-size: 14px; text-align: left; }
+.prchecks .mi + .mi { border-top: 1px solid var(--wks-border); }
+.prchecks .tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prfold { display: flex; justify-content: space-between; align-items: center; min-height: 32px; font-weight: 600; font-size: 14px; }
+.prtext { font-size: 14px; }
+.prthread.done { opacity: .75; }
+.prsaid { display: flex; flex-direction: column; gap: 4px; }
+.prsaid + .prsaid { border-top: 1px solid var(--wks-border); padding-top: 10px; }
+.prby { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.prby .r { margin-left: auto; font-size: 12px; flex-shrink: 0; }
+.prplace { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--wks-muted); }
+.prdo { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.prline { display: flex; align-items: center; gap: 8px; }
+.prlogbox { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.prlog { flex: 1; min-height: 120px; overflow: auto; white-space: pre; }
