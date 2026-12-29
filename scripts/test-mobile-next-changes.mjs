@@ -129,6 +129,7 @@ for (const [name, r, words] of [
   ['a commit', { headMoved: true, pulledFiles: 0, mixedFiles: 0, pulledUnknown: false }, ', a commit or another checkout included'],
   ['pulled code left out', { headMoved: true, pulledFiles: 3, mixedFiles: 0, pulledUnknown: false }, ', without the code it pulled'],
   ['files both pulled and edited', { headMoved: true, pulledFiles: 3, mixedFiles: 1, pulledUnknown: false }, ', with some of the code it pulled'],
+  ['only files both pulled and edited', { headMoved: true, pulledFiles: 0, mixedFiles: 1, pulledUnknown: false }, ', with the code it pulled'],
   ['a pull that could not be told apart', { headMoved: true, pulledFiles: 0, mixedFiles: 0, pulledUnknown: true }, ', with any code it pulled'],
   ['an engine that does not say', { headMoved: true }, ', a commit or another checkout included'],
 ]) { const said = await saidOf(r); check(`${name}, in words`, said.startsWith(whole) && said.slice(whole.length) === words, JSON.stringify(said)); }

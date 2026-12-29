@@ -258,7 +258,7 @@ function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes i
 function pulledNote(r) {
   if (!r) return '';
   if (r.pulledUnknown) return ', with any code it pulled';
-  if (r.mixedFiles) return ', with some of the code it pulled';
+  if (r.mixedFiles) return r.pulledFiles ? ', with some of the code it pulled' : ', with the code it pulled';
   if (r.pulledFiles) return ', without the code it pulled';
   return r.headMoved ? ', a commit or another checkout included' : '';
 }
