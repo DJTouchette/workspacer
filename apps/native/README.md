@@ -26,6 +26,9 @@ General → Chats side by side). Ctrl/Cmd-click or middle-click a session, choos
 beside in its menu, or press Ctrl/Cmd+\. Each split is a row in the sidebar and is kept
 per hub in `native-splits.json` beside the settings.
 
+A chat can also have a window of its own: "Open in its own window" in its menu. It
+closes with the main window and is not opened again after a restart.
+
 ## Windows installer
 
 The release workflow builds `Workspacer-Setup-<version>-x64.exe` (named

@@ -861,7 +861,11 @@ impl Workspace {
     /// screen and its agent has a shell (or one that failed, whose last
     /// screen stays readable).
     fn docked_terminal_view(&self) -> Option<Entity<TerminalView>> {
-        if !self.terminal.open || self.new_session || self.screen != Screen::Conversation {
+        if !self.terminal.open
+            || self.resting
+            || self.new_session
+            || self.screen != Screen::Conversation
+        {
             return None;
         }
         let agent = self.terminal.agent.as_ref()?;

@@ -47,7 +47,8 @@ impl Workspace {
     /// The chat reaches the window's top edge, where a window drawn without
     /// a system title bar is dragged.
     pub(in crate::ui) fn chat_at_top(&self) -> bool {
-        self.chat_room.is_none_or(|room| room.top() < gpui::px(1.))
+        // A chat's own window has the system's title bar.
+        !self.in_own_window() && self.chat_room.is_none_or(|room| room.top() < gpui::px(1.))
     }
 
     /// The window's caption buttons sit over this chat's title row, which

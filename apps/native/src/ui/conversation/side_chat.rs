@@ -20,6 +20,9 @@
 //! A session is shown in one chat at a time; what is typed for it is in the
 //! window's one store ([`sessions::unsent`]), whichever chat that is.
 //!
+//! One of them can have a window to itself ([`super::chat_window`]); all of
+//! this holds for it too.
+//!
 //! A side chat that needs one of those asks with [`Workspace::ask_window`].
 //! It never updates the window's workspace directly: that one may be in the
 //! middle of drawing or updating this very chat.
@@ -239,8 +242,39 @@ impl Workspace {
             return false;
         };
         let owner = owner.clone();
+        if let Some(main) = self.main_from_own_window() {
+            // What it does is seen there.
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    owner.update(cx, |owner, cx| act(owner, window, cx))
+                });
+            });
+            return true;
+        }
         window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |owner, cx| act(owner, window, cx));
+        });
+        true
+    }
+
+    /// [`Self::ask_window`] for what is not looked at: a chat in a window of
+    /// its own stays in front.
+    pub(in crate::ui) fn tell_window(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> bool {
+        let (Some(main), Role::SideChat { owner, .. }) = (self.main_from_own_window(), &self.role)
+        else {
+            return self.ask_window(window, cx, act);
+        };
+        let owner = owner.clone();
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                owner.update(cx, |owner, cx| act(owner, window, cx))
+            });
         });
         true
     }
@@ -280,11 +314,22 @@ impl Workspace {
             }),
             _ => self.render_feature(window, cx).into_any_element(),
         };
-        div()
+        let chat = div()
             .debug_selector(|| "side-chat".into())
             .size_full()
             .flex()
-            .child(content)
+            .child(content);
+        if !self.in_own_window() {
+            // What is docked is drawn by the window, beside all the chats.
+            return chat.into_any_element();
+        }
+        let portrait = self.portrait(window);
+        div()
+            .size_full()
+            .flex()
+            .when(portrait, |d| d.flex_col())
+            .child(div().flex_1().min_w_0().min_h_0().child(chat))
+            .children(self.render_docked(window, cx))
             .into_any_element()
     }
 }

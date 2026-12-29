@@ -146,6 +146,8 @@ fn row_of(this: &Workspace, session: &Session, root: &str, p: super::Palette, cx
         .session_menu_items(session, root, cx)
         .into_iter()
         .map(|item| item.id())
+        // Only a window can open another one.
+        .filter(|item| *item != "own-window")
         .collect();
     let mut row = json!({
         "title": this.session_title(session),

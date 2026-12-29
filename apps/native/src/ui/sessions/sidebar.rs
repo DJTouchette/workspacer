@@ -991,6 +991,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (session, child) = (parent.to_owned(), agent.to_owned());
+        if self.send_to_window(parent, cx, move |chat, _, cx| {
+            chat.view_child(&session, &child, cx)
+        }) {
+            return;
+        }
         if self.in_open_split(parent) {
             self.go_to_session(parent.into(), window, cx);
             let (parent, agent) = (parent.to_owned(), agent.to_owned());

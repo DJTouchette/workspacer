@@ -196,7 +196,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let asked = id.to_owned();
-        if self.ask_window(window, cx, move |this, window, cx| {
+        if self.tell_window(window, cx, move |this, window, cx| {
             this.archive_from_ui(&asked, window, cx)
         }) {
             return;
@@ -237,6 +237,7 @@ impl Workspace {
             .visible_sessions(cx)
             .into_iter()
             .map(|ix| self.view.sessions.roster[ix].id.to_string())
+            .filter(|id| self.chat_in_window(id).is_none())
             .collect();
         let next = wks_native::shell::navigation::next_after_removal(&before, &after, id);
         let on_chat = matches!(self.screen, Screen::Conversation | Screen::Session);

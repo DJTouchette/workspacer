@@ -145,3 +145,13 @@ shares of the room, the one in use), in `native-splits.json` beside the settings
   it is archived, it stays until it is closed or the app restarts: that is not saved.
 - To see one: `native-harness serve --rich-transcript --sidebar-mix --sessions 6`, then
   `scripts/smoke.py --bus ... --no-input --split demo-0000 demo-0002`.
+
+A chat in its own window (`ui/conversation/chat_window.rs`) is such a chat too, one that
+no split holds: `SideChat.window` has its window, and the main window's workspace owns it.
+
+- A session is in one place: going to it raises its window, opening it beside another or
+  bringing it back closes that window.
+- What it asks of the main window goes by `ask_window` (the main window comes forward) or
+  `tell_window` (it stays where it is). Its own window is `main_window` to it.
+- Closing it waits for unsaved edits and for what it is sending. Closing the main window
+  asks about the edits of every chat, then closes them all.

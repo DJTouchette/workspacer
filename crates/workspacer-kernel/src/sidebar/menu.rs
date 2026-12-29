@@ -46,6 +46,8 @@ pub enum Item {
     Open,
     /// Show its chat next to the one in use.
     Beside,
+    /// Move its conversation to a window of its own.
+    OwnWindow,
     /// Give it another name.
     Rename,
     /// Interrupt its turn.
@@ -86,9 +88,10 @@ pub enum Item {
 
 impl Item {
     /// Every row a menu can offer.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Open,
         Self::Beside,
+        Self::OwnWindow,
         Self::Rename,
         Self::Stop,
         Self::Resume,
@@ -118,6 +121,7 @@ impl Item {
         match self {
             Self::Open => "Open",
             Self::Beside => "Open beside",
+            Self::OwnWindow => "Open in its own window",
             Self::Rename => "Rename…",
             Self::Stop => "Stop current turn",
             Self::Resume => "Resume…",
@@ -148,6 +152,7 @@ impl Item {
         match self {
             Self::Open => "open",
             Self::Beside => "beside",
+            Self::OwnWindow => "own-window",
             Self::Rename => "rename",
             Self::Stop => "stop",
             Self::Resume => "resume",
@@ -178,6 +183,7 @@ impl Item {
         match self {
             Self::Open => "arrow-right",
             Self::Beside => "panel-right",
+            Self::OwnWindow => "external-link",
             Self::Rename => "replace",
             Self::Stop => "circle-x",
             Self::Resume => "redo",
@@ -273,6 +279,8 @@ pub struct Facts {
     pub finished_child: bool,
     /// The client shows several chats at once, and this one is not among them.
     pub beside: bool,
+    /// The client can give this chat a window, and it has none.
+    pub own_window: bool,
     /// Its folder exists on this computer.
     pub folder_here: bool,
     /// Its row names a folder.
@@ -287,6 +295,9 @@ pub fn items(f: Facts) -> Vec<Item> {
     let mut rows = vec![Item::Open];
     if f.beside {
         rows.push(Item::Beside);
+    }
+    if f.own_window {
+        rows.push(Item::OwnWindow);
     }
     let live = live && !f.read_only;
     if live {

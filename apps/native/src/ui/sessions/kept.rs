@@ -492,6 +492,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.send_to_window(session.id.as_str(), cx, |chat, window, cx| {
+            chat.open_to_resume(session, window, cx)
+        }) {
+            return;
+        }
         self.extras.resume_open = Some(session.id.to_string());
         self.show_screen(Screen::Conversation, window, cx);
         self.command(Command::Select(session.id.clone()), cx);

@@ -1018,7 +1018,7 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Act); 16] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Act); 17] = [
             (
                 "open-beside",
                 "Open a chat beside this one",
@@ -1027,6 +1027,15 @@ impl Workspace {
                 IconName::PanelRight,
                 self.splits_on() && has_session,
                 Workspace::choose_beside_here,
+            ),
+            (
+                "own-window",
+                "Open this chat in its own window",
+                "separate move detach pop out monitor",
+                "",
+                IconName::ExternalLink,
+                has_session,
+                Workspace::open_in_window_here,
             ),
             (
                 "open-assistant",
