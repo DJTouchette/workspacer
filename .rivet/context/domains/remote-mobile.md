@@ -518,6 +518,12 @@ and `interruptUnanswered` (`FULL_REST`).
   opens at the turn. The search covers this hub only, not linked machines.
 - No push names a hang. The ten-minute "still in flight" checkpoint is the one
   that leads to the silence card.
+- The outbox (`js/outbox.js`, storage key `wks-outbox`) writes a message down
+  before it sends it, under a `messageUuid` it keeps for a retry. The hub's
+  ledger (`sessions/service/sent.rs`, `sent-messages.json`) answers a repeat
+  with `duplicate: true` and its hello says `sendsOnce`; without that, or on a
+  linked machine, a lost answer is left to the person. A waiting message holds
+  while the agent asks something, and decisions are never kept.
 - Every screen mounts into an element of its own (`main.js` `place`): the chat
   listens on its root, and a shared one kept the listeners of every chat left.
 - The assistant's sessions have no parent. `transcript.spawnedId` reads the
