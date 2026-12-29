@@ -291,6 +291,7 @@
     "terminals.shells",
     "usage.report",
     "browser.list",
+    "browser.pick",
     "browser.recording",
     "browser.recordings",
     "boards.read",

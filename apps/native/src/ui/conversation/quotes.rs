@@ -22,6 +22,10 @@ pub(in crate::ui) struct QuotePick {
 
 /// A quoted passage: an accent bar beside muted, italic copy.
 fn quote_card(text: &str, lines: usize, p: Palette) -> Div {
+    // An element of a web page goes by its name and what was said about it.
+    if let Some((label, comment)) = wks_native::browser::pick::read(text) {
+        return picked_card(label, comment, lines, p);
+    }
     div()
         .min_w_0()
         .flex()
@@ -42,6 +46,42 @@ fn quote_card(text: &str, lines: usize, p: Palette) -> Div {
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
                 .child(text.to_owned()),
+        )
+}
+
+fn picked_card(label: &str, comment: &str, lines: usize, p: Palette) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(
+            crate::ui::browser::icon(crate::ui::browser::PICK)
+                .size(px(icon_size::MD))
+                .flex_shrink_0()
+                .text_color(rgb(p.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .text_size(px(scale::META))
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(p.muted))
+                        .child(label.to_owned()),
+                )
+                .when(!comment.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .line_clamp(lines)
+                            .text_color(rgb(p.text))
+                            .child(comment.to_owned()),
+                    )
+                }),
         )
 }
 

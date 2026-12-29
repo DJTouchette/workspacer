@@ -2,7 +2,7 @@
 //! Chromium reports, live frames, and who watches.
 use super::{
     cdp::{self, Cdp},
-    chromium, recordings,
+    chromium, pick, recordings,
     sites::{self, Own, Verdict},
     world::{Admission, Browser, Held, Running, Tab, Viewport, World, YOU, refusal},
 };
@@ -819,6 +819,7 @@ impl Browsers {
                 json!({"enabled": true})
             ),
             on("Emulation.setDeviceMetricsOverride", metrics(viewport)),
+            on("Page.addScriptToEvaluateOnNewDocument", pick::remember()),
             on("Runtime.runIfWaitingForDebugger", json!({})),
         )?;
         if popup {

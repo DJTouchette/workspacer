@@ -1289,6 +1289,7 @@ mod desktop_contract_tests {
             "browser.watch",
             "browser.unwatch",
             "browser.input",
+            "browser.pick",
             "browser.forgetSite",
             "browser.end",
             "browser.recordings",

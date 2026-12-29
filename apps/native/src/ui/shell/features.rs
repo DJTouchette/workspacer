@@ -199,6 +199,11 @@ pub(in crate::ui) struct Extras {
     pub electron_import_error: String,
     pub keep_running: std::rc::Rc<std::cell::Cell<bool>>,
     pub upload_receipt: u64,
+    /// Attachments not yet at the hub, by session; the first is on its way
+    /// once `upload_out`.
+    pub uploads:
+        std::collections::VecDeque<(String, wks_native::sessions::attachments::AttachmentSource)>,
+    pub upload_out: bool,
     pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
@@ -548,6 +553,8 @@ impl Extras {
             electron_import_error: String::new(),
             keep_running: Default::default(),
             upload_receipt: 0,
+            uploads: Default::default(),
+            upload_out: false,
             attachments: HashMap::new(),
             attachment_sizes: HashMap::new(),
             slash_cursor: None,

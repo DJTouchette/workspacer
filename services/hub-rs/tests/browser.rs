@@ -79,6 +79,45 @@ const s = new WebSocket(`ws://localhost:${hub}/bus`);
 s.onopen = () => say('reached'); s.onerror = () => say('socket-blocked');
 </script>"#;
 
+/// Something to point at in every corner, and a page that repeats a password.
+const PICKS: &str = r#"<!doctype html><title>Picks</title><style>
+body { margin: 0 } body > * { position: absolute; margin: 0; box-sizing: border-box }
+#save { left: 0; top: 0; width: 100px; height: 40px }
+.row { left: 0; top: 100px; width: 300px; height: 40px }
+.row span { display: inline-block; width: 100px; height: 40px }
+form { left: 0; top: 200px; width: 400px; height: 100px }
+form input { width: 150px; height: 30px }
+#said { left: 0; top: 320px; width: 400px; height: 30px }
+iframe { left: 500px; top: 0; width: 200px; height: 100px; border: 0 }
+x-box { left: 500px; top: 200px; width: 100px; height: 40px }
+#tall { left: 700px; top: 500px; width: 50px; height: 3000px; background: teal }
+</style>
+<button id=save data-x="a
+b" onclick="boom()"><svg width=20 height=20><path d="M0 0h20v20H0z"/></svg> Save &lt;now&gt; ```</button>
+<p class="row first"><span>one</span><span>two</span></p>
+<form><input type=password name=a value=attr-secret><input id=plain name=nick value=ann>
+<input type=hidden name=csrf value=form-token></form>
+<p id=said></p>
+<iframe srcdoc="<style>body{margin:0}button{width:100px;height:50px}</style><button class=deep>In</button>"></iframe>
+<x-box></x-box>
+<div id=tall></div>
+<script>
+customElements.define('x-box', class extends HTMLElement { connectedCallback() {
+  this.attachShadow({mode: 'open'}).innerHTML = '<button part=b style="width:100px;height:40px">Shade</button>'; } });
+// A page that repeats a password, and shows it once it ends in "!".
+const pass = document.querySelector('[type=password]'), said = document.getElementById('said');
+pass.oninput = () => {
+  pass.setAttribute('value', pass.value);
+  said.textContent = 'You wrote ' + pass.value;
+  said.setAttribute('data-typed', pass.value);
+  document.title = 'Typed ' + pass.value.length;
+  if (pass.value.endsWith('!')) pass.type = 'text';
+};
+// A page that lies to scripts of its own world.
+Object.defineProperty(Element.prototype, 'localName', { get: () => 'forged' });
+Element.prototype.querySelectorAll = () => { throw new Error('forged'); };
+</script>"#;
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// The web server; what was asked of it, as `host path`.
@@ -90,6 +129,7 @@ async fn site() -> (u16, Seen) {
     let page = move || async move { Html(FORM.replace("PORT", &port.to_string())) };
     let app = axum::Router::new()
         .route("/", get(page))
+        .route("/picks", get(|| async { Html(PICKS) }))
         .route("/field", get(|| async { Html(FIELD) }))
         .route(
             "/outside",
@@ -1326,6 +1366,115 @@ async fn the_user_watches_and_drives() {
             .unwrap();
     }
     assert_eq!(world.state("_you").await, Value::Null);
+    world.hub.shutdown().unwrap();
+}
+
+/// The user points at an element: what they send an agent of it finds it
+/// again, is bounded, and never has what a password field holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_picks_an_element() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let pick = |x: f64, y: f64, picture: bool| {
+        world.own(
+            "pick",
+            json!({"sessionId": "_you", "x": x, "y": y, "picture": picture}),
+        )
+    };
+    let error = pick(1.0, 1.0, false).await.unwrap_err();
+    assert!(error.contains("No page is open"), "{error}");
+    let watch = json!({"sessionId": "_you", "width": 1000, "height": 600, "scale": 2.0});
+    world.own("watch", watch).await.unwrap();
+    let url = format!("http://localhost:{}/picks", world.port);
+    world
+        .own("navigate", json!({"sessionId": "_you", "url": url}))
+        .await
+        .unwrap();
+    let loaded = |s: &Value| s["tabs"][0]["title"] == "Picks" && s["tabs"][0]["loading"] == false;
+    world.when("_you", loaded).await;
+
+    // Pointing at it says only what outlines it.
+    let hovered = pick(50.0, 20.0, false).await.unwrap();
+    assert_eq!(
+        hovered,
+        json!({"label": "button#save", "box": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 40.0}})
+    );
+    let took = Instant::now();
+    let save = pick(10.0, 20.0, true).await.unwrap();
+    eprintln!("a pick: {:?}", took.elapsed());
+    assert_eq!(save["selector"], "#save");
+    assert_eq!(save["url"], url);
+    let html = save["html"].as_str().unwrap();
+    assert!(
+        html.starts_with(r#"<button id="save" data-x="a b"><svg width="20" height="20">…</svg>"#),
+        "{html}"
+    );
+    assert!(html.contains("&lt;now&gt;") && !html.contains("boom") && !html.contains('\n'));
+    let shot = &save["picture"];
+    assert_eq!((&shot["width"], &shot["height"]), (&json!(108), &json!(48)));
+
+    let span = pick(150.0, 120.0, true).await.unwrap();
+    assert_eq!(span["selector"], "span:nth-of-type(2)");
+    // Inside a frame, and in a component's own tree.
+    let deep = pick(550.0, 20.0, true).await.unwrap();
+    assert_eq!(deep["selector"], "button.deep");
+    assert_eq!(
+        (&deep["box"]["x"], &deep["frame"]),
+        (&json!(500.0), &json!("about:srcdoc"))
+    );
+    let shade = pick(550.0, 220.0, true).await.unwrap();
+    assert_eq!(
+        (&shade["selector"], &shade["host"]),
+        (&json!("button"), &json!("x-box"))
+    );
+    // What is on screen of something large.
+    let tall = pick(720.0, 550.0, true).await.unwrap();
+    assert_eq!(tall["picture"]["height"], 108);
+
+    let form = pick(390.0, 290.0, true).await.unwrap();
+    let html = form["html"].as_str().unwrap();
+    assert!(html.contains(r#"name="nick" value="ann""#), "{html}");
+    assert!(
+        !html.contains("attr-secret") && !html.contains("form-token"),
+        "{html}"
+    );
+    assert!(form["picture"].is_object(), "dots are no secret");
+
+    // Typed, and repeated by the page in its HTML and its words.
+    let write = |events: Value| world.own("input", json!({"sessionId": "_you", "events": events}));
+    let mouse =
+        |kind: &str| json!({"type": "mouse", "kind": kind, "x": 50, "y": 215, "button": "left"});
+    write(
+        json!([mouse("down"), mouse("up"), {"type": "key", "key": "End"},
+        {"type": "text", "text": "hunter2 x"}]),
+    )
+    .await
+    .unwrap();
+    let typed = |n: usize| move |s: &Value| s["tabs"][0]["title"] == format!("Typed {n}");
+    let length = "attr-secrethunter2 x".len();
+    world.when("_you", typed(length)).await;
+    let form = pick(390.0, 290.0, true).await.unwrap();
+    assert!(!form.to_string().contains("hunter2"), "{form}");
+    assert!(form["picture"].is_object());
+    let said = pick(200.0, 330.0, true).await.unwrap();
+    assert_eq!(
+        said["html"],
+        r#"<p id="said" data-typed="[hidden]">You wrote [hidden]</p>"#
+    );
+    // Its words are in the picture, so there is none.
+    assert_eq!(
+        (&said["withheld"], &said["picture"]),
+        (&json!(true), &Value::Null)
+    );
+    // Shown in letters by the page, it is a password still.
+    write(json!([{"type": "text", "text": "!"}])).await.unwrap();
+    world.when("_you", typed(length + 1)).await;
+    let shown = pick(50.0, 215.0, true).await.unwrap();
+    assert!(!shown.to_string().contains("hunter2"), "{shown}");
+    assert_eq!(shown["withheld"], true, "{shown}");
+    // Next to it, but not in the picture.
+    assert!(pick(10.0, 20.0, true).await.unwrap()["picture"].is_object());
     world.hub.shutdown().unwrap();
 }
 
