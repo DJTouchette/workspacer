@@ -235,6 +235,7 @@ impl Proposal {
             tracker: match shown["tracker"].as_str() {
                 Some("GitLab") => "GitLab",
                 Some("Gitea") => "Gitea",
+                Some("GitHub") => "GitHub",
                 // A hub that knows no other does not say.
                 _ => "Jira",
             },

@@ -1,6 +1,7 @@
-//! Settings → Integrations → GitLab and Gitea: the site, the file its token
-//! is in and the repositories whose issues are tickets (`gitServers.<kind>`
-//! and `tickets.<kind>.projects`). The token itself is never typed here. Only
+//! Settings → Integrations → GitHub Issues, GitLab and Gitea: the site, the
+//! file its token is in and the repositories whose issues are tickets
+//! (`gitServers.<kind>` and `tickets.<kind>.projects`). GitHub has no token
+//! file: `gh` holds its sign-in. The token itself is never typed here. Only
 //! the hub's owner may save them; the hub keeps its own from anyone else.
 use super::*;
 use wks_native::kernel::methods;
@@ -22,11 +23,12 @@ pub(in crate::ui) struct GitServerForm {
     outdated: u64,
 }
 
-pub(in crate::ui) fn forms(window: &mut Window, cx: &mut Context<Workspace>) -> [GitServerForm; 2] {
+pub(in crate::ui) fn forms(window: &mut Window, cx: &mut Context<Workspace>) -> [GitServerForm; 3] {
     GitServer::ALL.map(|kind| {
         let (site, projects) = match kind {
             GitServer::Gitlab => (GITLAB_COM, "group/app, group/sub/lib (optional)"),
             GitServer::Gitea => ("https://git.acme.com", "owner/repo (optional)"),
+            GitServer::Github => ("https://github.com", "owner/repo, owner/other"),
         };
         let mut field =
             |placeholder: String| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -101,10 +103,10 @@ impl Workspace {
         let writable = self.hub_writable();
         let typed = self.typed_git_server(kind, cx);
         let edited = form.applied.as_ref().is_some_and(|saved| *saved != typed);
-        let set_up = form
-            .applied
-            .as_ref()
-            .is_some_and(|saved| *saved != Default::default());
+        let set_up = form.applied.as_ref().is_some_and(|saved| match kind {
+            GitServer::Github => !saved.projects.is_empty(),
+            _ => *saved != Default::default(),
+        });
         let field = |label: &'static str, name: &'static str, input: &Entity<InputState>| {
             div()
                 .flex()
@@ -128,33 +130,45 @@ impl Workspace {
         let tested = &self.view.workspace.git_servers;
         let may_test = self.view.may_call(methods::TICKETS_PROVIDERS);
         let can_test = writable && may_test && set_up && !edited && !tested.is_loading();
-        let caption = match kind {
-            GitServer::Gitlab => {
-                "On the hub's machine, readable only by you: a personal access token with the `api` scope. GITLAB_TOKEN in the hub's environment goes first. To remove the server, clear the fields and save."
-            }
-            GitServer::Gitea => {
-                "On the hub's machine, readable only by you: a token that may read and write repositories and issues, and read the user. GITEA_TOKEN in the hub's environment goes first. To remove the server, clear the fields and save."
-            }
+        let caption = |text: &'static str| {
+            div()
+                .text_size(px(scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let site = field("Site URL", "site", &form.site);
+        let projects = field(
+            "Projects whose issues are tickets",
+            "projects",
+            &form.projects,
+        );
+        let token = match kind {
+            GitServer::Github => None,
+            GitServer::Gitlab => Some(
+                "On the hub's machine, readable only by you: a personal access token with the `api` scope. GITLAB_TOKEN in the hub's environment goes first. To remove the server, clear the fields and save.",
+            ),
+            GitServer::Gitea => Some(
+                "On the hub's machine, readable only by you: a token that may read and write repositories and issues, and read the user. GITEA_TOKEN in the hub's environment goes first. To remove the server, clear the fields and save.",
+            ),
         };
         let lines = self.git_server_status(kind, set_up, edited);
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(field("Site URL", "site", &form.site))
-            .child(
-                field("Token file", "token-file", &form.token_file).child(
-                    div()
-                        .text_size(px(scale::CAPTION))
-                        .text_color(rgb(p.muted))
-                        .child(caption),
-                ),
-            )
-            .child(field(
-                "Projects whose issues are tickets",
-                "projects",
-                &form.projects,
-            ))
+            .map(|d| match token {
+                Some(text) => d
+                    .child(site)
+                    .child(
+                        field("Token file", "token-file", &form.token_file).child(caption(text)),
+                    )
+                    .child(projects),
+                None => d
+                    .child(projects.child(caption(
+                        "The hub uses the GitHub sign-in it has for pull requests: `gh auth login` on its machine. To stop, clear the field and save.",
+                    )))
+                    .child(site.child(caption("Only for GitHub Enterprise Server."))),
+            })
             .child(
                 div()
                     .flex()
@@ -215,6 +229,7 @@ impl Workspace {
         let pointer = match kind {
             GitServer::Gitlab => "/gitServers/gitlab",
             GitServer::Gitea => "/gitServers/gitea",
+            GitServer::Github => "/tickets/github",
         };
         if let Some(status) = self.hub_status(&[pointer]) {
             return vec![status];
