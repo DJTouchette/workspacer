@@ -11,6 +11,8 @@ related_paths:
   - "services/hub-rs/src/services/topology/session_move/scan.rs"
   - "services/hub-rs/src/services/topology/session_move/pack.rs"
   - "services/hub-rs/src/services/topology/session_move/unpack.rs"
+  - "services/hub-rs/src/services/topology/session_move/submodule.rs"
+  - "services/hub-rs/src/services/topology/session_move/lfs.rs"
   - "services/hub-rs/src/services/topology/session_move/have.rs"
   - "services/hub-rs/src/services/topology/session_move/names.rs"
   - "services/hub-rs/src/services/topology/session_move/git.rs"
@@ -18,6 +20,7 @@ related_paths:
   - "apps/native/src/topology/session_move.rs"
   - "apps/native/src/ui/topology/session_move.rs"
   - "apps/native/src/ui/tests/continue_on.rs"
+  - "apps/native/tests/session_move_hub.rs"
 owner: Damien Touchette
 last_reviewed: 2026-12-29
 ---
@@ -25,10 +28,9 @@ last_reviewed: 2026-12-29
 # Session move
 
 A move continues a session on another machine, with its uncommitted work: a new
-session starts in a new worktree there, and the old one stays as it is, marked
-with where it went on. It is not a **Handoff**, which continues a Session with
-another Provider. The native app offers it; the phone and the terminal client do
-not yet.
+session starts in a new worktree there, and the old one stays, marked with where
+it went on. It is not a **Handoff**, which continues a Session with another
+Provider. The native app offers it; the phone and the terminal client do not yet.
 
 ## The hub's part
 
@@ -40,6 +42,12 @@ other one over the link as `hub:<peer>/moves.*`. No link back is needed.
 `look`, `folders` (the check) -> `brief` -> `have` -> `pack` -> `receive` ->
 `read`/`write` -> `unpack` -> `start` -> `release`. The brief comes before the
 pack, because the agent that writes it may change files.
+
+**What the source sees of it.** The hub does not write to the source's folder or
+end its session. But with the brief `agent`, the default, that agent writes the
+notes: one more turn in its conversation, which uses tokens, and in which it
+could change files. `sessions.moveCheck` takes `brief` too and says so in
+`notes`. `summary` and `digest` leave the conversation alone.
 
 **An answer says who decided.** A part method answers `{"done": ...}`,
 `{"refused": "sentence"}` or `"working"`; a bus error therefore means that
@@ -55,13 +63,34 @@ hub asks its lifecycle record and the engine about that id: running, never
 started, or not known, which is an error and not a guess. `Journal::change`
 is an atomic write that is synced.
 
+**Nothing starts that the source does not know of.** Only `moves.brief` without
+a `digest` opens a move on the source. Before the launch the driver sends the
+digest along, and the source refuses unless that move is open still and packed
+as that. After a launch whose answer was lost, the driver first asks the target
+with `moves.start` without a `launch`, which starts nothing.
+
+**Notes that may not have arrived are kept.** The launch receipt says whether the
+first message got to the agent. If not, or if nobody knows, the target keeps it
+as `target/<id>/notes.md` for 7 days, the move's `notesFile` names it, and a
+note tells the user. The agent is never started again for it.
+
 **The source is marked last.** `moves.release` needs the digest the target
 reported, the same as was packed, and then a fresh fingerprint, the same last
 turn and an idle session. Otherwise it answers `changed` and marks nothing.
-`continuedOn` and `movedFrom` reach the rows through `journal::Marks`.
+`continuedOn` and `movedFrom` reach the rows through `journal::Marks`. If the
+source has forgotten the move, or its link is gone, the move still ends as
+`done`, with a note that the original could not be marked. An answer that is
+only lost stops the move, and it can go on.
+
+**What stays behind is said twice.** The check reads one side only, so it does
+not know which commits will be sent, and with them the local tags and older Git
+LFS contents that stay. Once packed, `carry` adds a note with what the check's
+notes do not say yet. The session's folder is `Unpacked::folder`, never a path
+joined from the manifest.
 
 **A restart continues nothing.** The driver turns unfinished moves into
-`stopped`. A cancel discards on the target and then on the source. It is
+`stopped`. Whether a move goes on is what `Driver::running` says, not the saved
+state: that it stopped may not have reached the disk. A cancel discards on the target and then on the source. It is
 refused once a session started there; while that is not known, the move stays
 `stopped` and says so. `discard` keeps a worktree somebody has used (compared
 with `traces`, taken when the hub last did something there).
@@ -72,9 +101,17 @@ agent's `session:` token, a facade token, a plugin and a client's own
 `hub:<peer>/moves.*` are refused. Each row belongs to the credential that
 opened it. Sending to a hub also needs its link's `dispatch`.
 
-**Access.** The new session gets the source's permission mode. Full access goes
+**Access.** `host::access` lists the permission modes of each provider and is the
+only place that says which are full access. Both sides use it, and a mode that
+is not on it, or not spelled exactly so, is refused: providers read modes more
+freely than this. The new session gets the source's permission mode. Full access goes
 along only with `fullAccess: true` from the user, else the new session asks.
 Profile, MCP items, account and parent stay behind.
+
+**Answers are cleaned.** `driver::received` takes control characters and marks
+that turn text around out of every answer, and bounds its texts and lists. Only
+what passes through to the target as it is (manifest, data, commit ids) is left
+alone, and the target checks that.
 
 On disk: `<config dir>/session-moves/`: `moves.json` (driver), `source.json`,
 `target.json`, and one folder of data for each open move in `source/` and
@@ -89,7 +126,8 @@ on the target; the project's setup commands do run.
 
 `tests/session_moves.rs` runs two real hubs through a proxy that can cut the
 link, with a made-up `Host` (`Options::move_host`), and one hub with its real
-engine and a made-up `claude`.
+engine and a made-up `claude`. `apps/native/tests/session_move_hub.rs` drives
+the app's controller over two complete apps, there and back.
 
 ## The app's part
 
@@ -108,9 +146,10 @@ is known only to the owner, from `federation.peerConfig`; when it is not known
 the hub refuses with its own sentence.
 
 **One answer, one choice.** The dialog uses a check only if its request names
-the session and machine on screen and its number is past the one the slot had
-when it was asked, so an answer from an earlier opening is not used either. A
-new connection asks again. When a move of the session appears in the list, the
+the session, machine and brief on screen and its number is past the one the slot
+had when it was asked, so an answer from an earlier opening is not used either.
+Another brief or a new connection asks again; for a brief the last answer stays
+on screen meanwhile, without its notes, and nothing can be started from it. When a move of the session appears in the list, the
 dialog follows it, also when the answer to the start was lost.
 
 **Marks are the other hub's words.** `continuedOn` on a local row names one of
@@ -138,11 +177,28 @@ the same.
 `git ls-files` passes over without a word: repositories inside it, sockets and
 pipes, folders git may not read, empty folders. Index entries a tree cannot
 hold (`--intent-to-add`) are carried by name. Assume-unchanged and
-skip-worktree files are refused when they differ from the index.
+skip-worktree files are refused when they differ from the index. What the walk
+finds under a name git does not have is refused, unless the disk says it is a
+known file under another spelling and no second file claims that name.
+
+**`core.ignoreCase` is not believed.** Where it is wrong git hides files. The
+disk is asked instead, without writing: does `.git` answer to `.GIT` although
+no such name is listed (`folds_case`).
+
+**A submodule is read like the project.** Only its commit id goes, so
+`submodule.rs` runs the same scan in it, and in those inside it, and refuses
+any difference. No filter of it is run: line endings are left to git, a Git LFS
+pointer is computed from the file, and for any other filter git's own note of
+the file's size and times decides. Its commit must be on a remote branch or be
+where a shallow history ends, which was fetched. One that only a tag has is sent
+and named in `NotSent::submodules_unproven`; any other is refused.
 
 **The original is only read.** The index is copied and git works on the copy.
 Objects are written to a scratch folder, by commands that do not see the
 original's objects: git updates the times of objects it finds it has already.
+It does the same to `sharedindex.*` whenever it reads a split index, so the copy
+is made whole with a stand-in Git directory (`copy_index`), and every command
+that reads an index gets the copy (`Scan::git`).
 Locks taken only to be helpful are off (`GIT_OPTIONAL_LOCKS=0`). The tests
 compare the whole folder, `.git` included, with its times.
 
@@ -162,10 +218,19 @@ time stamps are never trusted.
 manifest's lists. Only then do objects join the project's. No path may reach a
 Git directory by any spelling, files are only ever created new, and links are
 written last. Hooks, filters and the file monitor are off. The branch name from
-the source only suggests a name.
+the source only suggests a name. The session's folder is `Unpacked::folder`, and
+never the manifest's `subfolder` joined by hand: that may be, or lead through, a
+link the source sent. If it did not arrive, `folder` is the worktree and
+`subfolder_missing` says so.
+
+**Private stays private.** What only its owner can use on the source is named
+in `Manifest::private` and is created 0600 or 0700, never tightened afterwards.
+The pack with such a file is readable by its owner only.
 
 **The copy is proven.** After writing, the worktree and its index are read back
 by the same scan and compared with the manifest, without excusing line endings.
+A file counts there under the name its folder lists, or a rename that changes
+only the case could never pass on a disk that takes both names for one.
 
 **Only its own things are removed.** The new branch carries
 `workspacer move <id>` in its reflog and the worktree is locked with that reason
@@ -191,6 +256,18 @@ branch, but only while nobody has touched it.
 
 - 2 GiB of changed files, and of data file (`MAX_BYTES`).
 - The two copies need a commit in common that `have` names.
+- `NotSent::lfs_contents` names what Git LFS pointers stand for and is not on
+  disk. At most 100,000 small files are looked at; `lfs_unchecked` says when
+  there were more. It does not know what an LFS server has.
+- A partial clone is refused if it lacks objects the work needs, as the target
+  (`PartialClone`) and as the source (`PartialSource`).
+- A submodule fetched with `--depth` of 2 or more at a commit that no remote
+  branch or tag has is refused: only the end of its history proves a fetch.
+- Only files without any access for group and others are private. Windows has no
+  such modes to read or set. When the target's git repacks its objects, it uses
+  its own modes.
+- A submodule file with a filter other than Git LFS is taken for changed when
+  git's note of it is not fresh. `git status` in the submodule refreshes it.
 - `index-pack --strict` refuses malformed objects, which very old histories can
   contain, if the target lacks them.
 - A file edited under `core.autocrlf` keeps its CRLF, and shows as wholly
@@ -200,7 +277,9 @@ branch, but only while nobody has touched it.
 
 ## Validation
 
-`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. They
-use real repositories; they ran on Linux only. See
+`cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. The
+tests use real repositories; they ran on Linux only, also with the temporary
+folder on a disk that folds case (`TMPDIR` on a `ciopfs` mount with
+`attr_timeout=0,entry_timeout=0`; binding a socket fails there). See
 [worktree artifact cleanup](worktree-artifact-cleanup.md) for the allocation
 record that a finished worktree gets like any other.

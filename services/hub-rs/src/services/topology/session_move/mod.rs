@@ -22,10 +22,12 @@ mod git;
 mod have;
 mod host;
 mod journal;
+mod lfs;
 mod names;
 mod pack;
 mod parts;
 mod scan;
+mod submodule;
 mod unpack;
 
 #[cfg(test)]
@@ -33,7 +35,7 @@ mod tests;
 
 pub use error::MoveError;
 pub use have::{have, known};
-pub use host::{Activity, Brief, Host, Launch, Session, Started};
+pub use host::{Activity, Brief, Host, Launch, Session, Started, Told};
 pub(crate) use journal::Marks;
 use journal::Released;
 pub use pack::{Look, look, pack};
@@ -126,11 +128,26 @@ pub struct NotSent {
     pub stashes: u64,
     /// Local branches other than the one checked out.
     pub branches: Names,
-    /// Files stored with Git LFS. Their current content is sent; what older
-    /// commits have of them is not.
+    /// Local tags of commits that are sent.
+    #[serde(default)]
+    pub tags: Names,
+    /// Files stored with Git LFS on disk, staged, in the last commit or in one
+    /// that is sent. Their content on disk is sent; `lfs_contents` is not.
     pub lfs_files: u64,
+    /// Contents that a staged file, the last commit or a commit being sent
+    /// only points to and that are not on disk as a file, each by the name of
+    /// one file that has it.
+    #[serde(default)]
+    pub lfs_contents: Names,
+    /// Whether there was too much to look at all of it for `lfs_contents`.
+    #[serde(default)]
+    pub lfs_unchecked: bool,
     /// Submodules, of which only the commit id is sent.
     pub submodules: Names,
+    /// Those of them, and of the ones inside them, whose commit is only known
+    /// by a tag and so may be on no remote.
+    #[serde(default)]
+    pub submodules_unproven: Names,
     pub empty_folders: Names,
     /// Unchanged files marked assume-unchanged or skip-worktree. They are
     /// there, but without the mark.
@@ -162,6 +179,11 @@ pub struct Manifest {
     pub files: Vec<SentFile>,
     /// Files of the last commit that are not on disk.
     pub deleted: Vec<String>,
+    /// Files and folders that only their owner can use, on a system that can
+    /// say so. One name stands for all that is in a folder, `.` for the
+    /// whole worktree.
+    #[serde(default)]
+    pub private: Vec<String>,
     /// [`Fingerprint::digest`] of the folder that was packed.
     pub digest: String,
     pub data: DataFile,

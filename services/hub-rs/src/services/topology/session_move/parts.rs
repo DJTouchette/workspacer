@@ -7,8 +7,9 @@
 //! slow one goes on by itself and is asked for again until it is done.
 use super::{
     super::remote_dispatch::{Capabilities, Directory, now},
-    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, NotSent, Released, discard, fingerprint, have,
-    host::{Activity, BRIEF_MAX, Brief, Host, Launch, Session, Started},
+    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, Names, NotSent, Released, discard,
+    fingerprint, have,
+    host::{Activity, BRIEF_MAX, Brief, Host, Launch, Session, Started, Told},
     journal::{
         Arrived, Elsewhere, Marks, Packed, Source, Store, Target, expired, keep_newest, lock,
     },
@@ -61,6 +62,8 @@ const TOUCH_MS: i64 = 10 * 60 * 1000;
 
 const MANIFEST: &str = "manifest.json";
 const BRIEF: &str = "brief.md";
+/// On the target: what the new agent is told first.
+const NOTES: &str = "notes.md";
 
 /// Who calls: this hub's user, or a linked hub.
 #[derive(Clone, Debug)]
@@ -116,6 +119,10 @@ struct WriteBrief {
     session_id: String,
     #[serde(default)]
     kind: Brief,
+    /// What was packed. With it the move has to be open here still, and
+    /// packed as that; only without it does this open one.
+    #[serde(default)]
+    digest: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,8 +177,11 @@ struct WriteAt {
 #[serde(rename_all = "camelCase")]
 struct Start {
     move_id: String,
+    #[serde(default)]
     brief: String,
-    launch: Launch,
+    /// Without it nothing starts: whether the session did is all that is asked.
+    #[serde(default)]
+    launch: Option<Launch>,
 }
 
 /// What the check says of the source.
@@ -192,6 +202,9 @@ pub(super) struct Seen {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Landed {
     pub folder: PathBuf,
+    /// Whether the session's own folder is not there, and this one stands in.
+    #[serde(default)]
+    pub subfolder_missing: bool,
     pub branch: String,
     pub digest: String,
     pub executable_bits_lost: u64,
@@ -204,13 +217,17 @@ pub(super) struct Begun {
     /// Why the project's setup commands failed; empty when they did not.
     #[serde(default)]
     pub setup_failed: String,
+    /// Where its notes are, when it is not certain that it got them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Discarded {
     /// The session that did start: nothing was removed.
-    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub begun: Option<Begun>,
     /// The folder that was left because somebody has used it.
     pub kept: Option<PathBuf>,
 }
@@ -437,17 +454,30 @@ impl Parts {
         row.context(GONE)
     }
 
-    /// The row of move `id`, opened if this is its first call.
+    /// The row of a move that goes on, for the session it was opened with.
+    fn ongoing(&self, who: &Who, id: &str, session: &str) -> Result<Source> {
+        self.store.source.change(|rows| {
+            let row = rows.get_mut(id).filter(|row| {
+                row.owner == who.owner && row.session_id == session && row.released.is_none()
+            });
+            let row = row.context(GONE)?;
+            row.at = now();
+            Ok(row.clone())
+        })
+    }
+
+    /// The row of move `id`, opened if this is its first call. Only the first
+    /// step may do this: what was packed for a row that is gone is not known
+    /// here any more.
     fn open_source(&self, who: &Who, id: &str, session: &str) -> Result<Source> {
         check_id(id)?;
         plain(session, 200)?;
+        if self.store.source.get(id).is_some() {
+            return self.ongoing(who, id, session);
+        }
         let mut replaced = Vec::new();
         let row = self.store.source.change(|rows| {
-            if let Some(row) = rows.get_mut(id) {
-                ensure!(row.owner == who.owner && row.session_id == session, GONE);
-                row.at = now();
-                return Ok(row.clone());
-            }
+            ensure!(!rows.contains_key(id), GONE);
             let open = |row: &&Source| row.released.is_none();
             // One caller has one open move of a session, so an earlier one
             // of its own is over: it could not say so.
@@ -487,12 +517,21 @@ impl Parts {
 
     async fn brief(&self, who: Who, params: WriteBrief) -> Result<Value> {
         let _turn = self.turn("source", &params.move_id).await;
-        let row = self.open_source(&who, &params.move_id, &params.session_id)?;
-        ensure!(row.released.is_none(), GONE);
+        let row = match &params.digest {
+            None => self.open_source(&who, &params.move_id, &params.session_id)?,
+            Some(digest) => {
+                let row = self.ongoing(&who, &params.move_id, &params.session_id)?;
+                let same = row.packed.as_ref().is_some_and(|p| p.digest == *digest);
+                ensure!(same, GONE);
+                row
+            }
+        };
         let file = self.store.make_data("source", &row.id)?.join(BRIEF);
         if let Ok(text) = std::fs::read_to_string(&file) {
             return Ok(json!({"text": text}));
         }
+        // Another turn now could change what was packed.
+        ensure!(row.packed.is_none(), GONE);
         ready(&self.host.session(&row.session_id)?)?;
         let mut text = self.host.brief(&row.session_id, params.kind).await?;
         if text.len() > BRIEF_MAX {
@@ -504,8 +543,7 @@ impl Parts {
 
     async fn pack(&self, who: Who, params: PackIt) -> Result<Value> {
         let _turn = self.turn("source", &params.move_id).await;
-        let row = self.open_source(&who, &params.move_id, &params.session_id)?;
-        ensure!(row.released.is_none(), GONE);
+        let row = self.ongoing(&who, &params.move_id, &params.session_id)?;
         let data = self.store.make_data("source", &row.id)?;
         if let Some(packed) = &row.packed {
             ensure!(
@@ -590,16 +628,20 @@ impl Parts {
     /// The new session runs: mark this one, unless it went on meanwhile.
     async fn release(&self, who: Who, params: Release) -> Result<Value> {
         let _turn = self.turn("source", &params.move_id).await;
-        let row = self.source_row(&who, &params.move_id)?;
+        // An answer, not a refusal: asking again would not change it.
+        let known = |row: &Source| {
+            let packed = row.packed.as_ref();
+            row.released.is_some() || packed.is_some_and(|p| p.digest == params.digest)
+        };
+        let row = self.source_row(&who, &params.move_id).ok();
+        let Some(row) = row.filter(known) else {
+            return Ok(json!({"released": false, "changed": false, "unknown": true}));
+        };
         let released = match row.released.clone() {
             Some(released) => released,
             None => {
                 plain(&params.session_id, 200)?;
                 let packed = row.packed.as_ref().context(GONE)?;
-                ensure!(
-                    params.digest == packed.digest,
-                    "What arrived there is not what was packed here."
-                );
                 let released = if self.unchanged(&row, packed).await {
                     Released::ContinuedOn(Elsewhere {
                         hub: self.other_hub(&who, params.to),
@@ -720,6 +762,7 @@ impl Parts {
             arrived: None,
             session_id: None,
             started: false,
+            untold: false,
         };
         let opened = self.store.target.change(|rows| {
             let open = || rows.values().filter(|row| !row.started);
@@ -803,11 +846,9 @@ impl Parts {
                     std::fs::remove_file(data.join(DATA_FILE))?;
                 }
                 let made = made?;
-                let folder = Some(made.path.join(&manifest.subfolder));
                 let arrived = Arrived {
-                    folder: folder
-                        .filter(|folder| !manifest.subfolder.is_empty() && folder.is_dir())
-                        .unwrap_or_else(|| made.path.clone()),
+                    folder: made.folder,
+                    subfolder_missing: made.subfolder_missing,
                     traces: traces(&made.path).await.ok(),
                     worktree: made.path,
                     branch: made.branch,
@@ -822,6 +863,7 @@ impl Parts {
         };
         Ok(json!(Landed {
             folder: arrived.folder,
+            subfolder_missing: arrived.subfolder_missing,
             branch: arrived.branch,
             digest: arrived.digest,
             executable_bits_lost: arrived.executable_bits_lost,
@@ -839,35 +881,73 @@ impl Parts {
         let id = &params.move_id;
         let _turn = self.turn("target", id).await;
         let row = self.target_row(&who, id)?;
+        let Some(launch) = &params.launch else {
+            let row = self.look_for_session(&row).await?;
+            return Ok(match row.started {
+                true => json!(self.begun(&row)?),
+                false => Value::Null,
+            });
+        };
         let mut arrived = row
             .arrived
             .clone()
             .context("The work has not arrived yet.")?;
         if !row.started {
-            check_launch(&params)?;
+            check_launch(launch, &params.brief)?;
             if arrived.setup.is_none() {
                 let setup = self.host.set_up(&row.project, &arrived.worktree).await?;
                 arrived.setup = Some(setup.chars().take(2000).collect());
                 arrived.traces = traces(&arrived.worktree).await.ok();
                 self.change_arrived(id, arrived.clone())?;
             }
-            self.launch(&row, &arrived, params).await?;
+            self.launch(&row, &arrived, launch, &params.brief).await?;
         }
-        let row = self.target_row(&who, &row.id)?;
-        self.store.remove_data("target", &row.id)?;
-        Ok(json!(Begun {
-            session_id: row.session_id.context(GONE)?,
-            setup_failed: arrived.setup.unwrap_or_default(),
-        }))
+        Ok(json!(self.begun(&self.target_row(&who, &row.id)?)?))
+    }
+
+    /// The row, marked as started if its session did and nobody heard of it.
+    async fn look_for_session(&self, row: &Target) -> Result<Target> {
+        if let Some(session) = row.session_id.as_deref().filter(|_| !row.started)
+            && let Started::Yes(told) = self.host.started(session).await?
+        {
+            self.set_started(&row.id, told)?;
+        }
+        self.store.target.get(&row.id).context(GONE)
+    }
+
+    /// What there is to say of the session that started, once its data is
+    /// gone. Notes it may not have got stay, for as long as a move may wait.
+    fn begun(&self, row: &Target) -> Result<Begun> {
+        let data = self.store.data("target", &row.id);
+        let notes = Some(data.join(NOTES)).filter(|file| row.keeps_data() && file.is_file());
+        if notes.is_none() {
+            self.store.remove_data("target", &row.id)?;
+        } else if let Err(error) = std::fs::remove_file(data.join(MANIFEST))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        let setup = row.arrived.as_ref().and_then(|a| a.setup.clone());
+        Ok(Begun {
+            session_id: row.session_id.clone().context(GONE)?,
+            setup_failed: setup.unwrap_or_default(),
+            notes_file: notes,
+        })
     }
 
     /// Start the new session, once. Its id is on disk before anything can
     /// start with it, so whether it did is always asked and never guessed.
-    async fn launch(&self, row: &Target, arrived: &Arrived, params: Start) -> Result<()> {
+    async fn launch(
+        &self,
+        row: &Target,
+        arrived: &Arrived,
+        launch: &Launch,
+        brief: &str,
+    ) -> Result<()> {
         let mut session = row.session_id.clone();
         if let Some(id) = &session {
             match self.host.started(id).await? {
-                Started::Yes => return self.set_started(&row.id),
+                Started::Yes(told) => return self.set_started(&row.id, told),
                 Started::No => {}
                 Started::Never => session = None,
             }
@@ -881,19 +961,22 @@ impl Parts {
             }
         };
         let stays = self.manifest(&row.id)?.not_sent;
-        let message = first_message(row, arrived, &stays, &params.brief);
+        let message = first_message(row, arrived, &stays, brief);
+        let notes = self.store.data("target", &row.id).join(NOTES);
+        atomic_bytes(&notes, message.as_bytes(), true)?;
         let folder = &arrived.folder;
-        let started = self.host.start(&session, folder, &params.launch, message);
-        if let Err(error) = started.await {
-            match self.host.started(&session).await? {
-                Started::Yes => {}
+        let started = self.host.start(&session, folder, launch, message);
+        let told = match started.await {
+            Ok(told) => told,
+            Err(error) => match self.host.started(&session).await? {
+                Started::Yes(told) => told,
                 Started::No | Started::Never => {
                     self.set_session(&row.id, None)?;
                     bail!("The new session could not be started: {error:#}");
                 }
-            }
-        }
-        self.set_started(&row.id)
+            },
+        };
+        self.set_started(&row.id, told)
     }
 
     fn set_session(&self, id: &str, session: Option<String>) -> Result<()> {
@@ -903,10 +986,12 @@ impl Parts {
         })
     }
 
-    fn set_started(&self, id: &str) -> Result<()> {
+    fn set_started(&self, id: &str, told: Told) -> Result<()> {
         let row = self.store.target.change(|rows| {
             let row = rows.get_mut(id).context(GONE)?;
             row.started = true;
+            row.untold = told != Told::Yes;
+            row.at = now();
             let row = row.clone();
             keep_newest(rows, |row| row.started, |row| row.at);
             Ok(row)
@@ -927,15 +1012,10 @@ impl Parts {
     /// Remove what a move made here, unless its session started or somebody
     /// has used the worktree. The caller has the move's turn.
     async fn discard_row(&self, row: &Target) -> Result<Discarded> {
-        if let Some(session) = &row.session_id
-            && (row.started || self.host.started(session).await? == Started::Yes)
-        {
-            if !row.started {
-                self.set_started(&row.id)?;
-            }
-            self.store.remove_data("target", &row.id)?;
+        let row = &self.look_for_session(row).await?;
+        if row.started {
             return Ok(Discarded {
-                session_id: Some(session.clone()),
+                begun: Some(self.begun(row)?),
                 kept: None,
             });
         }
@@ -961,10 +1041,7 @@ impl Parts {
             Ok(())
         })?;
         self.store.remove_data("target", &row.id)?;
-        Ok(Discarded {
-            session_id: None,
-            kept,
-        })
+        Ok(Discarded { begun: None, kept })
     }
 
     // Expiry.
@@ -988,6 +1065,12 @@ impl Parts {
 
     async fn expire_targets(&self) {
         for row in self.store.target.list() {
+            if row.started && !row.keeps_data() {
+                // Notes that were kept after their session started.
+                if let Err(error) = self.store.remove_data("target", &row.id) {
+                    tracing::warn!(%error, "the notes of an old move were not removed");
+                }
+            }
             if row.started || !expired(row.at) {
                 continue;
             }
@@ -1057,9 +1140,9 @@ fn within_limits<'a>(open: impl Iterator<Item = &'a String>, owner: &str) -> Res
     Ok(())
 }
 
-fn check_launch(params: &Start) -> Result<()> {
-    ensure!(params.brief.len() <= BRIEF_MAX, "This call is not valid.");
-    plain_launch(&params.launch)
+fn check_launch(launch: &Launch, brief: &str) -> Result<()> {
+    ensure!(brief.len() <= BRIEF_MAX, "This call is not valid.");
+    plain_launch(launch)
 }
 
 /// A launch another machine described.
@@ -1074,14 +1157,7 @@ pub(super) fn plain_launch(launch: &Launch) -> Result<()> {
     ] {
         plain(name, 200)?;
     }
-    ensure!(
-        !matches!(
-            launch.permission_mode.as_str(),
-            "bypassPermissions" | "yolo"
-        ),
-        "This call is not valid."
-    );
-    Ok(())
+    launch.check_access()
 }
 
 /// What the new agent reads first.
@@ -1108,19 +1184,23 @@ fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) 
 /// What a move leaves on the source, in words.
 pub(super) fn stays_behind(stays: &NotSent) -> Vec<String> {
     let mut behind = Vec::new();
-    let ignored = &stays.ignored.names;
-    if ignored.count > 0 {
-        let names: Vec<_> = ignored.names.iter().take(10).map(String::as_str).collect();
-        let more = if ignored.count as usize > names.len() {
+    let mut name = |names: &Names, what: &str| {
+        if names.count == 0 {
+            return;
+        }
+        let some: Vec<_> = names.names.iter().take(10).map(String::as_str).collect();
+        let more = if names.count as usize > some.len() {
             " and others"
         } else {
             ""
         };
-        behind.push(format!(
-            "files that git ignores ({}{more})",
-            names.join(", ")
-        ));
-    }
+        behind.push(format!("{what} ({}{more})", some.join(", ")));
+    };
+    name(&stays.ignored.names, "files that git ignores");
+    name(
+        &stays.submodules_unproven,
+        "submodule commits that may be on no remote, so push them or they cannot be fetched there",
+    );
     let mut count = |n: u64, what: &str| {
         if n > 0 {
             behind.push(format!("{what} ({n})"));
@@ -1128,8 +1208,16 @@ pub(super) fn stays_behind(stays: &NotSent) -> Vec<String> {
     };
     count(stays.stashes, "git stashes");
     count(stays.branches.count, "other local branches");
-    count(stays.lfs_files, "older versions of Git LFS files");
+    count(stays.tags.count, "local tags");
+    count(
+        stays.lfs_contents.count,
+        "contents of Git LFS files that are not on disk",
+    );
     count(stays.submodules.count, "the contents of submodules");
     count(stays.empty_folders.count, "empty folders");
+    if stays.lfs_unchecked {
+        let more = "perhaps more contents of Git LFS files, as there was too much to look at";
+        behind.push(more.into());
+    }
     behind
 }

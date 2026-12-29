@@ -4063,7 +4063,7 @@ mod federation_tests {
 /// is what this client shows, read again whenever something may have changed.
 mod session_move_tests {
     use super::*;
-    use crate::topology::session_move::{Act, Ask, Brief, State};
+    use crate::topology::session_move::{Act, Ask, State};
 
     async fn connected() -> ControllerLoop {
         let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
@@ -4171,10 +4171,7 @@ mod session_move_tests {
             Some("tower does not answer.")
         );
 
-        let start = |to: &str| TopologyRequest::MoveStart {
-            ask: ask(to),
-            brief: Brief::Agent,
-        };
+        let start = |to: &str| TopologyRequest::MoveStart(ask(to));
         assert!(start("studio").never_superseded());
         assert_eq!(start("studio").sessions(), ["s1"]);
         ctl.request(start("studio"));

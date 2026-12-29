@@ -229,14 +229,14 @@ installed and logged in on the one that goes on.
 The app looks at both machines first and shows what goes: the branch, its commits
 and every uncommitted file. It also shows what stays behind, by name where it
 can: files Git ignores (such as `.env` and `node_modules`), stashes, other
-branches, and what is inside submodules. If it is not clear which project the
+branches, what is inside submodules, and submodule commits you may not have
+pushed. If it is not clear which project the
 work belongs to, you pick it. You also choose what the new agent is told: notes
-the old agent writes, a summary, or a digest made without a model. Full access is
-off for the new session unless you turn it on.
+the old agent writes in one more turn, a summary, or a digest made without a
+model. Full access is off for the new session unless you turn it on.
 
 A new session then starts in a new worktree and branch there. The original
-session, its files and its branch stay as they are, and both chats link to each
-other. You can close the dialog, and the app: progress shows beside the
+session stays, with its files and its branch, and both chats link to each other. You can close the dialog, and the app: progress shows beside the
 original's chat. If the move stops, for example because a machine went to sleep,
 the chat says why, and you can continue or cancel it there. A move that was
 under way when the hub restarted waits for you in the same way.
@@ -464,7 +464,10 @@ What shipped, and where reality corrected the proposal:
   from local-directory context by `snapshotIsLocalLiveSession`, and their
   cwd-bound panes (terminal, git review, editor) are hidden. (That was the
   Electron client. The native app shows a remote session's changes and files,
-  read-only, over `hub:<peer>/git.*` and `fs.*`, and its terminal; see the native section of
+  read-only, over `hub:<peer>/git.*` and `fs.*`, and its terminal. It shows the
+  browser of an agent there once that machine's owner has run
+  `workspacer token browsers <id>` on it, see
+  [Remote sharing security](remote-sharing-security.md); for all of it see the native section of
   `.rivet/context/modules/hub-federation.md`.)
 - **Current verification:** the Rust federation integration and qualified-routing
   unit commands above cover real isolated peer links. The original

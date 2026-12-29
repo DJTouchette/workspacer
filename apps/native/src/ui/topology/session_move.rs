@@ -33,7 +33,9 @@ enum Dialog {
 /// What the dialog is about to ask for.
 struct Choice {
     ask: Ask,
-    brief: Brief,
+    /// The answer for another brief, on screen until the one for this comes.
+    /// The brief changes only its notes, and nothing is started from it.
+    before: Option<Box<Checked>>,
     /// The check made for `ask` as it stands; its answer has a number past
     /// this one.
     checked_after: Option<u64>,
@@ -119,7 +121,7 @@ impl Workspace {
         };
         self.linked.moving.dialog = Some(Dialog::Choose(Choice {
             ask: Ask::new(session, to),
-            brief: Brief::default(),
+            before: None,
             checked_after: None,
             connection: 0,
             started_after: None,
@@ -179,9 +181,7 @@ impl Workspace {
         }
         choice.checked_after = Some(after);
         choice.connection = connection;
-        // Without the project and the access: neither changes what goes, and
-        // the start checks both.
-        let ask = Ask::new(choice.ask.session.clone(), choice.ask.to.clone());
+        let ask = choice.ask.checked_as();
         self.command(Command::Request(TopologyRequest::MoveCheck(ask).into()), cx);
         cx.notify();
     }
@@ -195,7 +195,7 @@ impl Workspace {
         let slot = &self.view.topology.move_check;
         let ours = slot.number > after
             && matches!(&slot.request, Some(TopologyRequest::MoveCheck(ask))
-                if ask.session == choice.ask.session && ask.to == choice.ask.to);
+                if *ask == choice.ask.checked_as());
         if !ours || slot.is_loading() {
             return Check::Asking;
         }
@@ -220,17 +220,32 @@ impl Workspace {
         }
         let mut ask = choice.ask.clone();
         ask.full_access &= checked.full_access_now;
-        let brief = choice.brief;
         let after = self.view.topology.move_start.number;
         if let Some(Dialog::Choose(choice)) = &mut self.linked.moving.dialog {
             choice.started_after = Some(after);
             choice.refused.clear();
         }
-        self.command(
-            Command::Request(TopologyRequest::MoveStart { ask, brief }.into()),
-            cx,
-        );
+        self.command(Command::Request(TopologyRequest::MoveStart(ask).into()), cx);
         cx.notify();
+    }
+
+    fn pick_brief(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Choose(choice)) = &self.linked.moving.dialog else {
+            return;
+        };
+        if choice.started_after.is_some() || choice.ask.brief == brief {
+            return;
+        }
+        let before = match self.move_checked(choice) {
+            Check::Ready(checked) => Some(Box::new(checked.clone())),
+            _ => None,
+        };
+        if let Some(Dialog::Choose(choice)) = &mut self.linked.moving.dialog {
+            choice.ask.brief = brief;
+            choice.before = before.or(choice.before.take());
+        }
+        self.check_move(cx);
+        self.refocus_moving(window);
     }
 
     fn act_on_move(&mut self, id: String, act: Act, cx: &mut Context<Self>) {
@@ -279,6 +294,9 @@ impl Workspace {
             choice.started_after = None;
             choice.refused = why;
         } else if again {
+            if let Some(Dialog::Choose(choice)) = &mut self.linked.moving.dialog {
+                choice.before = None;
+            }
             self.check_move(cx);
         }
     }
@@ -471,7 +489,10 @@ impl Workspace {
                     || self.linked.moving.dismissed.contains(&m.id)
                     || wks_native::conversation::timing::now_ms() - m.updated_at > TOLD_FOR_MS);
             if !told {
-                let last = m.notes.last().filter(|_| m.over()).cloned();
+                let undelivered = m.undelivered();
+                let last = (m.notes.last().filter(|_| m.over()))
+                    .filter(|note| Some(*note) != undelivered.as_ref())
+                    .cloned();
                 let put_away = m.over().then(|| {
                     let id = m.id.clone();
                     self.button("move-dismiss", "Dismiss", true)
@@ -484,7 +505,7 @@ impl Workspace {
                 return Some(
                     card("move-card")
                         .child(self.move_status(m))
-                        .children(last.map(|note| {
+                        .children(undelivered.into_iter().chain(last).map(|note| {
                             div()
                                 .text_size(px(scale::META))
                                 .text_color(rgb(p.muted))
@@ -530,7 +551,14 @@ impl Workspace {
                     .children(went.session.map(|session| {
                         self.open_moved_button("continued-on-open", "Open", session, cx)
                     })),
-            ),
+            )
+            .children(with_notes.and_then(Move::undelivered).map(|note| {
+                div()
+                    .debug_selector(|| "move-undelivered".into())
+                    .text_size(px(scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(note)
+            })),
         )
     }
 
@@ -744,9 +772,12 @@ impl Workspace {
                 p,
             ));
         }
-        let checked = match self.move_checked(choice) {
-            Check::Unasked => return body,
-            Check::Asking => {
+        let state = self.move_checked(choice);
+        let asking = matches!(state, Check::Asking);
+        let checked = match (state, &choice.before) {
+            (Check::Unasked, _) => return body,
+            (Check::Asking, Some(before)) => &**before,
+            (Check::Asking, None) => {
                 return body.child(
                     chrome::notice_line(
                         format!("Looking at the project on {from} and on {to}…"),
@@ -756,7 +787,7 @@ impl Workspace {
                     .debug_selector(|| "move-checking".into()),
                 );
             }
-            Check::Refused(why) => {
+            (Check::Refused(why), _) => {
                 return body.child(
                     div()
                         .flex()
@@ -787,7 +818,7 @@ impl Workspace {
                         ),
                 );
             }
-            Check::Ready(checked) => checked,
+            (Check::Ready(checked), _) => checked,
         };
         if checked.project.is_none() {
             body = body.child(self.render_move_projects(choice, checked, to, cx));
@@ -822,11 +853,31 @@ impl Workspace {
                         .map(|project| quiet(format!("Into {project} on {to}"))),
                 )
                 .child(quiet(format!(
-                    "A new session goes on there, in a folder and on a branch of its own. This one, its files and its branch stay as they are on {from}."
+                    "A new session goes on there, in a folder and on a branch of its own. This one stays on {from}, with its files and its branch."
                 ))),
         )
         .child(self.render_left_behind(&checked.left))
-        .when(!checked.notes.is_empty(), |d| {
+        .child(
+            self.move_part("What the new agent is told")
+                .child(div().flex().child(self.segmented(
+                    "move-brief",
+                    Brief::ALL
+                        .into_iter()
+                        .map(|brief| (brief, brief.label().to_owned()))
+                        .collect(),
+                    choice.ask.brief,
+                    |this, brief, window, cx| this.pick_brief(brief, window, cx),
+                    cx,
+                )))
+                .children(choice.ask.brief.detail().map(|said| quiet(said.to_owned()))),
+        )
+        .when(asking, |d| {
+            d.child(
+                chrome::notice_line("Looking again…", chrome::Tone::Loading, p)
+                    .debug_selector(|| "move-checking".into()),
+            )
+        })
+        .when(!asking && !checked.notes.is_empty(), |d| {
             d.child(
                 div()
                     .debug_selector(|| "move-notes".into())
@@ -841,31 +892,6 @@ impl Workspace {
                     ),
             )
         })
-        .child(
-            self.move_part("What the new agent is told")
-                .child(
-                    div().flex().child(
-                        self.segmented(
-                            "move-brief",
-                            Brief::ALL
-                                .into_iter()
-                                .map(|brief| (brief, brief.label().to_owned()))
-                                .collect(),
-                            choice.brief,
-                            |this, brief, _, cx| {
-                                if let Some(Dialog::Choose(choice)) =
-                                    &mut this.linked.moving.dialog
-                                {
-                                    choice.brief = brief;
-                                }
-                                cx.notify();
-                            },
-                            cx,
-                        ),
-                    ),
-                )
-                .child(quiet(choice.brief.detail().to_owned())),
-        )
         .when(checked.full_access_now, |d| {
             d.child(
                 div()
@@ -932,8 +958,11 @@ impl Workspace {
                         d.on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(Dialog::Choose(choice)) = &mut this.linked.moving.dialog {
                                 // The project and the access were for the other.
-                                choice.ask =
-                                    Ask::new(choice.ask.session.clone(), Some(name.clone()));
+                                choice.ask = Ask {
+                                    to: Some(name.clone()),
+                                    ..choice.ask.checked_as()
+                                };
+                                choice.before = None;
                             }
                             this.check_move(cx);
                             this.refocus_moving(window);
@@ -1099,7 +1128,7 @@ impl Workspace {
             })
             .when(!m.over(), |d| {
                 d.child(quiet(format!(
-                    "You can close this: it goes on, and the session's chat shows how far it is. The session on {from} stays as it is."
+                    "You can close this: it goes on, and the session's chat shows how far it is. The session on {from} stays there."
                 )))
             })
             .when(!m.notes.is_empty(), |d| {

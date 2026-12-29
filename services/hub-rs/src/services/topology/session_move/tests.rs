@@ -7,6 +7,7 @@ use std::{
     time::SystemTime,
 };
 
+mod kept_tests;
 mod refuse_tests;
 mod untrusted_tests;
 
@@ -381,6 +382,20 @@ async fn a_detached_head_and_a_named_branch_get_free_names() {
 }
 
 #[tokio::test]
+async fn a_branch_in_the_way_gives_the_new_one_another_name() {
+    let f = Fixture::new();
+    git(&f.target, &["branch", "wks/Main/sub"]);
+    let (_, arrived) = f.move_it().await;
+    assert!(arrived.branch.starts_with("wks/main-"), "{arrived:?}");
+
+    // Nothing can be below a branch that is called `wks`.
+    let f = Fixture::new();
+    git(&f.target, &["branch", "wks"]);
+    let (_, arrived) = f.move_it().await;
+    assert_eq!(arrived.branch, "wks-main");
+}
+
+#[tokio::test]
 async fn a_linked_worktree_and_a_subfolder_are_packed() {
     let mut f = Fixture::new();
     let linked = f.source.parent().unwrap().join("linked");
@@ -395,6 +410,96 @@ async fn a_linked_worktree_and_a_subfolder_are_packed() {
     let inside = pack(&f.source.join("dir"), &have, &f.out).await.unwrap();
     assert_eq!(inside.subfolder, "dir");
     assert_eq!(inside.digest, manifest.digest);
+    let arrived = f.unpack(&inside, "move-2").await.unwrap();
+    assert_eq!(arrived.folder, arrived.path.join("dir"));
+    assert!(!arrived.subfolder_missing);
+    let again = f.unpack(&inside, "move-2").await.unwrap();
+    assert_eq!(again.folder, arrived.folder);
+}
+
+#[tokio::test]
+async fn a_subfolder_that_does_not_arrive_is_said() {
+    let f = Fixture::new();
+    std::fs::create_dir(f.source.join("hollow")).unwrap();
+    let have = have(&f.target).await.unwrap();
+    let packed = pack(&f.source.join("hollow"), &have, &f.out).await;
+    let mut manifest = packed.unwrap();
+    assert_eq!(manifest.subfolder, "hollow");
+    let arrived = f.unpack(&manifest, "move-1").await.unwrap();
+    assert!(arrived.subfolder_missing);
+    assert_eq!(arrived.folder, arrived.path);
+    // A file is no folder either.
+    manifest.subfolder = "a.txt".into();
+    let arrived = f.unpack(&manifest, "move-2").await.unwrap();
+    assert!(arrived.subfolder_missing);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn files_only_their_owner_can_use_stay_so() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let f = Fixture::new();
+    let mode = |path: &Path| std::fs::symlink_metadata(path).unwrap().mode() & 0o777;
+    let set = |path: &str, mode: u32| {
+        std::fs::set_permissions(f.source.join(path), PermissionsExt::from_mode(mode)).unwrap();
+    };
+    write(&f.source, "secret", "key");
+    write(&f.source, "run", "#!/bin/sh\n");
+    write(
+        &f.source,
+        "large",
+        vec![1; super::git::IN_MEMORY as usize + 1],
+    );
+    write(&f.source, "closed/in/open", "x");
+    write(&f.source, "plain", "x");
+    for (path, mode) in [
+        ("secret", 0o600),
+        ("run", 0o700),
+        ("large", 0o600),
+        ("closed", 0o700),
+        // As the last commit has it.
+        ("a.txt", 0o600),
+    ] {
+        set(path, mode);
+    }
+    let manifest = f.pack().await.unwrap();
+    assert_eq!(
+        manifest.private,
+        ["a.txt", "closed", "large", "run", "secret"]
+    );
+    let seen = std::sync::Mutex::new(Vec::new());
+    let look = |tree: &Path| {
+        for path in [
+            "secret",
+            "run",
+            "large",
+            "a.txt",
+            "closed",
+            "closed/in/open",
+        ] {
+            seen.lock().unwrap().push(mode(&tree.join(path)));
+        }
+        Ok(())
+    };
+    let unpacked = unpack_with(&f.target, &manifest, &f.out, "move-1", &f.trees, &look).await;
+    let arrived = unpacked.unwrap();
+    let expected = [0o600, 0o700, 0o600, 0o600, 0o700, 0o600];
+    assert_eq!(*seen.lock().unwrap(), expected);
+    assert_eq!(
+        mode(&arrived.path.join("plain")),
+        mode(&f.source.join("plain"))
+    );
+    // Nor can others read the objects they came in.
+    let packs = f.target.join(".git/objects/pack");
+    let name = names_in(&packs).into_iter().find(|n| n.ends_with(".pack"));
+    assert_eq!(mode(&packs.join(name.unwrap())) & 0o077, 0);
+
+    set("", 0o700);
+    let manifest = f.pack().await.unwrap();
+    assert_eq!(manifest.private, ["."]);
+    let arrived = f.unpack(&manifest, "move-2").await.unwrap();
+    assert_eq!(mode(&arrived.path), 0o700);
+    assert_eq!(mode(&arrived.path.join("plain")), 0o600);
 }
 
 #[tokio::test]
@@ -741,6 +846,8 @@ async fn a_look_says_what_would_be_sent_and_what_stays() {
     write(root, "a.txt", "changed\n");
     write(root, "my.env", "TOKEN");
     std::fs::remove_file(root.join("b.txt")).unwrap();
+    git(root, &["commit", "-qm", "own", "--allow-empty"]);
+    git(root, &["tag", "own"]);
     let before = everything(root);
     let seen = look(&root.join("dir")).await.unwrap();
     assert_eq!(everything(root), before);
@@ -752,7 +859,11 @@ async fn a_look_says_what_would_be_sent_and_what_stays() {
     assert_eq!(seen.changed_files, 3);
     assert_eq!(seen.changed_bytes, 14);
     assert_eq!(seen.stays_behind.ignored.names.names, ["my.env"]);
-    let manifest = f.pack().await.unwrap();
+    // Which commits are sent is known once a target says what it has. Until
+    // then nothing is said of what only they have.
+    let mut manifest = f.pack().await.unwrap();
+    assert_eq!(seen.stays_behind.tags, Names::default());
+    assert_eq!(std::mem::take(&mut manifest.not_sent.tags).names, ["own"]);
     assert_eq!(manifest.not_sent, seen.stays_behind);
 }
 
@@ -761,7 +872,19 @@ async fn only_an_untouched_worktree_is_discarded() {
     let f = Fixture::new();
     write(&f.source, ".gitignore", "*.log\n");
     write(&f.source, "a.txt", "changed\n");
+    write(&f.source, "closed/key", "private\n");
+    #[cfg(unix)]
+    for (path, mode) in [("a.txt", 0o600), ("closed", 0o700)] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(f.source.join(path), mode).unwrap();
+    }
     let manifest = f.pack().await.unwrap();
+    #[cfg(unix)]
+    assert_eq!(manifest.private, ["a.txt", "closed"]);
+    let tree = f.unpack(&manifest, "move-1").await.unwrap();
+    discard(&f.target, "move-1", None).await.unwrap();
+    assert!(!tree.path.exists());
     // A move this machine knows nothing of.
     discard(&f.target, "nothing", None).await.unwrap();
     type Touch = fn(&Path);
@@ -839,6 +962,7 @@ fn the_rows_of_moved_sessions_say_so() {
         arrived: None,
         session_id: Some("new".into()),
         started: true,
+        untold: false,
     };
     store
         .source

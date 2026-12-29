@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Settled};
-use crate::topology::session_move::{Act, Ask, Brief};
+use crate::topology::session_move::{Act, Ask};
 use crate::topology::state::TopologyState;
 use crate::wire::backend::Backend;
 
@@ -59,7 +59,7 @@ pub enum Request {
     MoveCheck(Ask),
     /// Start that move (`sessions.move`). Never superseded: the hub may have
     /// begun it.
-    MoveStart { ask: Ask, brief: Brief },
+    MoveStart(Ask),
     /// Every move the hub knows (`sessions.moves`).
     Moves,
     /// Go on with a stopped move, or cancel one. Never superseded.
@@ -84,7 +84,7 @@ impl Policy for Request {
             | Self::PushTest(_)
             | Self::Moves
             | Self::MoveAct { .. } => Vec::new(),
-            Self::MoveCheck(ask) | Self::MoveStart { ask, .. } => vec![ask.session.as_str()],
+            Self::MoveCheck(ask) | Self::MoveStart(ask) => vec![ask.session.as_str()],
         }
     }
 
@@ -101,7 +101,7 @@ impl Policy for Request {
             Self::PushDevices => "push-devices",
             Self::PushTest(_) => "push-test",
             Self::MoveCheck(_) => "move-check",
-            Self::MoveStart { .. } => "move-start",
+            Self::MoveStart(_) => "move-start",
             Self::Moves => "moves",
             Self::MoveAct { .. } => "move-act",
         }
@@ -113,7 +113,7 @@ impl Policy for Request {
             Self::HostAction(_)
                 | Self::QueueSubmit(_)
                 | Self::PeerAction(_)
-                | Self::MoveStart { .. }
+                | Self::MoveStart(_)
                 | Self::MoveAct { .. }
         )
     }
@@ -123,7 +123,7 @@ impl Policy for Request {
             Self::PeerConfig => Some(methods::FEDERATION_PEER_CONFIG),
             Self::PeerAction(action) => Some(action.wire().0),
             Self::MoveCheck(_) => Some(methods::SESSIONS_MOVE_CHECK),
-            Self::MoveStart { .. } => Some(methods::SESSIONS_MOVE),
+            Self::MoveStart(_) => Some(methods::SESSIONS_MOVE),
             Self::Moves => Some(methods::SESSIONS_MOVES),
             Self::MoveAct { act, .. } => Some(act.method()),
             _ => None,
@@ -189,11 +189,7 @@ impl Request {
                     .call(methods::SESSIONS_MOVE_CHECK, ask.params())
                     .await
             }
-            Self::MoveStart { ask, brief } => {
-                let mut params = ask.params();
-                params["brief"] = json!(brief.wire());
-                backend.call(methods::SESSIONS_MOVE, params).await
-            }
+            Self::MoveStart(ask) => backend.call(methods::SESSIONS_MOVE, ask.params()).await,
             Self::Moves => backend.call(methods::SESSIONS_MOVES, json!({})).await,
             Self::MoveAct { id, act } => backend.call(act.method(), json!({"moveId": id})).await,
         }
@@ -216,7 +212,7 @@ pub fn apply(
         return Some(FollowUp::PeersChanged);
     }
     // Refused too: "is already being moved" is about one not listed yet.
-    if matches!(request, Request::MoveStart { .. } | Request::MoveAct { .. }) {
+    if matches!(request, Request::MoveStart(_) | Request::MoveAct { .. }) {
         return Some(FollowUp::MovesChanged);
     }
     None

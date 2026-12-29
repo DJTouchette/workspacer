@@ -7,7 +7,7 @@
 use super::{
     super::remote_dispatch::{Directory, Journal, Provider, now},
     MAX_BYTES, MoveError, NotSent,
-    host::{Brief, Launch},
+    host::{BRIEF_MAX, Brief, Launch},
     journal::{expired, lock},
     parts::{
         Answer, Begun, Discarded, Landed, Parts, Seen, Who, plain, plain_launch, stays_behind,
@@ -98,6 +98,9 @@ pub(super) struct Move {
     pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_session_id: Option<String>,
+    /// On the target: the new agent's notes, if it may not have got them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_file: Option<String>,
     /// The source went on during the move, so it is not marked.
     pub source_changed: bool,
     /// What its user should know, in sentences.
@@ -187,7 +190,7 @@ pub(super) struct Checked {
     /// Whether this session asks nobody, and whether the new one will.
     full_access_now: bool,
     full_access: bool,
-    stays_behind: NotSent,
+    stays_behind: Value,
     notes: Vec<String>,
     #[serde(skip)]
     launch: Launch,
@@ -211,6 +214,85 @@ struct Running {
 /// The name of a machine in a sentence.
 fn named(hub: &str) -> &str {
     if hub.is_empty() { "this computer" } else { hub }
+}
+
+/// The longest text an answer may have, and the longest name in a list.
+const TEXT_MAX: usize = 4000;
+const NAME_MAX: usize = 300;
+const LIST_MAX: usize = 1000;
+
+/// Text without what a screen or a terminal would act on.
+fn clean(text: &str, max: usize) -> String {
+    let acts = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let mut clean: String = text
+        .chars()
+        .take(max)
+        .map(|c| if acts(c) { ' ' } else { c })
+        .collect();
+    if text.chars().nth(max).is_some() {
+        clean.push('…');
+    }
+    clean
+}
+
+/// Every text and list of an answer, before any of it is kept or shown.
+fn clean_all(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = clean(text, TEXT_MAX),
+        Value::Array(list) => {
+            list.truncate(LIST_MAX);
+            for value in list {
+                match value {
+                    Value::String(name) => *name = clean(name, NAME_MAX),
+                    value => clean_all(value),
+                }
+            }
+        }
+        Value::Object(fields) => fields.values_mut().for_each(clean_all),
+        _ => {}
+    }
+}
+
+/// `method`'s answer as this hub may use it. What only passes through to the
+/// other part is checked there, and has to arrive as it is.
+fn received(method: &str, mut answer: Value) -> Value {
+    match method {
+        methods::MOVES_READ | methods::MOVES_PACK | methods::MOVES_HAVE => {}
+        methods::MOVES_BRIEF => {
+            let text = answer["text"].as_str().unwrap_or("");
+            let mut text = text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
+            text.truncate(text.floor_char_boundary(BRIEF_MAX));
+            answer = json!({"text": text});
+        }
+        _ => clean_all(&mut answer),
+    }
+    answer
+}
+
+/// What stays behind, spelled as the rest of an answer to a client is.
+fn for_clients(stays: &NotSent) -> Value {
+    json!({
+        "ignored": {
+            "count": stays.ignored.names.count,
+            "names": stays.ignored.names.names,
+            "bytes": stays.ignored.bytes,
+            "bytesComplete": stays.ignored.bytes_complete,
+        },
+        "stashes": stays.stashes,
+        "branches": stays.branches,
+        "tags": stays.tags,
+        "lfsFiles": stays.lfs_files,
+        "lfsContents": stays.lfs_contents,
+        "lfsUnchecked": stays.lfs_unchecked,
+        "submodules": stays.submodules,
+        "submodulesUnproven": stays.submodules_unproven,
+        "emptyFolders": stays.empty_folders,
+        "unmarkedFiles": stays.unmarked_files,
+        "lineEndings": stays.line_endings,
+    })
 }
 
 impl Driver {
@@ -262,7 +344,7 @@ impl Driver {
             },
             None => asked.await?,
         };
-        serde_json::from_value(answer).map_err(|_| {
+        serde_json::from_value(received(method, answer)).map_err(|_| {
             Fail::Refused(format!(
                 "{} answered something this computer does not understand. Update Workspacer on both.",
                 named(place)
@@ -296,7 +378,7 @@ impl Driver {
             match answer {
                 Ok(Answer::Done(value)) => return Ok(value),
                 Ok(Answer::Refused(why)) => {
-                    return Err(Fail::Refused(why.chars().take(4000).collect()));
+                    return Err(Fail::Refused(clean(&why, TEXT_MAX)));
                 }
                 Ok(Answer::Working) if Instant::now() > end => {
                     return Err(Fail::Lost(format!(
@@ -360,15 +442,17 @@ impl Driver {
             self.ask::<There>(&ask.to, methods::MOVES_FOLDERS, json!({}), None, CHECK),
         );
         let (seen, there) = (seen?, there?);
-        // From another machine, and shown and kept here.
         plain(&ask.session_id, 200)?;
         plain_launch(&seen.launch)?;
-        for text in [&seen.folder, &seen.project] {
-            plain(text, 4096)?;
-        }
         let provider = seen.launch.provider.clone();
         let place = named(&ask.to);
         let mut notes = Vec::new();
+        if ask.brief == Brief::Agent {
+            notes.push(format!(
+                "The agent on {} writes the notes for the new session. That adds a turn to its conversation and uses tokens, and the agent could change files while it does.",
+                named(&ask.from)
+            ));
+        }
         match there.providers.iter().find(|p| p.provider == provider) {
             Some(found) if found.found && found.authenticated == Some(false) => {
                 bail!("{provider} is not logged in on {place}. Log in there first.")
@@ -422,7 +506,7 @@ impl Driver {
             permission_mode: launch.permission_mode.clone(),
             full_access_now: seen.launch.full_access,
             full_access: ask.full_access,
-            stays_behind: seen.look.stays_behind,
+            stays_behind: for_clients(&seen.look.stays_behind),
             notes,
             launch,
         })
@@ -533,12 +617,14 @@ impl Driver {
             branch: None,
             digest: None,
             new_session_id: None,
+            notes_file: None,
             source_changed: false,
             notes: checked.notes,
             at: now(),
             updated_at: now(),
         };
         let id = row.move_id.clone();
+        let mut running = lock(&self.running);
         self.moves.change(|rows| {
             let open: Vec<_> = rows.values().cloned().collect();
             self.none_open(&open, &ask)?;
@@ -554,7 +640,7 @@ impl Driver {
             }
             Ok(())
         })?;
-        self.run(&id, false);
+        self.run(&mut running, &id, false);
         Ok(json!({"moveId": id}))
     }
 
@@ -580,31 +666,44 @@ impl Driver {
         for row in &mut rows {
             if let Some(running) = running.get(&row.move_id) {
                 row.sent_bytes = row.sent_bytes.max(running.sent);
+            } else if !row.state.over() {
+                row.cancelling = false;
+                if row.state != State::Stopped {
+                    row.state = State::Stopped;
+                    row.why = Some(
+                        "This move stopped, and the reason could not be saved. Is the disk full? Continue it, or cancel it.".into(),
+                    );
+                }
             }
         }
         json!({"moves": rows})
     }
 
     pub fn resume(self: &Arc<Self>, named: &Named) -> Result<Value> {
+        // Whether it goes on is what `running` says: that it stopped may not
+        // have reached the disk.
+        let mut running = lock(&self.running);
         let row = self.get(&named.move_id)?;
+        ensure!(row.state != State::Done, "This move is finished.");
         ensure!(
-            row.state == State::Stopped,
-            match row.state {
-                State::Done => "This move is finished.",
-                State::Cancelled => "This move was cancelled. Start a new one.",
-                _ => "This move is going on already.",
-            }
+            row.state != State::Cancelled,
+            "This move was cancelled. Start a new one."
+        );
+        ensure!(
+            !running.contains_key(&row.move_id),
+            "This move is going on already."
         );
         // One that has started a session there only tells the source so.
         if row.reached < State::Started {
             self.may_send(&row.to)?;
         }
         self.reached(&row.move_id, row.reached)?;
-        self.run(&row.move_id, false);
+        self.run(&mut running, &row.move_id, false);
         Ok(json!({"moveId": row.move_id}))
     }
 
     pub fn cancel(self: &Arc<Self>, named: &Named) -> Result<Value> {
+        let mut running = lock(&self.running);
         let row = self.get(&named.move_id)?;
         ensure!(!row.state.over(), "This move is over already.");
         ensure!(
@@ -613,14 +712,11 @@ impl Driver {
         );
         // A move that ends in this moment stays as it ended.
         self.change(&row.move_id, |row| row.cancelling = !row.state.over())?;
-        let running = lock(&self.running)
-            .get(&row.move_id)
-            .map(|running| running.cancel.clone());
-        match running {
-            Some(cancel) => {
-                cancel.send_replace(true);
+        match running.get(&row.move_id) {
+            Some(running) => {
+                running.cancel.send_replace(true);
             }
-            None => self.run(&row.move_id, true),
+            None => self.run(&mut running, &row.move_id, true),
         }
         Ok(json!({"moveId": row.move_id}))
     }
@@ -649,22 +745,16 @@ impl Driver {
     // The move itself.
 
     /// Go on with move `id`, or undo it, in a task of its own.
-    fn run(self: &Arc<Self>, id: &str, undo: bool) {
+    fn run(self: &Arc<Self>, running: &mut HashMap<String, Running>, id: &str, undo: bool) {
         let (cancel, mut cancelled) = watch::channel(undo);
-        {
-            let mut running = lock(&self.running);
-            if running.contains_key(id) {
-                return;
-            }
-            running.insert(
-                id.to_owned(),
-                Running {
-                    cancel,
-                    sent: 0,
-                    told: Instant::now(),
-                },
-            );
-        }
+        running.insert(
+            id.to_owned(),
+            Running {
+                cancel,
+                sent: 0,
+                told: Instant::now(),
+            },
+        );
         let (driver, id) = (self.clone(), id.to_owned());
         lock(&self.parts.tasks).spawn(async move {
             let mut result = if undo {
@@ -684,6 +774,9 @@ impl Driver {
                             .get(&id)
                             .is_ok_and(|row| row.reached < State::Started);
                     if !cancel {
+                        if let Err(fail) = result {
+                            driver.stopped(&id, fail);
+                        }
                         running.remove(&id);
                         break;
                     }
@@ -691,20 +784,21 @@ impl Driver {
                 undone = true;
                 result = driver.undo(&id).await;
             }
-            if let Err(fail) = result {
-                let why = anyhow::Error::from(fail).to_string();
-                let stopped = driver.change(&id, |row| {
-                    row.state = State::Stopped;
-                    row.why = Some(why);
-                    row.cancelling = false;
-                });
-                if let Err(error) = stopped {
-                    tracing::warn!(%error, "a stopped move was not recorded");
-                }
-            }
             driver.tell();
         });
         self.tell();
+    }
+
+    fn stopped(&self, id: &str, fail: Fail) {
+        let why = anyhow::Error::from(fail).to_string();
+        let stopped = self.change(id, |row| {
+            row.state = State::Stopped;
+            row.why = Some(why);
+            row.cancelling = false;
+        });
+        if let Err(error) = stopped {
+            tracing::warn!(%error, "a stopped move was not recorded");
+        }
     }
 
     fn reached(&self, id: &str, state: State) -> Result<Move> {
@@ -740,12 +834,15 @@ impl Driver {
         let packed: Packed = self
             .ask(&row.from, methods::MOVES_PACK, params, Some(cancel), STEP)
             .await?;
+        let damaged = || {
+            let damaged = MoveError::Damaged("its description is not complete".into());
+            Fail::Refused(damaged.to_string())
+        };
         let (Some(digest), Some(size)) = (
             packed.manifest["digest"].as_str().map(str::to_owned),
             packed.manifest["data"]["size"].as_u64(),
         ) else {
-            let damaged = MoveError::Damaged("its description is not complete".into());
-            return Err(Fail::Refused(damaged.to_string()));
+            return Err(damaged());
         };
         plain(&digest, 200)?;
         if size > MAX_BYTES {
@@ -753,7 +850,18 @@ impl Driver {
             let large = MoveError::TooLarge { bytes: size, limit };
             return Err(Fail::Refused(large.to_string()));
         }
+        // The check could not know all of it, as the tags that stay.
+        let mut stays = packed.manifest["not_sent"].clone();
+        clean_all(&mut stays);
+        let stays: NotSent = serde_json::from_value(stays).map_err(|_| damaged())?;
+        let behind = stays_behind(&stays);
         self.change(id, |row| {
+            let new = |what: &&String| !row.notes.iter().any(|note| note.contains(*what));
+            let new: Vec<_> = behind.iter().filter(new).map(String::as_str).collect();
+            if !new.is_empty() {
+                row.notes
+                    .push(format!("These did not come along: {}.", new.join("; ")));
+            }
             row.total_bytes = size;
             row.digest = Some(digest.clone());
             row.told_target = true;
@@ -813,12 +921,13 @@ impl Driver {
                 named(&row.to)
             )));
         }
-        plain(&landed.folder.to_string_lossy(), 4096)?;
-        plain(&landed.branch, 1000)?;
         self.change(id, |row| {
             row.sent_bytes = size;
             row.folder = Some(landed.folder.display().to_string());
             row.branch = Some(landed.branch);
+            if landed.subfolder_missing {
+                row.notes.push("The folder the session works in is empty or ignored by git, so it did not come along. The new session starts in the top folder of the project.".into());
+            }
             if landed.executable_bits_lost > 0 {
                 row.notes.push(format!(
                     "{} files are no longer marked as programs there, because that computer has no such mark.",
@@ -834,6 +943,8 @@ impl Driver {
             "moveId": row.move_id,
             "sessionId": row.session_id,
             "kind": row.brief,
+            // Once something was packed, the source has to know this move.
+            "digest": row.digest,
         });
         let brief: Written = self
             .ask(&row.from, methods::MOVES_BRIEF, params, Some(cancel), STEP)
@@ -869,6 +980,19 @@ impl Driver {
 
     async fn start(&self, row: Move, cancel: &mut watch::Receiver<bool>) -> Result<Move, Fail> {
         let id = row.move_id.as_str();
+        if row.asked_to_start {
+            // It may run already, and then the source has no say in it.
+            let params = json!({"moveId": id});
+            let begun: Option<Begun> = self
+                .ask(&row.to, methods::MOVES_START, params, Some(cancel), STEP)
+                .await?;
+            if let Some(begun) = begun {
+                self.begun(&row, begun)?;
+                return Ok(self.reached(id, State::Started)?);
+            }
+        }
+        // Also asks the source whether it still has this move open, and packed
+        // as what arrived: else nobody could mark it later.
         let brief = self.brief(&row, cancel).await?;
         if *cancel.borrow() {
             return Err(Fail::Cancelled);
@@ -879,16 +1003,31 @@ impl Driver {
         let begun: Begun = self
             .ask(&row.to, methods::MOVES_START, params, None, STEP)
             .await?;
-        plain(&begun.session_id, 200)?;
-        self.change(id, |row| {
-            row.new_session_id = Some(begun.session_id);
-            if !begun.setup_failed.is_empty() {
-                let why: String = begun.setup_failed.chars().take(2000).collect();
-                row.notes
-                    .push(format!("The project's setup commands failed there: {why}"));
-            }
-        })?;
+        self.begun(&row, begun)?;
         Ok(self.reached(id, State::Started)?)
+    }
+
+    /// The new session runs. Nothing starts another one from here on.
+    fn begun(&self, row: &Move, begun: Begun) -> Result<Move> {
+        plain(&begun.session_id, 200)?;
+        self.change(&row.move_id, |row| {
+            row.new_session_id = Some(begun.session_id);
+            row.reached = State::Started;
+            if !begun.setup_failed.is_empty() {
+                row.notes.push(format!(
+                    "The project's setup commands failed there: {}",
+                    begun.setup_failed
+                ));
+            }
+            if let Some(file) = begun.notes_file {
+                let file = file.display().to_string();
+                row.notes.push(format!(
+                    "The new session may not have got its notes. They are on {} for 7 days, in {file}: tell the agent to read that file.",
+                    named(&row.to)
+                ));
+                row.notes_file = Some(file);
+            }
+        })
     }
 
     /// Tell the source where it goes on.
@@ -899,16 +1038,36 @@ impl Driver {
             "sessionId": row.new_session_id,
             "digest": row.digest,
         });
-        let released: Release = self
-            .ask(&row.from, methods::MOVES_RELEASE, params, None, STEP)
-            .await?;
+        let released = self
+            .ask::<Release>(&row.from, methods::MOVES_RELEASE, params, None, STEP)
+            .await;
+        // Asking again would not help; the work goes on over there.
+        let unmarked = match &released {
+            Ok(released) if released.unknown => {
+                Some("That computer does not know this move any more.")
+            }
+            Err(Fail::Shut(why)) => Some(why.as_str()),
+            _ => None,
+        };
+        if let Some(why) = unmarked {
+            let note = format!(
+                "The session on {} could not be marked as continued. {why}",
+                named(&row.from)
+            );
+            self.change(&row.move_id, |row| row.notes.push(note))?;
+        }
+        let changed = match released {
+            Ok(released) => released.changed,
+            Err(_) if unmarked.is_some() => false,
+            Err(fail) => return Err(fail),
+        };
         self.change(&row.move_id, |row| {
             if std::mem::take(&mut row.cancelling) {
                 let late = "The new session had started already, so the move was not cancelled.";
                 row.notes.push(late.into());
             }
-            row.source_changed = released.changed;
-            if released.changed {
+            row.source_changed = changed;
+            if changed {
                 row.notes.push(format!(
                     "The session on {} went on during the move, so it is not marked as continued. The new session does not have what came after.",
                     named(&row.from)
@@ -933,13 +1092,9 @@ impl Driver {
                 .await;
             match discarded {
                 Ok(Discarded {
-                    session_id: Some(session),
-                    ..
+                    begun: Some(begun), ..
                 }) => {
-                    self.change(id, |row| {
-                        row.new_session_id = Some(session);
-                        row.reached = State::Started;
-                    })?;
+                    self.begun(&row, begun)?;
                     return Err(Fail::Refused(
                         "The new session had started already, so the move cannot be cancelled any more. Continue it to finish.".into(),
                     ));
@@ -1051,4 +1206,7 @@ struct Written {
 #[derive(Deserialize)]
 struct Release {
     changed: bool,
+    /// The source has no such move, so it can mark nothing.
+    #[serde(default)]
+    unknown: bool,
 }

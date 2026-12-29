@@ -82,6 +82,9 @@ pub(super) struct Target {
     /// Fixed before the first launch with it.
     pub session_id: Option<String>,
     pub started: bool,
+    /// It started, but may not have got its notes: they are kept here.
+    #[serde(default)]
+    pub untold: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,6 +93,8 @@ pub(super) struct Arrived {
     /// The worktree, and the folder in it that the session was in.
     pub worktree: PathBuf,
     pub folder: PathBuf,
+    #[serde(default)]
+    pub subfolder_missing: bool,
     pub branch: String,
     pub digest: String,
     /// [`super::traces`] when this hub last did something there.
@@ -97,6 +102,12 @@ pub(super) struct Arrived {
     pub executable_bits_lost: u64,
     /// Why the project's setup commands failed; empty when they did not.
     pub setup: Option<String>,
+}
+
+impl Target {
+    pub fn keeps_data(&self) -> bool {
+        !self.started || self.untold && !expired(self.at)
+    }
 }
 
 /// The two parts a hub can play, and their temporary data.
@@ -152,7 +163,7 @@ impl Store {
                         .source
                         .get(&name)
                         .is_some_and(|row| row.released.is_none()),
-                    _ => self.target.get(&name).is_some_and(|row| !row.started),
+                    _ => self.target.get(&name).is_some_and(|row| row.keeps_data()),
                 };
                 if !open && let Err(error) = self.remove_data(part, &name) {
                     tracing::warn!(%error, "the data of a finished move was not removed");

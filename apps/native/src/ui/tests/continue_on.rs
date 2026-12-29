@@ -77,7 +77,7 @@ fn checked(over: serde_json::Value) -> serde_json::Value {
         "changedBytes": 2048, "provider": "claude", "permissionMode": "default",
         "fullAccessNow": false, "fullAccess": false, "notes": [],
         "staysBehind": {
-            "ignored": {"count": 2, "names": [".env", "node_modules/"], "bytes": 1024, "bytes_complete": true},
+            "ignored": {"count": 2, "names": [".env", "node_modules/"], "bytes": 1024, "bytesComplete": true},
             "stashes": 1,
         },
     });
@@ -149,9 +149,9 @@ fn topology(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Topology
         .collect()
 }
 
-fn started(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<(Ask, Brief)> {
+fn started(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Ask> {
     topology(commands).into_iter().find_map(|r| match r {
-        TopologyRequest::MoveStart { ask, brief } => Some((ask, brief)),
+        TopologyRequest::MoveStart(ask) => Some(ask),
         _ => None,
     })
 }
@@ -257,22 +257,45 @@ fn the_dialog_shows_the_check_and_starts_what_was_chosen(cx: &mut TestAppContext
         assert!(on_screen(&mut visual, part), "{part}");
     }
     assert!(!on_screen(&mut visual, "move-projects"));
+    // Another brief is another question: what goes stays on screen, and
+    // nothing starts from the answer for the first.
+    let _ = effects(&mut commands);
     click(&mut visual, "move-brief-1");
+    let summary = Ask {
+        brief: Brief::Summary,
+        ..to_studio()
+    };
+    assert!(
+        matches!(&topology(&mut commands)[..], [TopologyRequest::MoveCheck(ask)] if *ask == summary)
+    );
+    redraw(&mut visual);
+    assert!(on_screen(&mut visual, "move-goes") && on_screen(&mut visual, "move-checking"));
+    assert!(!on_screen(&mut visual, "move-notes"));
+    click(&mut visual, "move-start");
+    assert_eq!(started(&mut commands), None, "not from the other answer");
+    put(
+        &mut now,
+        3,
+        TopologyRequest::MoveCheck(summary.clone()),
+        Ok(checked(
+            json!({"fullAccessNow": true, "notes": ["Commands stay."]}),
+        )),
+    );
+    show(&workspace, &mut visual, now.clone());
+    assert!(!on_screen(&mut visual, "move-checking"));
+    assert!(on_screen(&mut visual, "move-notes"));
     click(&mut visual, "move-start");
     let sent = started(&mut commands).expect("it starts");
-    assert_eq!(sent, (to_studio(), Brief::Summary), "asking stays on");
+    assert_eq!(sent, summary, "asking stays on");
     redraw(&mut visual);
     click(&mut visual, "move-start");
     assert_eq!(started(&mut commands), None, "once");
 
     // The hub said no: its sentence, and it can be sent again.
-    let start = || TopologyRequest::MoveStart {
-        ask: to_studio(),
-        brief: Brief::Summary,
-    };
+    let start = || TopologyRequest::MoveStart(summary.clone());
     put(
         &mut now,
-        3,
+        4,
         start(),
         Err("Too many moves are not finished yet."),
     );
@@ -280,12 +303,12 @@ fn the_dialog_shows_the_check_and_starts_what_was_chosen(cx: &mut TestAppContext
     assert!(on_screen(&mut visual, "move-start-error"));
     click(&mut visual, "move-start");
     assert!(started(&mut commands).is_some());
-    put(&mut now, 4, start(), Ok(json!({"moveId": "m1"})));
+    put(&mut now, 5, start(), Ok(json!({"moveId": "m1"})));
     show(&workspace, &mut visual, now.clone());
     assert!(!on_screen(&mut visual, "move-start"), "it is followed now");
     put(
         &mut now,
-        5,
+        6,
         TopologyRequest::Moves,
         Ok(moves(json!([row(json!({}))]))),
     );
@@ -396,11 +419,10 @@ fn the_project_is_picked_when_the_hub_does_not_know_it(cx: &mut TestAppContext) 
     redraw(&mut visual);
     // Below the list; a short window scrolls to it.
     click(&mut visual, "move-start");
-    let (ask, brief) = started(&mut commands).unwrap();
-    assert_eq!(brief, Brief::Agent);
+    let ask = started(&mut commands).unwrap();
     assert_eq!(
         ask.params(),
-        json!({"sessionId": "s1", "from": "studio", "project": "/home/u/two"})
+        json!({"sessionId": "s1", "brief": "agent", "from": "studio", "project": "/home/u/two"})
     );
 }
 
@@ -537,6 +559,19 @@ fn both_sessions_say_where_the_work_is(cx: &mut TestAppContext) {
     let _ = effects(&mut commands);
     click(&mut visual, "continued-on-open");
     assert_eq!(selected(&mut commands).as_deref(), Some(THERE));
+    assert!(!on_screen(&mut visual, "move-undelivered"));
+    // Its notes may not have arrived: said here, not only under Details.
+    let mut kept = marked("s1");
+    let done = row(json!({"state": "done", "newSessionId": "s1",
+        "notesFile": "/studio/notes.md", "notes": ["Read /studio/notes.md there."]}));
+    put(
+        &mut kept,
+        2,
+        TopologyRequest::Moves,
+        Ok(moves(json!([done]))),
+    );
+    show(&workspace, &mut visual, kept);
+    assert!(on_screen(&mut visual, "move-undelivered"));
     show(&workspace, &mut visual, marked(THERE));
     assert!(on_screen(&mut visual, "moved-from"));
     assert!(!on_screen(&mut visual, "continued-on"));

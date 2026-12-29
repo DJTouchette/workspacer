@@ -157,7 +157,10 @@ peer carries `showsBrowsers` (`workspacer token browsers <id>`, operator
 credentials only, off by default). Three places enforce it, all on the peer:
 `browser/handlers.rs` (`shown`), the broker's live look at the stored record for
 each call, and `Identity::may_receive` for `browser.changed` and
-`browser.frame.*`. `_you` and a `hub:` id are never shown. Taking the right away
+`browser.frame.*`. `_you` and a `hub:` id are never shown. The Lookout's browser
+is refused for calls only (`sessions/peer_lookout.rs`): events do not look a
+session up, so a client other than a Workspacer hub that holds this right could
+still hear of it. Taking the right away
 counts for the next call, and closes the open link with the next browser event
 (or the sweep), which connects again without it. Here the methods stay owner-only: an agent of this hub with
 Full control cannot reach them.

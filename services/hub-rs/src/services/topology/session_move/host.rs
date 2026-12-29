@@ -9,6 +9,7 @@ use crate::{
         launch::{
             agent_lifecycle::{LaunchRecord, Lifecycle, Operation, Phase},
             agent_spawn::SpawnCoordinator,
+            receipt::SpawnReceipt,
         },
         platform::paths,
         scheduling::work_queue::{WorkQueue, project_links::Link},
@@ -93,10 +94,18 @@ pub struct Session {
     pub background_tasks: u64,
 }
 
+/// Whether the new agent got its first message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    Yes,
+    /// It did not, or nobody knows.
+    Unsure,
+}
+
 /// What became of a launch with an id that was fixed before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Started {
-    Yes,
+    Yes(Told),
     /// Nothing knows the id: a launch may use it.
     No,
     /// That launch certainly started nothing, and its id cannot be used again.
@@ -123,7 +132,7 @@ pub trait Host: Send + Sync + 'static {
         folder: &'a Path,
         launch: &'a Launch,
         message: String,
-    ) -> Operation<'a, ()>;
+    ) -> Operation<'a, Told>;
     /// An error when it cannot be told.
     fn started<'a>(&'a self, id: &'a str) -> Operation<'a, Started>;
     /// Whether a session is, or was a moment ago, in `folder`.
@@ -175,8 +184,56 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("").trim()
 }
 
+fn told(receipt: &Value) -> Told {
+    if SpawnReceipt::read(receipt).message_queued() {
+        Told::Yes
+    } else {
+        Told::Unsure
+    }
+}
+
+/// What `mode` lets an agent of `provider` do: the mode a launch names, which
+/// never is full access, and whether it is full access. The only place that
+/// knows; `None` for a mode that is not on the list.
+fn access(provider: &str, mode: &str) -> Option<(&'static str, bool)> {
+    if provider == "codex" {
+        return CodexAccess::known(mode).map(|level| match level {
+            CodexAccess::Full => (CodexAccess::Ask.as_str(), true),
+            level => (level.as_str(), false),
+        });
+    }
+    Some(match (provider, mode) {
+        ("claude" | "antigravity" | "copilot", "bypassPermissions" | "yolo") => ("default", true),
+        ("claude" | "antigravity" | "copilot", "" | "default" | "ask") => ("default", false),
+        ("claude", "manual") => ("default", false),
+        ("claude" | "antigravity", "acceptEdits") => ("acceptEdits", false),
+        ("antigravity", "accept-edits") => ("acceptEdits", false),
+        ("claude" | "antigravity", "plan") => ("plan", false),
+        ("claude" | "antigravity", "auto") => ("auto", false),
+        ("claude", "dontAsk") => ("dontAsk", false),
+        _ => return None,
+    })
+}
+
+fn unknown_mode(provider: &str, mode: &str) -> anyhow::Error {
+    anyhow!(
+        "This version of Workspacer does not know the permission mode \"{mode}\" of {provider}, so it cannot tell what the new session may do. Choose another mode for this session, or update Workspacer on both computers."
+    )
+}
+
+impl Launch {
+    /// Whether the mode is one a move carries, in exactly the words
+    /// [`access`] has for it, and says nothing of full access.
+    pub(super) fn check_access(&self) -> Result<()> {
+        match access(&self.provider, &self.permission_mode) {
+            Some((mode, false)) if mode == self.permission_mode => Ok(()),
+            _ => Err(unknown_mode(&self.provider, &self.permission_mode)),
+        }
+    }
+}
+
 /// The access and the model `row` runs with now, or was launched with.
-fn launch_of(row: &Value, record: &LaunchRecord) -> Launch {
+fn launch_of(row: &Value, record: &LaunchRecord) -> Result<Launch> {
     let settings = &record.metadata["settings"];
     let selection = &record.metadata["launchSelection"];
     let live = ["livePermissionMode", "permission_mode", "permissionMode"]
@@ -184,21 +241,15 @@ fn launch_of(row: &Value, record: &LaunchRecord) -> Launch {
         .map(|key| text(row, key))
         .find(|mode| !mode.is_empty());
     let mode = live.unwrap_or(text(settings, "permissionMode"));
-    let codex = record.provider == "codex";
-    let sandboxed = codex && CodexAccess::read(mode).is_sandboxed();
-    let permission_mode = match mode {
-        _ if sandboxed => CodexAccess::read(mode).as_str(),
-        // Full access is said by `full_access` alone.
-        _ if codex => "ask",
-        "acceptEdits" | "plan" | "dontAsk" | "auto" => mode,
-        _ => "default",
-    };
+    let (permission_mode, full) =
+        access(&record.provider, mode).ok_or_else(|| unknown_mode(&record.provider, mode))?;
+    let sandboxed = record.provider == "codex" && CodexAccess::read(mode).is_sandboxed();
     let owned = |value: &Value, key: &str| text(value, key).to_owned();
-    Launch {
+    Ok(Launch {
         provider: record.provider.clone(),
         permission_mode: permission_mode.to_owned(),
         // `checks` counts a sandboxed level too, which is less than that.
-        full_access: !sandboxed && checks(row) == Checks::Off,
+        full_access: full || !sandboxed && checks(row) == Checks::Off,
         label: ["label", "customName", "name", "title"]
             .iter()
             .map(|key| text(row, key))
@@ -211,7 +262,7 @@ fn launch_of(row: &Value, record: &LaunchRecord) -> Launch {
         context_window: selection["contextWindow"].as_u64(),
         exact_model: selection["exactModel"] == true,
         tools_ask: settings["toolsAsk"] == true,
-    }
+    })
 }
 
 impl Host for Native {
@@ -261,7 +312,7 @@ impl Host for Native {
                 .cwd()
                 .map_or_else(|| record.cwd.as_path().to_owned(), PathBuf::from),
             turn: row["lastTurn"]["at"].to_string(),
-            launch: launch_of(&row, &record),
+            launch: launch_of(&row, &record)?,
             background_tasks: row["backgroundTasks"].as_u64().unwrap_or(0),
         })
     }
@@ -348,7 +399,7 @@ impl Host for Native {
         folder: &'a Path,
         launch: &'a Launch,
         message: String,
-    ) -> Operation<'a, ()> {
+    ) -> Operation<'a, Told> {
         Box::pin(async move {
             // Everything that could give more access is said, so that no
             // setting of this hub fills it in.
@@ -388,7 +439,7 @@ impl Host for Native {
                     params[key] = json!(true);
                 }
             }
-            self.spawner.spawn_sanitized(params).await.map(drop)
+            self.spawner.spawn_sanitized(params).await.map(|r| told(&r))
         })
     }
 
@@ -396,8 +447,8 @@ impl Host for Native {
         Box::pin(async move {
             let record = self.lifecycle.record(id);
             if let Some(record) = &record {
-                if record.receipt.is_some() {
-                    return Ok(Started::Yes);
+                if let Some(receipt) = &record.receipt {
+                    return Ok(Started::Yes(told(receipt)));
                 }
                 // It was stopped, whatever it had come to.
                 if matches!(record.phase, Phase::Failed) {
@@ -408,7 +459,11 @@ impl Host for Native {
                 let failed = (self.lookup)(id).is_some_and(|row| {
                     row["neverWritten"] == true || !row["startFailed"].is_null()
                 });
-                return Ok(if failed { Started::Never } else { Started::Yes });
+                return Ok(if failed {
+                    Started::Never
+                } else {
+                    Started::Yes(Told::Unsure)
+                });
             }
             match record {
                 None => Ok(Started::No),
@@ -442,4 +497,60 @@ fn read_brief(path: &Path) -> Result<String> {
         .take(BRIEF_MAX as u64)
         .read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_modes_on_the_list_are_carried() {
+        let check = |provider: &str, mode: &str| {
+            let launch = Launch {
+                provider: provider.into(),
+                permission_mode: mode.into(),
+                ..Default::default()
+            };
+            launch.check_access().map_err(|error| error.to_string())
+        };
+        for (provider, modes) in [
+            (
+                "claude",
+                &["default", "acceptEdits", "plan", "dontAsk", "auto"][..],
+            ),
+            ("antigravity", &["default", "acceptEdits", "plan", "auto"]),
+            ("codex", &["read-only", "workspace", "ask"]),
+            ("copilot", &["default"]),
+        ] {
+            for mode in modes {
+                assert_eq!(check(provider, mode), Ok(()), "{provider} {mode}");
+                for changed in [format!("{mode} "), format!(" {mode}"), mode.to_uppercase()] {
+                    assert!(check(provider, &changed).is_err(), "{provider} {changed:?}");
+                }
+            }
+            for mode in [
+                "bypassPermissions",
+                "bypassPermissions ",
+                "yolo",
+                "\u{a0}yolo",
+                "",
+                "new",
+            ] {
+                let why = check(provider, mode).unwrap_err();
+                assert!(why.contains("does not know the permission mode"), "{why}");
+            }
+        }
+        assert!(check("somebody", "default").is_err());
+    }
+
+    #[test]
+    fn a_receipt_says_whether_the_first_message_got_there() {
+        assert_eq!(told(&json!({"messageQueued": true})), Told::Yes);
+        for receipt in [
+            json!({"messageQueued": false, "messageError": "no"}),
+            json!({"sessionId": "s"}),
+        ] {
+            assert_eq!(told(&receipt), Told::Unsure);
+        }
+    }
 }

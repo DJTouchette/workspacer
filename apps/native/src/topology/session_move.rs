@@ -64,6 +64,7 @@ pub struct Ask {
     /// The project there, when the user picked it.
     pub project: Option<String>,
     pub full_access: bool,
+    pub brief: Brief,
 }
 
 impl Ask {
@@ -73,13 +74,27 @@ impl Ask {
             to,
             project: None,
             full_access: false,
+            brief: Brief::default(),
+        }
+    }
+
+    /// What a check is made of. Neither the project nor the access changes
+    /// what goes, and the start checks both.
+    pub fn checked_as(&self) -> Self {
+        Self {
+            project: None,
+            full_access: false,
+            ..self.clone()
         }
     }
 
     /// The hub method's parameters. The hub knows the session by its own
     /// machine's id, and by `from` which machine that is.
     pub fn params(&self) -> Value {
-        let mut params = json!({"sessionId": bare(self.session.as_str())});
+        let mut params = json!({
+            "sessionId": bare(self.session.as_str()),
+            "brief": self.brief.wire(),
+        });
         if let Some(from) = host_of(self.session.as_str()) {
             params["from"] = json!(from);
         }
@@ -127,15 +142,14 @@ impl Brief {
         }
     }
 
-    pub fn detail(self) -> &'static str {
+    /// `None` for the agent's notes: the hub's check says what those take.
+    pub fn detail(self) -> Option<&'static str> {
         match self {
-            Self::Agent => {
-                "This session's agent writes notes for the new one. It takes one more turn."
-            }
+            Self::Agent => None,
             Self::Summary => {
-                "A small model sums up the conversation. This session's agent is not asked."
+                Some("A small model sums up the conversation. This session's agent is not asked.")
             }
-            Self::Digest => "The last messages and changes, listed without a model.",
+            Self::Digest => Some("The last messages and changes, listed without a model."),
         }
     }
 }
@@ -207,15 +221,10 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// What stays behind. Its keys may be spelled either way (`lfs_files`,
-/// `lfsFiles`), and ones this client does not know are left to the hub's own
-/// sentence.
+/// What stays behind. Kinds this client does not know are left to the hub's
+/// own sentence.
 fn left_behind(row: &Value) -> Vec<Left> {
-    let either = |row: &Value, snake: &str, camel: &str| match &row[snake] {
-        Value::Null => row[camel].clone(),
-        value => value.clone(),
-    };
-    let number = |snake, camel| either(row, snake, camel).as_u64().unwrap_or(0);
+    let number = |key: &str| row[key].as_u64().unwrap_or(0);
     let mut left = Vec::new();
     let mut add = |n: u64, what: String, names: String| {
         if n > 0 {
@@ -224,7 +233,7 @@ fn left_behind(row: &Value) -> Vec<Left> {
     };
     let ignored = Names::parse(&row["ignored"]);
     let bytes = row["ignored"]["bytes"].as_u64().unwrap_or(0);
-    let whole = either(&row["ignored"], "bytes_complete", "bytesComplete") != json!(false);
+    let whole = row["ignored"]["bytesComplete"] != false;
     let size = crate::sessions::background_tasks::bytes_label(bytes);
     let size = match (bytes, whole) {
         (0, _) => String::new(),
@@ -235,6 +244,13 @@ fn left_behind(row: &Value) -> Vec<Left> {
         ignored.count,
         format!("Files that git ignores{size}"),
         ignored.listed(),
+    );
+    let unproven = Names::parse(&row["submodulesUnproven"]);
+    add(
+        unproven.count,
+        "Submodule commits that may be on no remote. Push them, or the other machine cannot get them"
+            .into(),
+        unproven.listed(),
     );
     let submodules = Names::parse(&row["submodules"]);
     add(
@@ -248,9 +264,15 @@ fn left_behind(row: &Value) -> Vec<Left> {
         count(branches.count, "other branch", "other branches"),
         branches.listed(),
     );
-    let stashes = number("stashes", "stashes");
+    let tags = Names::parse(&row["tags"]);
+    add(
+        tags.count,
+        count(tags.count, "local tag", "local tags"),
+        tags.listed(),
+    );
+    let stashes = number("stashes");
     add(stashes, count(stashes, "stash", "stashes"), String::new());
-    let lfs = number("lfs_files", "lfsFiles");
+    let lfs = number("lfsFiles");
     add(
         lfs,
         format!(
@@ -259,13 +281,24 @@ fn left_behind(row: &Value) -> Vec<Left> {
         ),
         String::new(),
     );
-    let empty = Names::parse(&either(row, "empty_folders", "emptyFolders"));
+    let contents = Names::parse(&row["lfsContents"]);
+    add(
+        contents.count,
+        "Contents of Git LFS files that are not on disk".into(),
+        contents.listed(),
+    );
+    add(
+        u64::from(row["lfsUnchecked"] == true),
+        "Perhaps more contents of Git LFS files: there were too many to look at".into(),
+        String::new(),
+    );
+    let empty = Names::parse(&row["emptyFolders"]);
     add(
         empty.count,
         count(empty.count, "empty folder", "empty folders"),
         empty.listed(),
     );
-    let unmarked = number("unmarked_files", "unmarkedFiles");
+    let unmarked = number("unmarkedFiles");
     add(
         unmarked,
         format!(
@@ -274,7 +307,7 @@ fn left_behind(row: &Value) -> Vec<Left> {
         ),
         String::new(),
     );
-    let endings = number("line_endings", "lineEndings");
+    let endings = number("lineEndings");
     add(
         endings,
         format!(
@@ -423,6 +456,9 @@ pub struct Move {
     /// The session went on meanwhile, so it is not marked as continued.
     pub source_changed: bool,
     pub notes: Vec<String>,
+    /// Where the target keeps notes the new session may not have got: a path
+    /// of that machine, to show and never to open.
+    pub notes_file: String,
     pub at: i64,
     pub updated_at: i64,
 }
@@ -468,6 +504,7 @@ impl Move {
             branch: text(row, "branch", NAME_MAX),
             source_changed: row["sourceChanged"] == true,
             notes: lines(row, "notes"),
+            notes_file: text(row, "notesFile", NAME_MAX),
             at: row["at"].as_i64().unwrap_or(0),
             updated_at: row["updatedAt"].as_i64().unwrap_or(0),
         })
@@ -484,6 +521,22 @@ impl Move {
     /// Once the new session runs, the hub only goes forward.
     pub fn cancellable(&self) -> bool {
         !self.over() && !self.cancelling && self.reached < State::Started
+    }
+
+    /// What the user has to do for the new session: hand it the notes it may
+    /// not have got.
+    pub fn undelivered(&self) -> Option<String> {
+        if self.notes_file.is_empty() {
+            return None;
+        }
+        let said = self.notes.iter().find(|n| n.contains(&self.notes_file));
+        Some(said.cloned().unwrap_or_else(|| {
+            let to = self.place();
+            format!(
+                "The new session may not have got its notes. They are on {to}, in {}.",
+                self.notes_file
+            )
+        }))
     }
 
     /// Where it goes, in a sentence.
@@ -741,15 +794,27 @@ mod tests {
     #[test]
     fn a_session_is_named_by_its_own_machines_id() {
         let mut there = Ask::new("s1".into(), Some("studio".into()));
-        assert_eq!(there.params(), json!({"sessionId": "s1", "to": "studio"}));
-        there.project = Some("/studio/repo".into());
-        there.full_access = true;
         assert_eq!(
             there.params(),
-            json!({"sessionId": "s1", "to": "studio", "project": "/studio/repo", "fullAccess": true})
+            json!({"sessionId": "s1", "brief": "agent", "to": "studio"})
+        );
+        there.project = Some("/studio/repo".into());
+        there.full_access = true;
+        there.brief = Brief::Digest;
+        assert_eq!(
+            there.params(),
+            json!({"sessionId": "s1", "to": "studio", "project": "/studio/repo",
+                "fullAccess": true, "brief": "digest"})
+        );
+        assert_eq!(
+            there.checked_as().params(),
+            json!({"sessionId": "s1", "brief": "digest", "to": "studio"})
         );
         let here = Ask::new("hub:studio/s1".into(), None);
-        assert_eq!(here.params(), json!({"sessionId": "s1", "from": "studio"}));
+        assert_eq!(
+            here.params(),
+            json!({"sessionId": "s1", "brief": "agent", "from": "studio"})
+        );
         // The call goes to the hub this client is on, whichever way.
         for ask in [there, here] {
             let routed = federation::route(methods::SESSIONS_MOVE_CHECK, ask.params()).unwrap();
@@ -759,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_reads_either_spelling_and_leaves_out_what_it_does_not_know() {
+    fn a_check_lists_what_stays_and_leaves_what_it_does_not_know_to_the_hub() {
         let left = |stays: Value| {
             let answer = json!({"sessionId": "s1", "staysBehind": stays, "notes": [
                 "These do not come along: git stashes (2).",
@@ -774,30 +839,27 @@ mod tests {
             (left, checked.notes.len())
         };
         let names: Vec<_> = (0..9).map(|n| format!("f{n}")).collect();
-        let snake = json!({
-            "ignored": {"count": 12, "names": names, "bytes": 2048, "bytes_complete": false},
-            "stashes": 2, "lfs_files": 1, "unmarked_files": 1, "line_endings": 3,
-            "branches": {"count": 1, "names": ["old"]},
-            "submodules": {"count": 2, "names": ["a", "b"]},
-            "empty_folders": {"count": 1, "names": ["tmp"]},
-            "something_new": 9,
-        });
-        let camel = json!({
+        let (shown, notes) = left(json!({
             "ignored": {"count": 12, "names": names, "bytes": 2048, "bytesComplete": false},
             "stashes": 2, "lfsFiles": 1, "unmarkedFiles": 1, "lineEndings": 3,
-            "branches": {"count": 1, "names": ["old"]},
+            "branches": {"count": 1, "names": ["old"]}, "tags": {"count": 1, "names": ["v1"]},
+            "lfsContents": {"count": 1, "names": ["big.bin"]}, "lfsUnchecked": true,
             "submodules": {"count": 2, "names": ["a", "b"]},
+            "submodulesUnproven": {"count": 1, "names": ["b"]},
             "emptyFolders": {"count": 1, "names": ["tmp"]},
-        });
-        let (shown, notes) = left(snake);
-        assert_eq!(left(camel), (shown.clone(), notes));
+            "somethingNew": 9,
+        }));
         assert_eq!(notes, 1, "what is listed is not said twice");
-        assert_eq!(shown.len(), 8);
+        assert_eq!(shown.len(), 12);
         assert_eq!(shown[0].0, "Files that git ignores (over 2.0 KB)");
         assert_eq!(shown[0].1, "f0, f1, f2, f3, f4, f5 and 6 more");
-        assert_eq!(shown[1].1, "a and b");
+        assert!(shown[1].0.contains("may be on no remote"), "{shown:?}");
+        assert_eq!(shown[1].1, "b");
+        assert_eq!(shown[2].1, "a and b");
+        let empty = json!({"tags": {"count": 0, "names": []}, "lfsUnchecked": false});
+        assert_eq!(left(empty), (Vec::new(), 2));
         // Nothing this client can list: the hub's sentence stays.
-        assert_eq!(left(json!({"something_new": 9})), (Vec::new(), 2));
+        assert_eq!(left(json!({"somethingNew": 9})), (Vec::new(), 2));
         assert!(Checked::parse(&json!({"error": "no"})).is_none());
     }
 
@@ -864,6 +926,11 @@ mod tests {
         assert_eq!(late.headline(), "The move to studio stopped");
         let done = moved(json!({"state": "done", "reached": "done"}));
         assert!(done.over() && !done.cancellable());
+        assert_eq!(done.undelivered(), None);
+        let file = json!({"state": "done", "notesFile": "/s/notes.md",
+            "notes": ["These did not come along: local tags (1).", "Read /s/notes.md there."]});
+        let told = moved(file).undelivered();
+        assert_eq!(told.as_deref(), Some("Read /s/notes.md there."));
         let cancelling = moved(json!({"cancelling": true}));
         assert!(!cancelling.cancellable() && cancelling.progress().is_none());
         // A state from a newer hub is one that goes on.
