@@ -211,6 +211,29 @@ impl App {
             self.term_attached = false;
             return;
         }
+        if let Some(bytes) = crate::terminal::encode_key(&key) {
+            self.type_into_terminal(bytes);
+        }
+    }
+
+    /// Hand pasted text to the attached terminal as a paste, so that its new
+    /// lines do not submit. A shell's program that takes no pastes gets it as
+    /// a terminal would send it: typed.
+    pub(in crate::app) fn paste_into_terminal(&mut self, text: &str) {
+        let shell = self.open_shell_tab().is_some();
+        let takes_pastes = self
+            .open_session_id()
+            .and_then(|sid| self.terms.get(sid.as_str()))
+            .is_some_and(|term| term.screen().bracketed_paste());
+        let text = crate::composer::pasted(text);
+        self.type_into_terminal(if shell && !takes_pastes {
+            text.replace('\n', "\r").into_bytes()
+        } else {
+            bracketed_paste(&text)
+        });
+    }
+
+    fn type_into_terminal(&mut self, bytes: Vec<u8>) {
         let Some(sid) = self.open_session_id() else {
             return;
         };
@@ -220,9 +243,6 @@ impl App {
             self.term_attached = false;
             return;
         }
-        let Some(bytes) = crate::terminal::encode_key(&key) else {
-            return;
-        };
         let drv = self.driver();
         tokio::spawn(async move {
             let _ = drv.terminal_input(&sid, &bytes).await;

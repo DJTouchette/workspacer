@@ -1110,3 +1110,59 @@ async fn a_waiting_plan_can_be_read_to_its_last_line() {
     }
     assert!(read.contains("Tidy up"));
 }
+
+/// The box grows with the message up to a third of the pane, wraps it, shows
+/// where the cursor is, and says how much is out of sight.
+#[test]
+fn the_composer_shows_a_message_of_many_lines_and_its_cursor() {
+    let mut app = test_app();
+    app.all_agents = vec![agent("p", "input")];
+    app.agents = app.all_agents.clone();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    app.insert_mode = true;
+    app.input = format!("first\n{} last", "wide ".repeat(20)).into();
+    let drawn = joined(&mut app);
+    for want in ["│first ", "│wide wide", " last "] {
+        assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
+    }
+
+    let numbered: Vec<String> = (1..=30).map(|n| format!("line{n}")).collect();
+    app.input = numbered.join("\n").into();
+    let drawn = joined(&mut app);
+    assert!(drawn.contains("line30") && !drawn.contains("line2 "));
+    assert!(drawn.contains(" ↑2"), "{drawn}");
+    assert!(drawn.contains("no messages yet"), "{drawn}");
+
+    app.input = "ab".into();
+    app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Left,
+    ));
+    let mut terminal = Terminal::new(TestBackend::new(W, H)).unwrap();
+    terminal.draw(|f| super::render(f, &mut app)).unwrap();
+    let under: Vec<&str> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+        .map(|cell| cell.symbol())
+        .collect();
+    assert_eq!(under, ["b"]);
+
+    // Too small a window for it still draws.
+    for (w, h) in [(1, 1), (36, 6), (40, 8)] {
+        rows(&mut app, w, h);
+    }
+}
