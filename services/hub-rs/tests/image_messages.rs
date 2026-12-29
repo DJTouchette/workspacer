@@ -82,6 +82,8 @@ async fn uploaded_images_cross_the_engine_and_other_paths_never_do() {
         .await
         .unwrap();
     let path = upload["path"].as_str().unwrap().to_owned();
+    let uploads = root.path().join("uploads");
+    assert!(std::path::Path::new(&path).starts_with(uploads), "{path}");
     let sent = bus
         .call(
             "sessions.sendMessage",

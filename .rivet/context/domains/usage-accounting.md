@@ -81,6 +81,34 @@ that Codex’s cache count is discarded before the UI is obsolete. An absent
 cache count means not reported, not zero. Claude transcript cache splits remain
 separate from the managed status-line subset.
 
+## Going on with another Claude account
+
+`sessions.endAndResume {profileId}` ends the agent and resumes it signed in to
+that launch profile; only the user's press calls it. The hub
+(`change_account` in `sessions/service/unstick.rs`) copies the conversation with
+the engine's `POST /sessions/:id/account` while the agent still runs, so a copy
+that fails changes nothing, then ends the agent, asks again with `settle` and
+launches there. If that launch is refused, it settles the session back, restores
+its launch record (`Lifecycle::restore_launch`; a failed launch leaves the
+target's settings in it) and starts it on its own account.
+
+- A plain resume never moves a conversation. When its profile is gone it starts
+  on the default login, as before: the CLI does not find the conversation there
+  and says so, unless the two accounts share one `projects` folder.
+- A profile whose arguments skip permission checks is refused for a session
+  that asks: a Triage device can call this, and nobody was told.
+- The queue lock is held throughout, taken before the resume flight as
+  delivery takes them, so the reset cannot send the cut-off turn as well.
+- `session/account_move.rs` copies the transcript, its `<session>/` folder, file
+  checkpoints and task list: the CLI only finds conversations under the root it
+  signs in from. The old account keeps its copy, which `discover_parent` reads
+  only after the session's own root; coming back replaces it only when it is the
+  beginning of the newer one. `Db::move_account` is the only write that changes a
+  recorded `config_root`. The whole session's cost then counts for the new account.
+
+`usage.report` names each Claude account's launch profiles (`profiles: [{id,
+name}]`, added by the hub), so clients match accounts without comparing paths.
+
 ## Transcript folds and analytics
 
 `usageAccumulator.ts` folds live assistant usage; `analyticsUsage.ts` and

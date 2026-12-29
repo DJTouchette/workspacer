@@ -82,6 +82,17 @@ Everything else on the row is unchanged.
   failure of one of those clears it whatever time it carries, because a turn
   cut off by a crash dates from its last sign of life, and one that failed
   can stay out of sight while its agents work.
+- **Merged sessions.** When a session's own pull request is merged, the hub
+  moves it to Done (`sessions/service/finishing.rs`). It waits until the agent
+  heard of the merge and answered, and while anything in its lineage works,
+  waits on you, failed or was blocked, or has an open pull request of its own.
+  It does not move at all if it is pinned, in Later or already in Done, if you
+  wrote in it since the merge (also in its terminal), or if it reviews or was
+  linked to a pull request that was already merged. A worker's merge moves
+  nothing: triage keys are lineage roots. An unread reply does not keep it
+  in view, but stays unread. Each merge moves it at most once, so
+  after Bring back it stays. Sending it a message or an answer brings it back
+  too; typing in its terminal, or writing from a linked hub, does not.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
   triage entries, so an invisible pin never counts against the cap. Undoing
   an archive does not put them back.
@@ -103,8 +114,9 @@ This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
 
 An entry the Lookout wrote (`lookout.triage`) carries `by: "lookout"` and
 its `reason` (at most 200 characters); the user's entries carry neither.
-Clients show "Moved by the Lookout: <reason>" on those rows. Read
-leniently: any other `by`, or a reason that is not text, is dropped. An
+Clients show "Moved by the Lookout: <reason>" on those rows. A Done the hub
+made because the session's pull request was merged carries `by: "merge"` (see
+*Merged sessions*), shown as "Merged". Read leniently: any other `by`, or a reason that is not text, is dropped. An
 unpin or restore removes the entry, and its attribution with it; a reorder
 keeps it.
 

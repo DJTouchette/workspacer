@@ -91,6 +91,10 @@ pub(crate) struct Link {
     /// `PrRef::comment_key`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub seen: BTreeSet<String>,
+    /// When its pull request was merged (Unix milliseconds), while the
+    /// session has yet to move to Done for it (see `sessions::finishing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<i64>,
     /// The rest of what the agent has already been told.
     #[serde(default, skip_serializing_if = "Told::is_empty")]
     pub told: Told,
@@ -162,6 +166,7 @@ impl Link {
             unresolved: None,
             checked_at: None,
             seen: BTreeSet::new(),
+            merged: None,
             told: Told::default(),
         }
     }
@@ -204,6 +209,26 @@ impl Link {
         };
     }
 
+    /// Keep what was read of the pull request, and that it was merged since
+    /// it was last read. One already merged when it was linked is old news.
+    pub(crate) fn read(&mut self, details: &PullRequest) {
+        let open = match &self.pull_request {
+            Some(_) => !self.ended(),
+            None => self.during_session,
+        };
+        if details.state != State::Merged {
+            self.merged = None;
+        } else if open && self.role == Role::Author {
+            let now = chrono::Utc::now().timestamp_millis();
+            let at = details
+                .merged_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+            self.merged = Some(at.map_or(now, |at| at.timestamp_millis().min(now)));
+        }
+        self.pull_request = Some(details.brief());
+    }
+
     /// The pull request was merged or closed, as last read.
     pub(crate) fn ended(&self) -> bool {
         let state = self.pull_request.as_ref().map(|pr| pr.state);
@@ -221,6 +246,7 @@ impl Link {
             unresolved: None,
             checked_at: None,
             seen: BTreeSet::new(),
+            merged: None,
             told: Told::default(),
         }
     }
@@ -413,6 +439,26 @@ impl Links {
             .collect()
     }
 
+    /// The sessions still to move to Done for their merged pull request, and
+    /// when it was merged.
+    pub(crate) fn merged(&self) -> Vec<(String, i64)> {
+        let state = self.state();
+        let merged = state.sessions.iter();
+        merged
+            .filter_map(|(session, link)| Some((session.clone(), link.merged?)))
+            .collect()
+    }
+
+    /// Any of `sessions` works on a pull request that has not ended.
+    pub(crate) fn any_open(&self, sessions: &[String]) -> bool {
+        let state = self.state();
+        sessions.iter().any(|session| {
+            state.sessions.get(session).is_some_and(|link| {
+                link.url.is_some() && link.role == Role::Author && !link.ended()
+            })
+        })
+    }
+
     pub(crate) fn set(&self, session: &str, link: Link) -> Result<()> {
         self.update(false, |state| {
             state.sessions.insert(session.to_owned(), link);
@@ -467,7 +513,7 @@ impl Links {
                     linked.eq_ignore_ascii_case(&url) || linked.eq_ignore_ascii_case(&details.url)
                 };
                 if link.url.as_deref().is_some_and(same) && link.pull_request != brief {
-                    link.pull_request.clone_from(&brief);
+                    link.read(details);
                     changed.push(session.clone());
                 }
             }

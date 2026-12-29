@@ -1,6 +1,7 @@
 //! Session service over claudemon's in-process API and typed update stream.
 mod carry_over;
 mod codex;
+mod finishing;
 pub(crate) mod fleet_list;
 mod handlers;
 mod pace;
@@ -39,6 +40,8 @@ struct Sessions {
     confirmed: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
     tokens: Option<std::path::PathBuf>,
     config_dir: Option<std::path::PathBuf>,
+    /// What `~` in a profile's folder means.
+    home_dir: std::path::PathBuf,
     mutations: tokio::sync::Mutex<()>,
     /// Held while a snapshot is built and published, so one built before a
     /// change (a queued message, a link) cannot go out after the change's
@@ -83,6 +86,8 @@ struct Sessions {
     usage_pending: usage_fill::Pending,
     /// Sessions whose turn ended, for the link watch.
     turn_ends: watch::TurnEnds,
+    /// Sessions to move to Done once their pull request is merged.
+    finishing: finishing::Finishing,
 }
 
 pub(crate) async fn install(
@@ -119,6 +124,12 @@ pub(crate) async fn install(
         evicted: Default::default(),
         usage_pending: Default::default(),
         turn_ends: Default::default(),
+        finishing: finishing::Finishing::new(
+            services
+                .view_sets
+                .as_ref()
+                .map(|sets| (sets.triage.clone(), sets.archive.clone())),
+        ),
         pull_requests: services.pull_requests.clone(),
         ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
@@ -128,6 +139,7 @@ pub(crate) async fn install(
         confirmed: services.confirmed_controls.clone(),
         tokens: options.scoped_tokens.clone(),
         config_dir: options.config_dir.clone(),
+        home_dir: options.home_dir.clone().unwrap_or_default(),
         mutations: tokio::sync::Mutex::new(()),
         publishing: Default::default(),
         engine,
@@ -1472,6 +1484,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: client.clone(),
@@ -1497,6 +1510,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let http = reqwest::Client::new();
         for (id, event) in [("worker", "SessionStart"), ("worker", "UserPromptSubmit")] {
@@ -1606,6 +1620,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: client.clone(),
@@ -1627,6 +1642,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
@@ -1706,6 +1722,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: client.clone(),
@@ -1727,6 +1744,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let (updates, receiver) = broadcast::channel(16);
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
@@ -1819,6 +1837,7 @@ mod projection_tests {
                 confirmed: Default::default(),
                 tokens: None,
                 config_dir: None,
+                home_dir: Default::default(),
                 mutations: tokio::sync::Mutex::new(()),
                 publishing: Default::default(),
                 engine: engine.client(),
@@ -1843,6 +1862,7 @@ mod projection_tests {
                 evicted: Arc::new(evicted),
                 usage_pending: Default::default(),
                 turn_ends: Default::default(),
+                finishing: Default::default(),
             }))
         };
         let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
@@ -1985,6 +2005,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: client.clone(),
@@ -2010,6 +2031,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
@@ -2174,6 +2196,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: client,
@@ -2202,6 +2225,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         service
             .evicted
@@ -2284,6 +2308,7 @@ mod projection_tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: engine.client(),
@@ -2305,6 +2330,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let pr = |number: u64| -> PullRequest {
             serde_json::from_value(json!({
