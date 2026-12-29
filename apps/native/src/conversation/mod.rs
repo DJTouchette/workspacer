@@ -6,6 +6,7 @@ pub mod conversation_controller;
 pub mod decision;
 pub mod diff;
 pub mod document;
+pub mod find;
 pub mod link_updates;
 pub mod links;
 pub mod path_detect;

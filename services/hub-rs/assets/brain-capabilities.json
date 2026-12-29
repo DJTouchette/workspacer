@@ -218,6 +218,7 @@
     "sessions.detachReference",
     "sessions.detachTerminal",
     "sessions.endAndResume",
+    "sessions.find",
     "sessions.forDirectory",
     "sessions.forget",
     "sessions.gate",

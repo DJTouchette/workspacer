@@ -446,13 +446,19 @@ request service or a ticket service.
   past branch protection without a word, so the hub reads `mergeStateStatus`
   first and refuses anything but a clean (or, once shown, unstable) state.
   `enablePullRequestAutoMerge` also enters a merge queue. After a lost answer
-  the state is read again, never the request sent again.
+  the state is read again, never the request sent again. Merges left to the
+  provider differ: GitLab drops one when somebody pushes (`push_cancels`),
+  Gitea and Azure DevOps keep it and don't tie it to a commit, so both read the
+  head once more after asking and take it back when it moved.
+  `live_tests.rs` merges for real on a throwaway GitLab or Gitea with a runner.
 - `pr.checkLog` and `pr.rerunCheck` (`pull_requests/check_log.rs`) work on a
   check that failed on the last commit, found among those `pr.get` lists.
   `Check::id` is the provider's own handle; without one another service ran
   it. On GitHub it comes from the check's page address, which whoever made the
   check chose, so the job's `head_sha` is compared before anything is read or
-  run. Order matters in a log: terminal codes off, private keys masked over
+  run. GitLab numbers jobs and outside statuses together and leaves `target_url`
+  empty for a job of its own; Gitea's page numbers are not its API's ids; on
+  Azure DevOps a check is a whole build, which keeps its id when run again. Order matters in a log: terminal codes off, private keys masked over
   all that is kept, then `secrets::mask_output` on the lines shown, then cut.
   A log is cut at whole lines, because half a token is recognised by nothing.
 - The watch reads logs in `fetch`, only for a failure an idle author has not

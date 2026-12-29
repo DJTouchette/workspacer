@@ -377,7 +377,9 @@ impl Workspace {
                 },
             );
         } else if !self.is_takeover(row) {
-            body = body.child(self.render_message(row, "live", false, window, cx));
+            let wash = self.found_row(row).then(|| self.found_wash(cx));
+            let message = self.render_message(row, "live", false, window, cx);
+            body = body.child(div().relative().children(wash).child(message));
         }
         body = body.children(browser);
         // A turn the engine recorded shows its exact changes instead of the
@@ -2155,8 +2157,13 @@ impl Workspace {
                                         .debug_selector(|| {
                                             format!("earlier-row-{}", first + row_ix)
                                         })
+                                        .relative()
                                         .w_full()
                                         .py_1()
+                                        .children(
+                                            this.found_earlier(first + row_ix)
+                                                .then(|| this.found_wash(cx)),
+                                        )
                                         .child(this.render_message(row, EARLIER, false, window, cx))
                                         .into_any_element()
                                 })
@@ -2164,7 +2171,13 @@ impl Workspace {
                         ));
                     }
                 }
-                column = column.child(heights.end());
+                column = column
+                    .child(heights.end())
+                    .relative()
+                    .child(chrome::measure(
+                        cx.entity().downgrade(),
+                        Self::earlier_drawn,
+                    ));
             }
             None => {
                 let failed = slot.error.clone().filter(|_| !slot.loading);

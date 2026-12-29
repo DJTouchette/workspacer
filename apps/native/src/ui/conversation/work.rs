@@ -17,7 +17,7 @@ use wks_native::{
 };
 
 /// Older steps beyond this stay behind an "earlier steps" toggle.
-const VISIBLE_STEPS: usize = 6;
+pub(super) const VISIBLE_STEPS: usize = 6;
 
 /// The turns Simplified chat gives a line, which of them are open, and the view they
 /// were read from.
@@ -230,7 +230,12 @@ impl Workspace {
             .on_click(
                 cx.listener(move |this, _, _, cx| this.toggle_tool(identity.clone(), expanded, cx)),
             );
-        let mut step = div().flex().flex_col().child(header);
+        let mut step = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .children(self.found_row(row).then(|| self.found_wash(cx)))
+            .child(header);
         // Under the title it is about, whatever the step's own details do.
         step = step.children(note.map(|note| note.pl(px(33.)).pr_3().pb_2()));
         if expanded {
@@ -535,7 +540,7 @@ impl Workspace {
         }
     }
 
-    fn toggle_turn(&mut self, row: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_turn(&mut self, row: u64, cx: &mut Context<Self>) {
         let view = self.view.clone();
         let rows = &view.conversation.transcript.rows;
         let Some((folds, turn, open)) = rows

@@ -24,6 +24,13 @@ pub enum Request {
         session: crate::kernel::SessionId,
         parts: Vec<crate::kernel::SessionId>,
     },
+    /// Everywhere the conversation of `session` and its earlier `parts` says
+    /// `query`, whether or not it is loaded.
+    Find {
+        session: crate::kernel::SessionId,
+        parts: Vec<crate::kernel::SessionId>,
+        query: String,
+    },
 }
 
 /// The newest items read of each earlier part; older ones stay in its History.
@@ -34,10 +41,12 @@ impl Policy for Request {
         match self {
             Self::History { session } => vec![session.as_str()],
             Self::SubagentHistory { session, .. } => vec![session.as_str()],
-            Self::Earlier { session, parts } => std::iter::once(session)
-                .chain(parts)
-                .map(|id| id.as_str())
-                .collect(),
+            Self::Earlier { session, parts } | Self::Find { session, parts, .. } => {
+                std::iter::once(session)
+                    .chain(parts)
+                    .map(|id| id.as_str())
+                    .collect()
+            }
         }
     }
 
@@ -46,11 +55,17 @@ impl Policy for Request {
             Self::History { .. } => "history",
             Self::SubagentHistory { .. } => "subagent-history",
             Self::Earlier { .. } => "earlier",
+            Self::Find { .. } => "find",
         }
     }
 }
 
 impl Request {
+    async fn find_in(backend: &Backend, session: &str, query: &str) -> Result<Value> {
+        let params = json!({"sessionId":session,"query":query});
+        backend.call(methods::SESSIONS_FIND, params).await
+    }
+
     /// Make the wire calls that answer this request.
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
@@ -60,12 +75,11 @@ impl Request {
             Self::Earlier { session, parts } => {
                 let mut read = Vec::new();
                 for part in parts {
-                    let snapshot: crate::conversation::transcript::ConversationSnapshot =
-                        serde_json::from_value(
-                            backend
-                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS), false)
-                                .await?,
-                        )?;
+                    let page = backend
+                        .conversation(part.as_str(), Some(EARLIER_PART_ITEMS), false)
+                        .await?;
+                    let (snapshot, _) =
+                        crate::conversation::transcript::ConversationSnapshot::from_reply(page)?;
                     let mut transcript = crate::conversation::transcript::Transcript::default();
                     transcript.snapshot(snapshot);
                     let rows: Vec<_> = transcript.rows.iter().map(AsRef::as_ref).collect();
@@ -73,6 +87,25 @@ impl Request {
                         "omitted":transcript.omitted}));
                 }
                 Ok(json!({"session_id":session,"parts":read}))
+            }
+            Self::Find {
+                session,
+                parts,
+                query,
+            } => {
+                let mut found = Vec::new();
+                for part in parts {
+                    // One that cannot be read (deleted, or on a machine that
+                    // is off) hides none of the rest.
+                    let part = Self::find_in(backend, part.as_str(), query).await;
+                    found.push(
+                        part.unwrap_or_else(
+                            |_| json!({"matches":[],"total":0,"older_omitted":true}),
+                        ),
+                    );
+                }
+                found.push(Self::find_in(backend, session.as_str(), query).await?);
+                Ok(json!({"found":found}))
             }
             Self::SubagentHistory { session, agent } => {
                 let value = backend

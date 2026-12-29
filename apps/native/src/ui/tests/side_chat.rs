@@ -120,6 +120,9 @@ const CHAT: &[&str] = &[
     "PageDown",
     "OpenEditor",
     "ToggleTerminal",
+    "FindInChat",
+    "FindOlder",
+    "FindNewer",
 ];
 
 /// Handled by the window's own workspace, wherever the keyboard is.
@@ -262,6 +265,42 @@ fn a_key_a_side_chat_passes_on_never_reaches_the_first_chat(cx: &mut TestAppCont
     assert!(sent(&mut side.owner_commands).is_empty());
     side.owner.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "for a")
+    });
+}
+
+/// Ctrl+F in a side chat looks through that chat, and closing its bar leaves
+/// the words another chat marked.
+#[gpui::test]
+fn a_side_chat_has_its_own_find_bar(cx: &mut TestAppContext) {
+    use gpui_component::text::TextMarks;
+    let (side, mut visual) = side(cx, None, true);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx))
+        })
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("find-bar").is_some());
+    let painted: std::rc::Rc<std::cell::RefCell<_>> = Default::default();
+    visual.update(|_, cx| {
+        cx.set_global(TextMarks {
+            find: std::rc::Rc::new(|_| Vec::new()),
+            background: gpui::red(),
+            painted: painted.clone(),
+        })
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    visual.update(|window, _| window.clear_debug_bounds());
+    side.chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("find-bar").is_none());
+    visual.update(|_, cx| {
+        let marks = cx.global::<TextMarks>();
+        assert!(std::rc::Rc::ptr_eq(&marks.painted, &painted));
     });
 }
 

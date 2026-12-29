@@ -875,6 +875,12 @@ impl InputState {
         cx.notify();
     }
 
+    /// Workspacer: select everything, so that typing replaces it.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = (0..self.text.len()).into();
+        cx.notify();
+    }
+
     pub(super) fn select_to_start(
         &mut self,
         _: &SelectToStart,
