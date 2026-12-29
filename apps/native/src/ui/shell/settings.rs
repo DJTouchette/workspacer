@@ -259,7 +259,12 @@ impl SettingsSection {
             group(
                 "SESSIONS",
                 HUB,
-                &["keep-awake", "prewarm-resume", "artifact-cleanup"],
+                &[
+                    "idle-pause",
+                    "keep-awake",
+                    "prewarm-resume",
+                    "artifact-cleanup",
+                ],
             ),
             group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
         ];
@@ -1108,6 +1113,15 @@ impl Workspace {
             "artifact cleanup worktree disk space node_modules target build dist delete reclaim prune cleanup-agents",
             Layout::Block,
             self.render_artifact_cleanup(cx),
+        ));
+        entries.push(Entry::new(
+            S::Background,
+            "idle-pause",
+            "Pause quiet sessions after",
+            "A Claude or Codex session nothing happens in stops its process to free memory, and continues with your next message. A cloud server that sleeps may pause it sooner.",
+            "idle pause shutdown minutes sleep stop quiet sessions memory never off idleShutdownMinutes",
+            Layout::Block,
+            self.render_idle_pause(cx),
         ));
         entries.push(Entry::new(
             S::Background,

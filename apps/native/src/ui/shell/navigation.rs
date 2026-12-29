@@ -1509,7 +1509,7 @@ impl Workspace {
             .child(
                 self.icon_button(
                     SharedString::from(format!("edit-project-{ix}")),
-                    "Folder settings: name, icon and pull requests",
+                    "Folder settings: name, icon, pull requests and new worktrees",
                     IconName::Settings,
                     can_write,
                 )
