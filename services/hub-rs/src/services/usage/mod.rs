@@ -27,7 +27,15 @@ pub(crate) fn install(
     let host = &services.host;
     // A hub with a state directory serves the usage report.
     if host.config_dir.is_some() {
-        report::install(registrar, host.engine.clone().map(report::Daemon::Engine));
+        let profiles = services
+            .configured_dir()
+            .zip(host.home_dir.clone())
+            .map(|(directory, home)| (Profiles::with_home(directory.clone(), home.clone()), home));
+        report::install(
+            registrar,
+            host.engine.clone().map(report::Daemon::Engine),
+            profiles,
+        );
     }
     // Catalog-only composition leaves analytics to the provider that owns the
     // engine (a hub-only control plane's upstream worker).

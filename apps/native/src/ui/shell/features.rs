@@ -210,6 +210,10 @@ pub(in crate::ui) struct Extras {
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
     pub attachment_sizes: HashMap<String, u64>,
+    /// The name each uploaded file had, by hub path.
+    pub attachment_names: HashMap<String, String>,
+    /// Why files could not be attached to a session's draft, said beside it.
+    pub attach_refusals: HashMap<String, Vec<String>>,
     /// The composer's `/` menu: the highlighted row, and the draft the user
     /// dismissed it for with Esc (it stays shut until the draft changes),
     /// each keyed by (session, draft).
@@ -562,6 +566,8 @@ impl Extras {
             upload_out: false,
             attachments: HashMap::new(),
             attachment_sizes: HashMap::new(),
+            attachment_names: HashMap::new(),
+            attach_refusals: HashMap::new(),
             slash_cursor: None,
             slash_dismissed: None,
             slash_scroll: gpui::ScrollHandle::new(),

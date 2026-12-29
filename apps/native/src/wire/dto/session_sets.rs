@@ -171,6 +171,10 @@ pub fn triage_set(value: &Value) -> Result<TriageSet> {
             later: by_lookout("later"),
             done: by_lookout("done"),
         },
+        by_merge: entries("done")
+            .filter(|(_, entry)| entry["by"].as_str() == Some("merge"))
+            .map(|(id, _)| id)
+            .collect(),
     })
 }
 

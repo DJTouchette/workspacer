@@ -82,7 +82,7 @@ function sessionRow(r, now) {
   const off = !bus.connected, gone = !!row.host && row.tone === 'disabled';
   const [word, tone] = off ? ['Offline', 'muted'] : [row.status, row.tone];
   const when = !triage || !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
-  const tag = triage ? (root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
+  const tag = triage ? (root && row.merged ? 'Merged' : root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
   // The sidebar's hover buttons, in its order.
   const acts = [];
   if (row.clearChildren && can('sidebar.clear')) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);

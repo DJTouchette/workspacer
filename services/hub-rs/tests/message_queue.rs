@@ -670,6 +670,7 @@ async fn run(root: PathBuf) {
         held_by_how_a_turn_ended(&root, &project, &client),
         allowed_together(&root, &project, &client),
         ended_and_resumed(&root, &project, &client),
+        gone_on_with_another_account(&root, &project, &client),
     );
     drop(client);
     backend.shutdown().await.unwrap();
@@ -792,6 +793,123 @@ async fn allowed_together(root: &Path, project: &Path, client: &Client) {
     let answer = allow(json!([one.1, unnamed.1])).await.unwrap();
     assert_eq!(answer["approved"], json!([unnamed.0]), "{answer}");
     assert_eq!(answer["missed"][0]["sessionId"], one.0);
+}
+
+/// At a usage limit the user picks another of their Claude accounts: the same
+/// session goes on there with its conversation, the cut-off turn first. And
+/// back again.
+async fn gone_on_with_another_account(root: &Path, project: &Path, client: &Client) {
+    let work = root.join("home/.claude-work");
+    std::fs::write(
+        root.join("config/claude-profiles.json"),
+        json!({"profiles":[
+            {"id":"default","name":"Default","configDir":"","isDefault":true},
+            {"id":"work","name":"Work","configDir":"~/.claude-work"},
+            {"id":"loose","name":"Loose","configDir":"~/.claude-loose",
+                "extraArgs":["--dangerously-skip-permissions"]},
+            {"id":"broken","name":"Broken","configDir":"~/.claude-broken",
+                "extraArgs":["--model=not\u{7}one"]},
+            {"id":"cx","name":"Codex","configDir":"","provider":"codex"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let resumed = |id: &str| -> Vec<Value> {
+        std::fs::read_to_string(root.join(format!("resumed-{id}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    };
+    let id = launched(project, client, "account: limit:3600").await;
+    until("limit", async || {
+        snapshot(client, &id).await["lastTurn"]["outcome"] == "limit"
+    })
+    .await;
+    let queued = json!({"sessionId":id,"text":"account: the rest"});
+    client.call("sessions.queueAdd", queued).await.unwrap();
+    let last = json!({"sessionId":id,"text":"then this"});
+    client.call("sessions.queueAdd", last).await.unwrap();
+    let wait = json!({"sessionId":id});
+    client.call("sessions.continueAtReset", wait).await.unwrap();
+    let go_on = async |profile: Value| {
+        client
+            .call(
+                "sessions.endAndResume",
+                json!({"sessionId":id,"profileId":profile}),
+            )
+            .await
+    };
+    // Refused before anything ends; the last would stop asking.
+    for profile in [
+        json!("gone"),
+        json!("cx"),
+        json!(""),
+        json!(7),
+        json!("loose"),
+    ] {
+        assert!(go_on(profile).await.is_err());
+    }
+    assert_eq!(snapshot(client, &id).await["mode"], "input");
+    assert!(resumed(&id).is_empty());
+
+    // One that cannot start there is back where it was, and still goes on at
+    // the reset; nothing went out meanwhile.
+    let error = format!("{:#}", go_on(json!("broken")).await.unwrap_err());
+    assert!(error.contains("back on the account it was on"), "{error}");
+    until("started again", async || resumed(&id).len() == 1).await;
+    let again = resumed(&id).pop().unwrap();
+    assert_eq!(again["account"], json!(root.join("home/.claude")));
+    let row = snapshot(client, &id).await;
+    assert!(row["continuesAt"].is_i64(), "{row}");
+    assert_eq!(row["queuePaused"], true, "{row}");
+    assert_eq!(received(root, &id).len(), 1);
+
+    let went = go_on(json!("work")).await.unwrap();
+    assert_eq!(went["continued"], true, "{went}");
+    until("goes on there", async || {
+        received(root, &id) == ["account: limit:3600", "account: the rest", "then this"]
+    })
+    .await;
+    let there = resumed(&id);
+    assert_eq!(there.len(), 2, "{there:?}");
+    assert_eq!(there[1]["account"], json!(work), "{there:?}");
+    let said = there[1]["transcript"].as_str().unwrap();
+    assert!(said.contains("limit:3600"), "with its conversation: {said}");
+    until("finished there", async || {
+        snapshot(client, &id).await["lastTurn"]["outcome"] == "finished"
+    })
+    .await;
+    let row = snapshot(client, &id).await;
+    assert_eq!(
+        received(root, &id).len(),
+        3,
+        "each once, and no \"continue\" too"
+    );
+    assert_eq!(row["settings"]["profileId"], "work", "{row}");
+    assert!(row.get("continuesAt").is_none(), "{row}");
+
+    // Back, with what was said there; no turn was cut short, so none is sent.
+    let back = go_on(json!("default")).await.unwrap();
+    assert_eq!(back["continued"], false, "{back}");
+    until("back home", async || resumed(&id).len() == 3).await;
+    let home = resumed(&id).pop().unwrap();
+    assert_eq!(home["account"], json!(root.join("home/.claude")));
+    let said = home["transcript"].as_str().unwrap();
+    assert!(said.contains("the rest"), "{said}");
+    assert_eq!(received(root, &id).len(), 3);
+    assert_eq!(snapshot(client, &id).await["mode"], "input");
+
+    // Back where it was after a failure, it answers.
+    let error = format!("{:#}", go_on(json!("broken")).await.unwrap_err());
+    assert!(error.contains("back on the account it was on"), "{error}");
+    until("started again", async || resumed(&id).len() == 4).await;
+    let again = resumed(&id).pop().unwrap();
+    assert_eq!(again["account"], home["account"]);
+    let row = snapshot(client, &id).await;
+    assert_eq!(row["settings"]["profileId"], "default", "{row}");
+    let more = json!({"sessionId":id,"text":"still here"});
+    client.call("sessions.sendMessage", more).await.unwrap();
+    until("answers", async || received(root, &id).len() == 4).await;
 }
 
 /// An agent that answers nothing, not even the interrupt, is said to be deaf

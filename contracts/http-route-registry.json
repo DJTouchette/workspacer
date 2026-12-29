@@ -581,6 +581,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/account",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_account"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "copies one session's own conversation to another of the user's Claude config folders and, once its agent ended, records it there. sessions.endAndResume asks it with a stored launch profile's folder, never one a bus caller names",
+      "twin": "sessions.endAndResume",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/:id/signal",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

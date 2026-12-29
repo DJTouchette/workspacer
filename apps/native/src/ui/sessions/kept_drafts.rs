@@ -57,9 +57,17 @@ impl Workspace {
             self.save_kept_drafts(cx);
             self.drafts.clear();
             self.extras.quotes.clear();
+            self.extras.attachments.clear();
+            self.extras.attach_refusals.clear();
         }
         let saved = path.as_deref().map(disk::load).unwrap_or_default();
+        let now = timing::now_ms();
         for (key, kept) in &saved {
+            let session = disk::draft_session(key).unwrap_or(key);
+            if !disk::is_answers(key) && !self.extras.attachments.contains_key(session) {
+                let files = kept.files.iter().filter(|file| !file.expired(now));
+                self.hold_files(session, &files.cloned().collect::<Vec<_>>());
+            }
             if let Some(session) = disk::draft_session(key) {
                 self.drafts
                     .entry(session.to_owned())
@@ -148,6 +156,19 @@ impl Workspace {
         }
         let prompt = Kept::text(self.prompt.read(cx).value().as_ref());
         now.insert(disk::NEW_SESSION.to_owned(), prompt);
+        for id in self.extras.attachments.keys() {
+            let out = out.filter(|(session, _)| session == id);
+            let mut files = self.held_files(id);
+            files.retain(|file| {
+                let sent = out.iter().flat_map(|(_, sent)| &sent.attachments);
+                !sent.into_iter().any(|(_, path)| *path == file.path)
+            });
+            let key = match id.as_str() {
+                disk::NEW_SESSION => id.clone(),
+                id => disk::draft_key(id),
+            };
+            now.entry(key).or_default().files = files;
+        }
         now.retain(|_, kept| !kept.is_empty());
         now
     }
@@ -214,6 +235,7 @@ impl Workspace {
     pub(in crate::ui) fn forget_kept_drafts(&mut self, session: &str) {
         self.drafts.remove(session);
         self.extras.quotes.remove(session);
+        self.extras.attachments.remove(session);
         let kept = &mut self.extras.kept.answers;
         kept.retain(|key, _| !disk::of_session(key, session));
     }
