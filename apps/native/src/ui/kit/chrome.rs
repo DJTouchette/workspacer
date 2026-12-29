@@ -762,12 +762,15 @@ impl Workspace {
             .selected_session()
             .and_then(|s| cache::cold(s, now_ms))
             .map(|cold| cache::marker_tooltip(cold, now_ms));
+        let cost = self
+            .selected_session()
+            .and_then(|s| Some((s.cost_short()?, s.cost_sentence(gauge::token_label)?)));
         let actions = actions.map(|actions| match gauge {
             Some(gauge) => div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(gauge::detail(gauge, cold, p))
+                .child(gauge::detail(gauge, cold, cost, p))
                 .child(actions),
             None => actions,
         });
@@ -1232,9 +1235,14 @@ impl Workspace {
 
     pub(in crate::ui) fn title_tools_that_fit(&self) -> usize {
         self.title_tools_room().map_or(TITLE_TOOLS, |room| {
-            let gauge = self.selected_session().and_then(Gauge::of);
+            let session = self.selected_session();
+            let gauge = session.and_then(Gauge::of);
+            let cost = match session.and_then(|s| s.cost_short()) {
+                Some(_) => gauge::COST,
+                None => 0.,
+            };
             let figures = if gauge.is_some() && self.title_carries_context() {
-                gauge::FIGURES
+                gauge::FIGURES + cost
             } else {
                 0.
             };

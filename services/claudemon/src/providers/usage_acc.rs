@@ -133,6 +133,10 @@ pub struct UsageAcc {
     /// totals are per-request maxes — an estimate there would flash a wrong
     /// figure before the first `result` event's real `total_cost_usd`.
     estimate_costs: bool,
+    /// Models with no known price that this session's tokens were counted
+    /// under. While one has none, no estimate is made: pricing the whole
+    /// session at the current model's rate would put a price on their tokens.
+    unpriced_models: std::collections::BTreeSet<String>,
     /// Sum input/output/cached_input/cost across `merge` calls instead of taking
     /// the max. Opt-in per adapter: only for providers whose wire figures are
     /// per-message / per-step (OpenCode, Pi) rather than session-cumulative.
@@ -218,6 +222,15 @@ impl UsageAcc {
                 Some(p) => p.max(c),
                 None => c,
             });
+        }
+        if self.estimate_costs && (input.is_some() || output.is_some()) {
+            if let Some(model) = self.model.as_deref() {
+                if !self.unpriced_models.contains(model)
+                    && crate::session::pricing::rates_for(model).is_none()
+                {
+                    self.unpriced_models.insert(model.to_owned());
+                }
+            }
         }
         // context_tokens / context_window stay latest-wins in BOTH modes — never
         // summed (see the type doc): they feed occupancy, and compaction shrinks it.
@@ -349,7 +362,11 @@ impl UsageAcc {
         // from the cumulative token totals and the pricing table. Unknown
         // models stay blank rather than invent a figure.
         let cost = self.cost.or_else(|| {
-            self.estimate_costs
+            let priced = self
+                .unpriced_models
+                .iter()
+                .all(|model| crate::session::pricing::rates_for(model).is_some());
+            (self.estimate_costs && priced)
                 .then(|| {
                     crate::session::pricing::estimate_cost(
                         self.model.as_deref(),

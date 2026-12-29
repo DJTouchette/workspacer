@@ -28,6 +28,8 @@ const INSET: f32 = 14.;
 const MIN_CAPSULE: f32 = 120.;
 /// Room the figures take beside the tools, at their longest.
 pub(in crate::ui) const FIGURES: f32 = 130.;
+/// And what the session's cost adds to them.
+pub(in crate::ui) const COST: f32 = 80.;
 /// The hairline's fill follows a new reading on a firm spring with no
 /// visible overshoot.
 const FILL: Tune = Tune {
@@ -224,12 +226,23 @@ pub(in crate::ui) fn hairline(gauge: Gauge, fill: f32, p: Palette) -> Div {
 }
 
 /// The exact figures, shown beside the capsule's revealed actions, led by
-/// the cold mark when the session's prompt cache has expired.
-pub(in crate::ui) fn detail(gauge: Gauge, cold: Option<String>, p: Palette) -> Stateful<Div> {
-    let tooltip = match &cold {
-        Some(cold) => format!("{}\n{cold}", gauge.explanation()),
-        None => gauge.explanation(),
-    };
+/// the cold mark when the session's prompt cache has expired, and followed by
+/// what the session has cost.
+pub(in crate::ui) fn detail(
+    gauge: Gauge,
+    cold: Option<String>,
+    cost: Option<(String, String)>,
+    p: Palette,
+) -> Stateful<Div> {
+    let tooltip = [
+        Some(gauge.explanation()),
+        cold.clone(),
+        cost.as_ref().map(|(_, sentence)| sentence.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n");
     let text = gauge.detail();
     let (share, rest) = match text.split_once(" · ") {
         Some((share, rest)) if gauge.pct().is_some() => (share.to_owned(), Some(rest.to_owned())),
@@ -254,6 +267,13 @@ pub(in crate::ui) fn detail(gauge: Gauge, cold: Option<String>, p: Palette) -> S
                 .child(share),
         )
         .when_some(rest, |d, rest| d.child("·").child(rest))
+        .when_some(cost, |d, (cost, _)| {
+            d.child("·").child(
+                div()
+                    .debug_selector(|| "title-context-cost".into())
+                    .child(cost),
+            )
+        })
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
@@ -270,10 +290,15 @@ pub(in crate::ui) fn context_meter(session: &Session, p: Palette) -> Option<Stat
     };
     let now = cache::now();
     let cold = cache::cold(session, now).map(|cold| cache::marker_tooltip(cold, now));
-    let tooltip = match &cold {
-        Some(cold) => format!("{}\n{cold}", gauge.explanation()),
-        None => gauge.explanation(),
-    };
+    let tooltip = [
+        Some(gauge.explanation()),
+        cold.clone(),
+        session.cost_sentence(token_label),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n");
     let color = gauge_color(pct, p);
     const TRACK: f32 = 44.;
     Some(

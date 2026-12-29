@@ -234,7 +234,7 @@ fn apply(entry: &Value, stats: &mut Value, key: &mut Option<Value>, pricing: &Pr
                 );
                 stats["costUSD"] = json!(
                     stats["costUSD"].as_f64().unwrap_or(0.)
-                        + pricing.turn_cost(
+                        + pricing.turn_estimate(
                             msg["model"].as_str().or_else(|| stats["model"].as_str()),
                             &msg["usage"]
                         )

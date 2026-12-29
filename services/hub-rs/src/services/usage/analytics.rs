@@ -76,6 +76,8 @@ impl Analytics {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_session_history_provider ON session_history(provider);",
         )?;
+        let rates = pricing.overrides();
+        store::add_unpriced(&tx, |model| Pricing::prices(&rates, model))?;
         tx.commit()?;
         Ok(Self {
             db: Mutex::new(db),
@@ -244,6 +246,7 @@ impl Analytics {
     "inputTokens":n(&[&usage["totalInputTokens"],&sl["totalInputTokens"],&sl["total_input_tokens"],&prior["input_tokens"]]),"outputTokens":n(&[&usage["totalOutputTokens"],&sl["totalOutputTokens"],&sl["total_output_tokens"],&prior["output_tokens"]]),
     "costUSD":if provider=="claude"{n(&[&prior["cost_usd"],&usage["costUSD"],&usage["cost_usd"],&sl["costUSD"],&sl["cost_usd"]])}else{n(&[&sl["costUSD"],&sl["cost_usd"],&prior["cost_usd"]])},
     "peakContext":n(&[&row["peakContext"],&usage["contextTokens"],&usage["context_tokens"]]).max(n(&[&prior["peak_context"]])),"toolCalls":n(&[&row["totalToolCalls"],&row["tool_calls"],&prior["tool_calls"]]),"messageCount":n(&[&row["messageCount"],&prior["message_count"]]),"subagentCount":subagents,"workflowRuns":if workflows.is_empty(){n(&[&prior["workflow_runs"]])}else{workflows.len() as f64},"workflowFailed":workflows.iter().filter(|w|w["status"]=="failed").count(),"status":if stopped{"ended"}else{"active"},"updatedAt":iso(&now_ms.into())});
+            record["unpricedTokens"] = unpriced(&prior, &record, sl).into();
             let mut models = None;
             let mut fingerprint = None;
             let mut stamp_changed = false;
@@ -274,6 +277,7 @@ impl Analytics {
                                 ("inputTokens", "input_tokens"),
                                 ("outputTokens", "output_tokens"),
                                 ("costUSD", "cost_usd"),
+                                ("unpricedTokens", "unpriced_tokens"),
                                 ("model", "model"),
                                 ("peakContext", "peak_context"),
                             ] {
@@ -300,6 +304,7 @@ impl Analytics {
                                 record["inputTokens"] = fold.input.into();
                                 record["outputTokens"] = fold.output.into();
                                 record["costUSD"] = fold.cost.into();
+                                record["unpricedTokens"] = fold.unpriced.into();
                                 record["peakContext"] = fold.peak.into();
                                 models = Some(fold.models);
                             }
@@ -329,6 +334,7 @@ impl Analytics {
                                 ("inputTokens", "input_tokens"),
                                 ("outputTokens", "output_tokens"),
                                 ("costUSD", "cost_usd"),
+                                ("unpricedTokens", "unpriced_tokens"),
                             ] {
                                 record[to] = prior[from].clone();
                             }
@@ -350,7 +356,7 @@ impl Analytics {
             } else if !model.is_empty() {
                 models = Some(serde_json::Map::from_iter([(
                     model.to_string(),
-                    json!({"inputTokens":record["inputTokens"],"outputTokens":record["outputTokens"],"costUSD":record["costUSD"]}),
+                    json!({"inputTokens":record["inputTokens"],"outputTokens":record["outputTokens"],"costUSD":record["costUSD"],"unpricedTokens":record["unpricedTokens"]}),
                 )]));
             }
             // Rewriting an unchanged row every pass was most of this
@@ -362,7 +368,7 @@ impl Analytics {
             if let Some(models) = models {
                 tx.execute("DELETE FROM session_model_usage WHERE session_id=?", [id])?;
                 for (model, slice) in models {
-                    tx.execute("INSERT INTO session_model_usage(session_id,model,input_tokens,output_tokens,cost_usd,updated_at) VALUES(?,?,?,?,?,?)",rusqlite::params![id,model,n(&[&slice["inputTokens"]]),n(&[&slice["outputTokens"]]),n(&[&slice["costUSD"]]),text(&record["updatedAt"])])?;
+                    tx.execute("INSERT INTO session_model_usage(session_id,model,input_tokens,output_tokens,cost_usd,unpriced_tokens,updated_at) VALUES(?,?,?,?,?,?,?)",rusqlite::params![id,model,n(&[&slice["inputTokens"]]),n(&[&slice["outputTokens"]]),n(&[&slice["costUSD"]]),n(&[&slice["unpricedTokens"]]),text(&record["updatedAt"])])?;
                 }
             }
             if let Some(stamp) = fingerprint {
@@ -376,6 +382,20 @@ impl Analytics {
         drop(folded);
         store::read(&db, method, params, now_ms)
     }
+}
+/// How many of a session's tokens its recorded cost leaves out, going by the
+/// provider's own figure: all of them while it names no cost (a model with no
+/// known price), and what came after once it stops naming one.
+fn unpriced(prior: &Value, record: &Value, sl: &Value) -> f64 {
+    let tokens = n(&[&record["inputTokens"]]) + n(&[&record["outputTokens"]]);
+    if n(&[&record["costUSD"]]) == 0. {
+        return tokens;
+    }
+    if n(&[&sl["costUSD"], &sl["cost_usd"]]) > 0. {
+        return 0.;
+    }
+    let was = n(&[&prior["input_tokens"]]) + n(&[&prior["output_tokens"]]);
+    (tokens - (was - n(&[&prior["unpriced_tokens"]]))).max(0.)
 }
 fn index(roots: &[PathBuf]) -> std::collections::BTreeMap<String, PathBuf> {
     let mut out = std::collections::BTreeMap::new();

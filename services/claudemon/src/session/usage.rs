@@ -51,8 +51,17 @@ pub struct Usage {
     /// Resolved by [`super::windows::resolve_window`], never by this module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_limit: Option<u64>,
-    /// Cumulative cost over the session.
+    /// Cumulative cost over the session. Turns on a model with no known price
+    /// are guessed at [`DEFAULT_RATES`]; see `priced_cost_usd`.
     pub cost_usd: f64,
+    /// Tokens of turns on models with no known price. Absent when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpriced_tokens: Option<u64>,
+    /// `cost_usd` without the guess, for a client that shows
+    /// `unpriced_tokens` beside it. Present exactly when that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_cost_usd: Option<f64>,
     /// Cumulative fresh / cache-write / cache-read split of the prompt side.
     /// `None` until a turn arrives carrying cache fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +221,7 @@ fn describe(mut u: Usage, state: &super::state::SessionState) -> Usage {
     // ever raises the folded figure.
     if let Some(own) = state.status_line.as_ref().and_then(|sl| sl.cost_usd) {
         u.cost_usd = u.cost_usd.max(own);
+        u.priced_cost_usd = u.priced_cost_usd.map(|cost| cost.max(own));
     }
     u
 }
@@ -312,6 +322,20 @@ struct BilledTokens {
 }
 
 impl BilledTokens {
+    fn has_price(&self) -> bool {
+        self.model
+            .as_deref()
+            .is_some_and(|model| super::pricing::rates_for(model).is_some())
+    }
+
+    fn tokens(&self) -> u64 {
+        self.input
+            .saturating_add(self.cache_write_5m)
+            .saturating_add(self.cache_write_1h)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.output)
+    }
+
     /// USD at today's rates. Cache writes bill per TTL, reads 0.1× input
     /// unless the model has its own rate.
     fn cost_usd(&self) -> f64 {
@@ -370,6 +394,16 @@ impl Ledger {
 
     fn cost_usd(&self) -> f64 {
         self.0.iter().map(BilledTokens::cost_usd).sum()
+    }
+
+    /// Put what this adds up to in `usage`.
+    fn price(&self, usage: &mut Usage) {
+        usage.cost_usd = self.cost_usd();
+        let (priced, unpriced): (Vec<_>, Vec<_>) = self.0.iter().partition(|b| b.has_price());
+        let tokens = unpriced.iter().map(|b| b.tokens()).sum::<u64>();
+        usage.unpriced_tokens = (tokens > 0).then_some(tokens);
+        usage.priced_cost_usd =
+            (tokens > 0).then(|| priced.iter().map(|b| b.cost_usd()).sum::<f64>());
     }
 }
 
@@ -486,7 +520,7 @@ pub fn from_transcript(tx: &Transcript) -> Option<Usage> {
         &mut peak_context,
         false,
     );
-    usage.cost_usd = billed.cost_usd();
+    billed.price(&mut usage);
     any.then_some(usage)
 }
 
@@ -790,7 +824,7 @@ impl Fold {
 
     fn usage(&self) -> Usage {
         let mut usage = self.usage.clone();
-        usage.cost_usd = self.billed.cost_usd();
+        self.billed.price(&mut usage);
         usage.peak_context = self.peak_context;
         usage.last_request = self.last_request.clone();
         // The window table can change between builds; re-resolve rather than
@@ -1218,6 +1252,33 @@ mod tests {
             (u.cost_usd - 18.0).abs() < 1e-9,
             "default cost={}",
             u.cost_usd
+        );
+    }
+
+    /// The guess is told apart from what has a price, and Claude's own total
+    /// still raises the latter.
+    #[test]
+    fn tokens_without_a_known_price_are_told_apart() {
+        let t = tx(vec![
+            assistant_msg("m1", "claude-opus-5-6", 1_000_000, 0, 0, 0),
+            assistant_msg("m2", "glm-9", 600_000, 100_000, 200_000, 100_000),
+        ]);
+        let u = from_transcript(&t).unwrap();
+        assert_eq!(u.unpriced_tokens, Some(1_000_000));
+        assert_eq!(u.priced_cost_usd, Some(4.0));
+        assert!(u.cost_usd > 4.0);
+        let priced = from_transcript(&tx(vec![assistant_msg(
+            "m1",
+            "claude-opus-5-6",
+            1_000_000,
+            0,
+            0,
+            0,
+        )]))
+        .unwrap();
+        assert_eq!(
+            (priced.unpriced_tokens, priced.priced_cost_usd),
+            (None, None)
         );
     }
 
