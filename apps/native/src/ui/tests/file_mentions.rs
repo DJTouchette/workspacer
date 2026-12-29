@@ -785,6 +785,44 @@ fn a_session_is_named_and_its_agent_told_where_it_is(cx: &mut TestAppContext) {
     assert_eq!(draft(&workspace, &visual), "Do as in");
 }
 
+/// With room for two rows, those are a file and a session, not two headings.
+#[gpui::test]
+fn a_short_window_shows_a_file_and_a_session(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let view = fleet(Provider::Claude, &[("s1", "Login one", "input")]);
+    show(&workspace, &mut visual, view);
+    let mut short = 0;
+    for (n, height) in (260..460).step_by(20).enumerate() {
+        visual.simulate_resize(size(px(720.), px(height as f32)));
+        clear(&workspace, &mut visual);
+        visual.simulate_input("@login");
+        let files = ["login0.rs", "login1.rs"];
+        answer(&workspace, &mut visual, 2 + n as u64, "login", &files);
+        refresh(&mut visual);
+        let Some(menu) = visual.debug_bounds("mention-menu-list") else {
+            continue;
+        };
+        let sessions = visual.debug_bounds("mention-menu-sessions").unwrap();
+        let room = menu.size.height + sessions.size.height;
+        if room < px(52.) || room >= px(104.) {
+            continue;
+        }
+        short += 1;
+        for (list, row) in [
+            (menu, "mention-item-login0.rs"),
+            (sessions, "mention-session-s1"),
+        ] {
+            let row = visual.debug_bounds(row).unwrap();
+            assert!(
+                row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
+                "{height}: {row:?} in {list:?}"
+            );
+        }
+    }
+    assert!(short > 0, "no window was short");
+}
+
 /// Files come first, sessions stay in view below them, and the arrows reach
 /// both.
 #[gpui::test]

@@ -266,8 +266,6 @@ fn a_key_a_side_chat_passes_on_never_reaches_the_first_chat(cx: &mut TestAppCont
     });
 }
 
-/// Ctrl+F in a side chat looks through that chat, and closing its bar leaves
-/// the words another chat marked.
 #[gpui::test]
 fn a_side_chat_names_sessions_in_its_own_draft(cx: &mut TestAppContext) {
     let (side, mut visual) = side(cx, None, true);
@@ -295,6 +293,8 @@ fn a_side_chat_names_sessions_in_its_own_draft(cx: &mut TestAppContext) {
     });
 }
 
+/// Ctrl+F in a side chat looks through that chat, and closing its bar leaves
+/// the words another chat marked.
 #[gpui::test]
 fn a_side_chat_has_its_own_find_bar(cx: &mut TestAppContext) {
     use gpui_component::text::TextMarks;

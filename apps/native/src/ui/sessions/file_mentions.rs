@@ -572,13 +572,6 @@ impl Workspace {
         let p = self.palette();
         let highlight = self.mention_marked(&menu);
         let owner = Some((self.mention_session(), menu.token.query.clone()));
-        if self.mentions.scrolled_for != owner {
-            self.mentions.scroll.set_offset(gpui::Point::default());
-            self.mentions
-                .session_scroll
-                .set_offset(gpui::Point::default());
-            self.mentions.scrolled_for = owner;
-        }
         let note = |text: String, selector: &'static str| {
             div()
                 .debug_selector(move || selector.into())
@@ -642,6 +635,21 @@ impl Workspace {
         let sessions = px(sessions * ROW_HEIGHT)
             .min((list_height / 2.).max(list_height - px(most * ROW_HEIGHT)));
         self.mentions.heights = [list_height - sessions, sessions];
+        if self.mentions.scrolled_for != owner {
+            // Where both would show little but their headings, start past them.
+            let tight = menu.sessions() && list_height < px(4. * ROW_HEIGHT);
+            let start = gpui::point(
+                gpui::Pixels::ZERO,
+                if tight {
+                    px(-ROW_HEIGHT)
+                } else {
+                    gpui::Pixels::ZERO
+                },
+            );
+            self.mentions.scroll.set_offset(start);
+            self.mentions.session_scroll.set_offset(start);
+            self.mentions.scrolled_for = owner;
+        }
         let mut rows: Vec<_> = menu
             .rows
             .iter()
