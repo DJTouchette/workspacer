@@ -188,6 +188,8 @@ pub(in crate::ui) struct Extras {
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
+    /// This install's hub runs as a service, not in this process.
+    pub hub_service: bool,
     /// No address was given: what to offer while no hub answers here.
     pub start_local: Option<super::start_local::StartLocal>,
     /// The data folder and whether an import is already recorded there, when
@@ -542,6 +544,7 @@ impl Extras {
             confirm_end: None,
             resume: None,
             local_paths: false,
+            hub_service: false,
             start_local: None,
             electron_import: None,
             electron_import_requested: false,
@@ -830,6 +833,9 @@ impl Workspace {
         self.settings.keep_running = keep_running.get();
         self.extras.keep_running = keep_running;
     }
+    pub fn configure_hub_service(&mut self, service: bool) {
+        self.extras.hub_service = service;
+    }
     /// Offer Settings → About's "Import from the Electron app" for the data
     /// folder this install owns.
     pub fn configure_electron_import(&mut self, offer: Option<(std::path::PathBuf, bool)>) {
@@ -896,6 +902,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !screen.of_session()
+            && self.ask_window(window, cx, move |this, window, cx| {
+                this.open_feature(screen, window, cx)
+            })
+        {
+            return;
+        }
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
@@ -1024,12 +1037,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.sync_file_viewer(next, window, cx);
-        self.sync_archive(next, cx);
+        if self.owns_window() {
+            self.sync_archive(next, cx);
+        }
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         self.sync_assistant_name(next, window, cx);
         self.close_settled_alerts(next);
-        if self.settings.notifications
+        if self.owns_window()
+            && self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected
             && !window.is_window_active()
@@ -1039,6 +1055,7 @@ impl Workspace {
         self.refresh_review_after_turn(next, cx);
         self.sync_pull_request(next, cx);
         self.sync_submitted_review(next, window, cx);
+        self.sync_merge(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions
@@ -1489,6 +1506,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = session.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.resume_session(&asked, window, cx)
+        }) {
+            return;
+        }
         if self.requested_session.is_some() {
             return;
         }

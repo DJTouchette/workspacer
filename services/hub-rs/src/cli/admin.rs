@@ -100,7 +100,9 @@ pub(super) async fn status(
         (None, Ok(info)) if target.local() && info["engineApi"].is_u64() => {
             Some(format!("127.0.0.1:{}", info["engineApi"]))
         }
-        (None, _) if args.hub.is_some() || target.kind == Kind::Desktop => None,
+        (None, _) if args.hub.is_some() || matches!(target.kind, Kind::Desktop | Kind::Service) => {
+            None
+        }
         (None, _) => Some(args.authority(DEFAULT_API_PORT)),
     }
     .map(|address| format!("http://{address}"));

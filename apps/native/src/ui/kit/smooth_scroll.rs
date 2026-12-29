@@ -16,15 +16,20 @@ const FRAME: Duration = Duration::from_millis(8);
 thread_local! {
     /// Bounds of scrollable panels inside messages, recorded as they lay out
     /// this frame; the wheel over them stays native so they keep scrolling.
-    static ZONES: std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// Kept by the view that draws them: a chat takes its own panels only,
+    /// never those of another chat drawn after it in the same window.
+    static ZONES: std::cell::RefCell<HashMap<gpui::EntityId, Vec<gpui::Bounds<gpui::Pixels>>>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// Wrap a scrollable panel that can appear inside a message.
 pub(in crate::ui) fn scroll_zone(content: impl IntoElement) -> Div {
     div().relative().child(content).child(
         canvas(
-            |bounds, _, _| ZONES.with(|zones| zones.borrow_mut().push(bounds)),
+            |bounds, window, _| {
+                let view = window.current_view();
+                ZONES.with(|zones| zones.borrow_mut().entry(view).or_default().push(bounds));
+            },
             |_, _, _, _| {},
         )
         .absolute()
@@ -81,7 +86,10 @@ impl Workspace {
             |_, _, _| {},
             move |_, _, window, _| {
                 // Panels inside the list laid out before this sibling.
-                let zones = ZONES.with(|zones| std::mem::take(&mut *zones.borrow_mut()));
+                let view = window.current_view();
+                let zones = ZONES
+                    .with(|zones| zones.borrow_mut().remove(&view))
+                    .unwrap_or_default();
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     let ScrollDelta::Lines(lines) = event.delta else {
                         return;

@@ -2,6 +2,7 @@
 //! the dock below it with the composer. What the agent waits on (an approval,
 //! a plan, questions) is a card at the end of the chat ([`decisions`]); the
 //! dock keeps it only while there is no transcript to put it in.
+mod chat_room;
 pub(super) mod decisions;
 pub(super) mod find;
 pub(super) mod island;
@@ -10,6 +11,7 @@ mod live_rail;
 pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
+pub(super) mod side_chat;
 pub(super) mod tools;
 pub(super) mod transcript;
 pub(super) mod turn_rail;
@@ -128,6 +130,10 @@ pub(in crate::ui) fn pending_frame<E: gpui::Styled>(
             .border_color(gpui::Hsla::from(rgb(color)).opacity(0.45))
     }
 }
+
+/// Below this width a chat is narrow (unzoomed): a 900px window less its
+/// default sidebar.
+const NARROW_CHAT: f32 = 900. - 312.;
 
 /// The tool rail's width and its gap from the chat's right edge.
 const RAIL_ROOM: f32 = 70.;
@@ -395,7 +401,8 @@ impl Workspace {
         // Nudge the capsule back by that half-gutter, as far as the room on
         // its right allows. A paint offset, not layout: the capsule's measured
         // width (which decides where the context gauge goes) never moves.
-        let nudge = if chrome::custom_caption() {
+        let captioned = self.chat_under_caption(window);
+        let nudge = if captioned {
             // The widest the capsule gets: drawn last frame, or at rest with
             // its actions revealed, but never past its column (where the title
             // truncates instead). The same at rest and open, so revealing the
@@ -434,7 +441,7 @@ impl Workspace {
             // Only the top chrome row drags, with later occluding title pills
             // and caption controls excluded by GPUI's hit test. Occluding the
             // drag surface itself keeps shell focus from cancelling OS moves.
-            .when(chrome::custom_caption(), |d| {
+            .when(chrome::custom_caption() && self.chat_at_top(), |d| {
                 d.child(
                     chrome::drag_region(div())
                         .debug_selector(|| "chat-drag-region".into())
@@ -444,8 +451,8 @@ impl Workspace {
                         .w_full()
                         .h(px(56.)),
                 )
-                .pr(px(chrome::CAPTION_WIDTH))
             })
+            .when(captioned, |d| d.pr(px(chrome::CAPTION_WIDTH)))
             .child(
                 chrome::chat_column()
                     .relative()
@@ -684,7 +691,7 @@ impl Workspace {
             )
     }
 
-    /// The height the dock's cards may take: their share of the window less
+    /// The height the dock's cards may take: their share of the chat's room less
     /// the measured composer, never under the floor beside a big draft.
     fn dock_cards_budget(
         &self,
@@ -692,7 +699,7 @@ impl Workspace {
         compact: bool,
         window: &Window,
     ) -> gpui::Pixels {
-        let height = window.viewport_size().height;
+        let height = self.chat_size(window).height;
         // A pending decision takes more of the dock: it is what the agent is
         // waiting on. A question set's own list scrolls inside its card; an
         // approval read in full still leaves the queue below it in view.
@@ -708,7 +715,7 @@ impl Workspace {
                 (false, false) => 0.55,
             };
         // Reserve a title row, one notice row and some readable transcript.
-        // Unlike the scaled UI units, the viewport remains physical pixels.
+        // Unlike the scaled UI units, the room remains physical pixels.
         let readable = if unzoom(height) < 300. {
             gpui::px(24.)
         } else {
@@ -1328,7 +1335,7 @@ impl Workspace {
             .and_then(|s| gauge::context_meter(s, p));
         let draft_files = self.draft_files(cx);
         let draft_refs = self.draft_refs(cx);
-        let viewport = window.viewport_size().height;
+        let viewport = self.chat_size(window).height;
         let attachments_share = if unzoom(viewport) < 300. { 0.05 } else { 0.10 };
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         // A round tonal stop holding the familiar filled square.

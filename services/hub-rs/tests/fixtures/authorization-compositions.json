@@ -161,6 +161,8 @@
     "pr.resolve",
     "pr.create",
     "pr.submitReview",
+    "pr.merge",
+    "pr.markReady",
     "tickets.comment",
     "tickets.transition",
     "tickets.create",

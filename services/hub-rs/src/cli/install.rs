@@ -34,6 +34,19 @@ pub(super) fn run(directory: Option<&Path>, out: &mut dyn Write) -> Result<i32> 
     Ok(0)
 }
 
+/// What starts this command again later, after an update of the installed file
+/// too: the program, and for an AppImage the name that picks the command.
+pub(super) fn program() -> Result<Vec<PathBuf>> {
+    let program = std::env::current_exe()?.canonicalize()?;
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    Ok(
+        match appimage(&program, variable("APPIMAGE"), variable("APPDIR")) {
+            Some(image) => vec![image, "workspacer".into()],
+            None => vec![program],
+        },
+    )
+}
+
 /// The AppImage `program` runs from. Its own path is inside a mount that goes
 /// when it exits; the image starts this command when a link to it has its
 /// name (`apps/native/packaging/linux/AppRun`). Everything started from an

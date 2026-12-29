@@ -18,7 +18,7 @@ pub enum Appearance {
     CatppuccinLatte,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
     pub base: u32,
     pub surface: u32,
