@@ -2,6 +2,7 @@
 //! settings, navigation, secondary views, bus commands and tall windows.
 use super::*;
 
+pub(super) mod acp_agents;
 pub(super) mod boards;
 pub(super) mod bus_commands;
 pub(super) mod closing;
