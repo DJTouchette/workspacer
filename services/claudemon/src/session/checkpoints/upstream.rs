@@ -7,19 +7,23 @@
 //! folder would have had with the same pull and none of the local work since.
 //!
 //! **Which commits are upstream's.** Of those HEAD gained: the ones a
-//! remote-tracking branch (or the last `git fetch`) reaches, less the ones
-//! made in this work tree since the checkpoint. Being on the remote is not
-//! enough, because an agent pushes its own commits; HEAD's reflog tells which
-//! those are ([`made_here`]). Without a reflog, a commit dated after the
-//! checkpoint counts as made here. A commit on no remote is local work, so
-//! merging a local branch is still something a restore takes back.
+//! remote-tracking branch or the last `git fetch` reaches, or HEAD's reflog
+//! says a pull brought, less the ones made in this work tree since the
+//! checkpoint. Being on the remote is not enough, because an agent pushes its
+//! own commits; the reflog tells which those are too ([`Log`]). A copy a rebase
+//! or a cherry-pick made of an upstream commit is upstream's. Without a
+//! reflog, a commit dated after the checkpoint counts as made here. A commit on
+//! no remote is local work, so merging a local branch is still something a
+//! restore takes back.
 //!
 //! **What they changed** is merged file by file, three ways: from where the
 //! checkpoint's HEAD and upstream parted, the checkpoint's files on one side
-//! and upstream's on the other. Upstream can hold the agent's own work (its
-//! pull request merged, or squashed, and pulled again), so the changes of the
-//! commits made here are first taken back out of upstream's side. A file both
-//! sides changed in the same place cannot be split: it is an `overlap`.
+//! and upstream's on the other, under its new name when upstream renamed it.
+//! Upstream can hold the agent's own work (its pull request merged, or
+//! squashed, and pulled again), so the changes of the commits made here are
+//! first taken back out of upstream's side. A file both sides changed in the
+//! same place cannot be split, nor one there is no time left for: it is an
+//! `overlap`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -57,6 +61,10 @@ pub(crate) struct Carried {
     /// Files upstream and local work changed in the same place. The tree has
     /// `overlaps_from`'s version of each.
     pub overlaps: BTreeSet<Vec<u8>>,
+    /// The branches HEAD was on then and is on now, when it was switched to one
+    /// that lacks commits the checkpoint had: what only the first one has is
+    /// not upstream's, so it still counts as changed here.
+    pub switched: Option<(String, String)>,
 }
 
 /// Bring what upstream changed between `since` and `head` onto `since`'s
@@ -85,59 +93,99 @@ pub(crate) async fn carry(
             return Ok(out);
         }
     }
-    let gained = gained(repo, since.head, head, deadline).await?;
+    let log = Log::read(repo, since, deadline).await?;
+    let mut gained = gained(repo, since.head, head, &log.pulled, deadline).await?;
+    if let (Some(from), Some(switched)) = (since.head, &log.switched) {
+        let base = merge_base(repo, from, head, deadline).await?;
+        out.switched = (base.as_deref() != Some(from)).then(|| switched.clone());
+    }
+    let made = made_here(repo, since, &log, &mut gained, deadline).await?;
     if gained.iter().all(|commit| commit.local) {
         return Ok(out);
     }
-    let made = made_here(repo, since, &gained, deadline).await?;
     let (tips, within) = tips(&gained, &made);
     if tips.is_empty() {
         return Ok(out);
     }
+    let now = Instant::now();
     let mut merges = Merges {
         repo,
         left: MAX_TEXT_MERGES,
+        // The rest of the work needs time of its own.
+        until: now + deadline.saturating_duration_since(now) / 2,
         deadline,
     };
     let own = own_changes(repo, &made, deadline).await?;
+    let resolved = resolved_here(&mut merges, &gained, &made, &within, deadline).await?;
     let mut changed = Entries::new();
     for tip in tips {
         let base = match since.head {
-            Some(from) => merge_base(repo, from, &tip, deadline).await?,
-            None => None,
-        };
-        // No common history: everything upstream has is new here.
-        let base = match base {
-            Some(base) => base,
+            // No common history (a shallow clone's next fetch): the checkpoint
+            // is what upstream's commits replaced.
+            Some(from) => merge_base(repo, from, &tip, deadline)
+                .await?
+                .unwrap_or_else(|| from.to_owned()),
             None => empty_tree(repo, deadline).await?,
         };
         let (theirs, ours) = tokio::try_join!(
             entries(repo, &base, &tip, deadline),
             entries(repo, &base, since.tree, deadline),
         )?;
-        for (path, (was, theirs)) in theirs {
-            let mut theirs = theirs;
+        let ours_at = |changed: &Entries, path: &[u8], was: &Entry| match changed.get(path) {
+            Some(carried) => carried.clone(),
+            None => ours.get(path).map_or(was, |(_, ours)| ours).clone(),
+        };
+        // Files changed here under a name upstream no longer has.
+        let moved = theirs.iter().any(|(path, (was, theirs))| {
+            theirs.is_none() && (own.contains_key(path) || ours_at(&changed, path, was) != *was)
+        });
+        let renames = match moved {
+            true => renames(repo, &base, &tip, deadline).await?,
+            false => HashMap::new(),
+        };
+        let renamed: HashSet<&Vec<u8>> = renames.values().collect();
+        for (path, (was, upstream)) in &theirs {
+            if renamed.contains(path) {
+                continue;
+            }
+            let to = renames.get(path);
+            let mut upstream = match to {
+                Some(to) => theirs.get(to).and_then(|(_, entry)| entry.clone()),
+                None => upstream.clone(),
+            };
+            let names: Vec<&Vec<u8>> = to.into_iter().chain([path]).collect();
             let mut split = true;
-            for (commit, before, after) in own.get(&path).into_iter().flatten() {
-                match merges.three(after, &theirs, before).await? {
-                    Some(without) => theirs = without,
-                    // Work that never reached upstream need not come out.
-                    None => split &= !within.contains(commit),
+            for name in &names {
+                split &= !resolved.contains(*name);
+                for (commit, before, after) in own.get(*name).map_or(&[][..], Vec::as_slice) {
+                    match merges.three(after, &upstream, before).await? {
+                        Merged::Clean(without) => upstream = without,
+                        // Work that never reached upstream need not come out.
+                        Merged::Conflict => {
+                            split &= !within.contains(commit)
+                                && !merges.holds(&upstream, before, after).await?;
+                        }
+                        Merged::Undecided => split = false,
+                    }
                 }
             }
-            let ours = match (changed.get(&path), ours.get(&path)) {
-                (Some(carried), _) => carried.clone(),
-                (None, Some((_, ours))) => ours.clone(),
-                (None, None) => was.clone(),
-            };
+            let ours = ours_at(&changed, path, was);
             let merged = match split {
-                true => merges.three(&was, &ours, &theirs).await?,
-                false => None,
+                true => merges.three(was, &ours, &upstream).await?,
+                false => Merged::Undecided,
             };
-            match merged {
-                Some(merged) if merged != ours => drop(changed.insert(path, merged)),
-                Some(_) => {}
-                None => drop(out.overlaps.insert(path)),
+            match (merged, to) {
+                (Merged::Clean(merged), Some(to)) => {
+                    changed.insert(path.clone(), None);
+                    changed.insert(to.clone(), merged);
+                }
+                (Merged::Clean(merged), None) if merged != ours => {
+                    changed.insert(path.clone(), merged);
+                }
+                (Merged::Clean(_), None) => {}
+                (Merged::Conflict | Merged::Undecided, _) => {
+                    out.overlaps.extend(names.into_iter().cloned());
+                }
             }
         }
     }
@@ -157,6 +205,100 @@ pub(crate) async fn carry(
     Ok(out)
 }
 
+/// What HEAD's reflog says happened in this work tree since a checkpoint.
+#[derive(Default)]
+struct Log {
+    /// There is one to read.
+    kept: bool,
+    /// Commits a commit, a pick or a merge made, newest first, amended and
+    /// abandoned ones included, and whether each copies another.
+    made: Vec<(String, bool)>,
+    /// Revisions a pull or a merge of a remote's branch brought. Kept here
+    /// because `FETCH_HEAD` and remote-tracking branches move on.
+    pulled: Vec<String>,
+    /// The first branch left and the last one gone to, when they differ.
+    switched: Option<(String, String)>,
+}
+
+impl Log {
+    async fn read(repo: &Repo, since: Since<'_>, deadline: Instant) -> Result<Self, Skip> {
+        let mut cmd = repo.git();
+        cmd.args([
+            "log",
+            "-g",
+            MAX_REFLOG,
+            // Each check starts a program.
+            "--no-show-signature",
+            "--date=unix",
+            "--format=%H%x00%gd%x00%gs",
+            "HEAD",
+            "--",
+        ]);
+        let log = run(cmd, None, deadline, SMALL).await?;
+        let log = lossy(&log.stdout);
+        let entries: Vec<(&str, i64, &str)> = log
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, '\0');
+                let (id, name) = (fields.next()?, fields.next()?);
+                // `HEAD@{1700000000}`
+                let at = name.split_once("@{")?.1.trim_end_matches('}');
+                Some((id, at.parse().ok()?, fields.next()?))
+            })
+            .collect();
+        // By the clock, and by place: a commit made with a date of its own
+        // (`GIT_COMMITTER_DATE`) dates its reflog entry too.
+        let from = since.at.div_euclid(1000);
+        let after_head = entries
+            .iter()
+            .position(|(id, ..)| Some(*id) == since.head)
+            .unwrap_or(0);
+        let mut out = Self {
+            kept: !entries.is_empty(),
+            ..Self::default()
+        };
+        let mut seen = HashSet::new();
+        for (nth, (id, at, message)) in entries.iter().enumerate() {
+            if *at < from && nth >= after_head {
+                continue;
+            }
+            if let Some(from_to) = message.strip_prefix("checkout: moving from ") {
+                if let Some((from, to)) = from_to.split_once(" to ") {
+                    let to = out.switched.take().map_or(to.to_owned(), |(_, last)| last);
+                    out.switched = Some((from.to_owned(), to));
+                }
+            }
+            let made = makes_a_commit(message);
+            if brings_upstream(message) {
+                // A merge it made is ours; what it merged is not.
+                out.pulled.push(match made {
+                    true => format!("{id}^2"),
+                    false => (*id).to_owned(),
+                });
+            }
+            if made && seen.insert(*id) {
+                let copy = !message.starts_with("commit") && !message.contains("Merge made by");
+                out.made.push(((*id).to_owned(), copy));
+            }
+        }
+        out.switched = out.switched.filter(|(from, to)| from != to);
+        out.pulled.truncate(200);
+        Ok(out)
+    }
+}
+
+/// Whether a reflog message is of a pull, or of a merge or fast-forward to a
+/// remote's branch.
+fn brings_upstream(message: &str) -> bool {
+    let (action, rest) = message.split_once(": ").unwrap_or((message, ""));
+    if let Some(name) = action.strip_prefix("merge ") {
+        // `git merge FETCH_HEAD` is recorded with the commit's full name.
+        return is_hash(name) || name.starts_with("origin/") || name.starts_with("upstream/");
+    }
+    let arrives = rest.starts_with("Fast-forward") || rest.starts_with("Merge made by");
+    action.starts_with("pull") && (arrives || action.ends_with("(start)"))
+}
+
 /// A commit HEAD gained.
 struct Gained {
     id: String,
@@ -172,6 +314,7 @@ async fn gained(
     repo: &Repo,
     from: Option<&str>,
     head: &str,
+    pulled: &[String],
     deadline: Instant,
 ) -> Result<Vec<Gained>, Skip> {
     // A pull from an address without a remote leaves its commits only here.
@@ -192,6 +335,7 @@ async fn gained(
         if remotes {
             cmd.arg("--ignore-missing")
                 .args(fetched.clone())
+                .args(pulled.iter().map(|id| format!("^{id}")))
                 .args(["--not", "--remotes"]);
         }
         cmd.arg("--");
@@ -224,75 +368,177 @@ async fn gained(
         .collect())
 }
 
-/// The commits made in this work tree since the checkpoint, newest first:
-/// those HEAD's reflog says a commit, a pick or a merge made, amended and
-/// abandoned ones included.
+/// The commits made in this work tree since the checkpoint, newest first.
+/// One that only copies an upstream commit is none of them, and is marked in
+/// `gained` as no local work.
 async fn made_here(
     repo: &Repo,
     since: Since<'_>,
-    gained: &[Gained],
+    log: &Log,
+    gained: &mut [Gained],
     deadline: Instant,
 ) -> Result<Vec<String>, Skip> {
-    let from = since.at.div_euclid(1000);
-    let mut cmd = repo.git();
-    cmd.args([
-        "log",
-        "-g",
-        MAX_REFLOG,
-        "--date=unix",
-        "--format=%H%x00%gd%x00%gs",
-        "HEAD",
-        "--",
-    ]);
-    let log = run(cmd, None, deadline, SMALL).await?;
-    let log = lossy(&log.stdout);
-    let entries: Vec<(&str, i64, &str)> = log
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, '\0');
-            let (id, name) = (fields.next()?, fields.next()?);
-            // `HEAD@{1700000000}`
-            let at = name.split_once("@{")?.1.trim_end_matches('}');
-            Some((id, at.parse().ok()?, fields.next()?))
-        })
-        .collect();
-    if entries.is_empty() {
+    if !log.kept {
+        let from = since.at.div_euclid(1000);
         return Ok(gained
             .iter()
             .filter(|commit| commit.at >= from)
             .map(|commit| commit.id.clone())
             .collect());
     }
-    // By the clock, and by place: a commit made with a date of its own
-    // (`GIT_COMMITTER_DATE`) dates its reflog entry too.
-    let after_head = entries
-        .iter()
-        .position(|(id, ..)| Some(*id) == since.head)
-        .unwrap_or(0);
-    let mut seen = HashSet::new();
-    let made: Vec<&str> = entries
-        .iter()
-        .enumerate()
-        .filter(|(nth, (_, at, _))| *at >= from || *nth < after_head)
-        .filter(|(_, (id, _, message))| makes_a_commit(message) && seen.insert(*id))
-        .map(|(_, (id, ..))| *id)
-        .collect();
-    let Some(head) = since.head.filter(|_| !made.is_empty()) else {
-        return Ok(made.into_iter().map(str::to_owned).collect());
-    };
-    // Dates are whole seconds, so some of these may be from just before.
+    let mut made = log.made.clone();
+    if made.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(head) = since.head {
+        // Dates are whole seconds, so some of these may be from just before.
+        let mut cmd = repo.git();
+        cmd.args(["rev-list", "--ignore-missing", "--stdin"]);
+        let mut input = format!("^{head}\n");
+        for (id, _) in &made {
+            input.push_str(id);
+            input.push('\n');
+        }
+        let new = run(cmd, Some(input.into_bytes()), deadline, 8 * SMALL)
+            .await?
+            .checked("rev-list")?;
+        let new = lossy(&new.stdout);
+        let new: HashSet<&str> = new.lines().collect();
+        made.retain(|(id, _)| new.contains(id.as_str()));
+    }
+    if made.iter().any(|(_, copy)| *copy) {
+        // A copy keeps its original's author, date and subject.
+        let ours: HashSet<&str> = made.iter().map(|(id, _)| id.as_str()).collect();
+        let arrived = gained.iter().filter(|commit| !commit.local);
+        let mut revs: Vec<String> = arrived.map(|commit| commit.id.clone()).collect();
+        revs.extend(log.pulled.iter().cloned());
+        let theirs: HashSet<String> = authored(repo, &revs, since.head, deadline)
+            .await?
+            .into_iter()
+            .filter(|(id, _)| !ours.contains(id.as_str()))
+            .map(|(_, by)| by)
+            .collect();
+        let copies = made.iter().filter(|(_, copy)| *copy);
+        let copies: Vec<String> = copies.map(|(id, _)| id.clone()).collect();
+        let copies: HashSet<String> = authored(repo, &copies, since.head, deadline)
+            .await?
+            .into_iter()
+            .filter(|(id, by)| copies.contains(id) && theirs.contains(by))
+            .map(|(id, _)| id)
+            .collect();
+        made.retain(|(id, _)| !copies.contains(id));
+        for commit in gained.iter_mut() {
+            commit.local &= !copies.contains(&commit.id);
+        }
+    }
+    Ok(made.into_iter().map(|(id, _)| id).collect())
+}
+
+/// The commits `revs` reach and `from` does not, each with who wrote it, when
+/// and its subject.
+async fn authored(
+    repo: &Repo,
+    revs: &[String],
+    from: Option<&str>,
+    deadline: Instant,
+) -> Result<Vec<(String, String)>, Skip> {
+    if revs.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut cmd = repo.git();
-    cmd.args(["rev-list", "--ignore-missing", "--stdin"]);
-    let input = format!("^{head}\n{}\n", made.join("\n")).into_bytes();
-    let new = run(cmd, Some(input), deadline, 8 * SMALL)
+    cmd.args([
+        "log",
+        "--no-show-signature",
+        "--no-merges",
+        "--ignore-missing",
+        "--format=%H %ae%x00%at%x00%s",
+        "--stdin",
+    ]);
+    let mut input: String = from.map(|from| format!("^{from}\n")).unwrap_or_default();
+    for rev in revs {
+        input.push_str(rev);
+        input.push('\n');
+    }
+    let out = run(cmd, Some(input.into_bytes()), deadline, 8 * SMALL)
         .await?
-        .checked("rev-list")?;
-    let new = lossy(&new.stdout);
-    let new: HashSet<&str> = new.lines().collect();
-    Ok(made
-        .into_iter()
-        .filter(|id| new.contains(id))
-        .map(str::to_owned)
+        .checked("log")?;
+    Ok(lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(id, by)| (id.to_owned(), by.to_owned()))
+        .collect())
+}
+
+/// Files a merge made here holds that merging its two sides does not give:
+/// edits made while resolving it. Only asked of merges upstream has built on.
+async fn resolved_here(
+    merges: &mut Merges<'_>,
+    gained: &[Gained],
+    made: &[String],
+    within: &HashSet<String>,
+    deadline: Instant,
+) -> Result<HashSet<Vec<u8>>, Skip> {
+    let repo = merges.repo;
+    let mut out = HashSet::new();
+    for merge in gained {
+        let [one, two] = merge.parents.as_slice() else {
+            continue;
+        };
+        if !within.contains(&merge.id) || !made.contains(&merge.id) {
+            continue;
+        }
+        let base = match merge_base(repo, one, two, deadline).await? {
+            Some(base) => base,
+            None => empty_tree(repo, deadline).await?,
+        };
+        let (from_one, from_two, from_base) = tokio::try_join!(
+            entries(repo, one, &merge.id, deadline),
+            entries(repo, two, &merge.id, deadline),
+            entries(repo, &base, &merge.id, deadline),
+        )?;
+        for (path, (ours, result)) in from_one {
+            // The same as one side: that side's own commits say so.
+            let Some((theirs, _)) = from_two.get(&path) else {
+                continue;
+            };
+            let was = from_base.get(&path).map_or(&result, |(was, _)| was);
+            let merged = merges.three(was, &ours, theirs).await?;
+            if merged != Merged::Clean(result) {
+                out.insert(path);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The files `to` has under another name than `from`: old name to new.
+async fn renames(
+    repo: &Repo,
+    from: &str,
+    to: &str,
+    deadline: Instant,
+) -> Result<HashMap<Vec<u8>, Vec<u8>>, Skip> {
+    let mut cmd = repo.git();
+    cmd.args([
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-status",
+        "-M",
+        "--diff-filter=R",
+        from,
+        to,
+    ]);
+    let out = run(cmd, None, deadline, 8 * SMALL)
+        .await?
+        .checked("diff-tree")?;
+    // `R<score>`, the old name, the new one.
+    let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+    Ok(fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[_, from, to]| (from.to_vec(), to.to_vec()))
         .collect())
 }
 
@@ -321,7 +567,9 @@ fn makes_a_commit(message: &str) -> bool {
             rest.starts_with("Merge made by")
                 || ["cherry-pick", "revert", "am"].contains(&action)
                 // Before git 2.26: `rebase: Subject`, `rebase finished: …`.
-                || (action == "rebase" && !rest.starts_with("checkout "))
+                || ((action == "rebase"
+                    || (action.starts_with("pull") && action.contains("--rebase")))
+                    && !rest.starts_with("checkout "))
         }
     }
 }
@@ -495,74 +743,116 @@ async fn with_entries(
     repo.write_tree(&index, deadline).await
 }
 
+/// What a three-way merge of one file came to.
+#[derive(Debug, PartialEq)]
+enum Merged {
+    Clean(Entry),
+    /// Both sides changed the same place.
+    Conflict,
+    /// Too big, or no time or merges left.
+    Undecided,
+}
+
 struct Merges<'a> {
     repo: &'a Repo,
-    /// Text merges still allowed.
+    /// Text merges still allowed, and until when.
     left: usize,
+    until: Instant,
     deadline: Instant,
 }
 
 impl Merges<'_> {
-    /// What `ours` and `theirs` made of `base` together; `None` when both
-    /// changed the same place.
-    async fn three(
-        &mut self,
-        base: &Entry,
-        ours: &Entry,
-        theirs: &Entry,
-    ) -> Result<Option<Entry>, Skip> {
+    /// What `ours` and `theirs` made of `base` together.
+    async fn three(&mut self, base: &Entry, ours: &Entry, theirs: &Entry) -> Result<Merged, Skip> {
         if ours == theirs || theirs == base {
-            return Ok(Some(ours.clone()));
+            return Ok(Merged::Clean(ours.clone()));
         }
         if ours == base {
-            return Ok(Some(theirs.clone()));
+            return Ok(Merged::Clean(theirs.clone()));
         }
         let (Some(base), Some(ours), Some(theirs)) = (base, ours, theirs) else {
-            return Ok(None);
+            return Ok(Merged::Conflict);
         };
         let file = |entry: &(String, String)| entry.0.starts_with("100");
         if !(file(base) && file(ours) && file(theirs)) {
-            return Ok(None);
+            return Ok(Merged::Conflict);
         }
         // Two values only (executable or not): whoever changed it wins.
         let mode = if ours.0 == base.0 { &theirs.0 } else { &ours.0 };
         let id = if ours.1 == theirs.1 || theirs.1 == base.1 {
-            Some(ours.1.clone())
+            ours.1.clone()
         } else if ours.1 == base.1 {
-            Some(theirs.1.clone())
+            theirs.1.clone()
         } else {
-            self.text(&base.1, &ours.1, &theirs.1).await?
+            match self.text(&base.1, &ours.1, &theirs.1).await? {
+                Ok(id) => id,
+                Err(why) => return Ok(why),
+            }
         };
-        Ok(id.map(|id| Some((mode.clone(), id))))
+        Ok(Merged::Clean(Some((mode.clone(), id))))
     }
 
-    async fn text(&mut self, base: &str, ours: &str, theirs: &str) -> Result<Option<String>, Skip> {
-        if self.left == 0 {
-            return Ok(None);
-        }
-        self.left -= 1;
-        let ids = [ours, base, theirs];
+    /// Whether `file` has something the change from `before` to `after` put
+    /// there, so the change (or a copy of it) is in its history.
+    async fn holds(&self, file: &Entry, before: &Entry, after: &Entry) -> Result<bool, Skip> {
+        let (Some(file), Some(after)) = (file, after) else {
+            return Ok(false);
+        };
+        let Some(before) = before else {
+            return Ok(true);
+        };
+        let ids = [&file.1, &before.1, &after.1].map(String::as_str);
+        let Some(blobs) = self.texts(&ids).await? else {
+            return Ok(true);
+        };
+        let lines = |n: usize| -> HashSet<&[u8]> {
+            let lines = blobs[n].split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+            // A lone brace says nothing.
+            lines.filter(|line| line.len() > 2).collect()
+        };
+        let (file, before, after) = (lines(0), lines(1), lines(2));
+        Ok(after
+            .iter()
+            .any(|line| !before.contains(line) && file.contains(line)))
+    }
+
+    /// The text of each blob; `None` when one is too big or not text.
+    async fn texts(&self, ids: &[&str]) -> Result<Option<Vec<Vec<u8>>>, Skip> {
         let mut cmd = self.repo.git();
         cmd.args(["cat-file", "--batch", "--buffer"]);
         let input = format!("{}\n", ids.join("\n")).into_bytes();
         let out = run(cmd, Some(input), self.deadline, SMALL)
             .await?
             .checked("cat-file")?;
-        // Too big to merge, or not a text file.
-        let Some(blobs) = (!out.truncated)
+        Ok((!out.truncated)
             .then(|| git::batch_blobs(&out.stdout, ids.len()))
             .flatten()
-            .filter(|blobs| !blobs.iter().any(|blob| blob.contains(&0)))
-        else {
-            return Ok(None);
+            .filter(|blobs| !blobs.iter().any(|blob| blob.contains(&0))))
+    }
+
+    async fn text(
+        &mut self,
+        base: &str,
+        ours: &str,
+        theirs: &str,
+    ) -> Result<Result<String, Merged>, Skip> {
+        if self.left == 0 || Instant::now() >= self.until {
+            return Ok(Err(Merged::Undecided));
+        }
+        self.left -= 1;
+        let Some(blobs) = self.texts(&[ours, base, theirs]).await? else {
+            return Ok(Err(Merged::Undecided));
         };
         let dir = MergeDir::with(&blobs).map_err(|e| Skip::new(format!("cannot merge: {e}")))?;
         let mut cmd = self.repo.git();
         cmd.args(["merge-file", "-p", "-q"])
-            .args((0..ids.len()).map(|n| dir.0.join(n.to_string())));
+            .args((0..blobs.len()).map(|n| dir.0.join(n.to_string())));
         let merged = run(cmd, None, self.deadline, 4 * SMALL).await?;
-        if !merged.ok || merged.truncated {
-            return Ok(None);
+        if merged.truncated {
+            return Ok(Err(Merged::Undecided));
+        }
+        if !merged.ok {
+            return Ok(Err(Merged::Conflict));
         }
         let mut cmd = self.repo.git();
         cmd.args(["hash-object", "-w", "--stdin"]);
@@ -570,7 +860,7 @@ impl Merges<'_> {
             .await?
             .checked("hash-object")?;
         let id = lossy(&id.stdout).trim().to_owned();
-        Ok(is_hash(&id).then_some(id))
+        Ok(is_hash(&id).then_some(id).ok_or(Merged::Undecided))
     }
 }
 
@@ -604,7 +894,7 @@ impl Drop for MergeDir {
 
 #[cfg(test)]
 mod tests {
-    use super::makes_a_commit;
+    use super::{brings_upstream, makes_a_commit};
 
     #[test]
     fn the_reflog_tells_commits_made_here_from_ones_gone_to() {
@@ -623,6 +913,7 @@ mod tests {
             "merge topic: Merge made by the 'ort' strategy.",
             "pull origin main: Merge made by the 'recursive' strategy.",
             "rebase: work",
+            "pull --rebase origin main: work",
         ] {
             assert!(makes_a_commit(made), "{made}");
         }
@@ -637,10 +928,32 @@ mod tests {
             "rebase (abort): returning to refs/heads/main",
             "pull --rebase (start): checkout 1234",
             "rebase finished: returning to refs/heads/main",
+            "pull --rebase origin main: checkout 1234",
             "clone: from https://example.invalid/x",
             "",
         ] {
             assert!(!makes_a_commit(went), "{went}");
+        }
+    }
+
+    #[test]
+    fn the_reflog_tells_what_a_pull_brought() {
+        for pulled in [
+            "pull: Fast-forward",
+            "pull origin main: Merge made by the 'ort' strategy.",
+            "pull --rebase (start): checkout 1234",
+            "merge 0123456789abcdef0123456789abcdef01234567: Fast-forward",
+            "merge origin/x: Merge made by the 'ort' strategy.",
+        ] {
+            assert!(brings_upstream(pulled), "{pulled}");
+        }
+        for other in [
+            "pull --rebase (pick): pull: Fast-forward",
+            "merge topic: Fast-forward",
+            "commit: merge origin/x: Fast-forward",
+            "rebase (start): checkout main",
+        ] {
+            assert!(!brings_upstream(other), "{other}");
         }
     }
 }

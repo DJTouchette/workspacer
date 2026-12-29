@@ -1063,7 +1063,14 @@ impl Checkpoints {
                 CheckpointError::failed(format!("cannot tell pulled code apart: {skip}"))
             })?;
         let goal = carried.tree.as_str();
-        let mut plan = plan(&repo, &current, goal, &target_untracked, deadline).await?;
+        let mut plan = plan(
+            &repo,
+            &current,
+            goal,
+            (&target.tree, &target_untracked),
+            deadline,
+        )
+        .await?;
         let overlaps = carried.overlaps.iter().cloned();
         plan.skipped
             .extend(overlaps.map(|path| (path, PULLED_OVER)));
@@ -1099,6 +1106,10 @@ impl Checkpoints {
         out["sharedWith"] = json!(shared);
         out["headMoved"] = json!(head != target_meta.head);
         out["pulledFiles"] = json!(carried.pulled.len());
+        out["switched"] = json!(carried
+            .switched
+            .as_ref()
+            .map(|(from, to)| json!({"from": from, "to": to})));
         // The confirm token (named for the tree it began as): the snapshot
         // compared, the one to go to and the files the plan deletes.
         let token = repo
@@ -1697,7 +1708,8 @@ const CASE_IN_THE_WAY: &str = "a file whose name differs only in letter case is 
 const IGNORED_IN_THE_WAY: &str = "an ignored file is in the way";
 const IGNORED_BY_ITS_RULES: &str =
     "the snapshot's ignore rules cover it, so it may have been there, ignored, when the snapshot was taken";
-const PULLED_OVER: &str = "code pulled since then changed the same lines, so it stays as it is now";
+const PULLED_OVER: &str =
+    "code pulled since then changed it too, and the two cannot be told apart, so it stays as it is now";
 const IGNORE_UNCHECKED: &str =
     "the snapshot's ignore rules could not be read to confirm it was not there, ignored, when the snapshot was taken";
 
@@ -1719,15 +1731,17 @@ impl Held {
 }
 
 /// Compare the current snapshot with the target and sort every difference
-/// into restore / delete / recreate, or skipped with a reason. `untracked`
-/// is the target's record: a file it had ignored is never deleted.
+/// into restore / delete / recreate, or skipped with a reason. `before` is the
+/// snapshot itself (its tree, without what was pulled since) and its record: a
+/// file ignored then is never deleted.
 async fn plan(
     repo: &Repo,
     current: &str,
     target: &str,
-    untracked: &Untracked,
+    before: (&str, &Untracked),
     deadline: Instant,
 ) -> Result<Plan, Skip> {
+    let (snapshot, untracked) = before;
     let entries = repo.raw(current, target, deadline).await?;
     // A record too long to keep names nothing: ask the ignore rules in
     // force when the target was taken (its tree's and what its record kept)
@@ -1739,7 +1753,7 @@ async fn plan(
             .map(|entry| entry.path.clone())
             .collect();
         match repo
-            .ignored_by(target, untracked.rules(), &deleting, deadline)
+            .ignored_by(snapshot, untracked.rules(), &deleting, deadline)
             .await
         {
             Ok(ignored) => Held::Ignored(ignored),

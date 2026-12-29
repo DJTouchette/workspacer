@@ -18,8 +18,9 @@
 //! to the server as a "have", and the server knows none of these: a thousand
 //! of them cost several extra round trips on every fetch. Trees are not
 //! offered. A ref reaches everything in its wrapper, so `gc` keeps it. HEAD
-//! is recorded in [`Meta::head`] by name only: nothing here reads that
-//! commit, so one the user amended away is not kept alive. Only once the
+//! is recorded in [`Meta::head`] by name only: only telling pulled code apart
+//! ([`super::upstream`]) reads that commit, and it does without one the user
+//! amended away, so none is kept alive. Only once the
 //! wrapper exists is a ref written, so a failed or skipped capture leaves no
 //! partial snapshot, only unreferenced objects `gc` collects.
 //!

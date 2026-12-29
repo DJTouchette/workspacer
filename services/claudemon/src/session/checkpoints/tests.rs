@@ -2236,7 +2236,7 @@ async fn a_restore_to_a_snapshot_with_an_unreadable_record_is_refused() {
 
 /// A repository whose ignored files overflow a 100-file record: 150 object
 /// files under a committed `*.o` rule, with the session's budget set.
-fn overflowing(gitignore: &str, id: &str) -> (Fixture, SessionStore, ConversationStore) {
+pub(super) fn overflowing(gitignore: &str, id: &str) -> (Fixture, SessionStore, ConversationStore) {
     let fx = Fixture::new();
     fx.write(".gitignore", gitignore);
     fx.git(&["commit", "-q", "-am", "ignore objects"]);

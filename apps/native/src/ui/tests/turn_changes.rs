@@ -533,9 +533,10 @@ fn a_failed_restore_offers_the_undo_it_names(cx: &mut TestAppContext) {
         restore(RestoreTarget::Turn(2), None),
         2,
         json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],"skipped":[],
-            "pulledFiles":2,"previewTree":TREE}),
+            "pulledFiles":2,"switched":{"from":"main","to":"release"},"previewTree":TREE}),
     );
     assert!(visual.debug_bounds("turn-restore-pulled").is_some());
+    assert!(visual.debug_bounds("turn-restore-switched").is_some());
     assert!(visual.debug_bounds("turn-restore-outside").is_none());
     tap(&mut visual, "turn-restore-confirm");
     sessions_requests(&mut commands);
