@@ -127,6 +127,7 @@ impl Reply for HubSettings {
                 .as_u64()
                 .unwrap_or(crate::shell::hub_settings::DEFAULT_IDLE_PAUSE_MINUTES),
             prewarm_resume: reply["prewarmResume"] == true,
+            keep_awake: reply["keepAwake"] == true,
             prompt_suggestions: reply["promptSuggestions"] == true,
             shared_memory: reply["sharedMemory"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,

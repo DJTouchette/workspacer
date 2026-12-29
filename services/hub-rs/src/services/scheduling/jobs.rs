@@ -1029,7 +1029,7 @@ impl Service {
                     name: id.clone(),
                     action_kind: "unknown".into(),
                     next_run_ms: None,
-                    running: true,
+                    running: !state.following.contains_key(id),
                 });
             }
         }

@@ -259,7 +259,12 @@ impl SettingsSection {
             group(
                 "SESSIONS",
                 HUB,
-                &["idle-pause", "prewarm-resume", "artifact-cleanup"],
+                &[
+                    "idle-pause",
+                    "keep-awake",
+                    "prewarm-resume",
+                    "artifact-cleanup",
+                ],
             ),
             group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
         ];
@@ -1108,6 +1113,15 @@ impl Workspace {
             "idle pause shutdown minutes sleep stop quiet sessions memory never off idleShutdownMinutes",
             Layout::Block,
             self.render_idle_pause(cx),
+        ));
+        entries.push(Entry::new(
+            S::Background,
+            "keep-awake",
+            "Keep the computer awake while agents work",
+            "The hub's computer does not go to sleep while an agent, a background task or a job works, and may again a minute after the last one stops. Waiting for you does not count. The screen still turns off and locks. Don't rely on it with a laptop's lid closed: most go to sleep anyway. Linux needs systemd 257 or later.",
+            "keep awake stay awake sleep suspend standby hibernate inhibit caffeinate caffeine power battery laptop lid overnight",
+            Layout::Row,
+            self.render_keep_awake(cx),
         ));
         entries.push(Entry::new(
             S::Background,

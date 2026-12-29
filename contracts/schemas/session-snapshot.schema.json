@@ -66,9 +66,9 @@
       "description": "How the last turn ended. Absent while a turn runs, before the first one, and from engines that do not say. Kept over a restart and a resume until the next turn begins.",
       "required": ["outcome", "at"],
       "properties": {
-        "outcome": { "enum": ["finished", "failed", "limit", "sign_in", "stopped", "interrupted"], "description": "failed: an error or its process ended it. limit: the account's usage limit. sign_in: the provider refused the login. stopped: somebody stopped it. interrupted: Workspacer or the machine went down under it. Read an unknown word as absent." },
+        "outcome": { "enum": ["finished", "failed", "limit", "sign_in", "stopped", "interrupted", "blocked"], "description": "failed: an error or its process ended it. limit: the account's usage limit. sign_in: the provider refused the login. stopped: somebody stopped it. interrupted: Workspacer or the machine went down under it. blocked: a tool call was refused without asking anybody (Claude's Auto mode, a deny rule) and no later call worked. Read an unknown word as absent." },
         "reply": { "type": "string", "description": "The first words of the agent's last message. Only with finished." },
-        "reason": { "type": "string", "description": "The provider's words, or how its process exited. Only with failed, limit and sign_in." },
+        "reason": { "type": "string", "description": "The provider's words, or how its process exited. Only with failed, limit, sign_in and blocked (what was refused, and why)." },
         "at": { "type": "integer", "description": "Unix ms." }
       }
     },
