@@ -896,6 +896,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !screen.of_session()
+            && self.ask_window(window, cx, move |this, window, cx| {
+                this.open_feature(screen, window, cx)
+            })
+        {
+            return;
+        }
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
@@ -1024,12 +1031,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.sync_file_viewer(next, window, cx);
-        self.sync_archive(next, cx);
+        if self.owns_window() {
+            self.sync_archive(next, cx);
+        }
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         self.sync_assistant_name(next, window, cx);
         self.close_settled_alerts(next);
-        if self.settings.notifications
+        if self.owns_window()
+            && self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected
             && !window.is_window_active()
@@ -1490,6 +1500,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = session.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.resume_session(&asked, window, cx)
+        }) {
+            return;
+        }
         if self.requested_session.is_some() {
             return;
         }
