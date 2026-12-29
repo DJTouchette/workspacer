@@ -95,6 +95,7 @@ x-box { left: 500px; top: 200px; width: 100px; height: 40px }
 #dotted { left: 250px; top: 480px; width: 150px; height: 30px }
 #login { left: 500px; top: 300px; width: 200px; height: 40px }
 x-shut { left: 500px; top: 400px; width: 150px; height: 40px }
+#size, #quiet { left: 250px; top: 540px; width: 150px; height: 44px } #quiet { visibility: hidden }
 #far { left: 0; top: 500px; width: 240px; height: 30px } x-echo { left: 0; top: 550px; width: 240px; height: 30px }
 #tall { left: 700px; top: 500px; width: 50px; height: 3000px; background: teal }
 </style>
@@ -102,7 +103,8 @@ x-shut { left: 500px; top: 400px; width: 150px; height: 40px }
 <form id=odd><input name=id><input name=attributes><input name=parentElement><input name=getRootNode></form>
 <input id=dotted style="-webkit-text-security:disc">
 <iframe id=login srcdoc="<style>body{margin:0}input{width:180px;height:30px}</style><input type=password oninput='parent.repeat(this)'>"></iframe>
-<x-shut></x-shut><p id=far></p><x-echo></x-echo>
+<x-shut></x-shut><select id=size size=2><option>Small<option>Large</select>
+<iframe id=quiet src="http://127.0.0.1:1/"></iframe><p id=far></p><x-echo></x-echo>
 <button id=save data-x="a
 b" onclick="boom()"><svg width=20 height=20><path d="M0 0h20v20H0z"/></svg> Save &lt;now&gt; ```</button>
 <p class="row first"><span>one</span><span>two</span></p>
@@ -121,6 +123,7 @@ customElements.define('x-shut', class extends HTMLElement { connectedCallback() 
   root.firstChild.oninput = (e) => { e.target.setAttribute('value', e.target.value); e.target.type = 'text'; }; } });
 customElements.define('x-echo', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}); } });
 dotted.oninput = () => dotted.setAttribute('value', dotted.value);
+size.onchange = () => { document.title = 'Size ' + size.value; };
 // What another frame's field holds, in this one's words and address.
 window.repeat = (field) => {
   far.textContent = 'You wrote ' + field.value;
@@ -1408,7 +1411,7 @@ async fn the_user_picks_an_element() {
     let error = pick(1.0, 1.0, false).await.unwrap_err();
     assert!(error.contains("No page is open"), "{error}");
     let watch = json!({"sessionId": "_you", "width": 1000, "height": 600, "scale": 2.0});
-    world.own("watch", watch).await.unwrap();
+    world.own("watch", watch.clone()).await.unwrap();
     let url = format!("http://localhost:{}/picks", world.port);
     world
         .own("navigate", json!({"sessionId": "_you", "url": url}))
@@ -1514,6 +1517,20 @@ async fn the_user_picks_an_element() {
             .unwrap()
             .contains(r#"name="attributes""#)
     );
+
+    // Something chosen is nothing typed, and an unseen frame hides nothing.
+    let click = |x: i32, y: i32| {
+        ["down", "up"]
+            .map(|kind| json!({"type": "mouse", "kind": kind, "x": x, "y": y, "button": "left"}))
+    };
+    write(json!(click(300, 568))).await.unwrap();
+    // Titles are read while someone watches.
+    world.own("watch", watch).await.unwrap();
+    let large = |s: &Value| s["tabs"][0]["title"] == "Size Large";
+    world.when("_you", large).await;
+    let size = pick(395.0, 580.0, true).await.unwrap();
+    assert_eq!(size["label"], "select#size");
+    assert!(size["picture"].is_object(), "{size}");
 
     let type_in = |x: i32, y: i32, text: &str| {
         let mouse =

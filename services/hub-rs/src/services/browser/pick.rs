@@ -38,7 +38,7 @@ const REMEMBER: &str = r"(() => {
     const e = event.composedPath()[0];
     if (!e || e.nodeType !== 1) return;
     if (e.localName !== 'input' && e.localName !== 'textarea') {
-      if (!e.shadowRoot && !e.isContentEditable) shut.add(e);
+      if (event.isTrusted && e.localName !== 'select' && !e.shadowRoot && !e.isContentEditable) shut.add(e);
       return;
     }
     if (!written.has(e)) {
@@ -92,13 +92,22 @@ fn address(url: &str, typed: &[String]) -> String {
     // to find within a word.
     let private = |name: &str| {
         let name = name.to_lowercase();
-        let within = [
-            "pass", "pwd", "secret", "token", "otp", "auth", "cvc", "cvv",
-        ];
+        let within = ["pass", "pwd", "secret", "token", "otp", "cvc", "cvv"];
         within.iter().any(|part| name.contains(part))
-            || ["key", "code", "pin", "sig", "signature", "session", "sid"]
-                .iter()
-                .any(|word| name.split(['_', '-', '.']).any(|part| part == *word))
+            || [
+                "key",
+                "code",
+                "pin",
+                "sig",
+                "signature",
+                "session",
+                "sid",
+                "auth",
+                "oauth",
+                "authorization",
+            ]
+            .iter()
+            .any(|word| name.split(['_', '-', '.']).any(|part| part == *word))
             || name.replace(['-', '_'], "").ends_with("apikey")
     };
     let holds = |text: &str| {
@@ -207,7 +216,7 @@ const TELL: &str = r#"
         let inner = null;
         try { inner = e.contentDocument; } catch (_) {}
         if (inner) look(inner, [...frames, e]);
-        else unread.push({ e, frames });
+        else if (!/^image\//i.test(e.type || '') && e.checkVisibility({ visibilityProperty: true, opacityProperty: true })) unread.push({ e, frames });
       }
     }
   };
@@ -569,6 +578,10 @@ mod tests {
             ("http://a.b/keys?monkey=1", "http://a.b/keys?monkey=1"),
             ("http://a.b/hunter%202/x", "http://a.b/hidden"),
             ("data:text/html,hunter 2", "hidden"),
+            (
+                "http://a.b/?author=ann&auth=x",
+                "http://a.b/?author=ann&auth=hidden",
+            ),
             ("about:srcdoc", "about:srcdoc"),
         ] {
             assert_eq!(address(url, &typed), told);
