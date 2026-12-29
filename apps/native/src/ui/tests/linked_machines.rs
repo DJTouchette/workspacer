@@ -200,7 +200,7 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     show(&workspace, &mut visual, linked(REMOTE, true));
     reveal_title(&workspace, &mut visual);
-    for selector in ["open-terminal", "open-browser", "attach-file"] {
+    for selector in ["open-browser", "attach-file"] {
         if let Some(bounds) = visual.debug_bounds(selector) {
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             visual.run_until_parked();
@@ -217,8 +217,6 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     // Shortcuts and features refuse with a reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_terminal(window, cx);
-            assert!(!this.terminal.open);
             for screen in [Screen::Handoff, Screen::PullRequest] {
                 this.extras.notice.clear();
                 this.open_feature(screen, window, cx);
@@ -685,6 +683,62 @@ fn a_linked_machines_paused_session_is_resumed_on_that_machine(cx: &mut TestAppC
     assert_eq!(routed.params["resumeSessionId"], "s1");
     assert_eq!(routed.params["cwd"], "/studio/repo");
     assert_eq!(routed.params["message"], "carry on");
+}
+
+/// A bus request may be an agent's: it starts no shell on another machine.
+#[gpui::test]
+fn a_bus_request_opens_no_terminal_on_a_linked_machine(cx: &mut TestAppContext) {
+    use wks_native::shell::ui_requests::{Request, parse};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    let asked = [
+        (
+            "command.open_pane",
+            serde_json::json!({"paneType":"terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"toggle-terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"new-terminal"}),
+        ),
+    ];
+    for (number, (topic, data)) in asked.into_iter().enumerate() {
+        let (intent, payload) = parse(topic, &data).unwrap().unwrap();
+        let mut view = linked(REMOTE, true);
+        view.shell.ui_requests.push(Request {
+            number: number as u64 + 1,
+            intent,
+            payload,
+        });
+        show(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| {
+            assert!(!this.terminal.open, "{topic} {data}");
+            assert!(this.extras.notice.contains("another machine"));
+        });
+        let sent = effects(&mut commands);
+        assert!(!sent.iter().any(|c| matches!(c, Command::Terminal(_))));
+    }
+}
+
+#[gpui::test]
+fn a_linked_machines_terminal_opens_in_the_sessions_folder_there(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    reveal_title(&workspace, &mut visual);
+    let button = visual.debug_bounds("open-terminal").expect("the button");
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let opened = effects(&mut commands).into_iter().find_map(|c| match c {
+        Command::Terminal(T::Open { agent, cwd, .. }) => Some((agent, cwd)),
+        _ => None,
+    });
+    let folder = fed::place(REMOTE, "/studio/repo");
+    assert_eq!(opened, Some((REMOTE.to_owned(), folder)));
+    assert!(visual.debug_bounds("terminal-machine").is_some());
 }
 
 /// Both machines have the repository at the same path: neither's status,

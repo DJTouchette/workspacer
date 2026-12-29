@@ -220,7 +220,7 @@ route();
 if (bus.token) others.start();
 start().then((error) => {
   route();
-  if (bus.token) others.start();
+  if (bus.token) others.start(); else others.stop();
   if (error) document.querySelector('[data-error]')?.replaceChildren(error);
 });
 onBus('open', openPending);
