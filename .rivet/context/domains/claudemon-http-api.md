@@ -194,6 +194,18 @@ is also used by other bounded summarization work. Do not describe a specific
 historical ghost-session experiment as fresh end-to-end verification of every
 current caller.
 
+## Searching what was said
+
+`GET /search` looks through every session and `GET /sessions/:id/find` through all
+of one. Both match by `workspacer_kernel::search_text::Words` (any order, any
+case, quotes for a phrase, whole numbers), which clients use to mark the words
+too. A match of `find` names an item by its sequence, as `/conversation`'s
+`item_ids` do, so the desktop app can read back to it (`Command::LoadBack`,
+`Transcript::row_at`). `row` is the item a client draws the match with: a tool
+result is folded into its call. Sequences of a stopped session are positions in
+its transcript and change when it starts again, so a client that keeps a match
+across that compares kind, time and snippet instead.
+
 ## Route contracts and validation
 
 `contracts/claudemon-routes.json` and the cross-language caller sweeps pin
