@@ -79,8 +79,6 @@ impl Screen {
 
 impl Workspace {
     /// A chat beside `window_owner`'s, over a connection of its own.
-    // Nothing opens one yet: the split that does comes later.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::ui) fn new_side_chat(
         window_owner: &Entity<Workspace>,
         shared: Shared,
@@ -110,7 +108,6 @@ impl Workspace {
 
     /// Count `chat` as one of this window's: what is typed in it is never for
     /// the first chat.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::ui) fn adopt_side_chat(
         &mut self,
         chat: &Entity<Workspace>,
@@ -165,7 +162,6 @@ impl Workspace {
         matches!(self.role, Role::Window)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::ui) fn shared(&self) -> Shared {
         Shared {
             settings: self.settings.clone(),

@@ -484,11 +484,11 @@ impl Workspace {
                             .when(openable, |d| {
                                 let owner = owner.clone();
                                 let id = id.clone();
-                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                d.on_click(cx.listener(move |this, _, window, cx| {
                                     if this.view.selected_id() == Some(owner.as_str())
                                         && this.fleet_openable(owner.as_str(), &id)
                                     {
-                                        this.command(Command::Select(id.as_str().into()), cx);
+                                        this.go_to_session(id.as_str().into(), window, cx);
                                     }
                                 }))
                             }),

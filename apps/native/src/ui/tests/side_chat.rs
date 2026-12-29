@@ -156,6 +156,10 @@ const WINDOW: &[&str] = &[
     "ToggleBrowser",
     "SwitchSession",
     "SearchEnter",
+    "OpenBeside",
+    "PreviousChat",
+    "NextChat",
+    "CloseChat",
 ];
 
 /// Handled by the card, menu or viewer that is open, or by the app itself.

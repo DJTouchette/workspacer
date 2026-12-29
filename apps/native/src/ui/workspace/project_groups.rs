@@ -129,7 +129,7 @@ impl Workspace {
             Some(session) => {
                 self.show_screen(Screen::Conversation, window, cx);
                 self.project_filter = Some(group_filter(id));
-                self.command(Command::Select(session), cx);
+                self.go_to_session(session, window, cx);
             }
             None => {
                 if let Some(folder) = group.folders.first().cloned() {

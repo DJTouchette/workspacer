@@ -173,6 +173,8 @@ impl Workspace {
         } else if slot.number > *after && !slot.loading {
             self.extras.recent.outside.continuing = None;
             if slot.error.is_none() && self.screen == Screen::Recent {
+                // It opens by itself, not behind the chats of a split.
+                self.leave_split_for_one(cx);
                 self.show_screen(Screen::Conversation, window, cx);
             }
         }

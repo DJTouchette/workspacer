@@ -149,7 +149,7 @@ impl Workspace {
                     if self.view.sessions.roster.iter().any(|s| s.id == id) {
                         self.project_filter = None;
                         self.show_screen(Screen::Conversation, window, cx);
-                        self.command(Command::Select(id.into()), cx);
+                        self.go_to_session(id.into(), window, cx);
                     } else {
                         // The full ID stays in the copyable request payload.
                         self.ui_bus.notice = format!(
@@ -162,11 +162,20 @@ impl Workspace {
                 Effect::Settings => self.show_screen(Screen::Settings, window, cx),
                 Effect::Recent => self.open_feature(Screen::Recent, window, cx),
                 Effect::Inspector => {
-                    if self.selected_session().is_some() {
+                    if self.side_in_use() {
+                        self.with_chat_in_use(window, cx, |chat, window, cx| {
+                            chat.open_feature(Screen::Session, window, cx)
+                        });
+                    } else if self.selected_session().is_some() {
                         self.open_feature(Screen::Session, window, cx);
                     } else {
                         self.ui_bus.notice = "Select a session before opening its details.".into();
                     }
+                }
+                Effect::Changes(cwd) if cwd.is_empty() && self.side_in_use() => {
+                    self.with_chat_in_use(window, cx, |chat, window, cx| {
+                        chat.open_feature(Screen::Changes, window, cx)
+                    });
                 }
                 Effect::Changes(cwd) => {
                     // The selected session's path is on a linked machine
@@ -209,9 +218,11 @@ impl Workspace {
                     }
                 }
                 Effect::Terminal { toggle } => {
-                    if toggle || !self.terminal.open {
-                        self.toggle_terminal(window, cx);
-                    }
+                    self.with_chat_in_use(window, cx, |chat, window, cx| {
+                        if toggle || !chat.terminal.open {
+                            chat.toggle_terminal(window, cx);
+                        }
+                    });
                 }
                 Effect::PreviousAgent => self.move_selection(-1, cx),
                 Effect::NextAgent => self.move_selection(1, cx),
@@ -246,11 +257,9 @@ impl Workspace {
         let target = if known(&request.parent_session_id) {
             Some(request.parent_session_id.as_str().into())
         } else {
-            self.view
-                .sessions
-                .selected
-                .clone()
-                .filter(|id| known(id.as_str()))
+            self.session_on_screen()
+                .filter(|id| known(id))
+                .map(SessionId::from)
         };
         let Some(target) = target else {
             self.ui_bus.notice =
@@ -269,9 +278,9 @@ impl Workspace {
             return;
         }
         self.ui_bus.notice.clear();
-        if !self.view.is_selected(target.as_str()) {
+        if self.in_open_split(target.as_str()) || !self.view.is_selected(target.as_str()) {
             self.project_filter = None;
-            self.command(Command::Select(target.clone()), cx);
+            self.go_to_session(target.clone(), window, cx);
         }
         self.ui_bus.pending_run = Some((target.to_string(), request));
         self.run_pending_command(window, cx);
@@ -280,7 +289,11 @@ impl Workspace {
 
     /// Type an accepted command once its session is the one on screen, so
     /// the terminal that opens is the one the command goes to.
-    fn run_pending_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn run_pending_command(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((target, _)) = &self.ui_bus.pending_run else {
             return;
         };
@@ -289,12 +302,37 @@ impl Workspace {
             self.ui_bus.notice = "The session the command was for is gone; nothing was run.".into();
             return;
         }
-        if !self.view.is_selected(target) {
+        let side = self.side_showing(target).cloned();
+        let shown = match &side {
+            Some(chat) => chat.read(cx).selected_session().is_some(),
+            None => self.view.is_selected(target),
+        };
+        if !shown {
             return;
         }
         let Some((target, request)) = self.ui_bus.pending_run.take() else {
             return;
         };
+        let held = match side {
+            Some(chat) => chat.update(cx, |chat, cx| {
+                chat.run_in_terminal(target, request, window, cx)
+            }),
+            None => self.run_in_terminal(target, request, window, cx),
+        };
+        if let Some(held) = held {
+            self.ui_bus.notice = format!("The command was typed, not run. {held}");
+        }
+    }
+
+    /// Type `request` in the terminal of this chat's session, which is
+    /// `target`. Why it was not run, when it was only typed.
+    fn run_in_terminal(
+        &mut self,
+        target: String,
+        request: TerminalRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
         let cwd = self
             .selected_session()
             .map(|s| s.cwd.clone())
@@ -302,9 +340,6 @@ impl Workspace {
         self.show_screen(Screen::Conversation, window, cx);
         self.show_terminal(window, cx);
         let input = request.input(cwd.as_str());
-        if let Some(held) = input.held {
-            self.ui_bus.notice = format!("The command was typed, not run. {held}");
-        }
         if !input.bytes.is_empty() {
             self.command(
                 Command::Terminal(wks_native::sessions::terminal::Command::Input {
@@ -314,6 +349,7 @@ impl Workspace {
                 cx,
             );
         }
+        input.held
     }
     /// A hub navigation request the window could not apply: a quiet card in
     /// the sidebar with its tone icon, the request copy action and dismiss.
@@ -490,7 +526,7 @@ impl Workspace {
         if self.select_next_waiting(window, cx) {
             // Its card is answered from the keyboard, so the composer does
             // not take the focus.
-            window.focus(&self.focus);
+            self.with_chat_in_use(window, cx, |chat, window, _| window.focus(&chat.focus));
         } else {
             self.extras.notice = NOBODY_WAITING.into();
         }
@@ -504,7 +540,7 @@ impl Workspace {
             return false;
         };
         self.show_screen(Screen::Conversation, window, cx);
-        self.command(Command::Select(id), cx);
+        self.go_to_session(id, window, cx);
         true
     }
 
@@ -530,7 +566,7 @@ impl Workspace {
         }
         let start = rows
             .iter()
-            .position(|(s, _)| Some(&s.id) == self.view.sessions.selected.as_ref())
+            .position(|(s, _)| Some(s.id.as_str()) == self.session_on_screen())
             .map(|n| n + 1)
             .unwrap_or(0);
         (0..rows.len())

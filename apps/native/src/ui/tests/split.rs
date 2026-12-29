@@ -162,7 +162,12 @@ impl Fixture {
     /// Close the chat of `session` by the button in its corner.
     fn close(&mut self, session: &str) {
         let place = self.place(session);
-        let at = gpui::point(place.right() - px(22.), place.top() + px(26.));
+        // The chat under the window's own buttons has it to their left.
+        let width = self.visual.update(|window, _| window.viewport_size().width);
+        let under =
+            chrome::custom_caption() && place.right() > width - px(1.) && place.top() < px(1.);
+        let buttons = if under { chrome::CAPTION_WIDTH } else { 0. };
+        let at = gpui::point(place.right() - px(buttons + 22.), place.top() + px(26.));
         self.visual.simulate_click(at, gpui::Modifiers::default());
         self.settle();
     }
@@ -864,7 +869,9 @@ fn marks(f: &Fixture) -> [OnScreen; 3] {
 
 /// The keyboard is in the composer of `session`'s side chat.
 fn composing(f: &mut Fixture, session: &str) -> bool {
-    let chat = f.chat(session);
+    let mut beside = f.beside().into_iter();
+    let side = beside.find(|(id, _, _)| id == session);
+    let chat = side.map_or_else(|| f.window.clone(), |side| side.1);
     f.visual.update(|win, cx| {
         let composer = chat.read(cx).composer.read(cx);
         composer.focus_handle(cx).is_focused(win)
@@ -900,8 +907,12 @@ fn splits_have_their_rows_in_the_sidebar(cx: &mut TestAppContext) {
     click(&mut f.visual, "split-segment-1-1");
     f.settle();
     assert!(composing(&mut f, "b"));
-    // A session's own row opens it alone, and both splits stay.
+    // The row of a session on screen goes to its chat, any other opens
+    // alone, and both splits stay.
     click(&mut f.visual, "sidebar-session-0");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    click(&mut f.visual, "sidebar-session-3");
     f.settle();
     assert!(f.split().is_none() && f.beside().is_empty());
     assert!(f.drawn("split-row-1") && f.drawn("split-row-2"));
@@ -1128,4 +1139,539 @@ fn a_viewed_subagent_has_the_mark(cx: &mut TestAppContext) {
     f.show_view(&window, viewing("a"));
     assert_eq!(marks(&f), [OnScreen::No; 3]);
     assert_eq!(agent(&f, "a"), OnScreen::Beside);
+}
+
+fn with_ctrl() -> gpui::Modifiers {
+    // Cmd on a Mac.
+    gpui::Modifiers::secondary_key()
+}
+
+/// Ctrl+click, the middle button and the menu open a session beside.
+#[gpui::test]
+fn a_session_opens_beside_from_the_list(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    let b = bounds_of(&mut f.visual, "sidebar-session-1").center();
+    f.visual.simulate_click(b, with_ctrl());
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    let c = bounds_of(&mut f.visual, "sidebar-session-2").center();
+    let none = gpui::Modifiers::default();
+    f.visual
+        .simulate_mouse_down(c, gpui::MouseButton::Middle, none);
+    f.visual
+        .simulate_mouse_up(c, gpui::MouseButton::Middle, none);
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "b", "c"]);
+    assert!(composing(&mut f, "c"));
+    // Not offered for one that is on screen.
+    right_click(&mut f, "sidebar-session-2");
+    assert!(f.drawn("session-menu-open") && !f.drawn("session-menu-beside"));
+    press(&mut f.visual, "escape");
+    right_click(&mut f, "split-row-1");
+    click(&mut f.visual, "split-menu-separate");
+    f.settle();
+    f.show("c");
+    right_click(&mut f, "sidebar-session-3");
+    click(&mut f.visual, "session-menu-beside");
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["c", "d"]);
+}
+
+/// With the setting off a Ctrl+click is a click, and the keys do nothing.
+#[gpui::test]
+fn the_ways_in_are_shut_until_it_is_switched_on(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.window
+        .update(&mut f.visual, |this, _| this.settings.side_by_side = false);
+    f.selects();
+    press(&mut f.visual, "ctrl-\\");
+    f.settle();
+    assert!(!f.drawn("omni-palette"));
+    right_click(&mut f, "sidebar-session-1");
+    assert!(f.drawn("session-menu-open") && !f.drawn("session-menu-beside"));
+    press(&mut f.visual, "escape");
+    let b = bounds_of(&mut f.visual, "sidebar-session-1").center();
+    f.visual.simulate_click(b, with_ctrl());
+    f.settle();
+    assert_eq!(f.selects(), ["b"]);
+    let middle = gpui::MouseButton::Middle;
+    f.visual
+        .simulate_mouse_down(b, middle, gpui::Modifiers::default());
+    f.visual
+        .simulate_mouse_up(b, middle, gpui::Modifiers::default());
+    f.settle();
+    assert!(f.selects().is_empty());
+    assert!(f.split().is_none());
+    // A session is being started: what asks for another one leaves the
+    // form, and what is typed in it, where it is.
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.new_session = true;
+            this.spawn_pending = true;
+            this.open_alerted_session("c".into(), win, cx);
+            assert!(this.new_session);
+        })
+    });
+}
+
+/// Another window keeps its own splits: one pinned to a session, or with the
+/// setting off, changes none.
+#[gpui::test]
+fn a_pinned_window_leaves_the_kept_splits_alone(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    window.update(&mut f.visual, |this, cx| {
+        this.requested_session = Some("a".into());
+        this.command(Command::Select("a".into()), cx);
+        assert!(this.kept_splits().shown().is_some());
+        // Nor with the setting off.
+        this.requested_session = None;
+        this.settings.side_by_side = false;
+        this.command(Command::Select("b".into()), cx);
+        assert!(this.kept_splits().shown().is_some());
+        this.settings.side_by_side = true;
+        this.requested_session = Some("a".into());
+    });
+    f.settle();
+    press(&mut f.visual, "ctrl-\\");
+    f.settle();
+    assert!(!f.drawn("omni-palette"));
+}
+
+/// Ctrl+\ asks which chat, and lists only those not on screen.
+#[gpui::test]
+fn the_switcher_opens_a_chat_beside(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    press(&mut f.visual, "ctrl-\\");
+    f.settle();
+    assert!(f.drawn("omni-item-session-b") && !f.drawn("omni-item-session-a"));
+    assert!(!f.drawn("omni-item-action-new-session"));
+    f.visual.simulate_input("chat c");
+    press(&mut f.visual, "enter");
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "c"]);
+    assert!(composing(&mut f, "c") && !f.drawn("omni-palette"));
+    // From the chat beside too; Ctrl+K is the whole switcher again, and
+    // goes to a chat that is on screen.
+    press(&mut f.visual, "ctrl-\\");
+    f.settle();
+    assert!(f.drawn("omni-item-session-b") && !f.drawn("omni-item-session-c"));
+    press(&mut f.visual, "ctrl-k");
+    press(&mut f.visual, "ctrl-k");
+    f.settle();
+    assert!(f.drawn("omni-item-session-a") && f.drawn("omni-item-action-new-session"));
+    f.selects();
+    click(&mut f.visual, "omni-item-session-a");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    assert!(f.selects().is_empty());
+}
+
+#[gpui::test]
+fn keys_move_between_chats(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    for (key, active) in [
+        ("ctrl-alt-left", "b"),
+        ("ctrl-alt-left", "a"),
+        ("ctrl-alt-left", "a"),
+        ("ctrl-alt-right", "b"),
+        ("ctrl-alt-right", "c"),
+        ("ctrl-alt-right", "c"),
+    ] {
+        press(&mut f.visual, key);
+        f.settle();
+        assert_eq!(f.split().unwrap().active(), Some(active), "{key}");
+        f.visual.simulate_input("x");
+    }
+    let (window, b, c) = (f.window.clone(), f.chat("b"), f.chat("c"));
+    assert_eq!(f.text(&window), "xx");
+    assert_eq!(f.text(&b), "xx");
+    assert_eq!(f.text(&c), "xx");
+    // And in Normal mode, where a chat can be closed too.
+    press(&mut f.visual, "escape");
+    for (key, active) in [("h", "b"), ("k", "a"), ("l", "b"), ("j", "c"), ("h", "b")] {
+        press(&mut f.visual, &format!("ctrl-w {key}"));
+        f.settle();
+        assert_eq!(f.split().unwrap().active(), Some(active), "{key}");
+    }
+    press(&mut f.visual, "ctrl-w q");
+    f.settle();
+    assert_eq!(f.split().unwrap().chats, ["a", "c"]);
+    assert_eq!(f.text(&window), "xx");
+}
+
+/// A terminal takes every key but the ones that go to the next chat, and
+/// those too when there is none.
+#[gpui::test]
+fn the_keys_between_chats_leave_a_terminal(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.show_terminal(win, cx)));
+    let mut live = four("a");
+    let shell = Terminal {
+        agent: "a".into(),
+        cwd: "/work/a".into(),
+        shell: Some("shell-a".into()),
+        status: Status::Live,
+        error: None,
+        attach: 1,
+    };
+    live.sessions.terminals.insert("a".into(), shell);
+    f.show_view(&window, live);
+    f.settle();
+    let typed = |f: &mut Fixture, key: &str| {
+        while f.commands.try_recv().is_ok() {}
+        press(&mut f.visual, key);
+        f.settle();
+        let mut typed = false;
+        while let Ok(command) = f.commands.try_recv() {
+            typed |= matches!(
+                command,
+                Command::Terminal(wks_native::sessions::terminal::Command::Input { .. })
+            );
+        }
+        typed
+    };
+    assert!(typed(&mut f, "x"));
+    assert!(typed(&mut f, "ctrl-alt-right"));
+    f.open("b");
+    press(&mut f.visual, "ctrl-alt-left");
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.show_terminal(win, cx)));
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    assert!(typed(&mut f, "x"));
+    assert!(!typed(&mut f, "ctrl-alt-right"));
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    assert!(composing(&mut f, "b"));
+}
+
+/// The next session that needs you, an alert and a request from the hub go
+/// to its chat when that is on screen, and leave the split when it is not.
+#[gpui::test]
+fn what_asks_for_a_session_goes_to_its_chat(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    let window = f.window.clone();
+    let alerted = |f: &mut Fixture, id: &str| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| this.open_alerted_session(id.into(), win, cx))
+        });
+        f.settle();
+    };
+    f.selects();
+    alerted(&mut f, "a");
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    let mut waiting = four("a");
+    Arc::make_mut(&mut waiting.sessions.roster)[1].mode = Some("approval".into());
+    Arc::make_mut(&mut waiting.sessions.roster)[1].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({"toolName": "Bash"})),
+    );
+    f.show_view(&window, waiting);
+    press(&mut f.visual, "ctrl-j");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    // Its card is answered with the keys, so none are typed.
+    let side = f.chat("b");
+    f.visual.update(|win, cx| {
+        assert!(side.read(cx).focus.is_focused(win));
+    });
+    assert!(f.selects().is_empty());
+    alerted(&mut f, "d");
+    assert_eq!(f.selects(), ["d"]);
+    assert!(f.split().is_none());
+}
+
+/// The switcher's commands are for the chat in use.
+#[gpui::test]
+fn the_switchers_commands_are_for_the_chat_in_use(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("find in this chat");
+    f.settle();
+    press(&mut f.visual, "enter");
+    f.settle();
+    let place = f.place("b");
+    assert!(place.contains(&bounds_of(&mut f.visual, "find-bar").center()));
+    press(&mut f.visual, "escape");
+    f.settle();
+    assert!(!f.drawn("find-bar"));
+    // Another page covers the chats: they are shown again.
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| this.show_screen(Screen::Settings, win, cx))
+    });
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("find in this chat");
+    f.settle();
+    press(&mut f.visual, "enter");
+    f.settle();
+    assert!(f.drawn("find-bar") && f.drawn("split"));
+    let place = f.place("b");
+    assert!(place.contains(&bounds_of(&mut f.visual, "find-bar").center()));
+}
+
+/// A conversation continued from History opens by itself, also when the
+/// window's own chat was closed and the ones on screen are all beside it.
+#[gpui::test]
+fn a_continued_conversation_opens_by_itself(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, LaunchRequest, RequestState};
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    f.close("a");
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.show_screen(Screen::Recent, win, cx);
+            this.extras.recent.outside.continuing =
+                Some((0, wks_native::kernel::Provider::Codex, "x".into()));
+        })
+    });
+    let mut view = four("d");
+    view.put_request(RequestState {
+        request: ContextRequest::Launch(LaunchRequest::ContinueOutside {
+            provider: wks_native::kernel::Provider::Codex,
+            id: "x".into(),
+            cwd: "/w".into(),
+            title: "T".into(),
+            permission_mode: "ask",
+            skip_permissions: false,
+        }),
+        number: 1,
+        loading: false,
+        error: None,
+        value: Arc::new(serde_json::json!({"sessionId": "d"})),
+    });
+    f.show_view(&window, view);
+    assert!(f.split().is_none() && !f.drawn("split"));
+    window.read_with(&f.visual, |this, _| {
+        assert!(!this.resting && this.screen == Screen::Conversation);
+        assert_eq!(this.session_on_screen(), Some("d"));
+        assert_eq!(this.kept_splits().all.len(), 1, "it stays in the list");
+    });
+}
+
+/// The switcher searches the files of the chat in use.
+#[gpui::test]
+fn the_switcher_searches_the_project_of_the_chat_in_use(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    let (window, b) = (f.window.clone(), f.chat("b"));
+    for (chat, id) in [(&window, "a"), (&b, "b")] {
+        let mut view = four(id);
+        for session in Arc::make_mut(&mut view.sessions.roster) {
+            session.cwd = format!("/work/{}", session.id).into();
+        }
+        f.show_view(chat, view);
+    }
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("search in project");
+    f.settle();
+    press(&mut f.visual, "enter");
+    f.settle();
+    let root = |chat: &Entity<Workspace>| {
+        chat.read_with(&f.visual, |this, cx| {
+            Some(this.file_viewer()?.read(cx).explorer_root().to_owned())
+        })
+    };
+    assert_eq!(root(&b).as_deref(), Some("/work/b"));
+    assert_eq!(root(&window), None);
+    assert!(f.drawn("project-search"));
+}
+
+/// What the hub asks of the open session is asked of the chat in use, and an
+/// accepted command runs in its session's chat.
+#[gpui::test]
+fn the_hubs_requests_are_for_the_chat_in_use(cx: &mut TestAppContext) {
+    use wks_native::shell::ui_requests::{Intent, Request};
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let (window, b) = (f.window.clone(), f.chat("b"));
+    let mut number = 0;
+    let mut ask = |f: &mut Fixture, intent: Intent| {
+        number += 1;
+        let mut view = four("a");
+        view.shell.ui_requests.push(Request {
+            number,
+            intent,
+            payload: serde_json::Value::Null,
+        });
+        f.show_view(&window, view);
+    };
+    let action = |action: &str| Intent::RunAction {
+        action: action.into(),
+        digit: None,
+    };
+    let terminals = |f: &Fixture| {
+        let open =
+            |chat: &Entity<Workspace>| chat.read_with(&f.visual, |this, _| this.terminal.open);
+        (open(&f.window), open(&b))
+    };
+    ask(&mut f, action("toggle-terminal"));
+    assert_eq!(terminals(&f), (false, true));
+    ask(&mut f, action("toggle-terminal"));
+    assert_eq!(terminals(&f), (false, false));
+    ask(&mut f, action("toggle-inspector"));
+    b.read_with(&f.visual, |this, _| assert!(this.screen == Screen::Session));
+    window.read_with(&f.visual, |this, _| {
+        assert!(this.screen == Screen::Conversation)
+    });
+    b.update(&mut f.visual, |this, _| this.screen = Screen::Conversation);
+    // The command is for b, whichever chat is in use.
+    press(&mut f.visual, "ctrl-alt-left");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    ask(
+        &mut f,
+        Intent::Terminal {
+            cwd: "/work/b".into(),
+            command: "ls".into(),
+            label: "Checks".into(),
+            parent_session_id: "b".into(),
+        },
+    );
+    f.selects();
+    click(&mut f.visual, "run-ui-request");
+    f.settle();
+    assert_eq!(terminals(&f), (false, true));
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    assert!(f.selects().is_empty());
+}
+
+/// A chat that has no connection yet gets no commands and no keys, and
+/// neither does another in its place.
+#[gpui::test]
+fn a_chat_that_is_still_opening_is_waited_for(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    window.read_with(&f.visual, |this, _| {
+        while this.controller.command(Command::Refresh).is_ok() {}
+    });
+    f.open("b");
+    assert!(f.beside().is_empty());
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("find in this chat");
+    press(&mut f.visual, "enter");
+    f.settle();
+    assert!(!f.drawn("find-bar"));
+    window.read_with(&f.visual, |this, _| {
+        assert!(this.extras.notice.contains("still opening"))
+    });
+    f.visual.simulate_input("x");
+    assert_eq!(f.text(&window), "");
+    // Its turn comes with the next view.
+    f.selects();
+    f.show("a");
+    assert_eq!(f.sides(), ["b"]);
+}
+
+/// Opening what is on screen already, or one too many, says so and leaves
+/// the keyboard in a chat.
+#[gpui::test]
+fn what_cannot_open_beside_leaves_the_keyboard_in_a_chat(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| this.show_screen(Screen::Settings, win, cx))
+    });
+    f.settle();
+    let a = bounds_of(&mut f.visual, "sidebar-session-0").center();
+    f.visual.simulate_click(a, with_ctrl());
+    f.settle();
+    window.read_with(&f.visual, |this, _| {
+        assert!(this.screen == Screen::Conversation)
+    });
+    assert!(composing(&mut f, "a") && f.split().is_none());
+    f.open("b");
+    f.open("c");
+    press(&mut f.visual, "ctrl-k");
+    f.settle();
+    f.draw_whole();
+    let d = bounds_of(&mut f.visual, "omni-item-session-d").center();
+    f.visual.simulate_click(d, with_ctrl());
+    f.settle();
+    assert_eq!(f.split().unwrap().chats.len(), 3);
+    assert!(composing(&mut f, "c"));
+    // With room again, the switcher's own entry keeps the keyboard, though
+    // the notice is still there.
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            assert!(this.extras.notice.contains("three"));
+            this.close_chat_in_use(win, cx);
+            this.choose_beside_here(win, cx);
+        })
+    });
+    f.settle();
+    f.visual.simulate_input("del");
+    window.read_with(&f.visual, |this, cx| {
+        assert_eq!(this.omni.query.read(cx).value().as_ref(), "del")
+    });
+}
+
+/// While a session is being started, its form keeps the keyboard: what goes
+/// to a chat of the split only marks it.
+#[gpui::test]
+fn a_launch_keeps_the_keyboard_over_a_split(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.new_session = true;
+            this.spawn_pending = true;
+            this.prompt.update(cx, |input, cx| input.focus(win, cx));
+            this.open_alerted_session("a".into(), win, cx);
+        })
+    });
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    f.visual.update(|win, cx| {
+        let this = window.read(cx);
+        assert!(this.new_session);
+        assert!(this.prompt.read(cx).focus_handle(cx).is_focused(win));
+    });
+}
+
+/// The switcher finds the files of the chat in use, which opens them.
+#[gpui::test]
+fn the_switcher_finds_files_of_the_chat_in_use(cx: &mut TestAppContext) {
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let (window, b) = (f.window.clone(), f.chat("b"));
+    for (chat, id) in [(&window, "a"), (&b, "b")] {
+        let mut view = four(id);
+        for session in Arc::make_mut(&mut view.sessions.roster) {
+            session.cwd = format!("/work/{}", session.id).into();
+        }
+        f.show_view(chat, view);
+    }
+    f.selects();
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("lib.rs");
+    f.visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    f.visual.run_until_parked();
+    let mut asked = Vec::new();
+    while let Ok(command) = f.commands.try_recv() {
+        if let Command::Request(ContextRequest::Workspace(WorkspaceRequest::FileSearch {
+            cwd,
+            ..
+        })) = command
+        {
+            asked.push(cwd);
+        }
+    }
+    assert_eq!(asked, ["/work/b"]);
 }

@@ -44,6 +44,8 @@ impl LaterPreset {
 pub enum Item {
     /// Show its chat.
     Open,
+    /// Show its chat next to the one in use.
+    Beside,
     /// Give it another name.
     Rename,
     /// Interrupt its turn.
@@ -84,8 +86,9 @@ pub enum Item {
 
 impl Item {
     /// Every row a menu can offer.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Open,
+        Self::Beside,
         Self::Rename,
         Self::Stop,
         Self::Resume,
@@ -114,6 +117,7 @@ impl Item {
     pub fn label(self) -> &'static str {
         match self {
             Self::Open => "Open",
+            Self::Beside => "Open beside",
             Self::Rename => "Rename…",
             Self::Stop => "Stop current turn",
             Self::Resume => "Resume…",
@@ -143,6 +147,7 @@ impl Item {
     pub fn id(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::Beside => "beside",
             Self::Rename => "rename",
             Self::Stop => "stop",
             Self::Resume => "resume",
@@ -172,6 +177,7 @@ impl Item {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Open => "arrow-right",
+            Self::Beside => "panel-right",
             Self::Rename => "replace",
             Self::Stop => "circle-x",
             Self::Resume => "redo",
@@ -265,6 +271,8 @@ pub struct Facts {
     pub archived: bool,
     /// A finished nested child, which the sidebar clears rather than archives.
     pub finished_child: bool,
+    /// The client shows several chats at once, and this one is not among them.
+    pub beside: bool,
     /// Its folder exists on this computer.
     pub folder_here: bool,
     /// Its row names a folder.
@@ -277,6 +285,9 @@ pub struct Facts {
 pub fn items(f: Facts) -> Vec<Item> {
     let live = f.connected && !f.demo;
     let mut rows = vec![Item::Open];
+    if f.beside {
+        rows.push(Item::Beside);
+    }
     let live = live && !f.read_only;
     if live {
         rows.push(Item::Rename);

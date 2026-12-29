@@ -636,7 +636,7 @@ impl Workspace {
             let id = session.id.clone();
             self.show_screen(Screen::Conversation, window, cx);
             self.project_filter = Some(path);
-            self.command(Command::Select(id), cx);
+            self.go_to_session(id, window, cx);
         } else if !self.demo {
             self.show_new_session(window, cx);
         }
@@ -796,11 +796,15 @@ impl Workspace {
                 let normal = self.settings.vim_navigation && self.focus.is_focused(window);
                 // Plain-letter answers exist only while the card they
                 // answer is up and nothing is being typed.
-                match (normal, self.decision_keys_live(window)) {
-                    (true, true) => "Workspace VimNormal Deciding",
-                    (true, false) => "Workspace VimNormal",
-                    (false, true) => "Workspace Deciding",
-                    (false, false) => "Workspace",
+                let deciding = self.decision_keys_live(window);
+                // Ctrl+W starts a chord only where there can be chats to go to.
+                match (normal, deciding, self.splits_on() || !owns) {
+                    (true, true, true) => "Workspace VimNormal Deciding Chats",
+                    (true, false, true) => "Workspace VimNormal Chats",
+                    (true, true, false) => "Workspace VimNormal Deciding",
+                    (true, false, false) => "Workspace VimNormal",
+                    (false, true, _) => "Workspace Deciding",
+                    (false, false, _) => "Workspace",
                 }
             })
             .track_focus(&self.focus)
@@ -1046,6 +1050,16 @@ impl Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &SwitchSession, window, cx| this.toggle_omni(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenBeside, window, cx| this.choose_beside(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousChat, window, cx| this.step_chat(-1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step_chat(1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseChat, window, cx| this.close_chat_in_use(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &SearchEnter, window, cx| this.open_search_match(window, cx)),

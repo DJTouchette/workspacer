@@ -253,6 +253,8 @@ fn a_pull_request_of_no_session_is_read_and_reviewed_once(cx: &mut TestAppContex
     assert_eq!(review.params()["body"], "Please add a test.");
     assert_eq!(review.request_id.len(), 36);
 
+    // A chat that is closed meanwhile waits for the answer.
+    workspace.read_with(&visual, |this, _| assert!(this.review_out()));
     settle(
         &workspace,
         &mut visual,
@@ -260,6 +262,7 @@ fn a_pull_request_of_no_session_is_read_and_reviewed_once(cx: &mut TestAppContex
         review,
         Ok(json!({"status": "submitted"})),
     );
+    workspace.read_with(&visual, |this, _| assert!(!this.review_out()));
     assert_eq!(typed(&workspace, &visual), "");
     let sent = requests(&mut commands);
     assert!(

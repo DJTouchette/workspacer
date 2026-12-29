@@ -428,7 +428,7 @@ impl Workspace {
                 .debug_selector(|| "pr-reviewing".into())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_screen(Screen::Conversation, window, cx);
-                    this.command(Command::Select(id.clone()), cx);
+                    this.go_to_session(id.clone(), window, cx);
                 })),
             )
         });
@@ -866,6 +866,11 @@ impl Workspace {
             draft.note = Some((chrome::Tone::Error, error));
         }
         cx.notify();
+    }
+
+    /// A review was sent, and is not answered.
+    pub(in crate::ui) fn review_out(&self) -> bool {
+        self.reviews.sent.is_some()
     }
 
     /// Take in what became of the review this window sent.
