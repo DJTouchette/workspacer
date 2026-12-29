@@ -168,18 +168,7 @@ impl Refusals {
     /// what the hub or another agent tells it does not. Whether the turn is
     /// no longer stuck because of it.
     pub(super) fn told(&mut self, text: &str) -> bool {
-        // As the hub words them: its `sessions::user_request`.
-        const NOT_THE_USER: [&str; 7] = [
-            "[fleet]",
-            "[supervisor]",
-            "[Message from the assistant on",
-            "[pull request] New review comments on ",
-            "[pull request] Updates on ",
-            "[ticket] Updates on ",
-            "[ticket proposal] The user decided on ",
-        ];
-        let text = text.trim_start();
-        if NOT_THE_USER.iter().any(|mark| text.starts_with(mark)) {
+        if !crate::providers::from_the_user(text) {
             return false;
         }
         self.since.clear();
