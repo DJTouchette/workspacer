@@ -660,6 +660,8 @@ fn the_page_shows_what_the_pull_request_changes(cx: &mut TestAppContext) {
     let same = json!({"head": "def", "files": [
         {"path": "src/lib.rs", "status": "M", "patch": "@@ -4 +4 @@\n-old\n+newer\n"},
         {"path": "b", "status": "A", "missing": "noText"}]});
+    // Bounds outlive their frame.
+    visual.update(|window, _| window.clear_debug_bounds());
     request_state(&workspace, &mut visual, read, 53, same);
     assert!(visual.debug_bounds("pr-diff-moved").is_none());
     assert!(visual.debug_bounds("pr-diff-rows-0").is_some());
