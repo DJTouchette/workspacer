@@ -60,7 +60,7 @@ replies.set('git.status', () => ({ branch: 'main', root: '/repo', files: [
 replies.set('git.diff', (p) => ({ diff: `@@ -1 +1 @@\n+${p.staged ? 'in the index' : 'in the folder'}` }));
 
 const { connect } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
-const { openChanges, openDiff } = await import(pathToFileURL(path.join(JS, 'views/island.js')).href);
+const { openChanges, openDiff, openTurn } = await import(pathToFileURL(path.join(JS, 'views/island.js')).href);
 const s = { sessionId: 's1', cwd: '/repo/web' };
 connect();
 await settle();
@@ -120,6 +120,18 @@ check('none when the patch was cut before it', filePatch(files, 'diff --git a/a.
 const edit = (file, status, over) => ({ name: 'Edit', status, input: { file_path: file, old_string: 'a', new_string: 'b' }, ...over });
 const guessed = [...editedFiles([edit('/r/kept.js', 'complete'), edit('/r/denied.js', 'complete', { decision: { outcome: 'denied' } }), edit('/r/failed.js', 'failed'), edit('/r/waiting.js', 'running')]).keys()];
 check('the estimate leaves out calls that were denied, failed or wait', same(guessed, ['/r/kept.js']), JSON.stringify(guessed));
+
+// Code a turn pulled is not counted as its own, and the sheet says so.
+const saidOf = async (r) => { replies.set('sessions.turnDiff', () => ({ patch: '', files: [{ path: 'web/a.js', status: 'modified', insertions: 1, deletions: 0 }], ...r })); await openTurn(s, 1); await settle(); return (/What this turn changed[^<]*/.exec(overlay.innerHTML) || [''])[0].trim(); };
+const whole = 'What this turn changed';
+for (const [name, r, words] of [
+  ['an ordinary turn', { headMoved: false, pulledFiles: 0, mixedFiles: 0, pulledUnknown: false }, ''],
+  ['a commit', { headMoved: true, pulledFiles: 0, mixedFiles: 0, pulledUnknown: false }, ', a commit or another checkout included'],
+  ['pulled code left out', { headMoved: true, pulledFiles: 3, mixedFiles: 0, pulledUnknown: false }, ', without the code it pulled'],
+  ['files both pulled and edited', { headMoved: true, pulledFiles: 3, mixedFiles: 1, pulledUnknown: false }, ', with some of the code it pulled'],
+  ['a pull that could not be told apart', { headMoved: true, pulledFiles: 0, mixedFiles: 0, pulledUnknown: true }, ', with any code it pulled'],
+  ['an engine that does not say', { headMoved: true }, ', a commit or another checkout included'],
+]) { const said = await saidOf(r); check(`${name}, in words`, said.startsWith(whole) && said.slice(whole.length) === words, JSON.stringify(said)); }
 
 if (failures.length) { console.error(`test-mobile-next-changes: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
 console.log(`test-mobile-next-changes: ${checks} checks: states in words, the diff each state needs, renames, paths from cards, clean files, cut diffs, the branch, recorded turns and the estimate`);
