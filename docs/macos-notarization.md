@@ -60,7 +60,7 @@ by Gatekeeper, so it would gain nothing.
 3. `apps/native/scripts/package-macos.sh` gets the identity hash, keychain path
    and notary profile name through `WKS_MACOS_SIGN_IDENTITY`,
    `WKS_MACOS_KEYCHAIN` and `WKS_MACOS_NOTARY_PROFILE`, and:
-   - signs `Contents/MacOS/wks-shim`, then the app, with `--options runtime
+   - signs `wks-shim`, `workspacer` and `wks-tui` in `Contents/MacOS`, then the app, with `--options runtime
      --timestamp --entitlements apps/native/packaging/macos/entitlements.plist`;
    - notarizes a zip of the app (`notarytool submit --wait`), staples the
      ticket to the app and checks it with `spctl --assess --type execute`;
@@ -71,7 +71,7 @@ by Gatekeeper, so it would gain nothing.
    A rejected submission fails the leg and prints Apple's notary log.
 4. The smoke step re-checks the mounted `.dmg`: staple tickets, Gatekeeper,
    and `Authority=Developer ID Application` plus the hardened-runtime flag
-   on both `wks-native` and `wks-shim`.
+   on `wks-native`, `wks-shim`, `workspacer` and `wks-tui`.
 5. An `always()` step deletes the keychain and any leftover key files.
 
 Each leg submits twice (app, then `.dmg`); Apple usually answers in a few
@@ -81,7 +81,7 @@ minutes, and the wait is capped at 45 minutes per submission.
 
 `apps/native/packaging/macos/entitlements.plist` grants no code-integrity
 exceptions: no JIT, no unsigned executable memory, no library-validation or
-DYLD exceptions. `wks-native` and `wks-shim` are statically linked Rust, GPUI
+DYLD exceptions. The app's programs are statically linked Rust, GPUI
 draws with Metal, and running PTYs, shells and agent CLIs needs no
 entitlement. It does grant `automation.apple-events`, `device.audio-input`
 and `device.camera`: macOS attributes those requests from programs the app

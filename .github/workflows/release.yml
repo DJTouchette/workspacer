@@ -29,11 +29,14 @@ on:
       - '.github/workflows/release.yml'
       - 'VERSION'
       - 'apps/native/Cargo.toml'
+      - 'apps/native/packaging/**'
       - 'apps/native/scripts/**'
+      - 'apps/tui/Cargo.toml'
       - 'crates/workspacer-shim/Cargo.toml'
       - 'crates/workspacer-shim/.cargo/**'
       - 'packaging/**'
       - 'scripts/smoke-server-bundle.py'
+      - 'scripts/test-aur-package.sh'
       - 'scripts/write-build-stamp.sh'
       - 'services/claudemon/Cargo.toml'
       - 'services/hub-rs/Cargo.toml'
@@ -209,6 +212,10 @@ jobs:
           set -euo pipefail
           cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust
           cargo build --locked --release --manifest-path services/claudemon/Cargo.toml
+          cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+          # From its own folder: .cargo/config.toml there links the CRT
+          # statically on Windows, and Cargo looks for it from where it runs.
+          (cd crates/workspacer-shim && cargo build --locked --release)
 
       # Shared Rust backend: one standalone executable, plus the separately
       # usable claudemon executable and the plugin examples.
@@ -227,7 +234,9 @@ jobs:
           rm -rf "$dir"
           mkdir -p "$dir"
           cp "services/hub-rs/target/release/workspacer-rust$ext" \
-             "services/claudemon/target/release/claudemon$ext" "$dir/"
+             "services/claudemon/target/release/claudemon$ext" \
+             "crates/workspacer-shim/target/release/wks-shim$ext" \
+             "apps/tui/target/release/wks-tui$ext" "$dir/"
           cp "$dir/workspacer-rust$ext" "$dir/workspacer$ext"
           cp -r "plugins/examples" "$dir/examples"
           # Shared stamp writer gives artifact consumers the exact source revision.
@@ -259,9 +268,14 @@ jobs:
           provider CLIs and plugin sidecars may need their own runtimes,
           including Node.
 
+          Each agent runs under wks-shim, so it keeps working if the hub
+          crashes and is there again when the hub is back (within 30 minutes).
+          Keep it beside `workspacer`.
+
               ./workspacer status
               ./workspacer install-cli
               ./workspacer serve --detach      # in the background; `shutdown` stops it
+              ./wks-tui                        # the terminal client
 
           It listens on this machine alone. To reach it from others, put
           `tailscale serve` (or another TLS proxy) in front of it, or give it a
@@ -431,6 +445,8 @@ jobs:
       - name: Build the agent shim
         working-directory: crates/workspacer-shim
         run: cargo build --locked --release
+      - name: Build the terminal client
+        run: cargo build --locked --release --manifest-path apps/tui/Cargo.toml
       - name: Capture native binaries and compiler-runner CRT provenance
         shell: pwsh
         run: |
@@ -440,6 +456,7 @@ jobs:
           Copy-Item apps/native/target/release/wks-native.exe "$inputDir/bin/"
           Copy-Item apps/native/target/release/native-harness.exe "$inputDir/bin/"
           Copy-Item crates/workspacer-shim/target/release/wks-shim.exe "$inputDir/bin/"
+          Copy-Item apps/tui/target/release/wks-tui.exe "$inputDir/bin/"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools not found on native compiler runner' }
@@ -536,7 +553,7 @@ jobs:
           $backendDir = Join-Path $env:RUNNER_TEMP 'rust-windows-backend-input'
           $native = Verify-Inputs $nativeDir 'native-windows-build'
           $backend = Verify-Inputs $backendDir 'rust-windows-backend'
-          foreach ($path in @('bin/wks-native.exe', 'bin/native-harness.exe', 'bin/wks-shim.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
+          foreach ($path in @('bin/wks-native.exe', 'bin/native-harness.exe', 'bin/wks-shim.exe', 'bin/wks-tui.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
             if ($path -notin $native.files.path) { throw "Missing native build input: $path" }
           }
           if ($backend.files.Count -ne 1 -or $backend.files[0].path -ne 'workspacer-rust.exe') { throw 'Unexpected backend input set' }
@@ -571,6 +588,7 @@ jobs:
           ./apps/native/scripts/sign-windows.ps1 -Files @(
             'apps/native/target/release/wks-native.exe',
             'apps/native/target/release/wks-shim.exe',
+            'apps/native/target/release/wks-tui.exe',
             'services/hub-rs/target/release/workspacer-rust.exe')
       # GitHub's Windows image ships NSIS; the pinned Chocolatey install only
       # covers an image without it. No node_modules are involved.
@@ -744,12 +762,12 @@ jobs:
           test -L "$mnt/Applications"
           codesign --verify --strict --verbose=2 "$app"
           if [ "${{ needs.gate.outputs.macos_signing }}" = "developer-id" ]; then
-            # Notarized and stapled, hardened runtime on both executables.
+            # Notarized and stapled, hardened runtime on every executable.
             xcrun stapler validate "$dmg"
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=4 "$app"
             spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
-            for code in "$app" "$app/Contents/MacOS/wks-shim"; do
+            for code in "$app" "$app"/Contents/MacOS/{wks-shim,workspacer,wks-tui}; do
               info=$(codesign --display --verbose=4 "$code" 2>&1)
               grep -q '^Authority=Developer ID Application: ' <<<"$info"
               grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(.*runtime' <<<"$info"
@@ -757,6 +775,12 @@ jobs:
           fi
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['platform']=='darwin-${{ matrix.arch }}', d; print(d)" "$app/Contents/Resources/build-stamp.json"
           "$app/Contents/MacOS/wks-native" --help >/dev/null
+          "$app/Contents/MacOS/wks-tui" --help >/dev/null
+          # Through the link `install-cli` makes: the version says it found
+          # the stamp in the bundle, where the shim is too.
+          bin=$(mktemp -d)
+          "$app/Contents/MacOS/workspacer" install-cli --dir "$bin"
+          test "$("$bin/workspacer" --version)" = "workspacer $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$app/Contents/Resources/build-stamp.json")"
       - name: Remove the signing keychain
         if: always() && needs.gate.outputs.macos_signing == 'developer-id'
         shell: bash
@@ -831,9 +855,15 @@ jobs:
           tar -xzf "$archive" -C "$work"
           (cd "$work"/workspacer-*-linux-${{ matrix.arch }} && PREFIX="$work/prefix" ./install.sh)
           "$work/prefix/lib/workspacer-native/wks-native" --help >/dev/null
+          "$work/prefix/bin/wks-tui" --help >/dev/null
+          version=${archive#workspacer-}; version=${version%-linux-*}
+          test "$("$work/prefix/bin/workspacer" --version)" = "workspacer $version"
+          bash -n "$work/prefix/share/bash-completion/completions/workspacer"
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['platform']=='linux-${{ matrix.arch }}', d; print(d)" "$work/prefix/lib/workspacer-native/build-stamp.json"
           "$work/prefix/bin/wks-native-uninstall"
           test ! -e "$work/prefix/lib/workspacer-native"
+          test ! -e "$work/prefix/bin/workspacer"
+          test ! -e "$work/prefix/bin/wks-tui"
       # Without FUSE on the runner: --appimage-extract to compare the payload,
       # APPIMAGE_EXTRACT_AND_RUN for the launch.
       - name: Smoke the AppImage (checksum, same payload as the archive, launch)
@@ -850,7 +880,7 @@ jobs:
           tar -xzf "$archive" -C "$work"
           (cd "$work" && "$package/$appimage" --appimage-extract >/dev/null)
           unpacked=$(echo "$work"/workspacer-*-linux-${{ matrix.arch }})
-          for file in wks-native wks-shim build-stamp.json; do
+          for file in wks-native wks-shim workspacer wks-tui build-stamp.json; do
             cmp "$unpacked/lib/workspacer-native/$file" "$work/squashfs-root/usr/lib/workspacer-native/$file"
           done
           test -x "$work/squashfs-root/AppRun"
@@ -859,7 +889,31 @@ jobs:
           if "./$appimage" --appimage-updateinformation | grep -q .; then
             echo "unexpected update information embedded"; exit 1
           fi
-          APPIMAGE_EXTRACT_AND_RUN=1 "./$appimage" --help >/dev/null
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          "./$appimage" --help >/dev/null
+          version=${archive#workspacer-}; version=${version%-linux-*}
+          test "$("./$appimage" workspacer --version)" = "workspacer $version"
+          ln -s "$package/$appimage" "$work/wks-tui"
+          "$work/wks-tui" --help | grep -q 'Terminal client'
+          # Links to the image, not into the mount that goes with this start.
+          "./$appimage" workspacer install-cli --dir "$work/bin"
+          test "$("$work/bin/workspacer" --version)" = "workspacer $version"
+      # What the release's `aur` job publishes, built and installed by Arch's
+      # own tools from the archive made here. The PKGBUILD takes stable
+      # versions only, and Arch's image is x86_64 only.
+      - name: Build, install and start the AUR package (Arch container)
+        if: matrix.arch == 'x64' && needs.gate.outputs.nightly != 'true'
+        run: |
+          # Docker Hub being down is no reason to hold back a release.
+          for wait in 10 30 60 0; do
+            docker pull -q archlinux:base-devel && break
+            sleep "$wait"
+          done
+          if docker image inspect archlinux:base-devel >/dev/null 2>&1; then
+            scripts/test-aur-package.sh
+          else
+            echo "::warning::The AUR package was not tested: Docker Hub did not give out the Arch image."
+          fi
       - name: Upload native Linux archive and AppImage
         uses: actions/upload-artifact@v4
         with:

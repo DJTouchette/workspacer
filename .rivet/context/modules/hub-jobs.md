@@ -3,6 +3,7 @@ title: "Hub Jobs: recurring/one-off tasks (spawn an agent, call a capability, ru
 tags: [hub, rust, jobs, scheduler, automation, security-invariant, desktop]
 related_paths:
   - "services/hub-rs/src/services/scheduling/jobs.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/reuse.rs"
   - "services/hub-rs/src/services/scheduling/jobs/reference_tests.rs"
   - "services/hub-rs/src/services/scheduling/jobs/docs_tests.rs"
   - "services/hub-rs/src/cli/admin.rs"
@@ -39,6 +40,36 @@ previous item is queued or running (or its peer cannot be asked) the next
 fire is `skipped`. `priority` orders the item. `call` actions refuse `host`.
 Approving a `replaces` proposal carries both fields. Details and invariants:
 [hub-work-queue](hub-work-queue.md).
+
+## A worktree of its own (`spawn.worktree`)
+
+A spawn with `worktree: true` launches with `worktree`, `requireWorktree` and
+`reuseWorktree` (queued: `spawn.worktree` on the item; the machine that starts
+it adds the other two from `source.jobId`). Without a worktree the run fails: it
+never falls back to the user's checkout.
+
+`Worktrees::create_for_job` (`workspace/worktrees/reuse.rs`) takes one of the
+same job's earlier worktrees again. The allocation record in the worktree's git
+directory carries `job`; only such a worktree is looked at. It is moved, under
+the maintenance lease, only when no session is in it (idle is in it; the sidebar
+session of a finished run counts until it ends or idles out), `git status` with
+every untracked file is empty, no index entry is hidden, no operation is
+unfinished, it is not locked, has no submodules, and every commit of `HEAD` is
+on a remote-tracking ref or in the new start. In doubt it stays as it is and the
+run gets a new one. A branch that was ever committed to or pushed is left where
+it is (it may be a pull request's) and the run gets a new branch. Ignored files
+stay. Nothing is deleted.
+
+The sessions that were in it go into the record's `earlierSessions`. Resuming
+one of them there is refused, and so is a fork or a handoff of one
+(`reuse::taken_over`, asked by `launch_owned` while it holds the worktree's
+admission): a Paused session keeps its folder, and would
+otherwise commit onto the later run's branch, possibly beside its agent. The
+`dev` in the record is not compared, since btrfs and macOS can number a disk
+anew at each boot. Only providers with `stops_when_idle` (Claude stream, Codex)
+free a worktree by themselves; for the rest somebody has to end the session. A
+squash-merged branch whose remote-tracking ref was pruned reads as unpushed, so
+its worktree is kept.
 
 ## Ownership and entry points
 

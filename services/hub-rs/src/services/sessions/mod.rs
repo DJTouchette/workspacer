@@ -179,6 +179,7 @@ pub(crate) async fn install(
             handle.clone(),
             services.terminals.clone(),
             services.session_snapshots.clone(),
+            services.enrichers.clone(),
         );
     }
     let started = Instant::now();

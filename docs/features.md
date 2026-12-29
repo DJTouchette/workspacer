@@ -26,7 +26,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree; set them in the folder's settings on the Projects page (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
 | Continue with another provider | "Continue with Codex…" and "Continue with Claude…" start the other agent in the same folder from a written summary | Working |
 | Pause and resume | A quiet Claude or Codex session pauses after 30 minutes, or what you choose under Settings → Background, and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
-| Agents that outlive the app | Each agent runs under `wks-shim`, so an update or a crash of the app does not stop it. The server download has no `wks-shim`, so there a hub crash ends its agents | Working |
+| Agents that outlive the app | Each agent runs under `wks-shim`, so an update or a crash of the app does not stop it. The server download has it too, for a crash of the hub | Working |
 | Claude accounts | Two or more launch profiles can be chosen per session. Claude only | Working |
 
 ## The chat
@@ -51,7 +51,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Juno | An assistant that watches the other sessions, in the Triage view. Ask what finished or is stuck, have it start work, tidy the list or write jobs. It and the agents it starts have full access unless `agents.lookout.fullAccess` is `false` | Working |
 | Shared memory | Off by default (Settings → Providers → Shared memory). New Claude and Codex sessions outside a terminal save what they learn where the next one finds it, whichever provider it runs on, instead of in Claude's or Codex's own memory: notes about you, read in every project, and notes about a project. Settings lists the notes and deletes them. A note that looks like it holds a password or key is refused. Not yet run with a real Codex model | Partial |
 | Search | `Ctrl/Cmd+K` finds sessions, messages, tickets, pull requests, projects, commands and settings | Working |
-| Next session waiting | `Ctrl/Cmd+J` opens it. `y` allows once and `x` denies | Working |
+| Next session waiting | `Ctrl/Cmd+J` opens the next request, failure or unread finish. `y` allows once and `x` denies | Working |
 | Projects | A named group of folders, kept by the hub. The phone page and the terminal client still list folders. See [projects.md](features/projects.md) | Working |
 | History | Every session the hub knows, grouped by project, with resume | Working |
 
@@ -118,7 +118,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Background hub | `run` starts one when none runs. `serve --detach` and `shutdown` control it, and `link-app` shows its agents in the app | Working |
 | Server | `workspacer serve` runs the whole backend in one process. It listens on this machine by default and refuses plain HTTP beyond it and the tailnet, unless `--allow-insecure-remote`. `--tls-cert` and `--tls-key` serve HTTPS | Working |
 | Sleep when idle | `--server-mode` goes quiet when nothing runs, so a host such as Railway can sleep. See [the recipe](../deploy/railway/README.md) | Working |
-| Terminal client | `wks-tui`: list, chat, approvals, starting agents, live terminals and splits. Built from source, in no download. See [its README](../apps/tui/README.md) | Working |
+| Terminal client | `wks-tui`: list, chat, approvals, starting agents, live terminals and splits. In every download, with the `workspacer` command. See [its README](../apps/tui/README.md) | Working |
 
 ## Extending it
 

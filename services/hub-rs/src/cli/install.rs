@@ -9,6 +9,8 @@ use std::{
 
 pub(super) fn run(directory: Option<&Path>, out: &mut dyn Write) -> Result<i32> {
     let source = std::env::current_exe()?.canonicalize()?;
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    let source = appimage(&source, variable("APPIMAGE"), variable("APPDIR")).unwrap_or(source);
     let directory = directory
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
@@ -30,6 +32,15 @@ pub(super) fn run(directory: Option<&Path>, out: &mut dyn Write) -> Result<i32> 
         out,
     )?;
     Ok(0)
+}
+
+/// The AppImage `program` runs from. Its own path is inside a mount that goes
+/// when it exits; the image starts this command when a link to it has its
+/// name (`apps/native/packaging/linux/AppRun`). Everything started from an
+/// AppImage inherits both variables, so another program is told apart by path.
+fn appimage(program: &Path, image: Option<PathBuf>, mount: Option<PathBuf>) -> Option<PathBuf> {
+    let mount = mount?.canonicalize().ok()?;
+    image.filter(|image| program.starts_with(mount) && image.is_file())
 }
 
 fn pick_directory(
@@ -60,6 +71,16 @@ fn install_to(source: &Path, directory: &Path, path: &OsStr, out: &mut dyn Write
         "workspacer"
     });
     install_binary(source, &destination, platform_link)?;
+    // The hub looks for the agent shim beside the program itself. A link leads
+    // back to it; a copy (Windows) needs one of its own.
+    let shim = source.with_file_name(format!("wks-shim{}", std::env::consts::EXE_SUFFIX));
+    if shim.is_file() && !std::fs::symlink_metadata(&destination)?.is_symlink() {
+        install_binary(
+            &shim,
+            &directory.join(shim.file_name().unwrap()),
+            platform_link,
+        )?;
+    }
     writeln!(
         out,
         "installed {} -> {}",
@@ -178,6 +199,8 @@ mod tests {
         std::fs::write(&source, b"rust artifact").unwrap();
         let directory = root.path().join("bin");
         std::fs::create_dir(&directory).unwrap();
+        let shim = format!("wks-shim{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(root.path().join(&shim), b"shim").unwrap();
         let alias = directory.join(if cfg!(windows) {
             "workspacer.exe"
         } else {
@@ -193,12 +216,29 @@ mod tests {
         install_to(&source, &directory, &path, &mut out).unwrap();
         assert!(!String::from_utf8(out).unwrap().contains("not on your PATH"));
         assert!(!directory.join("workspacer-rust").exists());
+        // A linked command finds the shim beside the program it leads to.
+        assert_eq!(directory.join(&shim).is_file(), cfg!(windows));
         assert!(!on_path(Path::new(""), OsStr::new("")));
         #[cfg(unix)]
         assert_eq!(
             std::fs::read_link(&alias).unwrap(),
             source.canonicalize().unwrap()
         );
+    }
+    #[test]
+    fn an_appimage_is_linked_as_a_file_and_other_programs_are_not_taken_for_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mount = root.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let mount = mount.canonicalize().unwrap();
+        let image = root.path().join("Workspacer.AppImage");
+        let program = mount.join("usr/lib/workspacer-native/workspacer");
+        let found = |program: &Path| appimage(program, Some(image.clone()), Some(mount.clone()));
+        assert_eq!(found(&program), None, "the image is gone");
+        std::fs::write(&image, b"image").unwrap();
+        assert_eq!(found(&program), Some(image.clone()));
+        assert_eq!(found(Path::new("/usr/bin/workspacer")), None);
+        assert_eq!(appimage(&program, None, None), None);
     }
     #[test]
     fn failed_staging_preserves_the_previous_command() {

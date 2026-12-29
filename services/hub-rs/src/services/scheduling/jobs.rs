@@ -38,6 +38,7 @@ const SPAWN_FIELDS: &[&str] = &[
     "model",
     "effort",
     "permissionMode",
+    "worktree",
 ];
 const CONTEXT_FIELDS: &[&str] = &[
     "kind",
@@ -244,6 +245,7 @@ pub fn validate(job: &Job) -> Result<()> {
             ] {
                 optional_type(spawn, key, Value::is_string, "a string")?;
             }
+            optional_type(spawn, "worktree", Value::is_boolean, "a boolean")?;
             if string(spawn, "cwd").trim().is_empty() || string(spawn, "prompt").trim().is_empty() {
                 bail!("spawn action needs cwd and prompt");
             }
@@ -1859,6 +1861,13 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
                     params[key] = spawn[key].clone();
                 }
             }
+            // Nobody is there to read that it ran in the project folder
+            // instead, so without a worktree it does not start.
+            if spawn["worktree"] == true {
+                for key in ["worktree", "requireWorktree", "reuseWorktree"] {
+                    params[key] = json!(true);
+                }
+            }
             // The prompt rides the spawn itself, like spawn_agent: the host
             // queues it and drains it when the wrapper registers. A separate
             // send right after the spawn races that registration and claudemon
@@ -1980,6 +1989,9 @@ async fn perform_queued(
                 if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
                     item[key] = spawn[key].clone();
                 }
+            }
+            if spawn["worktree"] == true {
+                item["worktree"] = json!(true);
             }
             params["kind"] = json!("spawn");
             params["spawn"] = item;
@@ -2247,6 +2259,51 @@ mod tests {
                 .find(|(name, _)| name == "launch.spawn")
                 .unwrap();
             assert_eq!(spawn.1, expected, "jobFullAccess={enabled}");
+        }
+    }
+    /// A worktree of its own, or no run: never quietly the user's checkout.
+    #[tokio::test]
+    async fn a_job_can_start_its_agent_in_a_worktree() {
+        let job = |worktree: Value| -> Job {
+            serde_json::from_value(json!({"id":"j1","name":"tidy","trigger":{"kind":"manual"},
+                "action":{"kind":"spawn","spawn":{"cwd":"/project","prompt":"go","worktree":worktree}}}))
+            .unwrap()
+        };
+        assert!(validate(&job(json!("yes"))).is_err());
+        for (on, inline, queued) in [
+            (
+                json!(true),
+                json!({"cwd":"/project","label":"tidy","jobId":"j1","message":"go",
+                    "worktree":true,"requireWorktree":true,"reuseWorktree":true}),
+                json!({"cwd":"/project","prompt":"go","worktree":true}),
+            ),
+            (
+                json!(false),
+                json!({"cwd":"/project","label":"tidy","jobId":"j1","message":"go"}),
+                json!({"cwd":"/project","prompt":"go"}),
+            ),
+        ] {
+            let mut job = job(on);
+            validate(&job).unwrap();
+            let runner = Recording {
+                calls: Mutex::new(vec![]),
+                output: String::new(),
+                config: json!({}),
+            };
+            perform(&job, &runner).await.unwrap();
+            let calls = runner.calls.lock().unwrap();
+            let spawn = calls.iter().find(|(name, _)| name == "launch.spawn");
+            assert_eq!(spawn.unwrap().1, inline);
+
+            job.host = "local".into();
+            let runner = Queueing {
+                calls: Mutex::new(vec![]),
+                active: Ok(None),
+                full_access: false,
+            };
+            perform_queued(&job, &runner, None).await.unwrap();
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.last().unwrap().1["spawn"], queued);
         }
     }
     /// A job the assistant wrote launches as its own launches do: the

@@ -91,10 +91,10 @@ Every claim is checked against code. If you change one, check it again:
 
 Claims that are easy to get wrong:
 
-- The `workspacer` command is in the server download and the Windows installer.
-  It is not in the macOS or Linux app downloads.
-- Agents survive a crash or an update of the **app**, for up to 30 minutes. The server download has
-  no `wks-shim`, so a hub crash there ends them.
+- The `workspacer` command and `wks-tui` are in every download. Only the Linux
+  archive and the AUR package put them on the `PATH` by themselves.
+- Agents survive a crash or an update of the **app**, and a crash of the hub in
+  the server download, for up to 30 minutes.
 - Juno, and the agents it starts, have full access by default. Say so next to
   any claim about Juno.
 - A Triage phone cannot message an agent that never asks for permission, unless

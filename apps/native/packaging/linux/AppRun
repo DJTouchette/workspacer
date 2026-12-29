@@ -1,8 +1,24 @@
 #!/bin/sh
 # AppImage entry point. Started with no arguments (a double-click, a file
 # manager, or a launcher made by an AppImage integration tool) the app owns
-# its local engine, as the installed launcher's `--local` does. Any
-# arguments pass through unchanged.
+# its local engine, as the installed launcher's `--local` does. The command
+# line tools start by their name, given as the first argument or as the name
+# of a link to the AppImage. Any other arguments pass through to the app.
 here=$(dirname -- "$(readlink -f -- "$0")")
+lib=$here/usr/lib/workspacer-native
+# The runtime puts the name it was started by in ARGV0.
+name=${ARGV0##*/}
+case "$name" in
+workspacer | wks-tui) ;;
+*)
+    name=
+    case "${1-}" in
+    workspacer | wks-tui) name=$1; shift ;;
+    esac
+    ;;
+esac
+# Only this start's: an agent's own shell must not inherit it.
+unset ARGV0
+[ -z "$name" ] || exec "$lib/$name" "$@"
 [ $# -gt 0 ] || set -- --local
-exec "$here/usr/lib/workspacer-native/wks-native" "$@"
+exec "$lib/wks-native" "$@"

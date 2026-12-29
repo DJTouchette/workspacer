@@ -72,7 +72,7 @@ pub const MAX_PROVIDER_CHILDREN: usize = 32;
 /// carries.
 pub const CHILDREN_CAPPED: &str = "Child list capped";
 /// How deep a chain of waiting managers is followed.
-const MAX_DELEGATION_DEPTH: usize = 8;
+pub const MAX_DELEGATION_DEPTH: usize = 8;
 
 /// Only explicit terminal statuses are safe to clear or deprioritize.
 pub fn provider_terminal(status: &str) -> bool {

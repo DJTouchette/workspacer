@@ -198,7 +198,7 @@ Jobs and what they publish:
 - `build` (Windows x64, macOS arm64, Linux x64): the web client, the Rust
   backend and claudemon; `workspacer-server-<os>-<arch>` and
   `workspacer-claudemon-<os>-<arch>` bundles. The server bundle holds
-  `workspacer-rust` (and a `workspacer` copy), `claudemon`, `web/`,
+  `workspacer-rust` (and a `workspacer` copy), `claudemon`, `wks-tui`, `wks-shim`,
   `examples/`, a README and a build stamp. No Electron installer is built.
 - `native-windows-build` then `native-windows-package`:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to
@@ -237,7 +237,7 @@ tag, the run is not a nightly, `APPLE_CERTIFICATE_P12_BASE64`,
 without notary credentials warns). In `developer-id` mode each macOS leg
 imports the certificate into a temporary keychain, stores a notarytool
 profile there, and `package-macos.sh` (via `WKS_MACOS_SIGN_IDENTITY`,
-`WKS_MACOS_KEYCHAIN`, `WKS_MACOS_NOTARY_PROFILE`) signs `wks-shim` and the app
+`WKS_MACOS_KEYCHAIN`, `WKS_MACOS_NOTARY_PROFILE`) signs each program and the app
 with the hardened runtime and `packaging/macos/entitlements.plist`, notarizes
 and staples the app, then signs, notarizes and staples the `.dmg`, and
 requires `spctl` acceptance; the smoke step re-checks tickets and flags, and
@@ -254,7 +254,8 @@ appimagetool 1.9.1 and type2-runtime 20251108 by SHA-256 per arch (static
 runtime: no libfuse2 needed to run). `AppRun` adds `--local` when started
 without arguments. No update information is embedded (`-u`/`-g` are not
 passed, and the smoke step asserts `--appimage-updateinformation` is empty).
-The smoke compares `wks-native`, `wks-shim` and `build-stamp.json` with the
+`AppRun` starts `workspacer` or `wks-tui` when that is the first argument or the
+name of the link used (`$ARGV0`). The smoke compares the programs and `build-stamp.json` with the
 archive's byte for byte and launches `--help` with
 `APPIMAGE_EXTRACT_AND_RUN=1`. At run time the AppImage runtime sets
 `$APPIMAGE` (the `.AppImage` file's path) and `$APPDIR` (its temporary mount);
@@ -265,7 +266,9 @@ relaunches an AppImage install must use `$APPIMAGE`.
 
 `packaging/aur/workspacer-bin/PKGBUILD` (committed with placeholder
 `pkgver` and `SKIP` sums; `.SRCINFO` beside it) installs the release archive
-into `/usr/lib/workspacer-native` with a `/usr/bin/wks-native` symlink. The
+into `/usr/lib/workspacer-native` with `/usr/bin` links to `wks-native`,
+`workspacer` and `wks-tui`. `scripts/test-aur-package.sh` builds and installs it
+in an Arch container (run by the x64 Linux leg, nightlies excepted). The
 `aur` job runs only on `release: published` (the `gate` job is skipped for
 that event, so nothing builds), only for a non-prerelease `vX.Y.Z` tag, and
 only when `AUR_SSH_PRIVATE_KEY` is set (otherwise a notice and success). It

@@ -11,7 +11,7 @@
 # Developer ID signing and notarization, from the environment (release.yml
 # sets these when the Apple secrets exist; docs/macos-notarization.md):
 #   WKS_MACOS_SIGN_IDENTITY   a "Developer ID Application" identity (name or
-#                             SHA-1). Signs wks-shim, the app and the .dmg
+#                             SHA-1). Signs the bundle's programs and the .dmg
 #                             with the hardened runtime, a secure timestamp
 #                             and packaging/macos/entitlements.plist.
 #   WKS_MACOS_KEYCHAIN        optional keychain holding that identity and
@@ -104,7 +104,17 @@ if [ "$build" = 1 ]; then
     # The agent shim (on by default; WORKSPACER_AGENT_SHIM=0 turns it off), found beside wks-native.
     cargo build --locked --release ${target_args[@]+"${target_args[@]}"} \
         --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
+    # The command line tools: the server's `workspacer`, and the terminal client.
+    cargo build --locked --release ${target_args[@]+"${target_args[@]}"} \
+        --manifest-path "$root/services/hub-rs/Cargo.toml" --bin workspacer-rust
+    cargo build --locked --release ${target_args[@]+"${target_args[@]}"} \
+        --manifest-path "$root/apps/tui/Cargo.toml"
 fi
+cli=$root/services/hub-rs/target/$release/workspacer-rust
+tui=$root/apps/tui/target/$release/wks-tui
+for tool in "$cli" "$tui"; do
+    [ -x "$tool" ] || { echo "missing $tool (build it, or drop --no-build)" >&2; exit 1; }
+done
 binary=$native/target/$release/wks-native
 [ -x "$binary" ] || { echo "missing $binary (build it, or drop --no-build)" >&2; exit 1; }
 shim=$root/crates/workspacer-shim/target/$release/wks-shim
@@ -112,7 +122,7 @@ if [ "$build" = 1 ] && [ ! -x "$shim" ]; then
     echo "missing $shim" >&2
     exit 1
 fi
-for code in "$binary" "$shim"; do
+for code in "$binary" "$shim" "$cli" "$tui"; do
     if [ -x "$code" ] && [ "$(lipo -archs "$code")" != "$macho" ]; then
         echo "$code is $(lipo -archs "$code"), not $macho" >&2
         exit 1
@@ -127,15 +137,21 @@ rm -rf "$work" "$out/$name.dmg" "$out/$name.dmg.sha256"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 install -m 755 "$binary" "$app/Contents/MacOS/wks-native"
-if [ -x "$shim" ]; then
-    # Signed on its own too: the engine runs a copy from the data folder.
-    install -m 755 "$shim" "$app/Contents/MacOS/wks-shim"
+# Each program beside the app's own is signed on its own.
+add_program() { # add_program <file> <name>
+    install -m 755 "$1" "$app/Contents/MacOS/$2"
     if [ -n "$identity" ]; then
-        developer_id_sign "$app/Contents/MacOS/wks-shim"
+        developer_id_sign "$app/Contents/MacOS/$2"
     else
-        codesign --force --sign - --timestamp=none "$app/Contents/MacOS/wks-shim"
+        codesign --force --sign - --timestamp=none "$app/Contents/MacOS/$2"
     fi
+}
+if [ -x "$shim" ]; then
+    # The engine runs a copy from the data folder.
+    add_program "$shim" wks-shim
 fi
+add_program "$cli" workspacer
+add_program "$tui" wks-tui
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
 if [ -n "$commit" ]; then commit="\"$commit\""; else commit=null; fi
 cat >"$app/Contents/Resources/build-stamp.json" <<STAMP

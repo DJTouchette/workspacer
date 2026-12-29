@@ -553,6 +553,12 @@ fn spawn_parameters_carry_only_ordinary_launch_fields() {
     let params = spawn_params(&item);
     assert_eq!(params["worktree"], true);
     assert_eq!(params["requireWorktree"], true);
+    assert!(params.get("reuseWorktree").is_none());
+    // A job's run may take its job's earlier one again.
+    let mut of_job = item.clone();
+    of_job.source.kind = "job".into();
+    of_job.source.job_id = "j1".into();
+    assert_eq!(spawn_params(&of_job)["reuseWorktree"], true);
     for bad in [
         json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","contextWindow":0}}),
         json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","contextWindow":"big"}}),

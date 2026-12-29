@@ -73,7 +73,7 @@ make run-native-local</code></pre>
 <tr><td><code>apps/native</code></td><td>The desktop app, <code class="n">wks-native</code>, drawn with GPUI. No browser engine inside.</td></tr>
 <tr><td><code class="n">services/hub-rs</code></td><td>The hub: bus, services, MCP tools, phone page and the <code>workspacer</code> command. The source tree calls the executable <code class="n">workspacer-rust</code>.</td></tr>
 <tr><td><code class="n">services/claudemon</code></td><td>The session engine: it runs the agents and keeps their conversations.</td></tr>
-<tr><td><code>apps/tui</code></td><td><code>wks-tui</code>, a terminal client. It is in no download, so build it here.</td></tr>
+<tr><td><code>apps/tui</code></td><td><code>wks-tui</code>, the terminal client.</td></tr>
 <tr><td><code class="n">crates/workspacer-shim</code></td><td><code class="n">wks-shim</code>, the small helper each agent runs under. See <a href="#architecture">below</a>.</td></tr>
 <tr><td><code class="n">crates/workspacer-kernel</code></td><td>The ids, enums and bus names the others share.</td></tr>
 </tbody>
@@ -164,7 +164,7 @@ make test                 # all of them</code></pre>
 <ul>
 <li><strong>Quit</strong> stops the app's agents. They read Paused and carry on with their next message.</li>
 <li><strong>A crash or an update</strong> leaves them running under <code>wks-shim</code>. If no engine comes back within 30 minutes, the helper stops its agent.</li>
-<li><strong>The server download has no <code>wks-shim</code></strong>, so agents of <code>workspacer serve</code> stop with it. The helper is used when it sits next to the executable, or where <code>WORKSPACER_SHIM_BIN</code> points.</li>
+<li><strong><code>workspacer serve</code></strong> does the same: stopping it stops its agents, a crash leaves them running. The helper is used when it sits next to the executable, or where <code>WORKSPACER_SHIM_BIN</code> points.</li>
 <li><code>WORKSPACER_AGENT_SHIM=0</code> turns the helper off. <code>WORKSPACER_AGENT_SHIM=detach</code> leaves agents running after an ordinary shutdown too.</li>
 </ul>
 <h3 id="bus">The hub bus</h3>

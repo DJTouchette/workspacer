@@ -31,7 +31,12 @@ def fixture(mode):
         return
     config = Path(argument('--config-dir'))
     token = (config / 'remote-token').read_text()
-    Path(argument('--claudemon-db-path')).write_bytes(b'fixture')
+    database = Path(argument('--claudemon-db-path'))
+    database.write_bytes(b'fixture')
+    if mode != 'shim-missing':
+        shim = database.parent / 'agent-shims/bin/hash/wks-shim'
+        shim.parent.mkdir(parents=True)
+        shim.write_bytes(b'shim')
     assert os.environ['PATH'].endswith('empty-bin')
     assert 'HUB_TOKEN' not in os.environ and 'OPENAI_API_KEY' not in os.environ
     assert '--no-claudemon-init' in args
@@ -129,12 +134,13 @@ class BundleSmokeTests(unittest.TestCase):
                  ('catalog-missing', 'catalog'), ('wrong-endpoint', 'endpoint'),
                  ('mcp-cache-missing', 'cache hints'), ('mcp-cache-public', 'cache hints'),
                  ('mcp-wrong-id', 'envelope mismatch'),
-                 ('bad-exit', 'shutdown returned'), ('hang', 'join shutdown')]
+                 ('shim-missing', 'agent shim'), ('bad-exit', 'shutdown returned'), ('hang', 'join shutdown')]
         for mode, message in cases:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 bundle, state = root / 'bundle', root / 'state'
                 bundle.mkdir()
+                (bundle / 'wks-shim').write_bytes(b'shim')
                 state.mkdir()
                 command = [sys.executable, '-B', str(Path(__file__).resolve()), '--fixture', mode]
                 with patch.dict(os.environ, {'HUB_TOKEN': 'ambient', 'OPENAI_API_KEY': 'ambient'}):
@@ -203,7 +209,7 @@ class BundleSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'examples').mkdir()
-            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'README.md'):
+            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'wks-shim', 'wks-tui', 'README.md'):
                 (root / name).write_bytes(b'fixture')
             stamp = 'component=server\ninstall=release\ncommit=abc\nplatform=linux-x64\n'
             (root / 'build-stamp').write_text(stamp)

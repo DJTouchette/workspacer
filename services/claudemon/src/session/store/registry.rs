@@ -389,6 +389,33 @@ impl SessionStore {
         });
     }
 
+    /// A reattached session's past was replayed, which dates its last turn's
+    /// end now. Where that is the end already on `recorded`, put it back: the
+    /// time it had tells what was decided about it since from what was not.
+    pub(crate) fn keep_turn_end(&self, session_id: &str, recorded: crate::session::state::TurnEnd) {
+        let state = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let same = entry.last_turn.as_ref().is_some_and(|now| {
+                now.outcome == recorded.outcome
+                    && now.reason == recorded.reason
+                    && (now.reply.is_none() || now.reply == recorded.reply)
+            });
+            if !same || entry.last_turn.as_ref() == Some(&recorded) {
+                return;
+            }
+            entry.last_turn = Some(recorded);
+            entry.clone()
+        };
+        // The replay may have put its own time on record.
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: session_id.to_string(),
+            event: "Reattach".to_string(),
+            state,
+        });
+    }
+
     /// Mark which transport drives this session. Set at spawn time (before the
     /// driver task starts) so `ingest`'s hooks guard and every snapshot see it
     /// from the session's first instant. No-op for unknown ids.

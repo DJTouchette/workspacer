@@ -504,8 +504,18 @@ Chromium, not in make):
 
 What a row carries, and when it goes away (`store.fold`): rows merge when
 `sparse`, so a key the hub drops must be dropped here too. `queuedMessages`
-speaks for the whole queue (`queueError`, `queueUncertain`, …), but only a row of a
-fleet read speaks for `pullRequest` and `references`.
+speaks for the whole queue (`queueError`, `queueUncertain`, `continuesAt`, …), but only
+a row of a fleet read speaks for `pullRequest` and `references`. A row with
+`compacting` is told in full: it speaks for `plan`, `lastTurn`, `quietSince`
+and `interruptUnanswered` (`FULL_REST`).
+- The stuck card (`views/stuck.js`) reads the spent window as of now, then as of
+  the end of the turn the limit cut short, as the hub's `lifts` does: a window
+  that reset since still says what stopped it. Without a reading it shows the
+  provider's words and lets the hub say whether the reset is known.
+- No push names a hang. The ten-minute "still in flight" checkpoint is the one
+  that leads to the silence card.
+- Every screen mounts into an element of its own (`main.js` `place`): the chat
+  listens on its root, and a shared one kept the listeners of every chat left.
 - The assistant's sessions have no parent. `transcript.spawnedId` reads the
   session id from the `spawn_agent` receipt, which `MAX_RESULT` may have cut.
 - `continuesFrom` parts are read once, when the first message of the current one

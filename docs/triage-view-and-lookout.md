@@ -58,12 +58,13 @@ Everything else on the row is unchanged.
 
 ### Resurfacing rules
 
-- **Later**: comes back at its time. It comes back early only for a Pending
-  request the user has not seen, anywhere in the lineage. That includes one
+- **Later**: comes back at its time. It comes back early only for a failure
+  (below) or a Pending request the user has not seen, anywhere in the
+  lineage. That includes one
   that replaces another with no turn in between, but not the request that was
   already pending when it was set aside ("ask me later"). A normal finish does
   not wake it, so a long-running Session can be left alone.
-- **Done**: comes back on the same Pending-request rule, and when the user
+- **Done**: comes back on the same two rules, and when the user
   sends a message into the lineage: the client calls `sessionTriage.restore`
   as it sends. The hub does not infer it from a new turn, because most turns
   are driven by the hub or other agents (wakes, the message queue, jobs,
@@ -72,8 +73,15 @@ Everything else on the row is unchanged.
   counts as new (a worker that asks straight away).
 - **After a restart**, a request already pending in a row read at startup
   brings back only entries set before that hub run started.
-- **Not yet**: a failure is not a trigger, because rows carry no reliable
-  failure edge.
+- **A failure**: a turn whose end needs the user (`lastTurn` with the outcome
+  `failed`, `sign_in` or `interrupted`; a usage limit lifts by itself) clears
+  Later and Done set before the turn's own end time, so a failure the user
+  set aside stays there, also after a restart. While agents still work for
+  the session it waits, as Needs you does. An entry also records which
+  sessions of the lineage were at work when it was made (`running`): a
+  failure of one of those clears it whatever time it carries, because a turn
+  cut off by a crash dates from its last sign of life, and one that failed
+  can stay out of sight while its agents work.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
   triage entries, so an invisible pin never counts against the cap. Undoing
   an archive does not put them back.
