@@ -9,7 +9,7 @@
 //! The document also keeps the ids of comments this hub posted, so its own
 //! replies are not news to an agent after a restart.
 use super::{
-    model::{PullRequest, State, Threads},
+    model::{Checks, PullRequest, State, Threads},
     remote::{self, Kind, PrRef},
 };
 use anyhow::Result;
@@ -125,6 +125,23 @@ pub(crate) struct ToldCi {
     pub failed: Option<String>,
     /// The agent heard of a failure and not yet of a passing run.
     pub broken: bool,
+    /// A failed check of `failed` was run again from here. These are the ids
+    /// that had failed by then: once others have, that run has ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerun: Option<BTreeSet<String>>,
+}
+
+impl ToldCi {
+    /// Whether these failures are news.
+    pub(crate) fn news(&self, checks: &Checks) -> bool {
+        // One that passed this time is gone; one that failed again has
+        // another id. Either way the run ended.
+        let again = |known: &BTreeSet<String>| {
+            let failing = checks.failing.iter().filter_map(|check| check.id.clone());
+            failing.collect::<BTreeSet<String>>() != *known
+        };
+        self.failed.as_deref() != Some(&checks.commit) || self.rerun.as_ref().is_some_and(again)
+    }
 }
 
 impl Told {
@@ -456,6 +473,48 @@ impl Links {
             }
         });
         written.map(|()| changed)
+    }
+
+    /// A failed check of `commit` runs again: how it ends is news to the
+    /// sessions that work on `pr`, although the commit is the same.
+    pub(crate) fn expect_rerun(
+        &self,
+        pr: &PrRef,
+        commit: &str,
+        failing: BTreeSet<String>,
+    ) -> Result<()> {
+        let url = pr.url();
+        self.update(true, |state| {
+            for link in state.sessions.values_mut() {
+                let same = |linked: &str| linked.eq_ignore_ascii_case(&url);
+                if link.role == Role::Author && link.url.as_deref().is_some_and(same) {
+                    let ci = link.told.ci.get_or_insert_default();
+                    ci.failed = Some(commit.to_owned());
+                    ci.broken = true;
+                    ci.rerun = Some(failing.clone());
+                }
+            }
+        })
+    }
+
+    /// Whether an author's session linked to `url` that `ready` accepts has
+    /// not heard of the failures in `checks`.
+    pub(crate) fn unheard(&self, url: &str, checks: &Checks, ready: impl Fn(&str) -> bool) -> bool {
+        let state = self.state();
+        let waiting = |link: &Link| {
+            link.role == Role::Author
+                && link.url.as_deref() == Some(url)
+                && link.told.ci.as_ref().is_none_or(|ci| ci.news(checks))
+        };
+        let sessions: Vec<String> = state
+            .sessions
+            .iter()
+            .filter(|(_, link)| waiting(link))
+            .map(|(session, _)| session.clone())
+            .collect();
+        // Not while the links are locked: `ready` reads other state.
+        drop(state);
+        sessions.iter().any(|session| ready(session))
     }
 
     pub(crate) fn posted(&self, key: &str) -> bool {

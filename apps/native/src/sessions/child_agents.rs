@@ -38,6 +38,8 @@ pub struct Telemetry {
     pub output_tokens: Option<u64>,
     pub observed_model: String,
     pub cost_usd: Option<f64>,
+    /// `cost_usd` leaves out tokens on a model without a known price.
+    pub unpriced: bool,
     pub tool_calls: Option<u64>,
     pub started_at_ms: Option<i64>,
     pub completed_at_ms: Option<i64>,
@@ -117,11 +119,37 @@ impl Telemetry {
             self.tokens = value.as_u64();
         }
         // Context tokens are current context, never cumulative consumption.
-        if let Some(cost) = first(v, &["costUSD", "totalCostUsd"])
-            .or_else(|| usage.and_then(|usage| first(usage, &["costUSD", "cost_usd"])))
-            .or_else(|| line.and_then(|line| first(line, &["costUSD", "cost_usd"])))
-        {
+        let unpriced = usage
+            .and_then(|usage| usage.get("unpricedTokens"))
+            .or_else(|| v.get("unpricedTokens"))
+            .and_then(Value::as_u64);
+        if usage.is_some() || unpriced.is_some() {
+            self.unpriced = unpriced.is_some_and(|tokens| tokens > 0);
+        }
+        // The full figure guesses a price for those tokens.
+        let priced = usage.and_then(|usage| usage.get("pricedCostUSD"));
+        let known = [
+            first(v, &["costUSD", "totalCostUsd"]),
+            usage.and_then(|usage| first(usage, &["costUSD", "cost_usd"])),
+            line.and_then(|line| first(line, &["costUSD", "cost_usd"])),
+        ];
+        let spent = |cost: &&Value| cost.as_f64().is_some_and(|n| n > 0.);
+        // Codex sends an empty `usage` beside the status line's real figures.
+        let cost = priced
+            .filter(|_| self.unpriced)
+            .or_else(|| known.into_iter().flatten().find(spent))
+            .or_else(|| known.into_iter().flatten().next());
+        if let Some(cost) = cost {
             self.cost_usd = cost.as_f64().filter(|n| n.is_finite() && *n >= 0.);
+        }
+        // Another provider's tokens without a cost have no known price.
+        // (Claude's cost comes with its transcript, a moment later.)
+        if line.is_some()
+            && !matches!(v["provider"].as_str(), None | Some("" | "claude"))
+            && self.tokens.is_some_and(|tokens| tokens > 0)
+            && !cost.as_ref().is_some_and(spent)
+        {
+            self.unpriced = true;
         }
         if let Some(model) = usage
             .and_then(|usage| usage.get("model"))
@@ -715,6 +743,29 @@ mod tests {
         assert_eq!(provider.duration_ms(i64::MAX), None);
         session.merge(&json!({"mode":"stopped","started_at":"2026-10-01T00:00:05Z"}));
         assert_eq!(from_session(&session).duration_ms(i64::MAX), None);
+    }
+
+    #[test]
+    fn a_child_without_a_known_price_is_never_free() {
+        let read = |row: Value| {
+            let mut telemetry = Telemetry::default();
+            telemetry.merge(&row);
+            (telemetry.cost_usd, telemetry.unpriced)
+        };
+        let codex = |cost: Value| {
+            read(
+                json!({"provider":"codex","usage":{"costUSD":0},"statusLine":{
+                "costUSD":cost,"totalInputTokens":90,"totalOutputTokens":10}}),
+            )
+        };
+        assert_eq!(codex(Value::Null), (Some(0.), true));
+        assert_eq!(codex(json!(0.5)), (Some(0.5), false));
+        let mixed = json!({"usage":{"costUSD":9,"pricedCostUSD":4,"unpricedTokens":7}});
+        assert_eq!(read(mixed), (Some(4.), true));
+        assert_eq!(
+            read(json!({"costUSD":0.2,"unpricedTokens":7})),
+            (Some(0.2), true)
+        );
     }
 
     #[test]

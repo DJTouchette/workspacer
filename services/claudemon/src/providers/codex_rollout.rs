@@ -513,6 +513,34 @@ pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
     Some(found)
 }
 
+/// The models `thread_id` has run on, from its rollout. Empty without one.
+pub(super) fn models_of_thread(thread_id: &str) -> std::collections::BTreeSet<String> {
+    rollout_for_thread(thread_id)
+        .and_then(|path| models_in(&path).ok())
+        .unwrap_or_default()
+}
+
+fn models_in(path: &Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+    use std::io::BufRead;
+    let mut models = std::collections::BTreeSet::new();
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        // Most of a rollout is not this record: don't parse what cannot be.
+        let named = memchr::memmem::find(&line, b"\"turn_context\"").is_some();
+        if let Some(row) = named
+            .then(|| serde_json::from_slice::<Value>(&line).ok())
+            .flatten()
+            .filter(|row| row["type"] == "turn_context")
+        {
+            let model = row["payload"]["model"].as_str().filter(|m| !m.is_empty());
+            models.extend(model.map(str::to_owned));
+        }
+        line.clear();
+    }
+    Ok(models)
+}
+
 /// Depth-first walk of `dir` in descending name order (newest first under the
 /// YYYY/MM/DD layout), returning the first file whose name satisfies `matches`.
 fn find_newest_first(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
@@ -1769,6 +1797,25 @@ mod tests {
             _ => None,
         });
         assert_eq!(at, Some(1_791_367_200_000));
+    }
+
+    #[test]
+    fn a_rollout_names_every_model_its_thread_ran_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let ran = |model: &str| json!({ "type": "turn_context", "payload": { "model": model } });
+        let said = json!({ "type": "response_item", "payload": { "text": "turn_context", "model": "no" } });
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{said}\nnot json\n{}\n",
+                ran("gpt-5.6"),
+                ran("gpt-5-codex")
+            ),
+        )
+        .unwrap();
+        let models: Vec<_> = models_in(&path).unwrap().into_iter().collect();
+        assert_eq!(models, ["gpt-5-codex", "gpt-5.6"]);
     }
 
     #[test]
