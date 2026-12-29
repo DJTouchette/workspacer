@@ -3783,6 +3783,32 @@ mod federation_tests {
         assert!(ctl.shells[&key].attached);
         let terminal = &ctl.view.sessions.terminals[key.as_str()];
         assert_eq!(terminal.status, Status::Attaching);
+        // A new link shows nothing yet; one that only fell behind still does.
+        let attaches = |ctl: &ControllerLoop| ctl.view.sessions.terminals[key.as_str()].attach;
+        let before = attaches(&ctl);
+        let mut behind = back("studio");
+        if let Event::Data { data, .. } = &mut behind {
+            data["resync"] = true.into();
+        }
+        ctl.event(behind).await;
+        assert_eq!(attaches(&ctl), before);
+        ctl.event(back("studio")).await;
+        assert_eq!(attaches(&ctl), before + 1);
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_here_waits_for_the_hub_to_come_back() {
+        use crate::sessions::terminal::Command as T;
+        let mut ctl = controller_loop();
+        ctl.adopt_shell("s1".into(), "t1".into());
+        ctl.shells.get_mut("s1").unwrap().wanted = true;
+        ctl.terminals_disconnected();
+        let typed = T::Input {
+            agent: "s1".into(),
+            bytes: b"ls".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert_eq!(ctl.shells["s1"].input, b"ls");
     }
 
     #[tokio::test]

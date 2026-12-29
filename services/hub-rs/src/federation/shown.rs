@@ -18,6 +18,7 @@ use std::{collections::BTreeMap, time::Instant};
 const MAX_TERMINALS: usize = 32;
 /// The most browsers, whose pictures are far larger.
 const MAX_BROWSERS: usize = 8;
+const GOODBYE: Duration = Duration::from_secs(5);
 
 /// Who shows what, by the id it has at the peer: the connections here, and
 /// when each lease ends.
@@ -175,9 +176,9 @@ impl Shown {
         if !viewers.remove(params["sessionId"].as_str().unwrap_or_default(), viewer) {
             return Ok(json!({"ok": true}));
         }
-        let ended = call(client, method, params).await;
+        // First, so that nothing more comes over while the peer answers.
         self.ask(client).await?;
-        ended
+        goodbye(client, method, params).await
     }
     /// An event about a terminal or browser, as it is published here: only of
     /// one that is shown, and under the key it has here.
@@ -233,6 +234,11 @@ async fn call(client: &Client, method: &str, params: Value) -> Result<Value> {
         .await
 }
 
+/// Not waited for long: others wait their turn, and its lease there ends too.
+async fn goodbye(client: &Client, method: &str, params: Value) -> Result<Value> {
+    tokio::time::timeout(GOODBYE, call(client, method, params)).await?
+}
+
 /// End what no viewer holds any more. The peer's own lease ends it as well,
 /// so an unanswered call is let go.
 pub(super) fn sweep(link: &Link, client: &Client) {
@@ -247,11 +253,15 @@ pub(super) fn sweep(link: &Link, client: &Client) {
         let client = client.clone();
         tokio::spawn(async move {
             let viewers = shown.viewers(browser).0;
-            let _turn = viewers.turn.lock().await;
-            for id in viewers.lapse(Instant::now()) {
-                let _ = call(&client, end, json!({"sessionId": id})).await;
-            }
+            // Someone else's turn: this is looked at again in a second.
+            let Ok(_turn) = viewers.turn.try_lock() else {
+                return;
+            };
+            let over = viewers.lapse(Instant::now());
             let _ = shown.ask(&client).await;
+            for id in over {
+                let _ = goodbye(&client, end, json!({"sessionId": id})).await;
+            }
         });
     }
 }
