@@ -169,7 +169,8 @@ impl Composer {
     }
 
     /// The text as rows no wider than `width`, broken after a space where
-    /// there is one. A row leaves out the new line that ends it.
+    /// there is one, which may go one column over: there the cursor has room.
+    /// A row leaves out the new line that ends it.
     fn rows(&self, width: usize) -> Vec<Range<usize>> {
         let width = width.max(1);
         let mut rows = Vec::new();
@@ -182,7 +183,8 @@ impl Composer {
             for (at, grapheme) in line.grapheme_indices(true) {
                 let at = line_start + at;
                 let w = width_of(grapheme);
-                if wide + w > width && at > start {
+                let hangs = grapheme == " " && wide == width;
+                if wide + w > width && at > start && !hangs {
                     let (next, kept) = space.take().unwrap_or((at, wide));
                     rows.push(start..next);
                     start = next;
@@ -199,7 +201,12 @@ impl Composer {
                     space = Some((at + grapheme.len(), wide));
                 }
             }
-            rows.push(start..line_start + line.len());
+            let end = line_start + line.len();
+            rows.push(start..end);
+            // No room left for a cursor behind a space that hangs.
+            if wide > width && line.ends_with(' ') {
+                rows.push(end..end);
+            }
             line_start += line.len() + 1;
         }
         rows
@@ -464,8 +471,10 @@ mod tests {
         let composer = Composer::from("the quick brown\n\nfox abcdefghijkl z");
         assert_eq!(
             texts(&composer, 6),
-            ["the ", "quick ", "brown", "", "fox ", "abcdef", "ghijkl", " z"]
+            ["the ", "quick ", "brown", "", "fox ", "abcdef", "ghijkl ", "z"]
         );
+        let words = Composer::from("hello world ");
+        assert_eq!(texts(&words, 5), ["hello ", "world ", ""]);
         // Wide letters count for two columns, and one always fits.
         assert_eq!(texts(&Composer::from("漢字漢"), 5), ["漢字", "漢"]);
         assert_eq!(texts(&Composer::from("漢字"), 1), ["漢", "字"]);
@@ -503,7 +512,8 @@ mod tests {
                     at = row.end;
                     let shown = &text[row.clone()];
                     assert!(
-                        width_of(shown) <= width || shown.graphemes(true).count() == 1,
+                        width_of(shown.strip_suffix(' ').unwrap_or(shown)) <= width
+                            || shown.graphemes(true).count() == 1,
                         "{shown:?} of {text:?} at {width}"
                     );
                 }

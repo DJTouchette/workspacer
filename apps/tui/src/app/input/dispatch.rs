@@ -430,6 +430,8 @@ impl App {
                     'e' if ctrl => self.input.go(Motion::LineEnd),
                     'b' if alt => self.input.go(Motion::WordLeft),
                     'f' if alt => self.input.go(Motion::WordRight),
+                    // Ctrl+Backspace, in most terminals.
+                    'h' if ctrl => self.input.delete(Motion::WordLeft),
                     'w' if ctrl => self.input.delete(Motion::WordLeft),
                     'u' if ctrl => self.input.delete(Motion::LineStart),
                     _ => {}
@@ -525,6 +527,13 @@ impl App {
                 return;
             }
             self.input.clear();
+            // An answer is typed into a terminal agent's own question, where
+            // a new line or a tab is a key.
+            let text = if self.is_stream_session(&sid) {
+                text
+            } else {
+                text.replace(['\n', '\t'], " ")
+            };
             if qs.len() > 1 {
                 self.question_record_and_advance(&sid, &qs, text);
                 return;
@@ -970,6 +979,7 @@ mod tests {
             (KeyCode::Backspace, NONE, "one tw_"),
             (KeyCode::Backspace, CTRL, "one _"),
             (KeyCode::Char('w'), CTRL, "one _"),
+            (KeyCode::Char('h'), CTRL, "one _"),
             (KeyCode::Char('u'), CTRL, "_"),
         ];
         for (code, mods, want) in cases {
@@ -994,6 +1004,22 @@ mod tests {
             press(&mut app, code, mods);
             app.handle_key(ch('_'));
             assert_eq!(app.input, want, "{code:?} {mods:?}");
+        }
+    }
+
+    /// A terminal agent's question gets the answer typed in, line breaks and all.
+    #[tokio::test]
+    async fn an_answer_to_a_terminal_agent_is_one_line() {
+        for (transport, want) in [("pty", "one two"), ("stream", "one\ntwo")] {
+            let mut app = test_app();
+            let mut agent = agent_asking_many("s1");
+            agent.transport = serde_json::from_value(transport.into()).unwrap();
+            app.set_agents(vec![agent]);
+            app.selected = 1;
+            app.input = "one\ntwo".into();
+            app.send_input();
+            let answers = &app.question_flow.as_ref().unwrap().answers;
+            assert_eq!(answers[0].as_deref(), Some(want));
         }
     }
 
