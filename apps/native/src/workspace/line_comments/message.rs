@@ -66,7 +66,9 @@ fn made_on(view: &View, with_commit: bool) -> String {
         }
         View::Changed { staged: false } => "in uncommitted changes".into(),
         View::Changed { staged: true } => "in staged changes".into(),
-        View::Commit { hash } => format!("in commit {}", short(hash)),
+        View::Commit { hash } | View::Pull { head: hash } => {
+            format!("in commit {}", short(hash))
+        }
     }
 }
 
@@ -214,6 +216,7 @@ mod tests {
             view: branch("5dfbc77"),
             body: body.into(),
             sent_at: None,
+            posting: None,
             outdated: false,
             repeated: false,
         }

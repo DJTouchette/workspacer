@@ -957,6 +957,12 @@ impl Request {
                     .call(methods::PR_INBOX, json!({"projects":projects}))
                     .await
             }
+            // Nothing is sent, so no answer is only a question to ask again.
+            Self::PrSubmitReview(review) if review.check => {
+                backend
+                    .call(methods::PR_SUBMIT_REVIEW, review.params())
+                    .await
+            }
             Self::PrSubmitReview(review) => {
                 backend
                     .send_as_user(methods::PR_SUBMIT_REVIEW, review.params())

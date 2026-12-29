@@ -48,6 +48,10 @@ pub enum View {
     Commit {
         hash: String,
     },
+    /// A pull request's changes, up to this commit.
+    Pull {
+        head: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +75,19 @@ pub struct LineComment {
     /// lines were last found, so text alone does not say which is meant.
     #[serde(default)]
     pub repeated: bool,
+    /// The review of a pull request it was last sent with, until it is known
+    /// whether that arrived. Kept with it, so a restart or another window does
+    /// not offer it a second time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posting: Option<Posting>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Posting {
+    /// The id the review was sent under.
+    pub request: String,
+    /// Its place among that review's comments, from 0.
+    pub nth: usize,
 }
 
 impl LineComment {
@@ -182,6 +199,7 @@ mod tests {
             view: View::Changed { staged: false },
             body: body.into(),
             sent_at: None,
+            posting: None,
             outdated: false,
             repeated: false,
         }

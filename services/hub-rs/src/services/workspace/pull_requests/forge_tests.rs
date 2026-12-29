@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 pub(super) struct Desk {
     pub(super) service: Service,
-    seen: Arc<Mutex<Vec<Seen>>>,
+    pub(super) seen: Arc<Mutex<Vec<Seen>>>,
     pub(super) site: String,
     _dir: tempfile::TempDir,
 }

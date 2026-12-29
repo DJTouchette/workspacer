@@ -53,6 +53,7 @@ use crate::services::workspace::servers;
 use anyhow::{Result, anyhow, bail};
 use check_log::Log;
 use credentials::Credentials;
+pub(crate) use line_comments::LineComment;
 use model::{Comment, MergeMethod, MergeOptions, PullRequest, Reading, Threads};
 use remote::{Kind, PrRef, Repo};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -238,8 +239,10 @@ pub(crate) enum ReviewVerdict {
 
 pub(crate) struct NewReview<'a> {
     pub verdict: ReviewVerdict,
-    /// May be empty for an approval.
+    /// May be empty for an approval, or beside line comments.
     pub body: &'a str,
+    /// On lines of the diff. GitLab and Azure DevOps got theirs before.
+    pub comments: &'a [LineComment],
 }
 
 /// What a submitted review left at the provider.
@@ -364,6 +367,7 @@ mod checkout;
 pub(crate) mod create;
 mod diff;
 pub(crate) mod inbox;
+mod line_comments;
 mod merge;
 mod once;
 pub(crate) mod review;

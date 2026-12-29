@@ -14,7 +14,7 @@ use wks_native::{
     sessions::history::age,
     workspace::{
         pr_review::{Item, Submit, Submitted, Verdict, may_have_arrived, short_commit},
-        pull_requests::{Decision, Details, Link, Target},
+        pull_requests::{Decision, Details, Link},
     },
 };
 
@@ -35,6 +35,14 @@ struct Draft {
     moved: Option<(String, u64)>,
     /// A review was sent and nobody knows whether it arrived.
     unsure: bool,
+    /// That review's id and text, to ask the hub what became of it.
+    request: Option<(String, String)>,
+    /// The review the hub does not know the end of either: only the user can
+    /// say. By its id, since another chat may settle it and send the next.
+    asked: Option<String>,
+    /// Only the line comment with this place in the review is in doubt: those
+    /// before it are there, and nothing after it was sent.
+    doubt: Option<usize>,
     note: Option<(chrome::Tone, String)>,
 }
 
@@ -47,9 +55,18 @@ pub(in crate::ui) struct ReviewsUi {
     /// The pull request `body` is about.
     bound: String,
     drafts: HashMap<String, Draft>,
-    /// The review this window sent and has not heard back about: its pull
-    /// request and its id.
-    sent: Option<(String, String)>,
+    /// The request about a review this window has not heard back about.
+    sent: Option<Sent>,
+}
+
+struct Sent {
+    /// Its pull request.
+    url: String,
+    review: String,
+    /// It only asks what became of the review.
+    check: bool,
+    /// The last request made before it, whose answer is not its own.
+    after: u64,
 }
 
 impl ReviewsUi {
@@ -66,6 +83,14 @@ impl ReviewsUi {
             drafts: HashMap::new(),
             sent: None,
         }
+    }
+}
+
+#[cfg(test)]
+impl ReviewsUi {
+    /// What a restart forgets.
+    pub fn forget(&mut self) {
+        self.drafts.clear();
     }
 }
 
@@ -474,6 +499,9 @@ impl Workspace {
         if entry.commit.is_empty() {
             entry.commit = details.head.clone();
         }
+        let commit_reviewed = entry.commit.clone();
+        let placed = self.placed_comments(link, &commit_reviewed);
+        let unanswered = self.unanswered_review(&link.url);
         let draft = &self.reviews.drafts[&link.url];
         let head = self.known_head(draft, details);
         let moved = !head.is_empty() && !head.eq_ignore_ascii_case(&draft.commit);
@@ -481,12 +509,28 @@ impl Workspace {
             self.reviews.sent.is_some() || self.view.workspace.pr_submit_review.is_loading();
         let typed = !self.reviews.body.read(cx).value().trim().is_empty();
         let verdict = draft.verdict;
+        let (going, unplaced) = match placed {
+            Ok(going) => (going, None),
+            Err(why) => (0, Some(why)),
+        };
+        let doubt = draft.doubt.is_some();
+        let unsure = !sending && (draft.unsure || unanswered.is_some());
+        let asked = draft
+            .asked
+            .as_ref()
+            .is_some_and(|asked| unanswered.as_ref().is_none_or(|now| now == asked));
+        let ask = unanswered
+            .or_else(|| draft.request.as_ref().map(|(id, _)| id.clone()))
+            .filter(|_| !asked);
+        // Line comments say enough by themselves; asking for changes does not.
+        let alone = going > 0 && verdict == Verdict::Comment;
         let ready = self.view.shell.connected
             && !sending
             && !moved
-            && !draft.unsure
+            && !unsure
             && !draft.commit.is_empty()
-            && (typed || verdict == Verdict::Approve);
+            && (typed || verdict == Verdict::Approve || alone)
+            && unplaced.is_none();
         let commit = if draft.commit.is_empty() {
             "The commit at its head could not be read, so a review cannot be submitted from here."
                 .to_owned()
@@ -541,7 +585,14 @@ impl Workspace {
                     ),
                 ),
             )
-            .child(Input::new(&self.reviews.body).disabled(sending));
+            .child(Input::new(&self.reviews.body).disabled(sending))
+            .children(self.render_waiting_line_comments(link, unplaced.is_none() && !unsure, cx))
+            .when_some(unplaced, |d, why| {
+                d.child(
+                    chrome::notice_line(why.to_owned(), chrome::Tone::Info, p)
+                        .debug_selector(|| "pr-line-comments-unplaced".into()),
+                )
+            });
         if moved {
             let (url, head) = (link.url.clone(), head.clone());
             card = card.child(
@@ -582,33 +633,76 @@ impl Workspace {
                     .debug_selector(|| "pr-review-note".into()),
             );
         }
-        let url = link.url.clone();
-        let unsure = draft.unsure;
-        let target = Target::from(link);
+        if unsure && draft.note.is_none() {
+            card = card.child(
+                chrome::notice_line(
+                    "A review with these comments was sent, and no answer came back.".to_owned(),
+                    chrome::Tone::Warning,
+                    p,
+                )
+                .debug_selector(|| "pr-review-unanswered".into()),
+            );
+        }
+        let target = link.clone();
         Some(
             card.child(
                 div()
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .when(unsure, |d| {
-                        d.child(
-                            self.quiet_button(
-                                "pr-review-again",
-                                "It isn't there, let me submit again",
-                                IconName::Undo,
-                                true,
+                    .when(unsure, |d| match ask {
+                        Some(id) => {
+                            let link = link.clone();
+                            d.child(
+                                self.quiet_button(
+                                    "pr-review-ask",
+                                    "Check whether it arrived",
+                                    IconName::Undo,
+                                    true,
+                                )
+                                .debug_selector(|| "pr-review-ask".into())
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.ask_after_review(&link, id.clone(), cx)
+                                    },
+                                )),
                             )
-                            .debug_selector(|| "pr-review-again".into())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    let draft = this.reviews.drafts.entry(url.clone()).or_default();
-                                    draft.unsure = false;
-                                    draft.note = None;
-                                    cx.notify();
-                                },
-                            )),
-                        )
+                        }
+                        None => d.children(
+                            [
+                                (
+                                    "pr-review-there",
+                                    if doubt {
+                                        "That comment is there"
+                                    } else {
+                                        "It is there"
+                                    },
+                                    IconName::Check,
+                                ),
+                                (
+                                    "pr-review-again",
+                                    if doubt {
+                                        "That comment isn't there"
+                                    } else {
+                                        "It isn't there, let me submit again"
+                                    },
+                                    IconName::Undo,
+                                ),
+                            ]
+                            .map(|(id, label, icon)| {
+                                let url = link.url.clone();
+                                self.quiet_button(id, label, icon, true)
+                                    .debug_selector(move || id.into())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.settle_review(
+                                            &url,
+                                            id == "pr-review-there",
+                                            window,
+                                            cx,
+                                        )
+                                    }))
+                            }),
+                        ),
                     })
                     .child(
                         self.primary_button(
@@ -631,16 +725,129 @@ impl Workspace {
         )
     }
 
-    fn submit_review(&mut self, pr: Target, cx: &mut Context<Self>) {
+    /// The user looked at the pull request: the review is `there`, or not.
+    pub(in crate::ui) fn settle_review(
+        &mut self,
+        url: &str,
+        there: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_review_comments();
+        let now = self.unanswered_review(url);
+        // Another chat settled it and sent the next one, which is also
+        // unanswered: this answer says nothing about that.
+        let draft = self.reviews.drafts.get(url);
+        let (asked, doubt) = draft.map_or((None, None), |d| (d.asked.clone(), d.doubt));
+        let other = now.is_some() && now != asked;
+        let there = there && !other;
+        if let Some(id) = now.filter(|_| !other) {
+            let there = match (there, doubt) {
+                (true, Some(nth)) => nth + 1,
+                (true, None) => usize::MAX,
+                (false, _) => 0,
+            };
+            self.line_comments_arrived(url, &id, there, true);
+        }
+        // With one comment in doubt, the text did not go out.
+        if there && doubt.is_none() {
+            self.review_arrived(url, window, cx);
+        }
+        let draft = self.reviews.drafts.entry(url.to_owned()).or_default();
+        (draft.unsure, draft.asked, draft.doubt) = (false, None, None);
+        (draft.request, draft.note) = (None, None);
+        cx.notify();
+    }
+
+    /// The next review of `url` starts empty. Text written since this one
+    /// was sent stays.
+    fn review_arrived(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let bound = self.reviews.bound == url;
+        let typed = bound.then(|| self.reviews.body.read(cx).value().to_string());
+        let draft = self.reviews.drafts.entry(url.to_owned()).or_default();
+        let now = typed.unwrap_or_else(|| draft.body.clone());
+        let sent = draft.request.take();
+        draft.verdict = Verdict::default();
+        // The next one is about what is there then.
+        draft.commit.clear();
+        draft.moved = None;
+        if sent.is_some_and(|(_, sent)| sent == now) {
+            draft.body.clear();
+            if bound {
+                self.reviews
+                    .body
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
+    }
+
+    /// Ask the hub what became of the review `id`; nothing is sent again.
+    fn ask_after_review(&mut self, pr: &Link, id: String, cx: &mut Context<Self>) {
+        if self.reviews.sent.is_some() {
+            return;
+        }
+        self.sync_review_comments();
+        // Settled in another window since.
+        let known = self.reviews.drafts.get(&pr.url);
+        let known = known.is_some_and(|d| d.request.as_ref().is_some_and(|(r, _)| *r == id));
+        if !known && self.unanswered_review(&pr.url).as_ref() != Some(&id) {
+            cx.notify();
+            return;
+        }
+        let check = Submit::check(pr.into(), id);
+        if let Err(error) = self.send_review(&pr.url, check) {
+            let draft = self.reviews.drafts.entry(pr.url.clone()).or_default();
+            draft.note = Some((chrome::Tone::Error, error));
+        }
+        cx.notify();
+    }
+
+    fn send_review(&mut self, url: &str, review: Submit) -> Result<(), String> {
+        let sent = Sent {
+            url: url.to_owned(),
+            review: review.request_id.clone(),
+            check: review.check,
+            after: self.view.workspace.pr_submit_review.number,
+        };
+        let request = ContextRequest::Workspace(WorkspaceRequest::PrSubmitReview(review));
+        self.controller
+            .command(Command::Request(request))
+            .map_err(|error| error.to_string())?;
+        self.reviews.sent = Some(sent);
+        Ok(())
+    }
+
+    fn submit_review(&mut self, pr: Link, cx: &mut Context<Self>) {
         // A second click can land before the first one's request shows.
         if self.reviews.sent.is_some() || self.reviews.bound != pr.url {
             return;
         }
         let body = self.reviews.body.read(cx).value().to_string();
         let url = pr.url.clone();
+        // Another window may have sent them, or be sending them now.
+        self.sync_review_comments();
+        if self.unanswered_review(&url).is_some() {
+            cx.notify();
+            return;
+        }
+        if let (Some(diff), ..) = self.pr_diff(&pr) {
+            self.check_pr_comments(&diff, cx);
+        }
+        let commit = self.reviews.drafts.get(&url).map(|d| d.commit.clone());
+        let placed = self.comments_to_post(&pr, &commit.unwrap_or_default());
         let draft = self.reviews.drafts.entry(url.clone()).or_default();
+        let (comments, ids) = match placed {
+            Ok(placed) => placed,
+            Err(why) => {
+                draft.note = Some((chrome::Tone::Warning, why.into()));
+                cx.notify();
+                return;
+            }
+        };
         draft.note = None;
-        let Some(review) = Submit::new(pr, draft.verdict, body, draft.commit.clone()) else {
+        let commit = draft.commit.clone();
+        let review = Submit::new((&pr).into(), draft.verdict, body.clone(), commit, comments);
+        let Some(review) = review else {
             draft.note = Some((
                 chrome::Tone::Error,
                 "Not submitted: this machine could not make an id for it.".into(),
@@ -649,10 +856,14 @@ impl Workspace {
             return;
         };
         let id = review.request_id.clone();
-        let request = ContextRequest::Workspace(WorkspaceRequest::PrSubmitReview(review));
-        match self.controller.command(Command::Request(request)) {
-            Ok(()) => self.reviews.sent = Some((url, id)),
-            Err(error) => draft.note = Some((chrome::Tone::Error, error.to_string())),
+        draft.request = Some((id.clone(), body));
+        draft.asked = None;
+        self.line_comments_sent(&url, &ids, &id);
+        if let Err(error) = self.send_review(&url, review) {
+            self.line_comments_arrived(&url, &id, 0, true);
+            let draft = self.reviews.drafts.entry(url).or_default();
+            draft.request = None;
+            draft.note = Some((chrome::Tone::Error, error));
         }
         cx.notify();
     }
@@ -665,28 +876,57 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let slot = &next.workspace.pr_submit_review;
-        let Some((url, _)) = self.reviews.sent.take_if(|(_, id)| {
+        let Some(WorkspaceRequest::PrSubmitReview(Submit { pr, .. })) = &slot.request else {
+            return;
+        };
+        let Some(Sent {
+            url, review, check, ..
+        }) = self.reviews.sent.take_if(|sent| {
             !slot.loading
-                && matches!(&slot.request, Some(WorkspaceRequest::PrSubmitReview(r)) if r.request_id == *id)
-        }) else {
+                && slot.number != sent.after
+                && matches!(&slot.request, Some(WorkspaceRequest::PrSubmitReview(r))
+                    if r.request_id == sent.review && r.check == sent.check)
+        })
+        else {
             return;
         };
         let outcome = match (&slot.error, slot.value.as_deref()) {
-            (Some(error), _) if may_have_arrived(error) => Ok(Submitted::Uncertain(error.clone())),
+            (Some(error), _) if !check && may_have_arrived(error) => {
+                Ok(Submitted::Uncertain(error.clone()))
+            }
             (Some(error), _) => Err(error.clone()),
             (None, Some(outcome)) => Ok(outcome.clone()),
             (None, None) => Ok(Submitted::Uncertain(String::new())),
         };
         let reads = next.workspace.pr_details.number;
+        let next_one = match &outcome {
+            Ok(Submitted::Partial { posted, .. }) => self.posted_nth(&url, &review, *posted),
+            _ => None,
+        };
+        // Other providers may have some of the comments without the rest.
+        let some = match pr.provider.as_str() {
+            "github" | "gitea" => "",
+            _ if self.unanswered_review(&url).is_none() => "",
+            _ => {
+                " If only some line comments are there, delete those from the list here, then submit again."
+            }
+        };
         let draft = self.reviews.drafts.entry(url.clone()).or_default();
         let mut arrived = false;
+        // How many of its line comments are there now.
+        let mut there = 0;
+        // Whether that is all there is to know.
+        let mut sure = true;
+        (draft.asked, draft.doubt) = (None, None);
         draft.note = match outcome {
             Ok(Submitted::Done) => {
                 arrived = true;
+                there = usize::MAX;
                 Some((chrome::Tone::Success, "Your review was submitted.".into()))
             }
             Ok(Submitted::CommentOnly(message)) => {
                 arrived = true;
+                there = usize::MAX;
                 let message = if message.is_empty() {
                     "Your comment was posted, but not the verdict.".into()
                 } else {
@@ -702,34 +942,100 @@ impl Workspace {
                     "Nothing was submitted; your text is still here.".into(),
                 ))
             }
-            Ok(Submitted::Uncertain(message)) => {
-                draft.unsure = true;
+            Ok(Submitted::Partial {
+                posted,
+                total,
+                message,
+                uncertain,
+            }) => {
+                there = posted;
+                sure = !uncertain;
+                // Asked again, the hub would say the same.
+                draft.asked = uncertain.then(|| review.clone());
+                draft.doubt = (uncertain && posted < total).then_some(posted);
                 Some((
                     chrome::Tone::Warning,
                     format!(
-                        "It is not certain that your review arrived{} Look at the pull request before submitting it again.",
-                        if message.is_empty() {
-                            ".".to_owned()
-                        } else {
-                            format!(": {}.", message.trim_end_matches('.'))
+                        "{} posted, then it stopped: {}. {}",
+                        match posted {
+                            0 => "No line comment was".to_owned(),
+                            1 => "1 line comment was".to_owned(),
+                            n => format!("{n} line comments were"),
+                        },
+                        message.trim_end_matches('.'),
+                        match (draft.doubt, next_one) {
+                            _ if !uncertain => "The rest is still here to submit again.".to_owned(),
+                            (None, _) => {
+                                "Your text may be there too: look at the pull request.".to_owned()
+                            }
+                            (Some(_), Some(place)) => format!(
+                                "The next one, on {place}, may be there too: look at the pull request."
+                            ),
+                            (Some(_), None) => {
+                                "The next one may be there too: look at the pull request."
+                                    .to_owned()
+                            }
                         }
                     ),
                 ))
             }
+            Ok(Submitted::Sending) => {
+                sure = false;
+                Some((
+                    chrome::Tone::Info,
+                    "It is still being sent. Check again in a moment.".into(),
+                ))
+            }
+            Ok(Submitted::Unknown) => {
+                sure = false;
+                draft.asked = Some(review.clone());
+                Some((
+                    chrome::Tone::Warning,
+                    format!(
+                        "The hub does not know whether your review arrived. Look at the pull request.{some}"
+                    ),
+                ))
+            }
+            Ok(Submitted::Uncertain(message)) => {
+                sure = false;
+                draft.asked = check.then(|| review.clone());
+                Some((
+                    chrome::Tone::Warning,
+                    format!(
+                        "It is not certain that your review arrived{}{}",
+                        if message.is_empty() {
+                            ".".to_owned()
+                        } else {
+                            format!(": {}.", message.trim_end_matches('.'))
+                        },
+                        if check {
+                            " Look at the pull request before submitting it again."
+                        } else {
+                            ""
+                        }
+                    ),
+                ))
+            }
+            Err(error) if check => {
+                sure = false;
+                // A hub that cannot be asked leaves it to the user; one that
+                // is not there can be asked later.
+                let final_word = next.shell.connected && !may_have_arrived(&error);
+                draft.asked = final_word.then(|| review.clone());
+                Some((
+                    chrome::Tone::Error,
+                    format!("Could not check whether your review arrived: {error}"),
+                ))
+            }
             Err(error) => Some((chrome::Tone::Error, format!("Not submitted: {error}"))),
         };
+        draft.unsure = !sure;
         if arrived {
-            draft.body.clear();
-            draft.verdict = Verdict::default();
-            // The next one is about what is there then.
-            draft.commit.clear();
-            draft.moved = None;
-            if self.reviews.bound == url {
-                self.reviews
-                    .body
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-            }
+            self.review_arrived(&url, window, cx);
+        } else if sure {
+            draft.request = None;
         }
+        self.line_comments_arrived(&url, &review, there, sure);
         // Read it again wherever it is on screen: the review, or the new
         // commits, are the next thing to look at.
         self.read_shown_pull_request(&url, cx);

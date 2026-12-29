@@ -133,7 +133,8 @@ async fn a_github_review_names_the_commit_and_is_sent_once() {
     let sent = &writes[0].1["variables"];
     assert_eq!(
         sent,
-        &json!({"pr": "PR_7", "commit": HEAD, "event": "REQUEST_CHANGES", "body": "Fix it"})
+        &json!({"pr": "PR_7", "commit": HEAD, "event": "REQUEST_CHANGES", "body": "Fix it",
+            "threads": null})
     );
 }
 
@@ -284,6 +285,30 @@ async fn two_reviews_of_one_pull_request_are_not_sent_at_once() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("already being submitted"));
+}
+
+/// Asking what became of a review never sends one.
+#[tokio::test]
+async fn a_review_can_be_asked_after_without_sending_it() {
+    let (service, seen) = fake(Arc::new(|_| (200, target(HEAD)))).await;
+    let service = Arc::new(service);
+    let ask = |id: &str| {
+        let mut params = params(GITHUB, "comment", "", id);
+        params.check = true;
+        submit(service.clone(), caller(), params)
+    };
+    assert_eq!(ask("a").await.unwrap()["status"], "unknown");
+    let sent = submit(
+        service.clone(),
+        caller(),
+        params(GITHUB, "approve", "", "a"),
+    )
+    .await;
+    let count = writes(&seen).len();
+    assert_eq!(ask("a").await.unwrap(), sent.unwrap());
+    service.submissions.begin(GITHUB);
+    assert_eq!(ask("b").await.unwrap()["status"], "sending");
+    assert_eq!(writes(&seen).len(), count);
 }
 
 fn project(dir: &Path, name: &str, remotes: &[(&str, &str)]) -> String {
