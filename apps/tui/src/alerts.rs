@@ -111,7 +111,7 @@ fn request(old: &Agent, new: &Agent) -> Option<&'static str> {
     if new.site.is_some() && new.site != old.site {
         return Some(SITE);
     }
-    if new.pending.is_some() || old.is_waiting() {
+    if old.is_waiting() {
         return None;
     }
     match new.mode {
@@ -377,6 +377,11 @@ mod tests {
         assert_eq!(title(&numbered("1"), &numbered("1")), None);
         assert!(title(&numbered("1"), &numbered("2")).is_some());
         assert_eq!(title(&numbered("1"), &approval("ls")), None);
+        // A question that could not be read still holds the session up.
+        let unread =
+            agent(json!({"mode": "question", "pending": {"kind": "question", "questions": []}}));
+        assert_eq!(title(&busy, &unread), Some("Your answer is needed"));
+        assert_eq!(title(&unread, &unread), None);
         // The mode came first, then the row with the request itself.
         assert_eq!(title(&busy, &mode("approval")), Some("Approval needed"));
         assert_eq!(title(&mode("approval"), &asks), None);
