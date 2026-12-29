@@ -2,12 +2,14 @@
 //! `analytics.summary`, parsed into [`crate::usage::history::History`].
 use serde_json::Value;
 
-use crate::usage::accounts::{ReportedAccount, ReportedWindow, UsageReport, UsedPercent, WINDOWS};
+use crate::usage::accounts::{
+    AccountProfile, ReportedAccount, ReportedWindow, UsageReport, UsedPercent, WINDOWS,
+};
 use crate::usage::history::{History, Slice, Spend};
 
 /// A `usage.report` reply: `{evaluated_at, generated_at, providers: [{provider,
-/// accounts: [{label, is_default, fresh, source, failure, windows: {five_hour,
-/// seven_day, monthly}, model_windows: [...]}]}]}`. Anything missing reads as
+/// accounts: [{label, profiles, is_default, fresh, source, failure, windows:
+/// {five_hour, seven_day, monthly}, model_windows: [...]}]}]}`. Anything missing reads as
 /// empty, as the report's readers always have.
 pub fn usage_report(report: &Value) -> UsageReport {
     let mut accounts = Vec::new();
@@ -45,6 +47,20 @@ pub fn usage_report(report: &Value) -> UsageReport {
                     .map(|d| crate::conversation::presentation::head(d, 200)),
                 windows,
                 model_windows,
+                profiles: account["profiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|profile| {
+                        Some(AccountProfile {
+                            id: profile["id"]
+                                .as_str()
+                                .filter(|id| !id.is_empty())?
+                                .to_owned(),
+                            name: profile["name"].as_str().unwrap_or_default().to_owned(),
+                        })
+                    })
+                    .collect(),
             });
         }
     }

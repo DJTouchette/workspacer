@@ -25,6 +25,8 @@
 //!   user's words in a message to the Lookout, which every client hides;
 //! - **agent messages** ([`agent_message`]): the line that names who wrote a
 //!   message one agent sends another, which every client shows as its sender;
+//! - **attachments** ([`attachment`]): which files a message can carry, and
+//!   the names the Hub stores them under;
 //! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
 //!   (sections, order, status words, menu) that native runs itself and the Hub
 //!   runs for the phone;
@@ -51,6 +53,7 @@ mod wire_enum;
 mod string_newtype;
 
 pub mod agent_message;
+pub mod attachment;
 pub mod hub_blocks;
 mod ids;
 pub mod model_name;

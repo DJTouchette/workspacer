@@ -1,6 +1,6 @@
 //! What the user typed and has not sent, kept on this device so a quit, a
 //! crash or an update does not lose it: each session's composer draft with the
-//! quotes above it, the half-typed answers to an agent's questions, and the first message of a
+//! quotes and files above it, the half-typed answers to an agent's questions, and the first message of a
 //! new session. One private file per hub, beside the settings.
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,28 @@ const ANSWERS: &str = "answers:";
 /// deleted from another client never says so here.
 const MAX_ENTRIES: usize = 256;
 
-/// One kept draft: `text` and its `quotes`, or a question card's answers by
+/// A file attached to a draft, already at the hub.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeptFile {
+    pub name: String,
+    /// Where the hub stored it.
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+impl KeptFile {
+    /// Whether the hub may have removed it by `now`; a day early, so it is
+    /// still there while the message is written.
+    pub fn expired(&self, now: i64) -> bool {
+        use workspacer_kernel::attachment::{KEPT_FOR_MS, stored_at};
+        let stored = self.path.rsplit(['/', '\\']).next().and_then(stored_at);
+        stored.is_some_and(|at| at + KEPT_FOR_MS - 24 * 60 * 60 * 1000 < now)
+    }
+}
+
+/// One kept draft: `text` with its `quotes` and `files`, or a question card's answers by
 /// question.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,6 +46,9 @@ pub struct Kept {
     /// The quotes waiting above the text.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<String>,
+    /// The files attached to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<KeptFile>,
     /// The typed answer per question ("" = none). Never a secret one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub typed: Vec<String>,
@@ -44,6 +68,7 @@ impl Kept {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
             && self.quotes.is_empty()
+            && self.files.is_empty()
             && self.typed.iter().all(|t| t.trim().is_empty())
             && self.picks.iter().all(Vec::is_empty)
     }
@@ -231,6 +256,18 @@ mod tests {
         assert!(!load(&path).contains_key(&draft_key("old")), "oldest first");
         std::fs::write(&path, b"{broken").unwrap();
         assert!(load(&path).is_empty());
+    }
+
+    #[test]
+    fn a_file_the_hub_no_longer_keeps_is_expired() {
+        let day = 24 * 60 * 60 * 1000;
+        let file = |path: &str| KeptFile {
+            path: path.into(),
+            ..Default::default()
+        };
+        let image = file(&format!("/up/m-{day}-0123abcd.png"));
+        assert!(!image.expired(29 * day) && image.expired(31 * day));
+        assert!(!file("/up/plan.pdf").expired(i64::MAX));
     }
 
     #[test]

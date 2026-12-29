@@ -203,6 +203,7 @@ mod tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine: engine.client(),
@@ -224,6 +225,7 @@ mod tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let row = |id: &str| service.rows.read().unwrap()[id].clone();
 

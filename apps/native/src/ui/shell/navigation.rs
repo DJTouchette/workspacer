@@ -798,8 +798,14 @@ impl Workspace {
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
                     if this.screen == Screen::Conversation
-                        && !this.new_session
-                        && this.composer.read(cx).focus_handle(cx).is_focused(window)
+                        && if this.new_session {
+                            &this.prompt
+                        } else {
+                            &this.composer
+                        }
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
                         && this.view.shell.connected
                         && !this.view.shell.busy
                         && this.paste_image(cx)

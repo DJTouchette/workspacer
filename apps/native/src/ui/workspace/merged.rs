@@ -1,9 +1,11 @@
 //! What is left to do once the session's pull request is merged: move its
 //! tickets to Done, archive the session, and bring the project's main up to
-//! date. On the Pull request page and on the card that told the agent.
+//! date; or bring the session back from Done, where the hub moves it. On the Pull request page and on the card that told the agent.
 use super::*;
 use wks_native::{
-    kernel::methods, requests::WorkspaceRequest, sessions::session_references::Kind,
+    kernel::methods,
+    requests::WorkspaceRequest,
+    sessions::{requests::TriageChange, session_references::Kind},
     workspace::pull_requests::Link,
 };
 
@@ -142,6 +144,17 @@ impl Workspace {
                     }),
                 );
             }
+        }
+        if self.moved_by_merge(session.id.as_str()) && self.triage_available() {
+            let id = session.id.to_string();
+            row.push(
+                self.button_style(named("bring-back"), "Bring back from Done", true, false)
+                    .debug_selector(|| "merged-bring-back".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let session = id.clone();
+                        this.change_triage(TriageChange::Restore { session }, cx)
+                    })),
+            );
         }
         if !self.archived(session.id.as_str()) {
             let id = session.id.clone();

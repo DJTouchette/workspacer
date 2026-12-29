@@ -1635,12 +1635,17 @@ fn usage_report() -> Value {
         json!({"used_percent":{"state":"unknown","reason":"NeedsReauth: oauth token expired"}});
     json!({"generated_at":now,"evaluated_at":now,"valid_until":now+60,"providers":[
         {"provider":"claude","accounts":[
-            {"account":"","label":"default","is_default":true,"fresh":true,"windows":{
+            {"account":"","label":"default","is_default":true,"profiles":[{"id":"default","name":"Default"}],"fresh":true,"windows":{
                 "five_hour":window(42.,8_040,"on_track",45.),
                 "seven_day":window(76.,3*86_400+4*3_600,"overspending",58.),
                 "monthly":off}},
             // A second login whose token expired: listed with its state,
             // as claudemon reports it, rather than dropped.
+            {"account":"/accounts/side","label":"side","is_default":false,"fresh":true,
+                "profiles":[{"id":"side","name":"Side projects"}],"windows":{
+                "five_hour":window(12.,12_000,"on_track",30.),
+                "seven_day":window(35.,5*86_400,"on_track",28.),
+                "monthly":off}},
             {"account":"work","label":"work","is_default":false,"fresh":null,
                 "failure":{"kind":"needs_reauth","detail":"oauth token expired (the CLI refreshes it on its next turn)"},
                 "windows":{"five_hour":reauth,"seven_day":reauth,"monthly":reauth}}
