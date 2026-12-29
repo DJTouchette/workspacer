@@ -1,7 +1,9 @@
-//! `usage.report`, parsed into [`crate::usage::accounts::UsageReport`].
+//! `usage.report`, parsed into [`crate::usage::accounts::UsageReport`], and
+//! `analytics.summary`, parsed into [`crate::usage::history::History`].
 use serde_json::Value;
 
 use crate::usage::accounts::{ReportedAccount, ReportedWindow, UsageReport, UsedPercent, WINDOWS};
+use crate::usage::history::{History, Slice, Spend};
 
 /// A `usage.report` reply: `{evaluated_at, generated_at, providers: [{provider,
 /// accounts: [{label, is_default, fresh, source, failure, windows: {five_hour,
@@ -74,5 +76,57 @@ fn window(w: &Value, label: String, paced: bool) -> ReportedWindow {
         current: w["is_current"] != false,
         pace: known.then(|| pace["state"].as_str().unwrap_or_default().to_owned()),
         expected_pct: known.then(|| pace["expectedPct"].as_f64()).flatten(),
+    }
+}
+
+/// An `analytics.summary` reply: `{totals, byDay, byProject, byModel,
+/// byProvider}`. A hub from before unpriced tokens were counted says nothing
+/// of them; there, tokens that cost nothing had no price.
+impl crate::requests::Reply for History {
+    fn parse(reply: &Value) -> Option<Self> {
+        let totals = reply.get("totals").filter(|v| v.is_object())?;
+        let whole = |v: &Value| v.as_f64().filter(|n| *n >= 0.).unwrap_or(0.) as u64;
+        let cost = |v: &Value| {
+            v.as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.)
+                .unwrap_or(0.)
+        };
+        let slices = |name: &str| -> Vec<Slice> {
+            let rows = reply[name].as_array().into_iter().flatten();
+            rows.map(|row| {
+                let (cost_usd, tokens) = (cost(&row["costUSD"]), whole(&row["tokens"]));
+                Slice {
+                    key: row["key"].as_str().unwrap_or_default().to_owned(),
+                    spend: Spend {
+                        sessions: whole(&row["sessions"]),
+                        cost_usd,
+                        tokens,
+                        unpriced_tokens: match row.get("unpricedTokens") {
+                            Some(unpriced) => whole(unpriced),
+                            None if cost_usd == 0. => tokens,
+                            None => 0,
+                        },
+                    },
+                }
+            })
+            .collect()
+        };
+        let models = slices("byModel");
+        Some(History {
+            total: Spend {
+                sessions: whole(&totals["sessions"]),
+                cost_usd: cost(&totals["costUSD"]),
+                tokens: whole(&totals["inputTokens"]) + whole(&totals["outputTokens"]),
+                unpriced_tokens: match totals.get("unpricedTokens") {
+                    Some(unpriced) => whole(unpriced),
+                    None => models.iter().map(|m| m.spend.unpriced_tokens).sum(),
+                },
+            },
+            unrecorded: whole(&totals["unrecordedSessions"]),
+            days: slices("byDay"),
+            projects: slices("byProject"),
+            providers: slices("byProvider"),
+            models,
+        })
     }
 }

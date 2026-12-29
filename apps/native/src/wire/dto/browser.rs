@@ -7,6 +7,7 @@ use super::decode::{exactly_true, lenient, non_empty, object};
 use crate::browser::{
     Browser, Driver, Recording, RecordingPage, Recordings, Site, SiteAsk, Step, Tab,
     frame::RawFrame,
+    pick::{Area, Picked, Shot},
 };
 
 fn text(value: &Value) -> String {
@@ -116,6 +117,39 @@ pub fn frame(mut data: Value) -> Option<RawFrame> {
         width: number(&data["width"]).unwrap_or_default() as f32,
         height: number(&data["height"]).unwrap_or_default() as f32,
         data: picture,
+    })
+}
+
+/// `browser.pick`. A picture that cannot be read is none.
+pub fn picked(reply: &Value) -> Option<Picked> {
+    use base64::Engine as _;
+    let area = &reply["box"];
+    let side = |name: &str| Some(area[name].as_f64().filter(|n| n.is_finite())? as f32);
+    let shot = reply["picture"]["data"]
+        .as_str()
+        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+        .map(|bytes| Shot {
+            name: match reply["picture"]["mimeType"].as_str() {
+                Some("image/jpeg") => "Element.jpg".into(),
+                _ => "Element.png".into(),
+            },
+            bytes: bytes.into(),
+        });
+    Some(Picked {
+        label: text(&reply["label"]),
+        area: Area {
+            x: side("x")?,
+            y: side("y")?,
+            width: side("width")?,
+            height: side("height")?,
+        },
+        selector: text(&reply["selector"]),
+        html: text(&reply["html"]),
+        url: text(&reply["url"]),
+        frame: text(&reply["frame"]),
+        host: text(&reply["host"]),
+        shot,
+        withheld: reply["withheld"] == true,
     })
 }
 
@@ -254,6 +288,23 @@ mod tests {
         assert_eq!((page.from, page.next, page.frames[0].0), (4, Some(5), 100));
         assert_eq!(page.recording.length_ms(), Some(20));
         assert_eq!(page.steps[0].words(), "Click Go");
+    }
+
+    #[test]
+    fn an_element_reads_with_its_picture() {
+        let read = picked(&json!({
+            "label":"button#save","box":{"x":1,"y":2.5,"width":30,"height":40},
+            "selector":"#save","html":"<b>","url":"u",
+            "picture":{"mimeType":"image/png","data":"AAEC","width":3,"height":1}
+        }))
+        .unwrap();
+        assert_eq!((read.area.y, read.area.width), (2.5, 30.));
+        let shot = read.shot.unwrap();
+        assert_eq!(
+            (shot.name.as_str(), &shot.bytes[..]),
+            ("Element.png", &[0u8, 1, 2][..])
+        );
+        assert_eq!(picked(&json!({"label":"x"})), None);
     }
 
     #[test]

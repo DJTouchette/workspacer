@@ -162,7 +162,7 @@ pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
 pub(super) const HARNESSES: [Provider; 3] = wks_native::launch::LAUNCH_PROVIDERS;
 
 /// What the model menu's rail says about a configured agent, beside its name.
-pub(super) fn acp_agent_detail(agent: &AcpAgentChoice) -> String {
+pub(in crate::ui) fn acp_agent_detail(agent: &AcpAgentChoice) -> String {
     match (&agent.problem, agent.found) {
         (Some(problem), _) => problem.clone(),
         (None, false) => "Command not found on the hub".into(),

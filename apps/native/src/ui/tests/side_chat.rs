@@ -165,6 +165,7 @@ const ELSEWHERE: &[&str] = &[
     "ViewerToggleSource",
     "ViewerFind",
     "ViewerSave",
+    "PickCancel",
     "Quit",
 ];
 
@@ -403,4 +404,148 @@ fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
     };
     assert!(keeps(&side.owner, "a") && !keeps(&side.chat, "a"));
     assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
+}
+
+/// `id`'s view, where `session` has `shell` and those in `ended` are over.
+fn with_shell(id: &str, session: &str, shell: Option<&str>, ended: &[&str]) -> Arc<View> {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let mut view = state(id);
+    view.sessions.terminals.insert(
+        session.into(),
+        Terminal {
+            agent: session.into(),
+            shell: shell.map(str::to_owned),
+            status: match shell {
+                Some(_) => Status::Live,
+                None => Status::Exited,
+            },
+            ..Default::default()
+        },
+    );
+    view.sessions.ended_shells = Arc::new(ended.iter().map(|id| (*id).to_owned()).collect());
+    Arc::new(view)
+}
+
+/// The shells and endings last told to a connection since the last look, and
+/// how often it was told.
+fn tracked(
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) -> (usize, Vec<(String, String)>, Vec<String>) {
+    use wks_native::sessions::terminal::Command as T;
+    let mut told = (0, vec![], vec![]);
+    while let Ok(command) = commands.try_recv() {
+        if let Command::Terminal(T::Track { shells, ended }) = command {
+            told = (
+                told.0 + 1,
+                shells.into_iter().collect(),
+                ended.iter().cloned().collect(),
+            );
+        }
+    }
+    told
+}
+
+/// A shell started, restarted or ended in one chat is known to every other
+/// connection of the window, and an old answer never undoes it.
+#[gpui::test]
+fn every_chat_knows_the_shells_of_the_others(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    fn show(chat: &Entity<Workspace>, visual: &mut VisualTestContext, view: Arc<View>) {
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    }
+    let list = |shells: &[(&str, &str)]| {
+        shells
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let same = |visual: &VisualTestContext, side: &Side| {
+        let owner = side
+            .owner
+            .read_with(visual, |this, _| this.known_shells().clone());
+        side.chat
+            .read_with(visual, |this, _| *this.known_shells() == owner)
+    };
+    let (owner, chat) = (side.owner.clone(), side.chat.clone());
+    show(&chat, &mut visual, with_shell("b", "b", Some("s1"), &[]));
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (1, list(&[("b", "s1")]), vec![])
+    );
+    // Restarted there; what the window's connection still says of the shell
+    // before is old, whether it lives or has just ended.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", Some("s2"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (1, list(&[("b", "s2")]), vec!["s1".to_owned()])
+    );
+    show(&owner, &mut visual, with_shell("a", "b", Some("s1"), &[]));
+    show(&owner, &mut visual, with_shell("a", "b", None, &["s1"]));
+    assert!(same(&visual, &side));
+    // Nobody was told anything twice, nor its own news.
+    assert_eq!(tracked(&mut side.owner_commands).0, 0);
+    assert_eq!(tracked(&mut side.chat_commands).0, 0);
+    // One the window started goes the other way.
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "a", Some("t1"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.chat_commands),
+        (1, list(&[("a", "t1"), ("b", "s2")]), vec!["s1".to_owned()])
+    );
+    // Ended, and a late word of it does not bring it back.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", None, &["s1", "s2"]),
+    );
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "b", Some("s2"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (
+            1,
+            list(&[("a", "t1")]),
+            vec!["s1".to_owned(), "s2".to_owned()]
+        )
+    );
+    assert!(same(&visual, &side));
+}
+
+/// The folder of a session started from a side chat is recorded by the
+/// window's connection, which writes the registry for the whole window.
+#[gpui::test]
+fn the_window_records_the_folder_a_side_chat_started_in(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    let touches = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|c| {
+                use wks_native::requests::{ContextRequest, WorkspaceRequest};
+                matches!(
+                    c,
+                    Command::Request(ContextRequest::Workspace(
+                        WorkspaceRequest::TouchProject { .. }
+                    ))
+                )
+            })
+            .count()
+    };
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.touch_project("/work/b".into(), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(touches(&mut side.owner_commands), 1);
+    assert_eq!(touches(&mut side.chat_commands), 0);
 }

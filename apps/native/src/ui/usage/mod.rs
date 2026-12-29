@@ -1,7 +1,8 @@
 //! Account usage: a one-bar-per-account strip in the sidebar, the full card on
 //! hover, and a detail modal on click. Data comes from `usage.report` via
-//! `wks_native::usage::accounts`.
+//! `wks_native::usage::accounts`. The modal's second tab is the usage history.
 pub(super) mod cache;
+pub(super) mod history;
 use super::*;
 use gpui::{AnyView, deferred};
 use wks_native::kernel::Provider;
@@ -403,6 +404,7 @@ impl Workspace {
                     }))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.usage_pane.history = false;
                     this.command(Command::RefreshUsage, cx);
                     this.open_usage(cx);
                 })),
@@ -419,6 +421,9 @@ impl Workspace {
             return;
         }
         self.usage_open = true;
+        if self.usage_pane.history {
+            self.refresh_usage_window(cx);
+        }
         cx.notify();
     }
 
@@ -428,7 +433,9 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
+        let history = self.usage_pane.history;
         let (accounts, now) = self.usage_accounts().unwrap_or_default();
+        let limits = !history;
         let updated = self
             .view
             .usage
@@ -473,6 +480,7 @@ impl Workspace {
                                     .text_size(px(scale::META))
                                     .text_color(rgb(p.muted))
                                     .child(match &updated {
+                                        _ if history => "Estimates at list prices, not a bill if you pay for a plan".into(),
                                         Some(updated) => format!("Rate-limit windows per account · {updated}"),
                                         None => "Rate-limit windows per account".into(),
                                     }),
@@ -481,7 +489,7 @@ impl Workspace {
                     .child(
                         self.icon_button("usage-refresh", "Refresh usage", IconName::Redo, true)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.command(Command::RefreshUsage, cx)
+                                this.refresh_usage_window(cx)
                             })),
                     )
                     .child(
@@ -493,7 +501,17 @@ impl Workspace {
                             })),
                     ),
             )
-            .children(accounts.iter().map(|account| {
+            .child(
+                div().px_5().pb_3().flex().child(self.segmented(
+                    "usage-tab",
+                    vec![(false, "Limits".into()), (true, "History".into())],
+                    history,
+                    |this, history, _, cx| this.show_usage_tab(history, cx),
+                    cx,
+                )),
+            )
+            .when(history, |d| d.child(self.render_usage_history(cx)))
+            .children(accounts.iter().filter(|_| limits).map(|account| {
                 div()
                     .px_5()
                     .py_4()
@@ -556,7 +574,7 @@ impl Workspace {
                             })
                     }))
             }))
-            .when_some(self.view.usage.error.clone(), |d, error| {
+            .when_some(self.view.usage.error.clone().filter(|_| limits), |d, error| {
                 d.child(
                     div()
                         .debug_selector(|| "usage-modal-error".into())
@@ -571,7 +589,7 @@ impl Workspace {
                             }, chrome::Tone::Warning, p)),
                 )
             })
-            .when(accounts.is_empty() && self.view.usage.error.is_none(), |d| {
+            .when(limits && accounts.is_empty() && self.view.usage.error.is_none(), |d| {
                 d.child(
                     div()
                         .px_5()
@@ -591,7 +609,11 @@ impl Workspace {
                     .border_color(rgb(p.border))
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.disabled))
-                    .child("Windows are account-wide: every session on a login shares them. The tick marks an even pace."),
+                    .child(if history {
+                        "On a subscription you pay for the plan, not for each token. A session counts on the UTC day it started. Linked machines keep their own history."
+                    } else {
+                        "Windows are account-wide: every session on a login shares them. The tick marks an even pace."
+                    }),
             );
         Some(
             deferred(

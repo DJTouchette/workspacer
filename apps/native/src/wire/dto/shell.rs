@@ -159,6 +159,7 @@ impl Reply for HubSettings {
                     .collect(),
                 jql: text(&jira["jql"]),
             },
+            acp_agents: crate::shell::acp_agents::parse(&reply["acpAgents"]),
             git_servers: GitServer::ALL.map(|kind| {
                 let server = &reply["gitServers"][kind.id()];
                 GitServerSettings {
@@ -172,6 +173,25 @@ impl Reply for HubSettings {
                         .collect(),
                 }
             }),
+        })
+    }
+}
+
+/// A tested ACP agent's models; the engine's lone `default` row means that it
+/// named none.
+impl Reply for crate::shell::acp_agents::Tested {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = reply.as_array()?;
+        let named = |row: &Value| {
+            let label = row["label"].as_str().filter(|l| !l.is_empty());
+            label.or(row["id"].as_str()).map(str::to_owned)
+        };
+        let unnamed = matches!(rows.as_slice(), [only] if only["id"] == "default");
+        Some(Self {
+            models: match unnamed {
+                true => Vec::new(),
+                false => rows.iter().filter_map(named).collect(),
+            },
         })
     }
 }
