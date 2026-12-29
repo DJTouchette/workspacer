@@ -195,12 +195,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = id.to_owned();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.archive_from_ui(&asked, window, cx)
+        }) {
+            return;
+        }
         // This hub's archive cannot hold another machine's session.
         if wks_native::topology::federation::host_of(id).is_some() {
             self.extras.notice = crate::ui::topology::federation::REMOTE_ARCHIVE.into();
             cx.notify();
             return;
         }
+        let in_split = self.in_open_split(id);
         let open = self
             .navigation_selected
             .as_ref()
@@ -221,7 +228,9 @@ impl Workspace {
         } else {
             self.toggle_archive(id, cx);
         }
-        if !open || !archiving || !self.archived(id) {
+        self.settle_archived(true, window, cx);
+        // The other chats of a split stay on screen.
+        if in_split || !open || !archiving || !self.archived(id) {
             return;
         }
         let after: Vec<String> = self
@@ -293,8 +302,9 @@ impl Workspace {
         }
     }
 
-    fn undo_archive(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn undo_archive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.take_leaving(id);
+        self.settle_archived(true, window, cx);
         cx.notify();
     }
 
@@ -341,7 +351,9 @@ impl Workspace {
                             true,
                         )
                         .debug_selector(move || format!("archive-undo-button-{ix}"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.undo_archive(&id, cx))),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.undo_archive(&id, window, cx),
+                        )),
                     )
             })
             .collect()

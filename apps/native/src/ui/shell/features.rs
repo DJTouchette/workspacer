@@ -1185,6 +1185,7 @@ impl Workspace {
             && let SessionsRequest::ForgetSession { session } = status.request
         {
             self.forget_kept_drafts(session);
+            self.forget_in_splits(session);
             self.forget_review_comments(session);
         }
         self.sync_queue(next, window, cx);

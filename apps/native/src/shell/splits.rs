@@ -34,6 +34,10 @@ pub struct Splits {
     pub all: Vec<Split>,
     /// The one on screen; `None` while a chat is open by itself.
     pub open: Option<u64>,
+    /// The highest number of a split that a chat was taken out of, and may
+    /// go back to.
+    #[serde(skip)]
+    last_taken: u64,
 }
 
 /// How a split's chats share the room there is.
@@ -56,6 +60,19 @@ pub enum Beside {
     Full,
     /// The chat shown by itself is the one asked for.
     Same,
+}
+
+/// A chat that was archived out of a split, to be put back if that is undone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken {
+    pub session: String,
+    /// The split as it was, and its place in the list.
+    pub was: Split,
+    /// The order of its chats, those that had gone before this one too.
+    order: Vec<String>,
+    at: usize,
+    /// It was on screen.
+    open: bool,
 }
 
 /// Where this device keeps them. Not in the settings: which chat is in use
@@ -204,6 +221,13 @@ impl Split {
         self.chats.len() > 1
     }
 
+    /// Without `session`, which is deleted.
+    pub fn forget(&mut self, session: &str) {
+        if let Some(ix) = self.place(session) {
+            self.remove(ix);
+        }
+    }
+
     fn remove(&mut self, ix: usize) {
         self.chats.remove(ix);
         let gone = self.shares.remove(ix);
@@ -279,7 +303,7 @@ impl Splits {
                 split.id
             }
             None => {
-                let id = self.all.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                let id = self.next_id();
                 let mut split = Split::new(id, vec![shown.to_owned(), session.to_owned()]);
                 split.active = 1;
                 self.all.push(split);
@@ -305,6 +329,103 @@ impl Splits {
         }
         self.open = None;
         split.chats.into_iter().next()
+    }
+
+    /// Take `session` out of every split it is in. `before`: the chats that
+    /// were taken out already, and may go back.
+    pub fn take_away(&mut self, session: &str, before: &[Taken]) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        for (at, was) in self.all.clone().into_iter().enumerate() {
+            if was.place(session).is_some() {
+                let open = self.open == Some(was.id);
+                self.last_taken = self.last_taken.max(was.id);
+                self.take_out(was.id, session);
+                let mut same = before.iter().rev().filter(|taken| taken.was.id == was.id);
+                let order = same.next().map(|taken| &taken.order);
+                let order = order.filter(|order| was.chats.iter().all(|id| order.contains(id)));
+                taken.push(Taken {
+                    session: session.to_owned(),
+                    order: order.unwrap_or(&was.chats).clone(),
+                    was,
+                    at,
+                    open,
+                });
+            }
+        }
+        taken
+    }
+
+    /// Whether [`Self::put_back`] has a place for it now: its split is still
+    /// there, or another chat of it is, which `away` ones are not.
+    pub fn can_return(&self, taken: &Taken, away: impl Fn(&str) -> bool) -> bool {
+        let mut others = taken.was.chats.iter().filter(|id| **id != taken.session);
+        self.get(taken.was.id).is_some() || others.any(|id| !away(id))
+    }
+
+    /// Undo [`Self::take_away`], as far as what was done since allows; chats
+    /// that are `away` do not come back with it. `true` when the split is to
+    /// be opened again: it ended with the chat, and `shown` is what was left
+    /// of it.
+    pub fn put_back(
+        &mut self,
+        taken: Taken,
+        shown: Option<&str>,
+        away: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Taken {
+            session,
+            was,
+            order,
+            at,
+            open,
+        } = taken;
+        if let Some(split) = self.get_mut(was.id) {
+            if split.place(&session).is_none() && split.chats.len() < MOST {
+                // After the one it was after.
+                let ix = order.iter().position(|id| *id == session);
+                let before = order[..ix.unwrap_or_default()].iter().rev();
+                let ix = { before }
+                    .find_map(|id| split.place(id))
+                    .map_or(0, |ix| ix + 1);
+                split.chats.insert(ix, session);
+                if split.active >= ix {
+                    split.active += 1;
+                }
+                split.even();
+                if split.chats == was.chats {
+                    split.shares = was.shares;
+                }
+            }
+            return false;
+        }
+        let mut split = was;
+        while let Some(ix) = split.chats.iter().position(|id| *id != session && away(id)) {
+            split.remove(ix);
+        }
+        let again = |other: &Split| {
+            other.chats.len() == split.chats.len()
+                && split.chats.iter().all(|chat| other.place(chat).is_some())
+        };
+        if split.chats.len() < 2 || self.all.iter().any(again) {
+            return false;
+        }
+        // Go on in the chat that is on screen.
+        let on_screen = shown.and_then(|shown| split.place(shown));
+        if let Some(ix) = on_screen {
+            split.active = ix;
+        }
+        let reopen = open && self.open.is_none() && on_screen.is_some() && shown != Some(&session);
+        if reopen {
+            self.open = Some(split.id);
+        }
+        self.all.insert(at.min(self.all.len()), split);
+        reopen
+    }
+
+    /// A number no split has, nor one that a chat can still go back to.
+    fn next_id(&self) -> u64 {
+        let ids = self.all.iter().map(|split| split.id);
+        ids.max().unwrap_or(0).max(self.last_taken) + 1
     }
 
     /// Undo a split: its chats stay, each by itself.
@@ -369,6 +490,93 @@ mod tests {
         splits.open = None;
         assert_eq!(splits.take_out(1, "a"), None);
         assert!(splits.is_empty());
+    }
+
+    /// Nothing else is archived.
+    fn none(_: &str) -> bool {
+        false
+    }
+
+    #[test]
+    fn an_archived_chat_comes_back_to_its_place() {
+        let mut splits = pair();
+        splits.beside("b", "c");
+        splits.shown_mut().unwrap().shares = vec![0.2, 0.3, 0.5];
+        splits.shown_mut().unwrap().active = 2;
+        let before = splits.clone();
+        let taken = splits.take_away("a", &[]);
+        assert_eq!(splits.shown().unwrap().chats, ["b", "c"]);
+        assert_eq!(splits.shown().unwrap().active(), Some("c"));
+        for taken in taken {
+            assert!(!splits.put_back(taken, Some("c"), none));
+        }
+        assert_eq!((&splits.all, splits.open), (&before.all, before.open));
+        // A split of two ends, and opens again on the chat that was left.
+        let mut splits = pair();
+        let mut taken = splits.take_away("b", &[]);
+        assert!(splits.is_empty() && splits.open.is_none());
+        assert!(splits.put_back(taken.remove(0), Some("a"), none));
+        assert_eq!(splits.shown().unwrap().chats, ["a", "b"]);
+        assert_eq!(splits.shown().unwrap().active(), Some("a"));
+    }
+
+    #[test]
+    fn a_chat_that_comes_back_changes_nothing_else() {
+        // The window went elsewhere: the split is only in the list.
+        let mut splits = pair();
+        let mut taken = splits.take_away("b", &[]);
+        assert!(!splits.put_back(taken.remove(0), Some("z"), none));
+        assert_eq!((splits.all.len(), splits.open), (1, None));
+        // Another split has the number by now.
+        let mut splits = pair();
+        let mut taken = splits.take_away("b", &[]);
+        splits.beside("x", "y");
+        assert!(!splits.put_back(taken.remove(0), Some("y"), none));
+        assert_eq!(splits.shown().unwrap().chats, ["x", "y"]);
+        assert_eq!(splits.all[0].chats, ["a", "b"]);
+        assert_ne!(splits.all[0].id, splits.all[1].id);
+        // One made since with the chat that was left is not its split.
+        let mut splits = pair();
+        let mut taken = splits.take_away("b", &[]);
+        splits.beside("a", "c");
+        assert!(!splits.put_back(taken.remove(0), Some("c"), none));
+        assert_eq!(splits.shown().unwrap().chats, ["a", "c"]);
+        assert_eq!(splits.all[0].chats, ["a", "b"]);
+        // The same two were put side by side again meanwhile.
+        let mut splits = pair();
+        let mut taken = splits.take_away("b", &[]);
+        splits.beside("a", "b");
+        assert!(!splits.put_back(taken.remove(0), Some("b"), none));
+        assert_eq!(splits.all.len(), 1);
+    }
+
+    /// Undone in the order they went, not the last one first.
+    #[test]
+    fn a_chat_does_not_bring_back_one_that_is_away() {
+        let mut splits = pair();
+        splits.beside("b", "c");
+        let mut a = splits.take_away("a", &[]);
+        let mut c = splits.take_away("c", &[]);
+        assert!(splits.put_back(a.remove(0), Some("b"), |id| id == "c"));
+        assert_eq!(splits.shown().unwrap().chats, ["a", "b"]);
+        assert!(!splits.put_back(c.remove(0), Some("b"), none));
+        assert_eq!(splits.shown().unwrap().chats, ["a", "b", "c"]);
+        // Whichever goes first, each has its own place.
+        for (first, second) in [("a", "b"), ("b", "c"), ("c", "b"), ("b", "a")] {
+            let mut splits = pair();
+            splits.beside("b", "c");
+            let one = splits.take_away(first, &[]);
+            let two = splits.take_away(second, &one);
+            for taken in one.into_iter().chain(two) {
+                splits.put_back(taken, None, |id| id == second);
+            }
+            assert_eq!(splits.all[0].chats, ["a", "b", "c"], "{first} {second}");
+        }
+        // Alone, it waits for another.
+        let mut splits = pair();
+        let a = splits.take_away("a", &[]).remove(0);
+        assert!(!splits.can_return(&a, |id| id == "b"));
+        assert!(splits.can_return(&a, none));
     }
 
     #[test]
