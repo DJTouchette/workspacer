@@ -6,6 +6,7 @@ pub mod auth;
 pub mod backend;
 pub mod cli;
 pub mod client;
+pub mod desktop;
 mod diagnostics;
 pub mod federation;
 pub mod mcp;

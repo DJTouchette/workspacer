@@ -473,7 +473,7 @@ impl Workspace {
         if linked {
             self.open_feature(Screen::PullRequest, window, cx);
         } else if self.view.may_call(methods::PR_GET) && self.view.may_call(methods::PR_THREADS) {
-            self.reviews.selected = Some(Item {
+            let item = Item {
                 link: link.clone(),
                 created_at: 0,
                 projects: self
@@ -481,7 +481,15 @@ impl Workspace {
                     .map(|(cwd, _)| cwd)
                     .into_iter()
                     .collect(),
-            });
+            };
+            let asked = item.clone();
+            if self.ask_window(window, cx, move |this, window, cx| {
+                this.reviews.selected = Some(asked);
+                this.open_feature(Screen::PullRequests, window, cx);
+            }) {
+                return;
+            }
+            self.reviews.selected = Some(item);
             self.open_feature(Screen::PullRequests, window, cx);
         } else {
             cx.open_url(&link.url);
