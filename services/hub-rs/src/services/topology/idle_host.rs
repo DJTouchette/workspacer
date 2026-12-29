@@ -1126,6 +1126,20 @@ pub mod sockets {
         map
     }
 
+    /// Every listening TCP socket whose process this user may look at: its
+    /// address and that process.
+    #[cfg(target_os = "linux")]
+    pub fn listening() -> Vec<(std::net::SocketAddr, u32)> {
+        let owners = owners();
+        [("tcp", "/proc/net/tcp"), ("tcp6", "/proc/net/tcp6")]
+            .into_iter()
+            .filter_map(|(proto, path)| Some((proto, std::fs::read_to_string(path).ok()?)))
+            .flat_map(|(proto, text)| parse_table(proto, &text))
+            .filter(|socket| socket.state == "LISTEN")
+            .filter_map(|s| Some((s.local.parse().ok()?, owners.get(&s.inode)?.0)))
+            .collect()
+    }
+
     #[cfg(target_os = "linux")]
     pub fn report() -> Value {
         let mut all = Vec::new();

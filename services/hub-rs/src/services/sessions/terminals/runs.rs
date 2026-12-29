@@ -199,6 +199,18 @@ impl Terminals {
         Ok(json!({"sessionId":session,"state":"started"}))
     }
 
+    /// The project command each terminal was started for: the project and the
+    /// command's name.
+    pub(crate) async fn commands(&self) -> BTreeMap<String, (String, String)> {
+        let runs = self.runs.0.lock().await;
+        runs.iter()
+            .map(|(key, run)| {
+                let command = (key.project.clone(), key.name.clone());
+                (run.session.clone(), command)
+            })
+            .collect()
+    }
+
     async fn shell_lives(&self, session: &str) -> bool {
         self.engine
             .request(Command::Request {

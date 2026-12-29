@@ -77,6 +77,7 @@ mod quoting;
 mod reactions;
 mod resumed_messages;
 mod scrolling;
+mod servers;
 mod session_cleanup;
 mod session_controls;
 mod session_list;
@@ -177,6 +178,7 @@ fn passive(command: &Command) -> bool {
         command,
         Command::Request(ContextRequest::Sessions(
             SessionsRequest::Checkpoints { .. }
+                | SessionsRequest::Servers
                 | SessionsRequest::Read { .. }
                 | SessionsRequest::MarkRead { .. }
         ))

@@ -4,7 +4,7 @@
 //! title keeps the tools and those figures.
 use super::*;
 use crate::ui::sessions::background_tasks::background_count;
-use crate::ui::sessions::project_commands;
+use crate::ui::sessions::{project_commands, servers};
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::plan as task_plan;
 
@@ -153,10 +153,12 @@ impl Workspace {
         let picking = { commands.clone() }
             .filter(|_| self.terminal.menu.as_deref() == Some(session.id.as_str()));
         let listed = listed.filter(|_| picking.is_none());
+        let ports = self.session_servers(session.id.as_str());
         // Context stays out: the title's gauge has it.
         let figures = steps.is_some()
             || tasks.is_some()
             || commands.is_some()
+            || !ports.is_empty()
             || session.pull_request.is_some()
             || self.rail_changes(session).is_some();
         let rail = div()
@@ -230,6 +232,31 @@ impl Workspace {
                         .child(icon(Icon::new(IconName::LayoutDashboard), color))
                         .child(div().text_color(rgb(color)).child(running.to_string()))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_tasks(window, cx))),
+                )
+            })
+            .when_some(ports.first().cloned(), |d, first| {
+                let (one, port) = (ports.len() == 1, first.port);
+                let tip = if one {
+                    format!(
+                        "{} listens on port {port}. Open it in the browser",
+                        first.program
+                    )
+                } else {
+                    let all: Vec<_> = ports.iter().map(|s| s.port.to_string()).collect();
+                    format!("Running servers on ports {}", all.join(", "))
+                };
+                let label = if one { port as usize } else { ports.len() };
+                d.child(
+                    cell("rail-live-servers", tip.into())
+                        .child(icon(servers::icon(), p.success))
+                        .child(div().text_color(rgb(p.success)).child(label.to_string()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if one {
+                                this.open_in_browser_pane(&first.url(), window, cx)
+                            } else {
+                                this.open_feature(Screen::Servers, window, cx)
+                            }
+                        })),
                 )
             })
             .when(commands.is_some(), |d| {

@@ -342,6 +342,7 @@ async fn a_saved_command_runs_in_a_terminal_of_its_own() {
         serde_json::to_string(&json!({"scripts": {project.to_str().unwrap(): [
             {"name": "where", "command": "echo \"at=$(basename $PWD) of=$(basename $SOURCE)\""},
             {"name": "serve", "command": "sleep 300"},
+            {"name": "web", "command": "exec python3 -m http.server 0 --bind 127.0.0.1"},
         ]}}))
         .unwrap(),
     )
@@ -438,6 +439,27 @@ async fn a_saved_command_runs_in_a_terminal_of_its_own() {
     let (fresh, state) = run("serve", &worktree, true).await;
     assert_eq!(state, "started");
     assert_ne!(fresh, serving);
+
+    // A command that opens a port is listed with it, and as whose it is.
+    let (web, _) = run("web", &worktree, false).await;
+    let server = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let answer = client.call("sessions.servers", json!({})).await.unwrap();
+            let servers = answer["servers"].as_array().unwrap().clone();
+            if let Some(server) = servers.into_iter().find(|s| s["terminalId"] == *web) {
+                return server;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(server["program"], "http.server");
+    assert_eq!(server["exposed"], false);
+    assert_eq!(server["command"]["name"], "web");
+    assert_eq!(server["folder"], json!(worktree));
+    let port = server["port"].as_u64().unwrap() as u16;
+    std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     // One the user ended starts over.
     client
         .call(
