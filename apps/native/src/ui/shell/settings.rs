@@ -1826,10 +1826,23 @@ impl Workspace {
         )
     }
 
+    fn acp_agents_entry(&self, cx: &mut Context<Self>) -> Entry {
+        Entry::new(
+            SettingsSection::Providers,
+            "acp-agents",
+            "Your own agents",
+            "Any coding agent that speaks the Agent Client Protocol (ACP). Each one shows in the model menu of a new session.",
+            "acp agent client protocol gemini custom own add remove command arguments environment env test acp.agents",
+            Layout::Block,
+            self.render_acp_agents(cx),
+        )
+    }
+
     fn agents_search_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
         use SettingsSection as S;
         let mut entries = vec![self.default_agent_entry(cx), self.agent_setup_entry(cx)];
         entries.push(self.launch_profiles_entry(cx));
+        entries.push(self.acp_agents_entry(cx));
         for (provider, title, description, id) in [
             (
                 Provider::Claude,
@@ -2141,6 +2154,11 @@ impl Workspace {
                         "DEFAULTS",
                         Some("This device"),
                         vec![self.default_agent_entry(cx), self.agent_setup_entry(cx)],
+                    ))
+                    .child(self.settings_group(
+                        "MORE AGENTS",
+                        HUB_OWNER,
+                        vec![self.acp_agents_entry(cx)],
                     ))
                     .child(self.settings_group(
                         "SESSION NAMING & DIAGNOSTICS",

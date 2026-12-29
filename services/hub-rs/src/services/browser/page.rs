@@ -19,7 +19,7 @@ const SAID: usize = 1_000;
 /// How much of a page one picture shows, in CSS pixels.
 pub(super) const TALLEST: f64 = 12_000.0;
 /// The longest side of a picture: more is scaled down by whoever looks at it.
-const LONGEST: f64 = 1_568.0;
+pub(super) const LONGEST: f64 = 1_568.0;
 const LONGEST_WHOLE: f64 = 8_000.0;
 /// Base64 of a PNG that is sent as a JPEG instead, and the most of any.
 const PNG_LIMIT: usize = 1_500_000;
@@ -591,18 +591,31 @@ impl Page {
         if !(width >= 1.0 && height >= 1.0) {
             bail!("There is nothing to take a picture of there.");
         }
-        let full = height;
-        let (width, height) = (width.min(TALLEST), height.min(TALLEST));
-        let longest = if whole { LONGEST_WHOLE } else { LONGEST };
-        let shrink = (longest / width.max(height)).min(1.0);
         let density = window[2]
             .as_f64()
             .filter(|ratio| *ratio > 0.0)
             .unwrap_or(1.0);
+        let longest = if whole { LONGEST_WHOLE } else { LONGEST };
+        let beyond = whole || node.is_some();
+        self.capture((x, y, width, height), beyond, longest, density)
+            .await
+    }
+
+    /// A picture of a part of the page, in CSS pixels from its top left.
+    pub(super) async fn capture(
+        &self,
+        (x, y, width, height): (f64, f64, f64, f64),
+        beyond: bool,
+        longest: f64,
+        density: f64,
+    ) -> Result<Picture> {
+        let full = height;
+        let (width, height) = (width.min(TALLEST), height.min(TALLEST));
+        let shrink = (longest / width.max(height)).min(1.0);
         let take = |format: &'static str, quality: u32, shrink: f64| {
             let mut params = json!({
                 "format": format,
-                "captureBeyondViewport": whole || node.is_some(),
+                "captureBeyondViewport": beyond,
                 "clip": {"x": x, "y": y, "width": width, "height": height, "scale": shrink / density},
             });
             if format == "jpeg" {
@@ -662,7 +675,7 @@ fn element(value: &Value) -> Element {
 }
 
 /// The value of a script's result, or what it threw.
-fn answer(mut result: Value) -> Result<Value> {
+pub(super) fn answer(mut result: Value) -> Result<Value> {
     if let Some(thrown) = result.get("exceptionDetails") {
         let said = thrown["exception"]["description"]
             .as_str()

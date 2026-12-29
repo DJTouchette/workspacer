@@ -550,6 +550,7 @@ fn check(node: &Value) -> (Check, Outcome) {
             .as_str()
             .filter(|url| !url.is_empty())
             .map(str::to_owned),
+        id: None,
     };
     (check, outcome)
 }
