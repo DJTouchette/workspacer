@@ -717,6 +717,7 @@ fn policy_check(policy: &Value, head: &str, builds: &str) -> Option<(Check, Outc
         url: context["buildId"]
             .as_u64()
             .map(|id| format!("{builds}{id}")),
+        id: None,
     };
     Some((check, outcome))
 }
@@ -735,6 +736,7 @@ fn commit_status(status: &Value) -> Option<(Check, Outcome)> {
             .unwrap_or("Status")
             .to_owned(),
         url: status["targetUrl"].as_str().map(str::to_owned),
+        id: None,
     };
     Some((check, outcome))
 }

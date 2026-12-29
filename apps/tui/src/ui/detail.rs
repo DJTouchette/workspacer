@@ -62,10 +62,10 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     if let Some(p) = stats.context_pct {
         lines.push(kv(t, "context", &format!("{p:.0}%")));
     }
-    if let Some(c) = stats.cost {
+    if let Some(cost) = stats.cost_label() {
         // "est" is not decoration: this is a local rate-table estimate, not a
         // billed figure, and it should never be read as one.
-        lines.push(kv(t, "cost", &format!("${c:.2} est")));
+        lines.push(kv(t, "cost", &format!("{cost} est")));
     }
     // Prompt cache, when the provider reported it. A provider that itemizes
     // nothing gets no line at all rather than a row of zeros.

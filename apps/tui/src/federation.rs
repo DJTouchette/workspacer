@@ -283,6 +283,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
             .and_then(Value::as_u64)
             .filter(|l| *l > 0),
         cost_usd: u.get("costUSD").and_then(Value::as_f64).unwrap_or(0.0),
+        priced_cost_usd: u.get("pricedCostUSD").and_then(Value::as_f64),
         // The hub passes the prompt-cache split through under its own key with
         // its sub-keys unchanged, so it maps straight across. Absent stays
         // absent: a remote peer that reported no cache data must not arrive
