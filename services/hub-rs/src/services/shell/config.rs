@@ -33,20 +33,6 @@ pub fn deep_merge(target: &Value, source: &Value) -> Value {
     output
 }
 
-/// Keys that only the owner may change, in sections others may save.
-const HOST_TRUSTED_KEYS: &[(&str, &str)] = &[
-    ("agents", "binaries"),
-    ("claude", "profiles"),
-    ("terminal", "shell"),
-    ("terminal", "shells"),
-    ("editor", "terminalCommand"),
-    // A host the hub itself calls, for as long as it is awake.
-    ("server", "heartbeatUrl"),
-    // How long a quiet agent keeps its process: the user's call, not
-    // the agent's.
-    ("sessions", "idleShutdownMinutes"),
-];
-
 pub fn drop_host_trusted(mut partial: Value) -> Value {
     if let Some(root) = partial.as_object_mut() {
         root.remove("updates");
@@ -80,9 +66,27 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // afterwards of what an agent did there. allowAllSites answers for
         // the user which sites an agent opens. The agent does none of it.
         root.remove("browser");
-        for &(section, key) in HOST_TRUSTED_KEYS {
-            if let Some(map) = root.get_mut(section).and_then(Value::as_object_mut) {
-                map.remove(key);
+        for (section, key) in [
+            ("agents", "binaries"),
+            ("claude", "profiles"),
+            ("terminal", "shell"),
+            ("terminal", "shells"),
+            ("editor", "terminalCommand"),
+            // A host the hub itself calls, for as long as it is awake.
+            ("server", "heartbeatUrl"),
+            // How long a quiet agent keeps its process: the user's call, not
+            // the agent's.
+            ("sessions", "idleShutdownMinutes"),
+        ] {
+            match root.get_mut(section) {
+                Some(Value::Object(map)) => {
+                    map.remove(key);
+                }
+                // Merged, it would replace the section, the guarded key too.
+                Some(_) => {
+                    root.remove(section);
+                }
+                None => {}
             }
         }
     }
@@ -92,12 +96,21 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
 /// `projects.<path>.worktreeSetup` as only the owner may change it: each entry
 /// is shell text the hub runs in a new worktree. `projects` is replaced
 /// wholesale, and a client sends all of it back to rename or pin one, so the
-/// stored commands are put back rather than dropped with what was sent.
-fn keep_worktree_setup(current: &Value, partial: &mut Value) {
+/// stored commands are put back rather than dropped with what was sent. A
+/// save that would remove a project that has some is refused, as for a
+/// selected workflow ([`preserve_workflows`]).
+fn keep_worktree_setup(current: &Value, partial: &mut Value) -> Result<()> {
     const KEY: &str = "worktreeSetup";
     let Some(projects) = partial.get_mut("projects").and_then(Value::as_object_mut) else {
-        return;
+        return Ok(());
     };
+    for (path, project) in current["projects"].as_object().into_iter().flatten() {
+        let kept = projects.get(path).is_some_and(Value::is_object);
+        let some = project[KEY].as_array().is_some_and(|c| !c.is_empty());
+        if some && !kept {
+            bail!("{path} has worktree setup commands: only the hub's owner can remove it");
+        }
+    }
     for (path, project) in projects {
         let Some(project) = project.as_object_mut() else {
             continue;
@@ -107,6 +120,7 @@ fn keep_worktree_setup(current: &Value, partial: &mut Value) {
             None => project.remove(KEY),
         };
     }
+    Ok(())
 }
 
 /// What a caller other than the hub owner reads in place of each
@@ -183,21 +197,13 @@ pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<V
     if !partial.is_object() {
         bail!("config patch must be an object");
     }
+    // On what was sent, so removing a selection is refused, not ignored.
+    preserve_workflows(current, &mut partial)?;
     if !owner {
-        // A section that is not an object would replace the stored one, and
-        // its host-trusted key with it.
-        if let Some((section, _)) = HOST_TRUSTED_KEYS.iter().find(|(section, _)| {
-            partial
-                .get(*section)
-                .is_some_and(|value| !value.is_object() && !value.is_null())
-        }) {
-            bail!("config section must be an object: {section}");
-        }
         partial = drop_host_trusted(partial);
-        keep_worktree_setup(current, &mut partial);
+        keep_worktree_setup(current, &mut partial)?;
     }
     keep_redacted_env(current, &mut partial);
-    preserve_workflows(current, &mut partial)?;
     let mut merged = deep_merge(current, &partial);
     for pointer in ["/ui/customThemes", "/claude/budgets", "/projects"] {
         if let Some(value) = partial.pointer(pointer) {

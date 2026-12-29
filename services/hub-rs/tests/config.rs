@@ -84,6 +84,7 @@ fn only_the_owner_changes_a_projects_worktree_setup_commands() {
         "/repo": {"label": "Renamed", "worktreeSetup": evil},
         "/plain": {"label": "Plain", "worktreeSetup": evil},
         "/new": {"label": "New", "worktreeSetup": evil},
+        "/gone": {},
     }});
     assert_eq!(
         merge_patch(&current, patch.clone(), false).unwrap()["projects"],
@@ -91,8 +92,23 @@ fn only_the_owner_changes_a_projects_worktree_setup_commands() {
             "/repo": {"label": "Renamed", "worktreeSetup": ["make deps"]},
             "/plain": {"label": "Plain"},
             "/new": {"label": "New"},
+            "/gone": {"worktreeSetup": ["true"]},
         })
     );
+    // Without them the save would erase the owner's commands: refused.
+    for projects in [
+        json!({}),
+        json!({"/repo": "x", "/gone": {}}),
+        json!({"/repo/": {"label": "Repo"}, "/gone": {}}),
+    ] {
+        let patch = json!({"projects": projects});
+        assert!(
+            merge_patch(&current, patch.clone(), false).is_err(),
+            "{patch}"
+        );
+        assert!(merge_patch(&current, patch, true).is_ok());
+    }
+    let current = json!({"projects": {"/repo": current["projects"]["/repo"], "/plain": {}}});
     // Left out or null, the stored commands stay as well.
     for entry in [
         json!({"label": "R"}),
@@ -1360,8 +1376,8 @@ fn only_the_owner_replaces_a_section_that_holds_a_host_trusted_key() {
     let current = json!({"sessions": {"idleShutdownMinutes": 0}, "agents": {"binaries": {}}});
     for value in [json!([]), json!("x"), json!(false)] {
         for section in ["sessions", "agents"] {
-            let partial = json!({section: value});
-            assert!(merge_patch(&current, partial, false).is_err());
+            let kept = merge_patch(&current, json!({section: value}), false).unwrap();
+            assert_eq!(kept, merge_patch(&current, json!({}), false).unwrap());
         }
     }
     let kept = merge_patch(
