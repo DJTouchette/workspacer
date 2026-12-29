@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, sync::Arc, time::Duration};
 use workspacer_hub::services::workspace::search::search;
 
 fn git_init(dir: &Path) {
@@ -293,4 +293,197 @@ async fn a_pattern_that_cannot_be_searched_says_why() {
         request["cwd"] = json!(dir.path());
         assert_eq!(search(request).await.unwrap_err().to_string(), reason);
     }
+}
+
+/// A line of a and b in no order: a pattern that repeats itself over it has
+/// nothing it can learn from what came before.
+fn mixed(length: usize) -> String {
+    let mut seed = 1u32;
+    (0..length)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            if seed >> 31 == 0 { 'a' } else { 'b' }
+        })
+        .collect()
+}
+
+/// One line no search gets through quickly, in very many files (all links to
+/// a few): it would run into its deadline, and can stop between any two.
+const SLOW: &str = "[ab]*a[ab]{900}c";
+fn slow_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let line = mixed(6_000);
+    for folder in 0..60 {
+        let folder = dir.path().join(folder.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("0"), &line).unwrap();
+        for n in 1..1_000 {
+            std::fs::hard_link(folder.join("0"), folder.join(n.to_string())).unwrap();
+        }
+    }
+    dir
+}
+
+/// A search that has to wait for its turn, or not.
+async fn has_room(hub: &workspacer_hub::client::Client, dir: &Path, within: u64) -> bool {
+    let request = json!({"cwd":dir,"query":"needle"});
+    let within = Duration::from_secs(within);
+    hub.call_with_timeout("search.project", request, within)
+        .await
+        .is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_nobody_waits_for_stops_and_makes_room_for_others() {
+    use workspacer_hub::{Hub, Options, client::Client};
+    let slow = slow_project();
+    let small = tempfile::tempdir().unwrap();
+    let request = json!({"cwd":slow.path(),"query":SLOW,"regex":true});
+    for ending in ["cancelled", "disconnected", "expired"] {
+        let mut options = Options::default().handler("search.project", |_, p| search(p));
+        if ending == "expired" {
+            options.call_timeout = Duration::from_secs(4);
+        }
+        let hub = Hub::start(options).unwrap();
+        hub.ready().await.unwrap();
+        let caller = Arc::new(Client::connect(&hub.handle()).await.unwrap());
+        let other = Client::connect(&hub.handle()).await.unwrap();
+        // As many as may run at once.
+        let mut waiting = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let (caller, request) = (caller.clone(), request.clone());
+            waiting.spawn(async move { caller.call("search.project", request).await });
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!has_room(&other, small.path(), 1).await, "all four run");
+        match ending {
+            "cancelled" => waiting.abort_all(),
+            "disconnected" => {
+                // The connection goes with its last user.
+                drop(caller);
+                waiting.abort_all();
+            }
+            _ => {
+                let answer = waiting.join_next().await.unwrap().unwrap();
+                assert!(answer.unwrap_err().to_string().contains("timed out"));
+            }
+        }
+        // Left alone they would hold every place until their fifteen seconds
+        // are over.
+        assert!(has_room(&other, small.path(), 8).await, "{ending}");
+        hub.shutdown().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_gives_its_place_back_however_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "needle").unwrap();
+    for _ in 0..6 {
+        assert_eq!(
+            matches(&found(dir.path(), json!({"query":"needle"})).await).len(),
+            1
+        );
+        let wrong = json!({"cwd":dir.path(),"query":"(","regex":true});
+        assert!(search(wrong).await.is_err());
+        let gone = json!({"cwd":dir.path().join("gone"),"query":"needle"});
+        assert!(search(gone).await.is_err());
+        let dropped = search(json!({"cwd":dir.path(),"query":"needle"}));
+        let _ = tokio::time::timeout(Duration::from_micros(200), dropped).await;
+    }
+    let again = found(dir.path(), json!({"query":"needle"}));
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(matches(&again.unwrap()).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_pattern_on_one_long_line_does_not_hold_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "ab ".repeat(50) + "c\n").unwrap();
+    std::fs::write(dir.path().join("long.txt"), mixed(2_000_000)).unwrap();
+    let started = std::time::Instant::now();
+    let request = json!({"query":"[ab]*a[ab]{2000}c|b c$","regex":true});
+    let reply = found(dir.path(), request).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(17),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(files(&reply), ["a.txt"], "what it had found is not lost");
+}
+
+#[tokio::test]
+async fn a_file_with_a_line_too_long_to_search_is_counted_not_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: usize| {
+        let text = format!("needle first\n{}needle", "x".repeat(bytes));
+        std::fs::write(dir.path().join(name), text).unwrap();
+    };
+    // A big bundle on one line is searched all the same.
+    write("bundle.js", 1_500_000);
+    let reply = found(dir.path(), json!({"query":"needle"})).await;
+    assert_eq!(matches(&reply).len(), 2);
+    assert_eq!(reply["skipped"], Value::Null);
+    write("data.json", 5_000_000);
+    let reply = found(dir.path(), json!({"query":"needle"})).await;
+    assert_eq!(matches(&reply).len(), 3, "what came before the line counts");
+    assert_eq!(reply["skipped"], 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn links_out_of_the_project_are_not_followed_and_a_linked_project_is_searched() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "needle").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("own.txt"), "needle").unwrap();
+    symlink(outside.path(), project.join("folder")).unwrap();
+    symlink(outside.path().join("secret.txt"), project.join("file.txt")).unwrap();
+    let link = home.path().join("link");
+    symlink(&project, &link).unwrap();
+    for root in [&project, &link] {
+        let all = json!({"query":"needle","includeHidden":true,"includeIgnored":true});
+        let reply = found(root, all).await;
+        assert_eq!(files(&reply), ["own.txt"]);
+        // Files are named where they really are.
+        let file = project.canonicalize().unwrap().join("own.txt");
+        assert_eq!(reply["results"][0]["file"], json!(file));
+    }
+}
+
+/// Runs itself again in another folder, with a global ignore file of its own:
+/// both belong to the process.
+#[tokio::test]
+async fn a_persons_own_ignore_file_counts_from_the_project() {
+    const CHILD: &str = "WKS_TEST_IGNORE_PROJECT";
+    if let Some(project) = std::env::var_os(CHILD) {
+        let reply = found(Path::new(&project), json!({"query":"needle"})).await;
+        assert_eq!(files(&reply), ["sub/build.log"]);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, config) = (dir.path().join("project"), dir.path().join("config"));
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::create_dir_all(config.join("git")).unwrap();
+    std::fs::write(config.join("git/ignore"), "/build.log\n").unwrap();
+    git_init(&project);
+    for name in ["build.log", "sub/build.log"] {
+        std::fs::write(project.join(name), "needle").unwrap();
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "search::a_persons_own_ignore_file_counts_from_the_project",
+        ])
+        .env(CHILD, &project)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
 }

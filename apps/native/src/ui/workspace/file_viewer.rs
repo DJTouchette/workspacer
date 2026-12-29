@@ -644,17 +644,37 @@ impl PreviewPane {
         cx.notify();
     }
 
+    /// Say something in the window this editor is in.
+    pub(in crate::ui) fn explain(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        if self.presentation == Presentation::Window {
+            self.notice = Some(text.into());
+            cx.notify();
+        } else {
+            self.workspace_call_app(cx, move |ws, cx| {
+                ws.extras.notice = text.into();
+                cx.notify();
+            });
+        }
+    }
+
     /// Show a line of a file: by moving there when it is the file already
-    /// open (and maybe edited), else by opening it.
+    /// open (and maybe edited), else by opening it. `also` is another path
+    /// to the same file.
     pub(in crate::ui) fn open_place(
         &mut self,
         target: FileTarget,
+        also: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let named = |path: &str| {
+            let path = links::normalize(path);
+            path == links::normalize(&target.path)
+                || also.as_deref().is_some_and(|p| path == links::normalize(p))
+        };
         let open = self.editor.is_some()
             && self.shown == self.state.number
-            && self.target().is_some_and(|t| t.path == target.path);
+            && self.target().is_some_and(|t| named(&t.path));
         match target.line.filter(|_| open) {
             Some(line) => self.go_to_line(line, target.column, window, cx),
             None => self.open_guarded(target, Navigation::Forward, window, cx),
@@ -1896,7 +1916,7 @@ impl Render for PreviewPane {
             }))
             .on_action(cx.listener(|this, _: &ViewerFind, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &SearchProject, window, cx| {
-                this.focus_project_search(window, cx)
+                this.start_project_search(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ViewerSave, _, cx| this.save(false, cx)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

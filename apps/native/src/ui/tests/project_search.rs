@@ -356,3 +356,79 @@ fn search_is_offered_only_where_the_hub_has_it_and_the_files_are_here(cx: &mut T
     settle(&mut visual);
     assert!(shown(&mut visual, "project-search"));
 }
+
+#[gpui::test]
+fn a_match_in_a_file_opened_through_a_link_moves_there_and_keeps_its_edits(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    // The session works in a link to /work/proj, where the hub says files are.
+    show(&workspace, &mut visual, on("/link"));
+    let target = file_target("/link/src/a.rs");
+    let text = "let needle = 1;\n".repeat(50);
+    let loaded = json!({"contents": text, "size": text.len()});
+    preview_state(&workspace, &mut visual, "a", target, 1, false, None, loaded);
+    settle(&mut visual);
+    let pane = pane_of(&workspace, &visual);
+    visual.update(|window, cx| {
+        let editor = pane.read(cx).editor().unwrap();
+        editor.update(cx, |editor, cx| editor.insert("// mine ", window, cx));
+    });
+    visual.run_until_parked();
+    assert!(pane.read_with(&visual, |pane, _| pane.dirty()));
+    visual.simulate_keystrokes("ctrl-shift-f");
+    visual.run_until_parked();
+    settle(&mut visual);
+    visual.simulate_input("needle");
+    let query = pause(&mut visual, &mut commands).remove(0);
+    let reply = json!({"results":[found("src/a.rs", &[30]), found("src/b.rs", &[2])],
+        "truncated":false,"skipped":1});
+    answer(&workspace, &mut visual, &query, 1, reply);
+    assert!(
+        status(&workspace, &visual).contains(&"Some files could not be searched in full.".into())
+    );
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(opened(&mut commands).is_none(), "it is open already");
+    pane.read_with(&visual, |pane, cx| {
+        let editor = pane.editor().unwrap().read(cx);
+        assert_eq!(editor.cursor_position().line, 29);
+        assert!(editor.value().contains("// mine "));
+        assert!(pane.dirty());
+    });
+    assert!(!shown(&mut visual, "file-viewer-prompt-discard"));
+    // Another file still asks about the edits first.
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    assert!(opened(&mut commands).is_none());
+    assert!(shown(&mut visual, "file-viewer-prompt-discard"));
+}
+
+#[gpui::test]
+fn the_shortcut_in_the_editor_says_when_the_hub_has_no_search(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    let mut view = on("/work/proj");
+    view.shell.methods = Some(Arc::new(vec!["fs.listEntries".into()]));
+    show(&workspace, &mut visual, view);
+    let loaded = json!({"contents": "needle\n", "size": 7});
+    let target = file_target("/work/proj/a.rs");
+    preview_state(&workspace, &mut visual, "a", target, 1, false, None, loaded);
+    settle(&mut visual);
+    let pane = pane_of(&workspace, &visual);
+    visual.update(|window, cx| pane.read(cx).focus_content(window, cx));
+    visual.simulate_keystrokes("ctrl-shift-f");
+    visual.run_until_parked();
+    let still = visual.update(|window, cx| {
+        let pane = pane.read(cx);
+        pane.has_focus(window, cx) && !pane.search_focused_for_test(window, cx)
+    });
+    assert!(still, "the keyboard stays with the file");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.notice,
+            "This hub doesn’t offer search in files."
+        );
+    });
+}

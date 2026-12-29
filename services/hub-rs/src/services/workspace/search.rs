@@ -1,6 +1,10 @@
 //! `search.project`: text search in a folder, with ripgrep's own library
 //! (its walker, matcher and searcher) running in this process. Nothing has to
-//! be installed for it, and a search stops the moment its caller goes away.
+//! be installed for it. A search whose caller cancels, disconnects or gives
+//! up stops at the next file, read or match (the broker drops its future;
+//! see `STOPS_WITH_ITS_CALL`). A pattern working through one line cannot be
+//! stopped, so lines and patterns are bounded, and the answer never waits
+//! for one past the deadline.
 use crate::Registrar;
 use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
@@ -26,12 +30,21 @@ use workspacer_kernel::methods;
 const DEFAULT_RESULTS: usize = 500;
 /// A search answers with what it has found by then.
 const SEARCH_WITHIN: Duration = Duration::from_secs(15);
-/// Searches running at once; more wait their turn.
+/// How long after the deadline the search is waited for before what it has
+/// found is taken: a thread may be deep in one line.
+const SETTLE_WITHIN: Duration = Duration::from_millis(250);
+/// Searches running at once; more wait their turn. A search holds its place
+/// until its last thread has ended, whoever still waits for it.
 static RUNNING: Semaphore = Semaphore::const_new(4);
 /// Threads one search reads files on.
 const MAX_THREADS: usize = 6;
-/// A line longer than this ends the search of its file.
-const LONGEST_LINE: usize = 32 * 1024 * 1024;
+/// A line longer than this ends the search of its file, which the reply then
+/// counts as `skipped`. Ordinary minified files are well below it; what a
+/// slow pattern costs on one line, which nothing can interrupt, grows with it.
+const LONGEST_LINE: usize = 2 * 1024 * 1024;
+/// Memory a compiled pattern may take, which bounds its cost per character.
+/// `\w{50}`, any letter of any language fifty times, takes nearly 3 MiB.
+const PATTERN_SIZE: usize = 4 * 1024 * 1024;
 /// Characters of the line in `text`.
 const TEXT_CHARS: usize = 300;
 /// Characters of the line in a `preview`, and how many come before the match
@@ -63,7 +76,9 @@ struct Query {
 }
 
 /// Search `cwd` for `query`. Answers `{results: [{file, path, matches}],
-/// truncated}`, files in path order; `timedOut` says the time ran out first.
+/// truncated}`, files in path order; `timedOut` says the time ran out first,
+/// and `skipped` how many files or folders could not be read to their end (no
+/// access, or a line over [`LONGEST_LINE`]), so may hold more.
 /// A match is `{line, column, text}`: `column` counts bytes from 1 in the
 /// line as it is in the file, `text` is the start of the trimmed line. With
 /// `preview` it also has `character` (`column` in characters), and `preview`,
@@ -127,11 +142,24 @@ pub async fn search(params: Value) -> Result<Value> {
     });
     // Dropped with this future when the caller cancels or disconnects.
     let _cancel = StopOnDrop(stop.clone());
-    tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        run(&cwd, &query, &matcher, &stop)
-    })
-    .await?
+    let found = Arc::new(Mutex::new(Found::default()));
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let (root, results, stopping) = (cwd.clone(), found.clone(), stop.clone());
+    // A thread of its own: the runtime waits for its blocking ones when it
+    // shuts down, and this may outlast the answer.
+    std::thread::Builder::new()
+        .name("project-search".into())
+        .spawn(move || {
+            let _slot = slot;
+            run(&root, &query, &matcher, &stopping, &results);
+            let _ = done.send(());
+        })?;
+    match tokio::time::timeout_at((deadline + SETTLE_WITHIN).into(), finished).await {
+        Ok(ended) => ended.map_err(|_| anyhow!("The search failed."))?,
+        Err(_) => stop.late.store(true, Ordering::Relaxed),
+    }
+    let found = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(reply(&cwd, found, stop.late.load(Ordering::Relaxed)))
 }
 
 /// Why a search ends early.
@@ -187,7 +215,7 @@ fn matcher(query: &Query) -> Result<RegexMatcher> {
         .ban_byte(Some(0))
         // The library's defaults suit a program of its own, not this one:
         // the second is a cache per thread.
-        .size_limit(10 * 1024 * 1024)
+        .size_limit(PATTERN_SIZE)
         .dfa_size_limit(32 * 1024 * 1024)
         .build(&query.text)
         .map_err(|error| anyhow!(refusal(error.kind())))
@@ -217,12 +245,17 @@ struct Found {
     files: Vec<(PathBuf, Vec<Value>)>,
     total: usize,
     truncated: bool,
+    /// Files and folders that could not be read to their end.
+    skipped: usize,
 }
 
-fn run(cwd: &Path, query: &Query, matcher: &RegexMatcher, stop: &Stop) -> Result<Value> {
+fn run(cwd: &Path, query: &Query, matcher: &RegexMatcher, stop: &Stop, found: &Mutex<Found>) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
     let mut walk = WalkBuilder::new(cwd);
-    walk.threads(threads)
+    // The person's own ignore file counts from the project, not from
+    // wherever this program was started.
+    walk.current_dir(cwd)
+        .threads(threads)
         .hidden(!query.include_hidden)
         // Git's own folder is never searched, whatever an ignore file in
         // the project says about it.
@@ -236,19 +269,20 @@ fn run(cwd: &Path, query: &Query, matcher: &RegexMatcher, stop: &Stop) -> Result
     } else {
         walk.add_custom_ignore_filename(".rgignore");
     }
-    let found = Mutex::new(Found::default());
+    let skip = || found.lock().unwrap_or_else(|e| e.into_inner()).skipped += 1;
     walk.build_parallel().run(|| {
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .binary_detection(BinaryDetection::quit(0))
             .heap_limit(Some(LONGEST_LINE))
             .build();
-        let found = &found;
+        let skip = &skip;
         Box::new(move |entry| {
             if stop.now() {
                 return WalkState::Quit;
             }
             let Ok(entry) = entry else {
+                skip();
                 return WalkState::Continue;
             };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -258,16 +292,21 @@ fn run(cwd: &Path, query: &Query, matcher: &RegexMatcher, stop: &Stop) -> Result
                 return WalkState::Continue;
             };
             let Ok(file) = File::open(entry.path()) else {
+                skip();
                 return WalkState::Continue;
             };
             let mut lines = Lines {
                 matcher,
                 preview: query.preview,
                 limit: query.limit,
+                stop,
                 matches: Vec::new(),
             };
-            // A file that cannot be read to its end keeps what it matched.
-            let _ = searcher.search_reader(matcher, Stoppable(file, stop), &mut lines);
+            let read = searcher.search_reader(matcher, Stoppable(file, stop), &mut lines);
+            // It keeps what it matched up to there.
+            if read.is_err() && !stop.now() {
+                skip();
+            }
             // A path that is not text could not be opened by name.
             if lines.matches.is_empty() || relative.to_str().is_none() {
                 return WalkState::Continue;
@@ -289,19 +328,23 @@ fn run(cwd: &Path, query: &Query, matcher: &RegexMatcher, stop: &Stop) -> Result
             }
         })
     });
-    let mut found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+}
+
+fn reply(cwd: &Path, mut found: Found, late: bool) -> Value {
     found.files.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<Value> = found
         .files
         .into_iter()
         .map(|(path, matches)| json!({"file":cwd.join(&path),"path":path,"matches":matches}))
         .collect();
-    let late = stop.late.load(Ordering::Relaxed);
     let mut reply = json!({"results":files,"truncated":found.truncated || late});
     if late {
         reply["timedOut"] = json!(true);
     }
-    Ok(reply)
+    if found.skipped > 0 {
+        reply["skipped"] = json!(found.skipped);
+    }
+    reply
 }
 
 /// Collects one file's matches: one per match, not per line.
@@ -309,6 +352,7 @@ struct Lines<'a> {
     matcher: &'a RegexMatcher,
     preview: bool,
     limit: usize,
+    stop: &'a Stop,
     matches: Vec<Value>,
 }
 
@@ -323,7 +367,7 @@ impl Sink for Lines<'_> {
         let room = (self.limit - self.matches.len()).saturating_add(1);
         self.matcher.find_iter(bytes, |span| {
             spans.push((span.start(), span.end()));
-            spans.len() < room
+            spans.len() < room && !self.stop.now()
         })?;
         if spans.is_empty() {
             spans.push((0, 0));
@@ -461,14 +505,42 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "needle\n").unwrap();
         let query = query("needle");
         let matcher = matcher(&query).unwrap();
-        let late = run(dir.path(), &query, &matcher, &stop(Duration::ZERO)).unwrap();
+        let run = |stop: &Stop| {
+            let found = Mutex::new(Found::default());
+            run(dir.path(), &query, &matcher, stop, &found);
+            let late = stop.late.load(Ordering::Relaxed);
+            reply(dir.path(), found.into_inner().unwrap(), late)
+        };
+        let late = run(&stop(Duration::ZERO));
         assert_eq!(late["timedOut"], true);
         assert_eq!(late["truncated"], true);
         let dropped = Arc::new(stop(Duration::from_secs(60)));
         drop(StopOnDrop(dropped.clone()));
         let mut read = Stoppable(File::open(dir.path().join("a.txt")).unwrap(), &dropped);
         assert!(read.read(&mut [0; 8]).is_err(), "even inside a file");
-        let nothing = run(dir.path(), &query, &matcher, &dropped).unwrap();
+        let nothing = run(&dropped);
         assert_eq!(nothing, json!({"results":[],"truncated":false}));
+    }
+
+    #[test]
+    fn ordinary_patterns_fit_the_size_a_pattern_may_have() {
+        let words: Vec<String> = (0..500).map(|n| format!("identifier_{n}")).collect();
+        for pattern in [
+            r"\w{50}",
+            r"\p{L}{50}",
+            r"\b\w+\s*\([^)]{0,200}\)",
+            r"(?:\d{1,3}\.){3}\d{1,3}",
+            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+            &words.join("|"),
+        ] {
+            let query = Query {
+                regex: true,
+                ignore_case: true,
+                whole_word: true,
+                ..query(pattern)
+            };
+            assert!(matcher(&query).is_ok(), "{pattern:.60}");
+        }
+        assert!(matcher(&query(&"long literal ".repeat(300))).is_ok());
     }
 }

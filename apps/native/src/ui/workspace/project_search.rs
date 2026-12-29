@@ -9,14 +9,15 @@ use gpui::{AnyElement, HighlightStyle, ScrollStrategy, StyledText, Task};
 use gpui_component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::{Sizable, tooltip::Tooltip};
 use std::{ops::Range, rc::Rc, time::Duration};
-use wks_native::conversation::links::{FileTarget, Link, tool_file};
+use wks_native::conversation::links::{FileTarget, Link, join_within, tool_file};
 use wks_native::kernel::methods;
 use wks_native::requests::{ContextRequest, WorkspaceRequest};
-use wks_native::workspace::search::{LineMatch, Matches, Options, Query};
+use wks_native::workspace::search::{FileMatches, LineMatch, Matches, Options, Query};
 
 /// How long typing pauses before the hub is asked.
 pub(in crate::ui) const SEARCH_AFTER: Duration = Duration::from_millis(250);
 const ROW_HEIGHT: f32 = 24.;
+const NOT_OFFERED: &str = "This hub doesn’t offer search in files.";
 /// Characters shown before a match, which may be far along its line.
 const BEFORE_MATCH: usize = 14;
 
@@ -125,10 +126,10 @@ impl ProjectSearch {
     }
 
     /// Row `ix`'s file and line, a file's own row standing for its first.
-    fn at(&self, ix: usize) -> Option<(&str, &LineMatch)> {
+    fn at(&self, ix: usize) -> Option<(&FileMatches, &LineMatch)> {
         let (file, line) = *self.rows.get(ix)?;
         let file = self.matches()?.files.get(file)?;
-        Some((&file.file, file.lines.get(line.unwrap_or(0))?))
+        Some((file, file.lines.get(line.unwrap_or(0))?))
     }
 
     fn step(&mut self, step: isize) {
@@ -165,6 +166,20 @@ impl PreviewPane {
             .input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// The shortcut pressed in the editor: like [`Self::focus_project_search`],
+    /// or why not, where it can be seen from here.
+    pub(in crate::ui) fn start_project_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_offered(cx) {
+            self.focus_project_search(window, cx);
+        } else {
+            self.explain(NOT_OFFERED, cx);
+        }
     }
 
     pub(in crate::ui) fn restore_search(
@@ -294,7 +309,10 @@ impl PreviewPane {
             return;
         };
         let (line, character) = (found.line, found.character);
-        if let Link::File(target) = tool_file("", file, Some(line)) {
+        // The hub names files where they really are, which a folder reached
+        // through a link does not: the open file may be named either way.
+        let listed = join_within(self.explorer_root(), &file.path);
+        if let Link::File(target) = tool_file("", &file.file, Some(line)) {
             self.search.cursor = ix;
             self.search.opened = Some(ix);
             self.open_place(
@@ -302,6 +320,7 @@ impl PreviewPane {
                     column: character,
                     ..target
                 },
+                listed,
                 window,
                 cx,
             );
@@ -539,6 +558,9 @@ impl PreviewPane {
         if matches.timed_out {
             lines.push("It took too long, so some files were not searched.".into());
         }
+        if matches.skipped {
+            lines.push("Some files could not be searched in full.".into());
+        }
         if !query.include_ignored {
             lines.push("Git-ignored files are left out.".into());
         }
@@ -654,7 +676,7 @@ impl Workspace {
             return;
         }
         if !self.view.may_call(methods::SEARCH_PROJECT) {
-            self.extras.notice = "This hub doesn’t offer search in files.".into();
+            self.extras.notice = NOT_OFFERED.into();
             cx.notify();
             return;
         }

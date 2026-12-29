@@ -92,9 +92,15 @@ accepted work beyond its caller, and actual engine observations fence teardown.
 ## Search in a project's files
 
 `search.project` (`workspace/search.rs`) runs ripgrep's libraries (`ignore`,
-`grep-*`) in the hub, so no `rg` has to be installed. Dropping the call (a
-cancelled or disconnected caller) stops the walk and the file being read; after
-15 seconds it answers with what it has, `truncated` and `timedOut`. A match's
+`grep-*`) in the hub, so no `rg` has to be installed. The broker lets a local
+handler run to its end when its caller cancels, disconnects or times out,
+because a write must; only the reads in `STOPS_WITH_ITS_CALL`
+(`runtime/broker.rs`), so far this one, are aborted. That stops a search at the
+next file, read or match. Nothing can stop a pattern inside one line, so lines
+(2 MiB) and patterns are bounded, and after 15 seconds the call answers with
+what it has, `truncated` and `timedOut`, while the search keeps its permit
+until its last thread ends. A file with a longer line, or that cannot be read,
+is searched up to there and counted in `skipped`. A match's
 `column` counts bytes in the untrimmed line and `text` is cut at 300
 characters, so neither can place the match in the text shown: ask for
 `preview`, whose `start`/`end` are characters of the cut it returns. `.git` is

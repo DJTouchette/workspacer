@@ -51,6 +51,8 @@ pub struct Matches {
     pub truncated: bool,
     /// The hub stopped looking before it had been through every file.
     pub timed_out: bool,
+    /// Some files could not be read to their end, so may hold more.
+    pub skipped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -111,6 +113,7 @@ impl Matches {
             files,
             truncated: reply["truncated"] == true,
             timed_out: reply["timedOut"] == true,
+            skipped: reply["skipped"].as_u64().is_some_and(|files| files > 0),
         })
     }
 }

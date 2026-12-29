@@ -985,7 +985,7 @@
       },
       "query": {
         "kind": "regex",
-        "reason": "compiled in process by ripgrep's grep-regex library, never an argv or a path; with regex:true it is a real pattern, but the engine is linear-time (Rust regex, no backtracking), its compiled size is capped, and the search is time-bounded and stops when its caller goes away"
+        "reason": "compiled in process by ripgrep's grep-regex library, never an argv or a path; with regex:true it is a real pattern, but the engine is linear-time (Rust regex, no backtracking), its compiled size and the length of a line are capped, the call answers within its time limit, at most four searches run at once, and the broker aborts one whose caller cancels, disconnects or times out (it stops at the next file, read or match, not inside a line)"
       }
     },
     "files.receiveUpload": {

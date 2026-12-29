@@ -463,7 +463,8 @@ pub enum Request {
         include_ignored: bool,
     },
     /// Text search in a project's files on the session's machine. A newer
-    /// one takes its place, which stops it on the hub too.
+    /// one takes its place, which cancels the call, and the hub then stops
+    /// searching (an older hub goes on to its end).
     SearchProject(crate::workspace::search::Query),
     /// The pictures a previewed Markdown document shows, read on the
     /// session's machine by `fs.readImage` (bounded in number and size) and
