@@ -13,9 +13,7 @@ use std::{
 
 const FILE: &str = "instance.json";
 /// Where this run's hub and engine listen, beside its token in the data
-/// folder's config directory. Written at every start: the saved `hub-port` is
-/// only the port this install would like. The TUI reads it too
-/// (`apps/tui/src/running_app.rs`).
+/// folder's config directory (written by `services/hub-rs/src/desktop.rs`).
 const PORTS_FILE: &str = "running-ports.json";
 const TIMEOUT: Duration = Duration::from_millis(750);
 
@@ -113,26 +111,35 @@ pub struct Endpoint {
     pub token: Option<String>,
 }
 
-/// Record where this run listens (see [`running`]).
-pub fn record_ports(config: &Path, hub: u16, engine_api: u16) -> std::io::Result<()> {
-    let record = serde_json::json!({"hub": hub, "engineApi": engine_api});
-    let staged = config.join(format!("{PORTS_FILE}.{}", std::process::id()));
-    std::fs::write(&staged, record.to_string())?;
-    std::fs::rename(&staged, config.join(PORTS_FILE))
+/// Whether `workspacer service` runs the hub of the app with this `config`:
+/// it holds this file locked for as long as it does
+/// (`services/hub-rs/src/cli/background.rs`).
+fn service_running(config: &Path) -> bool {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(config.join("background-hub.lock"))
+        .is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
-/// The app running from `directory`, if one is. Both its window port and its
-/// hub must answer, so a crashed run's record never sends this install's
-/// token to whatever took the hub port since.
+/// The app running from `directory`, if one is, or its hub alone as a service.
+/// The hub must answer, and so must the app's window port or the service's
+/// lock be held: a crashed run's record never sends this install's token to
+/// whatever took the hub port since.
 pub fn running(directory: &Path) -> Option<Endpoint> {
     let read = |path: std::path::PathBuf| -> Option<serde_json::Value> {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     };
     let config = directory.join("config");
-    let window = u16::try_from(read(directory.join(FILE))?["port"].as_u64()?).ok()?;
-    let hub = u16::try_from(read(config.join(PORTS_FILE))?["hub"].as_u64()?).ok()?;
-    for port in [window, hub] {
-        TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), TIMEOUT).ok()?;
+    let port =
+        |record: Option<serde_json::Value>, key: &str| u16::try_from(record?[key].as_u64()?).ok();
+    let answers = |port: u16| {
+        TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), TIMEOUT).is_ok()
+    };
+    let window = || port(read(directory.join(FILE)), "port").is_some_and(answers);
+    let hub = port(read(config.join(PORTS_FILE)), "hub")?;
+    if !((service_running(&config) || window()) && answers(hub)) {
+        return None;
     }
     Some(Endpoint {
         bus_url: format!("ws://127.0.0.1:{hub}/bus"),
@@ -163,7 +170,8 @@ mod tests {
         assert_eq!(running(&dir), None, "nothing was ever started");
         let hub = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = hub.local_addr().unwrap().port();
-        record_ports(&config, port, 1).unwrap();
+        let record = serde_json::json!({"hub": port, "engineApi": 1});
+        std::fs::write(config.join(PORTS_FILE), record.to_string()).unwrap();
         assert_eq!(running(&dir), None, "no window owns the folder");
         let Claim::Owner(requests) = claim(&dir) else {
             panic!("owns the folder")
@@ -176,6 +184,13 @@ mod tests {
             })
         );
         assert!(requests.try_recv().is_err(), "looking raises no window");
+        // With no window: only while the service holds its lock.
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        assert_eq!(running(&dir), None);
+        let lock = std::fs::File::create(config.join("background-hub.lock")).unwrap();
+        assert_eq!(running(&dir), None, "a service that is gone left the file");
+        lock.lock().unwrap();
+        assert!(running(&dir).is_some());
         drop(hub);
         assert_eq!(running(&dir), None, "its hub is gone");
         std::fs::remove_dir_all(dir).unwrap();

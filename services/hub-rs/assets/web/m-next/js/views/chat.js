@@ -13,6 +13,7 @@ import { chatRows, isNewLine, transcriptBlocks, askText, sentHtml, switchHtml, t
 import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js';
 import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
+import { mountMatch } from './match.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
@@ -47,7 +48,8 @@ const GLANCE_MS = 5 * 60000;
 // A connection that dropped for no longer than this missed nothing.
 const BLIP_MS = 30000;
 
-export function mount(root, ctx, sessionId) {
+/** `params`: `q` and `at` of a message to open at (search.js). */
+export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   root.innerHTML = `<div class="screen chat">
     <div class="chattop">
       <button class="ibtn round" data-back aria-label="Back">${ic('chevron-left', 's20')}</button>
@@ -77,13 +79,19 @@ export function mount(root, ctx, sessionId) {
   const editedByKey = new Map();
   let attach = [], attachSeq = 0;
   let sending = false;
+  let gone = false;   // left: an answer still on its way moves nothing here
   let shown = WINDOW, hiddenBlocks = 0, growOnLoad = false, drawn = false;
   let total = 0, lead = 0;   // blocks in the whole transcript; elements drawn above the window's first
+  const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
+  // With a few blocks above it, so arriving does not itself load more.
+  const reveal = (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } };
+  const match = mountMatch({ at: Number(params.get('at')) || 0, q: params.get('q') || '', scroll, tx, pin, elementOf, reveal, loadOlder: () => loadOlder(sessionId), again: () => renderTranscript() });
+  // Capturing: before the pill moves the reader itself.
+  dock.addEventListener('click', (e) => { if (e.target.closest('.turnnav')) match.stop(); }, true);
+  // It opens there once: Back to this chat, or a reload, is not another search.
+  if (match.seeking) history.replaceState(history.state, '', '#/s/' + encodeURIComponent(sessionId));
   const nav = mountTurnNav({
-    dock, scroll, pin,
-    elementOf: (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]),
-    // With a few blocks above it, so arriving does not itself load more.
-    reveal: (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } },
+    dock, scroll, pin, elementOf, reveal,
     older: () => convOf(sessionId),
     loadOlder: () => loadOlder(sessionId),
   });
@@ -310,7 +318,7 @@ export function mount(root, ctx, sessionId) {
     }
     if (!isLive(s) && !isPaused(s) && canResume(s)) {
       ok = await act.resumeWith(sessionId, text);
-      if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
+      if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
     } else {
       ok = await act.send(sessionId, text);
       // The hub started the assistant afresh: follow the message there.
@@ -318,7 +326,7 @@ export function mount(root, ctx, sessionId) {
         const list = pendingSends.get(ok) || [];
         list.push({ text, at: Date.now(), steers: false, had: 0 });
         pendingSends.set(ok, list);
-        clearSent(raw, went, ok); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return;
+        clearSent(raw, went, ok); sending = false; if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return;
       }
     }
     sending = false;
@@ -329,6 +337,7 @@ export function mount(root, ctx, sessionId) {
       clearSent(raw, went);
       justSent = true;
       nav.letGo();
+      match.stop();
       pin.pin();
     }
     render();
@@ -424,7 +433,7 @@ export function mount(root, ctx, sessionId) {
   }
   /** Go to the unseen line, once, unless it is on the screen already. */
   function goToNew(ix) {
-    if (!land || !read.unseen) { land = false; return; }
+    if (!land || !read.unseen || match.seeking || match.landed) { land = false; return; }
     if (!pin.pinned) { land = false; return; }
     const el = ix >= 0 && tx.children[ix - hiddenBlocks + lead];
     if (!el) return;   // an older page is on its way
@@ -440,7 +449,7 @@ export function mount(root, ctx, sessionId) {
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
-    const asks = [];
+    const asks = [], marks = [];
     const shape = { working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), switched: !!s.continuesFrom };
     const rows = chatRows(turns, shape);
     today = dayOf(Date.now());
@@ -455,7 +464,7 @@ export function mount(root, ctx, sessionId) {
       day = last || day;
       return lines;
     }) : [];
-    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
+    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
       reactions: byMessage(st.reactions), picking,
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
     // Sent messages wait here until the transcript acknowledges them.
@@ -478,13 +487,15 @@ export function mount(root, ctx, sessionId) {
       if (before.error) above.push(`<div class="empty"><p class="t-error">Could not load the earlier part: ${esc(before.error)}</p></div>`);
       before.parts.forEach((part, i) => {
         if (part.cut) above.push('<div class="partcut muted">Older messages of this part are in its History</div>');
-        const said = [], from = above.length;
-        above.push(...transcriptBlocks(part.turns, { s: part.s, asks: said, open, editedByKey, working: false, simple: simpleChat(), partial: part.cut, switched: i > 0, lines: partLines[i], today }));
-        for (const a of said) a.block += from;
+        const said = [], began = [], from = above.length;
+        above.push(...transcriptBlocks(part.turns, { s: part.s, asks: said, marks: began, said: match.wanted, open, editedByKey, working: false, simple: simpleChat(), partial: part.cut, switched: i > 0, lines: partLines[i], today }));
+        for (const a of [...said, ...began]) a.block += from;
+        above.marks = [...(above.marks || []), ...began];
         above.asks = [...(above.asks || []), ...said];
         above.push(switchHtml(i + 1 < before.parts.length ? before.parts[i + 1].s : s));
       });
-      for (const a of asks) a.block += above.length;
+      for (const a of [...asks, ...marks]) a.block += above.length;
+      marks.unshift(...(above.marks || []));
       asks.unshift(...(above.asks || []));
       blocks.unshift(...above);
     }
@@ -519,6 +530,7 @@ export function mount(root, ctx, sessionId) {
     }
     goToNew(fresh);
     nav.update(asks);
+    if (match.seeking) match.update(marks, st, turns);
     // A short transcript cannot be scrolled toward its top: fill the screen.
     if ((hiddenBlocks || st.hasOlder) && scroll.scrollHeight <= scroll.clientHeight * 1.5) setTimeout(backfill);
   }
@@ -848,6 +860,7 @@ export function mount(root, ctx, sessionId) {
   }
 
   function render() {
+    if (gone) return;
     const s = sessions.get(sessionId);
     if (!s) {
       // A reseed can drop the row for a moment: keep what is already drawn.
@@ -864,7 +877,7 @@ export function mount(root, ctx, sessionId) {
   watchConversation(sessionId);
   renderAtts();
   render();
-  pin.pin();
+  if (!match.landed) pin.pin();
   const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); markSeen(sessionId); if (dayOf(Date.now()) !== today) renderTranscript(); } }, 1000);
   document.addEventListener('visibilitychange', renderTranscript);
   return {
@@ -872,7 +885,7 @@ export function mount(root, ctx, sessionId) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { gone = true; clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

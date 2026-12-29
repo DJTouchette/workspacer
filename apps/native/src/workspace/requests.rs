@@ -1340,40 +1340,53 @@ async fn save_project(
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
     // registry transaction, so a slow host never holds the write lock and a
     // failed download saves nothing rather than a half-applied identity.
-    let resolved;
-    let change = match change {
-        crate::workspace::projects::Patch::Identity(identity) => {
-            let mut identity = identity.normalized()?;
-            if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
-                let stored = backend
-                    .call(
-                        methods::UI_DOWNLOAD_PROJECT_ICON,
-                        json!({"url":identity.favicon}),
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
-                let ack = Ack::parse(&stored);
-                ensure!(
-                    !ack.refused(),
-                    "Couldn't download the icon: {}",
-                    ack.error().unwrap_or("refused")
-                );
-                identity.icon_file = StoredIcon::parse(&stored)
-                    .file
-                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
-                identity = identity.normalized()?;
-            }
-            resolved = crate::workspace::projects::Patch::Identity(identity);
-            &resolved
-        }
-        other => other,
-    };
+    let change = &with_icon(backend, change).await?;
     let mut revision = backend.project_write().await;
     let current = backend.call(methods::CONFIG_GET, json!({})).await?;
     let partial = crate::workspace::projects::patch(&current, path, change)?;
     let saved = backend.call(methods::CONFIG_SAVE, partial).await?;
     crate::workspace::projects::verify(&saved, path, change)?;
     Ok(project_snapshot(&saved, &mut revision))
+}
+
+/// `change` with a new icon URL downloaded by the hub.
+async fn with_icon(
+    backend: &Backend,
+    change: &crate::workspace::projects::Patch,
+) -> Result<crate::workspace::projects::Patch> {
+    use crate::workspace::projects::Patch;
+    let identity = match change {
+        Patch::Identity(identity) => identity,
+        Patch::Settings(changes) => {
+            let mut done = Vec::new();
+            for change in changes {
+                done.push(Box::pin(with_icon(backend, change)).await?);
+            }
+            return Ok(Patch::Settings(done));
+        }
+        other => return Ok(other.clone()),
+    };
+    let mut identity = identity.normalized()?;
+    if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
+        let stored = backend
+            .call(
+                methods::UI_DOWNLOAD_PROJECT_ICON,
+                json!({"url":identity.favicon}),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
+        let ack = Ack::parse(&stored);
+        ensure!(
+            !ack.refused(),
+            "Couldn't download the icon: {}",
+            ack.error().unwrap_or("refused")
+        );
+        identity.icon_file = StoredIcon::parse(&stored)
+            .file
+            .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
+        identity = identity.normalized()?;
+    }
+    Ok(Patch::Identity(identity))
 }
 
 /// Compare and write under the owning host's file lock. The distinct method
