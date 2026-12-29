@@ -370,6 +370,26 @@ impl Session {
         crate::topology::federation::read_only_lookout(self.id.as_str(), self.lookout)
     }
 
+    /// The folder it runs in, keyed to its machine: what requests about its
+    /// files name ([`crate::topology::federation::place`]). `cwd` is the path
+    /// as that machine writes it, for showing. Empty when the session's
+    /// machine names a folder that is not its own.
+    pub fn folder(&self) -> String {
+        use crate::topology::federation::{place, same_machine};
+        let folder = place(self.id.as_str(), self.cwd.as_str());
+        match same_machine(self.id.as_str(), &folder) {
+            true => folder,
+            false => String::new(),
+        }
+    }
+
+    /// The folder it runs in, when that is a folder of this machine: for what
+    /// runs here and cannot be asked of a linked one.
+    pub fn folder_here(&self) -> Option<String> {
+        let here = crate::topology::federation::host_of(self.id.as_str()).is_none();
+        (here && !self.cwd.as_str().is_empty()).then(|| self.cwd.to_string())
+    }
+
     /// Why this session is read-only here ([`Self::read_only_here`]).
     pub fn read_only_notice(&self) -> Option<String> {
         let host = crate::topology::federation::host_of(self.id.as_str())?;
@@ -642,6 +662,24 @@ const MOST_AT_ONCE: usize = 32;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_session_has_no_folder_on_a_machine_that_is_not_its_own() {
+        let folder = |id: &str, cwd: &str| {
+            let session = Session {
+                id: id.into(),
+                cwd: cwd.into(),
+                ..Default::default()
+            };
+            session.folder()
+        };
+        assert_eq!(folder("s1", "/w"), "/w");
+        assert_eq!(folder("hub:studio/s1", "/w"), "hub:studio//w");
+        for cwd in ["hub:pc//w", "", "w"] {
+            assert_eq!(folder("hub:studio/s1", cwd), "", "{cwd}");
+        }
+        assert_eq!(folder("s1", "hub:pc//w"), "");
+    }
+
     #[test]
     fn an_alert_says_what_is_wanted_in_one_short_line() {
         let asking = |document: serde_json::Value| Session {
