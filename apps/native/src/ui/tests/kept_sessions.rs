@@ -283,7 +283,10 @@ fn a_refused_resume_restores_the_draft_where_it_was_written(cx: &mut TestAppCont
             this.update_view(Arc::new(other), window, cx);
             this.update_view(Arc::new(refused("b")), window, cx);
             assert_eq!(this.composer.read(cx).value(), "", "not the open one's");
-            assert_eq!(this.drafts.get("a").map(String::as_str), Some("carry on"));
+            assert_eq!(
+                this.unsent().drafts.get("a").map(String::as_str),
+                Some("carry on")
+            );
         })
     });
 }
@@ -418,6 +421,26 @@ fn resuming_a_paused_claude_auto_session_keeps_auto_mode(cx: &mut TestAppContext
     assert_eq!(request.provider, "claude");
     assert_eq!(request.permission, wks_native::launch::Permission::Auto);
     assert_eq!(request.params().unwrap()["permissionMode"], "auto");
+}
+
+#[test]
+fn resuming_a_codex_session_keeps_its_access_level() {
+    use wks_native::launch::Permission;
+    for (mode, access) in [
+        ("read-only", Permission::ReadOnly),
+        ("workspace", Permission::Workspace),
+        ("network", Permission::ReadOnly),
+        ("ask", Permission::Ask),
+        ("", Permission::Ask),
+        ("yolo", Permission::FullAccess),
+    ] {
+        let mut paused = session("a", "stopped");
+        paused.provider = "codex".into();
+        paused.permission_mode = mode.into();
+        let request = crate::ui::sessions::kept::resume_request(&paused, "go on".into());
+        assert_eq!(request.permission, access, "{mode}");
+        assert_eq!(request.params().unwrap()["skipPermissions"], mode == "yolo");
+    }
 }
 
 /// The conversation of the selected session, read: `texts` as agent rows.
@@ -717,7 +740,7 @@ fn a_form_resume_with_no_conversation_reads_ended(cx: &mut TestAppContext) {
         let kept = if this.view.is_selected("a") && !this.new_session {
             this.composer.read(cx).value().to_string()
         } else {
-            this.drafts.get("a").cloned().unwrap_or_default()
+            this.unsent().drafts.get("a").cloned().unwrap_or_default()
         };
         assert!(kept.contains("carry on"), "prompt kept: {kept:?}");
     });
@@ -1393,9 +1416,9 @@ fn a_resumes_attachments_go_with_it_and_come_back_refused(cx: &mut TestAppContex
     visual.update(|_, cx| {
         workspace.update(cx, |this, _| {
             let files = vec![file("plan.pdf")];
-            this.extras.attachments.insert("a".into(), files);
+            this.unsent_mut().attachments.insert("a".into(), files);
             let quotes = vec!["a passage".to_owned()];
-            this.extras.quotes.insert("a".into(), quotes);
+            this.unsent_mut().quotes.insert("a".into(), quotes);
         })
     });
     send_text(&workspace, &mut visual, "read this");
@@ -1404,7 +1427,8 @@ fn a_resumes_attachments_go_with_it_and_come_back_refused(cx: &mut TestAppContex
     // Attached for the next message while the resume is out.
     visual.update(|_, cx| {
         workspace.update(cx, |this, _| {
-            let files = this.extras.attachments.get_mut("a").unwrap();
+            let mut unsent = this.unsent_mut();
+            let files = unsent.attachments.get_mut("a").unwrap();
             files.push(file("next.pdf"));
         })
     });
@@ -1412,8 +1436,8 @@ fn a_resumes_attachments_go_with_it_and_come_back_refused(cx: &mut TestAppContex
     next.sessions.roster = Arc::new(vec![session("a", "responding")]);
     show(&workspace, &mut visual, next.clone());
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.attachments["a"], [file("next.pdf")]);
-        assert!(this.extras.quotes["a"].is_empty());
+        assert_eq!(this.unsent().attachments["a"], [file("next.pdf")]);
+        assert!(this.unsent().quotes["a"].is_empty());
     });
     let message = creates[0].message.clone();
     push_rows(
@@ -1428,10 +1452,10 @@ fn a_resumes_attachments_go_with_it_and_come_back_refused(cx: &mut TestAppContex
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value(), "read this");
         assert_eq!(
-            this.extras.attachments["a"],
+            this.unsent().attachments["a"],
             [file("plan.pdf"), file("next.pdf")]
         );
-        assert_eq!(this.extras.quotes["a"], ["a passage"]);
+        assert_eq!(this.unsent().quotes["a"], ["a passage"]);
     });
 }
 
@@ -1541,7 +1565,10 @@ fn a_resume_refused_while_another_session_is_shown_keeps_its_message(cx: &mut Te
             crate::ui::sessions::kept::NO_CONVERSATION_FOUND
         );
         assert_eq!(this.status_of(a, this.palette()).0, "Ended");
-        assert_eq!(this.drafts.get("b").map(String::as_str), Some("for b"));
+        assert_eq!(
+            this.unsent().drafts.get("b").map(String::as_str),
+            Some("for b")
+        );
     });
 }
 
@@ -1757,7 +1784,10 @@ fn a_replaced_managers_message_is_followed_to_its_successor(cx: &mut TestAppCont
     let gone = settled(&gone, 1, "n", Fate::NoConversation);
     show(&workspace, &mut visual, gone);
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.drafts.get("n").map(String::as_str), Some("carry on"));
-        assert!(!this.drafts.contains_key("m"));
+        assert_eq!(
+            this.unsent().drafts.get("n").map(String::as_str),
+            Some("carry on")
+        );
+        assert!(!this.unsent().drafts.contains_key("m"));
     });
 }

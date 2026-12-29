@@ -11,6 +11,7 @@
 //! never dropped silently: opening another file, closing, or a new chat link
 //! asks first, and a save refuses to overwrite a file that changed on disk.
 use super::portrait::Dock;
+use super::workspace::project_search::{self, ProjectSearch};
 use super::*;
 use gpui::{AnyElement, KeyDownEvent, Pixels, Subscription, WeakEntity, WindowHandle, deferred};
 use gpui_component::Root;
@@ -120,6 +121,11 @@ pub(in crate::ui) struct PreviewPane {
     /// A quiet confirmation ("Saved") under the header.
     note: Option<SharedString>,
     explorer: ExplorerState,
+    /// Text search in the explorer's folder.
+    pub(in crate::ui) search: ProjectSearch,
+    /// Where the cursor was put since the file was asked for: the header
+    /// names this line, not the one of the request.
+    moved: Option<(u32, Option<u32>)>,
     _editor_watch: Option<Subscription>,
     /// The next redraw for a loading spinner on screen.
     loop_ticker: motion::Ticker,
@@ -196,6 +202,7 @@ pub(in crate::ui) struct Snapshot {
     /// Editor text and its base, when the editor holds a file.
     edit: Option<(String, SharedString)>,
     explorer: ExplorerState,
+    search: project_search::Kept,
 }
 
 impl PreviewPane {
@@ -232,6 +239,8 @@ impl PreviewPane {
             deferred: None,
             note: None,
             explorer: ExplorerState::default(),
+            search: ProjectSearch::new(window, cx),
+            moved: None,
             _editor_watch: None,
             loop_ticker: Default::default(),
             rendered: Default::default(),
@@ -272,6 +281,7 @@ impl PreviewPane {
                 .filter(|_| self.shown == self.state.number)
                 .map(|e| (e.read(cx).value().to_string(), self.base.clone())),
             explorer: self.explorer.clone(),
+            search: self.search.kept(cx),
         }
     }
 
@@ -279,6 +289,7 @@ impl PreviewPane {
     fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         self.history = snapshot.history;
         self.explorer = snapshot.explorer;
+        self.restore_search(snapshot.search, window, cx);
         if let (Some((text, base)), Some(editor)) = (snapshot.edit, self.editor.clone()) {
             self.base = base;
             self.contents = text.clone().into();
@@ -302,6 +313,7 @@ impl PreviewPane {
 
     pub(in crate::ui) fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
+            || self.search.focused(window, cx)
             || self
                 .editor
                 .as_ref()
@@ -345,7 +357,7 @@ impl PreviewPane {
             }
             // The previous file's widgets go now, not when the next one
             // loads: focus must never rest on an editor no longer shown.
-            let focused = self.has_focus(window, cx);
+            let focused = self.has_focus(window, cx) && !self.search.focused(window, cx);
             self.clear_content();
             if focused {
                 window.focus(&self.focus);
@@ -460,6 +472,7 @@ impl PreviewPane {
 
     fn clear_content(&mut self) {
         self.shown = 0;
+        self.moved = None;
         self.editor = None;
         self._editor_watch = None;
         self.base = SharedString::default();
@@ -592,7 +605,7 @@ impl PreviewPane {
         if mode == self.mode || (mode == Mode::Preview && !self.previewable()) {
             return;
         }
-        let focused = self.has_focus(window, cx);
+        let focused = self.has_focus(window, cx) && !self.search.focused(window, cx);
         self.mode = mode;
         // The rendered document shows the text being edited.
         if mode == Mode::Preview
@@ -614,9 +627,66 @@ impl PreviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.go_to_line(line, column, window, cx);
+        self.focus_content(window, cx);
+    }
+
+    fn go_to_line(
+        &mut self,
+        line: u32,
+        column: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_mode(Mode::Source, window, cx);
         self.place_cursor(Some(line), column, window, cx);
-        self.focus_content(window, cx);
+        self.moved = Some((line, column));
+        cx.notify();
+    }
+
+    /// Say something in the window this editor is in.
+    pub(in crate::ui) fn explain(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        if self.presentation == Presentation::Window {
+            self.notice = Some(text.into());
+            cx.notify();
+        } else {
+            self.workspace_call_app(cx, move |ws, cx| {
+                ws.extras.notice = text.into();
+                cx.notify();
+            });
+        }
+    }
+
+    /// Show a line of a file: by moving there when it is the file already
+    /// open (and maybe edited), else by opening it. `also` is another path
+    /// to the same file.
+    pub(in crate::ui) fn open_place(
+        &mut self,
+        target: FileTarget,
+        also: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let named = |path: &str| {
+            let path = links::normalize(path);
+            path == links::normalize(&target.path)
+                || also.as_deref().is_some_and(|p| path == links::normalize(p))
+        };
+        let open = self.editor.is_some()
+            && self.shown == self.state.number
+            && self.target().is_some_and(|t| named(&t.path));
+        match target.line.filter(|_| open) {
+            Some(line) => self.go_to_line(line, target.column, window, cx),
+            None => self.open_guarded(target, Navigation::Forward, window, cx),
+        }
+    }
+
+    pub(in crate::ui) fn workspace(&self) -> Option<Entity<Workspace>> {
+        self.workspace.upgrade()
+    }
+
+    pub(in crate::ui) fn explorer_root(&self) -> &str {
+        &self.explorer.root
     }
 
     /// Ctrl+F from the document: search its source.
@@ -925,8 +995,12 @@ impl PreviewPane {
                 }
             }
         }
+        let moved = root != self.explorer.root;
         self.explorer.root = root.clone();
         self.explorer.open = true;
+        if moved {
+            self.search_moved(cx);
+        }
         self.explore_open_folders(cx);
         // What was listed before may have changed since.
         self.workspace_call_app(cx, move |ws, cx| ws.reread_explorer(&root, cx));
@@ -1472,8 +1546,9 @@ impl Render for PreviewPane {
         let target = self.target().cloned();
         let mut details = vec![];
         if let Some(target) = &target {
-            if let Some(line) = target.line {
-                details.push(match target.column {
+            let asked = target.line.map(|line| (line, target.column));
+            if let Some((line, column)) = self.moved.or(asked) {
+                details.push(match column {
                     Some(column) => format!("Line {line}, column {column}"),
                     None => format!("Line {line}"),
                 });
@@ -1726,6 +1801,7 @@ impl Render for PreviewPane {
             )
             .child(cancel.on_click(cx.listener(|this, _, _, cx| this.pending_cancel(cx))))
         });
+        let searching = self.searching_files(cx);
         let explorer = tree.map(|tree| {
             let pane = cx.entity().downgrade();
             let on_row: explorer::OnRow = std::rc::Rc::new(move |row, window, cx| {
@@ -1736,7 +1812,12 @@ impl Render for PreviewPane {
             div()
                 .id("file-viewer-explorer")
                 .debug_selector(|| "file-viewer-explorer".into())
-                .w(px(EXPLORER_WIDTH))
+                .w(px(if searching {
+                    // Lines of code need more room than file names.
+                    (f32::from(self.width) * 0.5).clamp(EXPLORER_WIDTH, 420.)
+                } else {
+                    EXPLORER_WIDTH
+                }))
                 .flex_shrink_0()
                 .h_full()
                 .flex()
@@ -1767,6 +1848,7 @@ impl Render for PreviewPane {
                             this.workspace_call_app(cx, move |ws, cx| {
                                 ws.set_show_ignored(!show_ignored, cx)
                             });
+                            this.search_soon(cx);
                         })))
                         .child(refresh.on_click(cx.listener(move |this, _, _, cx| {
                             let root = this.explorer.root.clone();
@@ -1774,9 +1856,13 @@ impl Render for PreviewPane {
                                 ws.refresh_explorer(&root, cx)
                             });
                             this.explore_open_folders(cx);
+                            this.search_now(true, cx);
                         }))),
                 )
-                .child(
+                .children(self.render_search_field(p, cx))
+                .child(if searching {
+                    self.render_search_results(p, cx)
+                } else {
                     div()
                         .id("file-viewer-explorer-scroll")
                         .flex_1()
@@ -1790,8 +1876,9 @@ impl Render for PreviewPane {
                             &Default::default(),
                             p,
                             on_row,
-                        )),
-                )
+                        ))
+                        .into_any_element()
+                })
         });
         div()
             .id("file-viewer")
@@ -1828,12 +1915,19 @@ impl Render for PreviewPane {
                 this.set_mode(next, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ViewerFind, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &SearchProject, window, cx| {
+                this.start_project_search(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ViewerSave, _, cx| this.save(false, cx)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // A separate window closes like any window; Esc is for the
                 // editor's search there.
-                if event.keystroke.key == "escape" && this.presentation != Presentation::Window {
+                if event.keystroke.key == "escape" && this.escape_search(window, cx) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && this.presentation != Presentation::Window
+                {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -2022,6 +2116,23 @@ impl Workspace {
             .map_err(|e| e.to_string())?;
         cx.notify();
         Ok(after)
+    }
+
+    /// Run `f` on the editor on screen, in the window it is in.
+    pub(in crate::ui) fn in_viewer_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut PreviewPane, &mut Window, &mut Context<PreviewPane>),
+    ) {
+        if let Some(popout) = &self.chat.viewer.popout {
+            let (handle, pane) = (popout.window, popout.pane.clone());
+            let _ = handle.update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| f(pane, window, cx))
+            });
+        } else if let Some(pane) = self.chat.viewer.pane.clone() {
+            pane.update(cx, |pane, cx| f(pane, window, cx));
+        }
     }
 
     /// Open the editor on a folder (its explorer), keeping any open file.

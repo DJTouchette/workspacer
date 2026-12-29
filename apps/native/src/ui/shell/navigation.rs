@@ -898,6 +898,9 @@ impl Workspace {
             .on_action(chat_action(cx, |this, _: &OpenEditor, window, cx| {
                 this.open_selected_editor(window, cx)
             }))
+            .on_action(chat_action(cx, |this, _: &SearchProject, window, cx| {
+                this.open_project_search(window, cx)
+            }))
             .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx)
             }))

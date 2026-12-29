@@ -36,6 +36,7 @@ fn fixture() -> (Core, Caller) {
         selected_integration: Some("fixture".into()),
         launch_permit: None,
         launch_prepared: false,
+        work: None,
     };
     let mut core = Core::fixture(Options::default());
     core.peers = HashMap::from([(1, peer)]);
@@ -145,6 +146,7 @@ fn cancellation_uses_original_caller_correlation_and_revokes_launch_proof() {
             selected_integration: None,
             launch_permit: None,
             launch_prepared: false,
+            work: None,
         },
     );
     core.cancel_call(2, "caller-request");

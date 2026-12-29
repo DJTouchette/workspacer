@@ -3,6 +3,7 @@
 // (assets/web/m-next/js/actions.js, store.js) against a scripted hub:
 //   - a resume asks for the access the session had, Auto included, on the
 //     session's own provider
+//   - a Codex session keeps its access level, and an unknown one is the least
 //   - which stopped sessions can be resumed from the chat
 //   - a stopped session's model change is said to be for its next start
 //   - archiving a live session ends its agent first, and one that cannot be
@@ -59,6 +60,8 @@ replies.set('sessions.snapshots', () => ({ rows: [
   row('edits', { ...stopped, provider: 'antigravity', settings: { permissionMode: 'acceptEdits' } }),
   row('acp', { ...stopped, provider: 'acp' }),
   row('pi', { ...stopped, provider: 'pi' }),
+  row('kept', { ...stopped, provider: 'codex', settings: { permissionMode: 'ask' }, observedPermissionMode: 'workspace' }),
+  row('newer', { ...stopped, provider: 'codex', settings: { permissionMode: 'network' } }),
   row('live', {}),
   row('stuck', {}),
   row('tree', { cwd: '/trees/app/fix-login', projectCwd: '/w/app' }),
@@ -82,8 +85,8 @@ B.connect();
 const wait = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); };
 await wait(() => socket && socket.readyState === 1);
 if (!S.sessions.size) await S.seed();
-await wait(() => S.sessions.size === 7);
-check('the fleet is read', S.sessions.size === 7, S.sessions.size);
+await wait(() => S.sessions.size === 9);
+check('the fleet is read', S.sessions.size === 9, S.sessions.size);
 const last = (method) => calls.filter((c) => c.method === method).at(-1)?.params || {};
 
 await A.resumeWith('auto', 'go on');
@@ -93,6 +96,19 @@ check('and Accept edits, on its own provider', last('launch.spawn').permissionMo
 check('the hub’s spelling is taken too', A.accessWire('claude', 'accept-edits') === 'acceptEdits');
 check('Codex has no Auto', A.accessWire('codex', 'auto') === 'ask');
 check('Auto can be chosen', A.modesFor('claude').some((m) => m.id === 'auto') && !A.modesFor('codex').some((m) => m.id === 'auto'));
+
+// Codex's two levels of its own: carried as they are, never widened.
+await A.resumeWith('kept', 'go on');
+check('a Codex session at one of its own levels keeps it', last('launch.spawn').permissionMode === 'workspace' && last('launch.spawn').skipPermissions === false, JSON.stringify(last('launch.spawn')));
+await A.resumeWith('newer', 'go on');
+check('a level from a newer release is resumed as Read only', last('launch.spawn').permissionMode === 'read-only' && last('launch.spawn').skipPermissions === false, JSON.stringify(last('launch.spawn')));
+check('and shown as it', A.accessLabel('network', 'codex') === 'Read only' && A.accessLabel('workspace', 'codex') === 'Own folder only' && A.accessLabel('default', 'codex') === 'Ask to approve' && A.accessLabel('', 'codex') === 'Ask to approve');
+check('another agent’s words stay as they were', A.accessLabel('network', 'claude') === 'Ask to approve' && A.accessWire('pi', 'workspace') === 'ask' && A.accessWire('claude', 'read-only') === 'default');
+const ids = (modes) => modes.map((m) => m.id).join();
+const offers = (codexAccess) => ids(A.launchModes('codex', [{ provider: 'codex', found: true, ...(codexAccess ? { codexAccess } : {}) }]));
+check('a new Codex agent is offered the levels its hub lists', offers(['read-only', 'workspace', 'ask', 'yolo']) === 'read-only,workspace,ask,yolo');
+check('an older hub, or one that has not answered, only Ask and Full access', offers() === 'ask,yolo' && ids(A.launchModes('codex', null)) === 'ask,yolo');
+check('a running one all four, and no other agent the two', ids(A.modesFor('codex')) === 'read-only,workspace,ask,yolo' && ids(A.modesFor('pi')) === 'ask,yolo' && !A.modesFor('claude').some((m) => A.sandboxed(m.id)));
 
 const resumable = ['auto', 'edits', 'acp', 'pi', 'live'].filter((id) => S.canResume(S.sessions.get(id)));
 check('every provider the hub resumes can be resumed', resumable.join() === 'auto,edits,acp', resumable.join());

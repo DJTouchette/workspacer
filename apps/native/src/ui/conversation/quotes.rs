@@ -168,11 +168,14 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let quotes = self.extras.quotes.entry(session.to_owned()).or_default();
-        if !quotes.contains(&text) {
-            quotes.push(text);
-            self.keep_drafts_soon(cx);
+        let mut unsent = self.unsent_mut();
+        let quotes = unsent.quotes.entry(session.to_owned()).or_default();
+        if quotes.contains(&text) {
+            return;
         }
+        quotes.push(text);
+        drop(unsent);
+        self.keep_drafts_soon(cx);
     }
 
     /// `r` on a chat selection: quote it.
@@ -266,13 +269,13 @@ impl Workspace {
     }
 
     /// The selected session's draft quotes, for the composer.
-    pub(in crate::ui) fn draft_quotes(&self) -> &[String] {
+    pub(in crate::ui) fn draft_quotes(&self) -> Vec<String> {
         self.view
             .sessions
             .selected
             .as_ref()
-            .and_then(|id| self.extras.quotes.get(id.as_str()))
-            .map_or(&[], Vec::as_slice)
+            .and_then(|id| self.unsent().quotes.get(id.as_str()).cloned())
+            .unwrap_or_default()
     }
 
     /// The draft's quotes above its text: each a card that can be removed.
@@ -308,12 +311,13 @@ impl Workspace {
                         .when(!busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(id) = &this.view.sessions.selected
-                                    && let Some(quotes) = this.extras.quotes.get_mut(id.as_str())
+                                    && let Some(quotes) =
+                                        this.unsent_mut().quotes.get_mut(id.as_str())
                                     && ix < quotes.len()
                                 {
                                     quotes.remove(ix);
-                                    this.keep_drafts_soon(cx);
                                 }
+                                this.keep_drafts_soon(cx);
                                 cx.notify();
                             }))
                         }),

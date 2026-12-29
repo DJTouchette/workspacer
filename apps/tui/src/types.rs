@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
+use workspacer_kernel::CodexAccess;
 pub use workspacer_kernel::{
     HostName, ProfileId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus, Transport,
 };
@@ -437,6 +438,14 @@ pub struct Agent {
     /// tool: waiting between checks, spending no tokens). Still mid-turn.
     #[serde(default, alias = "restingUntil")]
     pub resting_until: Option<i64>,
+    /// The permission mode the engine says the session is in. An engine that
+    /// says it for a Codex session knows every [`CodexAccess`] level; an older
+    /// one says nothing there.
+    #[serde(default, deserialize_with = "lenient")]
+    pub permission_mode: Option<String>,
+    /// The mode the hub has recorded for it: the last switch, else its launch.
+    #[serde(skip)]
+    pub recorded_mode: Option<String>,
     /// How its last turn ended; absent while one runs, and from an older
     /// daemon.
     #[serde(default, alias = "lastTurn", deserialize_with = "last_turn")]
@@ -567,7 +576,36 @@ pub fn question_fingerprint(qs: &[Question]) -> u64 {
     h.finish()
 }
 
+/// A Codex access level as this client words it.
+pub fn access_word(level: CodexAccess) -> &'static str {
+    match level {
+        CodexAccess::ReadOnly => "read only",
+        CodexAccess::Workspace => "own folder only",
+        CodexAccess::Ask | CodexAccess::Full => level.as_str(),
+    }
+}
+
 impl Agent {
+    /// What this Codex session may do without asking, where anything says so.
+    /// A level from a newer release reads as the least one.
+    pub fn codex_access(&self) -> Option<CodexAccess> {
+        let mode = self
+            .permission_mode
+            .as_deref()
+            .or(self.recorded_mode.as_deref())
+            .filter(|mode| !mode.is_empty())?;
+        (self.provider == Provider::Codex).then(|| CodexAccess::read(mode))
+    }
+
+    /// Note a switch the daemon confirmed, ahead of the next read of the row.
+    pub fn note_mode(&mut self, mode: &str) {
+        for known in [&mut self.permission_mode, &mut self.recorded_mode] {
+            if known.is_some() {
+                *known = Some(mode.to_string());
+            }
+        }
+    }
+
     /// A linked machine's Lookout (its assistant): that hub refuses every
     /// control sent over the link, since the link cannot tell the user from
     /// that machine's agents, so this TUI only reads it.

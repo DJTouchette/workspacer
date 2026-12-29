@@ -22,6 +22,7 @@ use super::{Lookout, text_of};
 use crate::{
     Caller, Handle,
     client::Client,
+    services::launch::codex_access,
     services::{
         launch::agent_spawn::SpawnCoordinator,
         sessions::{
@@ -232,6 +233,9 @@ pub(crate) fn row_launch(row: &Value, provider: &str) -> std::result::Result<Val
     spawn["skipPermissions"] = json!(bypass);
     if matches!(provider, "claude" | "antigravity") && !matches!(mode, "yolo" | "ask") {
         spawn["permissionMode"] = json!(mode);
+    }
+    if let Ok(Some(level)) = codex_access::named(provider, mode) {
+        spawn["permissionMode"] = json!(level.as_str());
     }
     if let Some(parent) = SessionRow::new(row)
         .parent()

@@ -8,6 +8,7 @@
 //! Jira project of a ticket the hub has listed. That keeps `UTF-8`, `SHA-256` and `ISO-8601` plain
 //! text for everyone, and for users without Jira nothing links at all.
 use super::tickets::{Category, Summary, TicketList};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -114,14 +115,20 @@ impl PrMatches {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceKind {
     PullRequest,
     Ticket,
+    /// Another session (the `@` menu): the app's key for it, and the line the
+    /// agent is sent about it.
+    Session {
+        key: String,
+        note: String,
+    },
 }
 
-/// One row of the `#` menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the `#` menu, or a session picked in the `@` menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub kind: ChoiceKind,
     /// `#12` or `PROJ-7`.
@@ -162,9 +169,25 @@ impl Choice {
         }
     }
 
+    pub fn session(offer: &super::session_mentions::Offer) -> Self {
+        Self {
+            kind: ChoiceKind::Session {
+                key: offer.key.clone(),
+                note: offer.note.clone(),
+            },
+            label: "Session".into(),
+            title: offer.title.clone(),
+            status: String::new(),
+            finished: !offer.running,
+            insert: offer.insert.clone(),
+            url: String::new(),
+        }
+    }
+
     /// A stable id for the row's element and test selector.
     pub fn id(&self) -> String {
-        match self.kind {
+        match &self.kind {
+            ChoiceKind::Session { key, .. } => format!("session-{key}"),
             ChoiceKind::PullRequest => format!("pr-{}", self.label.trim_start_matches('#')),
             ChoiceKind::Ticket => format!("ticket-{}", self.label),
         }

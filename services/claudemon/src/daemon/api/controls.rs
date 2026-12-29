@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::{extract::Path, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use workspacer_kernel::CodexAccess;
 
 use super::*;
 use crate::protocol::WrapperMessage;
@@ -343,12 +344,17 @@ pub(super) async fn post_permission_mode(
         // `plan` is Codex plan mode, offered only by a live Codex ws driver;
         // every other managed session keeps the plain ask/yolo vocabulary.
         let plan_ok = store.codex_control(&id).is_some();
-        if !matches!(payload.mode.as_str(), "ask" | "yolo") && !(plan_ok && payload.mode == "plan")
-        {
-            let expected = if plan_ok {
-                "'ask', 'yolo' or 'plan'"
-            } else {
-                "'ask' or 'yolo'"
+        let sandboxed = store.has_codex_access(&id);
+        let known = match payload.mode.as_str() {
+            "ask" | "yolo" => true,
+            "plan" => plan_ok,
+            mode => sandboxed && CodexAccess::ALL.iter().any(|level| level.as_str() == mode),
+        };
+        if !known {
+            let expected = match (sandboxed, plan_ok) {
+                (true, _) => "'read-only', 'workspace', 'ask', 'yolo' or 'plan'",
+                (false, true) => "'ask', 'yolo' or 'plan'",
+                (false, false) => "'ask' or 'yolo'",
             };
             return (
                 StatusCode::BAD_REQUEST,
@@ -424,6 +430,13 @@ pub(super) async fn post_permission_mode(
                     "plan mode needs the codex.experimentalApi opt-in and a Codex build with collaboration modes"
                         .to_string(),
                     None,
+                ),
+                PermissionSwitchError::TerminalAccess { current } => (
+                    StatusCode::CONFLICT,
+                    "Codex runs in its own terminal here, which keeps the access it was started \
+                     with — restart the session to change it"
+                        .to_string(),
+                    Some(current.to_string()),
                 ),
                 PermissionSwitchError::ManagedUnavailable { current } => (
                     StatusCode::CONFLICT,
@@ -907,6 +920,55 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(v["ok"], false);
+    }
+
+    #[tokio::test]
+    async fn post_permission_mode_takes_every_codex_access_level() {
+        use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
+        let sid = "access-levels-http-test";
+        let state = test_state();
+        state.store.register_managed(sid, "/tmp/proj", "codex");
+        let _rx = mark_managed(&state.store, sid);
+        let register = |level, terminal| {
+            state.store.register_codex_access(
+                sid,
+                CodexAccessHandle {
+                    live: LiveCodexAccess::new(level),
+                    terminal,
+                },
+            )
+        };
+        let switch = |mode: &str| {
+            let req = post_json(
+                &format!("/sessions/{sid}/permission-mode"),
+                json!({ "mode": mode }),
+            );
+            let state = state.clone();
+            async move {
+                let (status, body) = request(state, req).await;
+                (status, serde_json::from_slice::<Value>(&body).unwrap())
+            }
+        };
+        register(CodexAccess::Ask, None);
+        for level in ["read-only", "workspace", "yolo", "ask"] {
+            let (status, body) = switch(level).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["mode"], level);
+            assert_eq!(
+                state.store.get(sid).unwrap().permission_mode.as_deref(),
+                Some(level)
+            );
+        }
+        let (status, body) = switch("acceptEdits").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("'workspace'"));
+        // Codex's own terminal keeps what it was started with.
+        register(CodexAccess::Workspace, Some(CodexAccess::Workspace));
+        let (status, body) = switch("yolo").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["mode"], "workspace");
+        assert!(body["error"].as_str().unwrap().contains("restart"));
+        crate::providers::codex_rollout::forget_thread(sid);
     }
 
     // --- /model -------------------------------------------------------------

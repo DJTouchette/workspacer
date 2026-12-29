@@ -1373,6 +1373,23 @@ fn permission_mode_message_remembers_mode() {
     assert_eq!(app.toast(), Some("Mode: plan"));
 }
 
+/// A switch shows at once on the row it was made for, in this client's words.
+#[test]
+fn a_codex_access_switch_is_shown_on_its_row() {
+    let mut app = test_app();
+    let row = serde_json::json!({"session_id":"c1","provider":"codex","permission_mode":"ask"});
+    app.set_agents(vec![serde_json::from_value(row).unwrap()]);
+    app.apply_msg(AppMsg::PermissionMode {
+        session_id: "c1".into(),
+        mode: "workspace".into(),
+    });
+    assert_eq!(app.toast(), Some("Mode: own folder only"));
+    assert_eq!(
+        app.agents[0].codex_access(),
+        Some(workspacer_kernel::CodexAccess::Workspace)
+    );
+}
+
 #[tokio::test]
 async fn model_picker_pending_tracks_managed_provider() {
     let mut app = test_app();

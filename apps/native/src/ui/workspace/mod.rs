@@ -13,6 +13,7 @@ pub(super) mod pr_inbox;
 pub(super) mod pr_merge;
 pub(super) mod project_groups;
 pub(super) mod project_links;
+pub(super) mod project_search;
 pub(super) mod projects;
 pub(super) mod pull_request;
 pub(super) mod review;

@@ -65,6 +65,7 @@ mod preferences;
 mod prewarm;
 mod project_groups;
 mod project_registry;
+mod project_search;
 mod prompt_suggestions;
 mod provider_setup;
 mod pull_requests;

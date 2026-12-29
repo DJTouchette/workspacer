@@ -5,6 +5,7 @@
 use tokio_tungstenite::connect_async;
 
 use super::*;
+use crate::providers::codex_rollout;
 use crate::session::conversation::ConversationItem;
 use crate::session::state::{Provider, Transport};
 use crate::session::{ConversationStore, SessionStore};
@@ -28,6 +29,8 @@ pub fn reattach_session(
     };
     let session_id = found.record.session_id.clone();
     let fallback = found.record.transport == SHIM_FALLBACK;
+    // A switch made since the start outlives the engine it was made on.
+    let access = codex_rollout::access_for(&session_id).unwrap_or_else(|| record.access());
     tokio::spawn(async move {
         let thread = crate::providers::codex_rollout::thread_for(&session_id);
         // The fallback's tailer rebuilds its conversation from the rollout.
@@ -71,7 +74,7 @@ pub fn reattach_session(
                         record.effort.clone(),
                         record.context_window,
                         &record.bin,
-                        record.yolo,
+                        access,
                         &record.facade,
                         &record.extras,
                         None,
@@ -109,7 +112,7 @@ pub fn reattach_session(
                         record.effort.clone(),
                         record.context_window,
                         &record.bin,
-                        record.yolo,
+                        access,
                         record.headless,
                         thread,
                         None,
@@ -122,6 +125,7 @@ pub fn reattach_session(
                             ws_url: record.ws_url.clone(),
                             tui,
                             instructions_sent,
+                            started_at: record.access(),
                         }),
                     )
                     .await

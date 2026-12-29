@@ -445,7 +445,7 @@ fn a_fork_from_a_message_brings_it_along_and_a_refused_one_says_so(cx: &mut Test
             "{}",
             this.extras.notice
         );
-        assert!(this.drafts.is_empty());
+        assert!(this.unsent().drafts.is_empty());
     });
     fork(&mut visual);
     request_state(
@@ -457,7 +457,7 @@ fn a_fork_from_a_message_brings_it_along_and_a_refused_one_says_so(cx: &mut Test
     );
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
-            this.drafts.get("b").map(String::as_str),
+            this.unsent().drafts.get("b").map(String::as_str),
             Some("Refactor it")
         )
     });
