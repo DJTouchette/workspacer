@@ -107,6 +107,10 @@ enum Command {
         /// Give the first session a task list, for live rail captures.
         #[arg(long)]
         task_list: bool,
+        /// Every connection's open conversation is being answered all the
+        /// time, to measure chats side by side.
+        #[arg(long)]
+        stream: bool,
     },
     /// Measure the real turn-footer summary path, excluding GPUI layout/GPU work.
     BenchTurnSummary {
@@ -241,6 +245,7 @@ async fn main() -> Result<()> {
             sidebar_mix,
             browser,
             task_list,
+            stream,
         } => {
             let listener = tokio::net::TcpListener::bind(&bind).await?;
             println!("Fixture hub: ws://{}/bus", listener.local_addr()?);
@@ -259,6 +264,7 @@ async fn main() -> Result<()> {
                     sidebar_mix,
                     browser,
                     task_list,
+                    stream,
                 },
             )
             .await?;

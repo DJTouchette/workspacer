@@ -13,6 +13,10 @@ impl Workspace {
         if !self.view.shell.connected || !self.view.may_call(methods::SEARCH_FILES) {
             return None;
         }
+        if self.side_in_use() && self.chat_in_use().is_none() {
+            // It is still opening.
+            return None;
+        }
         let chat = self.chat_in_use().map_or(self, |chat| chat.read(cx));
         if chat.selected_remote() {
             return None;

@@ -114,7 +114,7 @@ reach every chat: one socket left open would keep a sleep-on-idle host awake.
 
 ## Chats side by side
 
-Behind `Settings.side_by_side` (off, not offered in Settings yet). What is kept is
+On by `Settings.side_by_side` (Settings → General). What is kept is
 `apps/native/src/shell/splits.rs`: per hub a list of splits (up to three chats, their
 shares of the room, the one in use), in `native-splits.json` beside the settings.
 `ui/conversation/split.rs` draws the open one:

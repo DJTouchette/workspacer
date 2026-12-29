@@ -143,6 +143,9 @@ pub struct Options {
     pub browser: bool,
     /// The first session also has a task list, for live rail captures.
     pub task_list: bool,
+    /// Every connection's open conversation is being answered all the time,
+    /// for measuring chats side by side.
+    pub stream: bool,
 }
 
 /// One connection's fixture hub: what it serves and remembers between frames.
@@ -259,8 +262,8 @@ impl Fixture {
             seen_version: 0,
             triage: json!({"version": 0, "pinned": {}, "later": {}, "done": {}, "resurfaced": {}}),
             lookout: None,
-            streaming: false,
-            remaining: 0,
+            streaming: options.stream,
+            remaining: if options.stream { u32::MAX } else { 0 },
             restart_stream: false,
             written: BTreeMap::new(),
             shells: BTreeMap::new(),
