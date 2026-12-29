@@ -160,6 +160,7 @@ impl Workspace {
         }
         if let Some(files) = self.extras.attachments.get_mut(session) {
             files.retain(|item| !sent.attachments.contains(item));
+            self.keep_drafts_soon(cx);
         }
         self.comments_sent(session, &sent.comments);
         if let Some(quotes) = self.extras.quotes.get_mut(session) {

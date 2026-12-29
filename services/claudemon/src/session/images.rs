@@ -48,7 +48,7 @@ pub const MAX_INLINE_BYTES: u64 = 20 * 1024 * 1024 / 4 * 3;
 /// Largest width or height accepted, read from the image header.
 pub const MAX_DIMENSION: u32 = 8000;
 /// Extensions an attachable upload may carry (`files.upload` also accepts
-/// `pdf`, which is not an image and keeps the text marker).
+/// PDFs and text files, which are no images and keep the text marker).
 const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// Prefix of the daemon's own per-message copies for Codex.
 const COPY_PREFIX: &str = "codex-";
@@ -97,18 +97,61 @@ impl std::fmt::Debug for ImageInput {
     }
 }
 
-/// Where `files.upload` writes: one private directory per OS user under the
-/// system temp directory. The hub's upload handler uses this same function.
+/// Where `files.upload` writes: a private directory beside the daemon's store,
+/// so a file attached to an unsent draft outlives a restart of the machine
+/// (the system temp directory does not). The hub's upload handler uses this
+/// same function, and removes what is older than a month; one whose engine is
+/// another process is told where that keeps its store ([`keep_uploads_beside`]).
 pub fn upload_dir() -> PathBuf {
     #[cfg(test)]
     if let Some(dir) = TEST_UPLOAD_DIR.lock().unwrap().clone() {
         return dir;
     }
-    #[cfg(unix)]
-    let uid = nix::unistd::getuid().as_raw().to_string();
-    #[cfg(not(unix))]
-    let uid = "-1";
-    std::env::temp_dir().join(format!("workspacer-uploads-{uid}"))
+    if let Some(dir) = UPLOAD_DIR.read().unwrap().clone() {
+        return dir;
+    }
+    crate::store::default_db_path().with_file_name("uploads")
+}
+
+static UPLOAD_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Keep uploads beside the store at `db_path`. Absolute, for agents open the
+/// files from folders of their own. On Windows a store outside the user's
+/// profile leaves them where they are by default: [`check_dir`] trusts no other.
+pub fn keep_uploads_beside(db_path: &Path) {
+    let dir = db_path.with_file_name("uploads");
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    #[cfg(windows)]
+    if !dir.parent().is_some_and(in_profile) {
+        *UPLOAD_DIR.write().unwrap() = None;
+        return;
+    }
+    let dir = dir.to_str().map(|text| plain(text).into()).unwrap_or(dir);
+    *UPLOAD_DIR.write().unwrap() = Some(dir);
+}
+
+/// A Windows path without the `\\?\` of a canonical one, which few of the
+/// agents' tools take.
+fn plain(path: &str) -> String {
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_owned(),
+        },
+        None => path.to_owned(),
+    }
+}
+
+/// `path`, which exists, is in this user's own profile.
+#[cfg(windows)]
+fn in_profile(path: &Path) -> bool {
+    path.canonicalize().is_ok_and(|path| {
+        ["LOCALAPPDATA", "USERPROFILE"].iter().any(|var| {
+            std::env::var_os(var)
+                .and_then(|root| Path::new(&root).canonicalize().ok())
+                .is_some_and(|root| path.starts_with(root))
+        })
+    })
 }
 
 /// Tests point the daemon at a throwaway upload directory instead of the
@@ -136,15 +179,8 @@ pub fn check_dir(dir: &Path) -> Result<PathBuf, String> {
     }
     let canonical = dir.canonicalize().map_err(|e| refuse(&e.to_string()))?;
     #[cfg(windows)]
-    {
-        let inside = ["LOCALAPPDATA", "USERPROFILE"].iter().any(|var| {
-            std::env::var_os(var)
-                .and_then(|root| Path::new(&root).canonicalize().ok())
-                .is_some_and(|root| canonical.starts_with(root))
-        });
-        if !inside {
-            return Err(refuse("not inside this user's profile"));
-        }
+    if !in_profile(&canonical) {
+        return Err(refuse("not inside this user's profile"));
     }
     Ok(canonical)
 }
@@ -510,6 +546,18 @@ pub(crate) mod tests {
         b.extend_from_slice(&height.to_be_bytes());
         b.extend_from_slice(b"\x08\x06\0\0\0rest");
         b
+    }
+
+    #[test]
+    fn a_windows_path_is_told_plainly() {
+        for (path, told) in [
+            (r"\\?\C:\Users\me\uploads", r"C:\Users\me\uploads"),
+            (r"\\?\UNC\server\share\uploads", r"\\server\share\uploads"),
+            (r"D:\data\uploads", r"D:\data\uploads"),
+            ("/home/me/uploads", "/home/me/uploads"),
+        ] {
+            assert_eq!(plain(path), told);
+        }
     }
 
     /// Route [`upload_dir`] to a private temp directory for one test, and
