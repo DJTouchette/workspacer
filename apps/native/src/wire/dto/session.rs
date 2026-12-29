@@ -662,6 +662,7 @@ impl Session {
     pub fn merge(&mut self, value: &Value) {
         self.telemetry.merge(value);
         self.context.merge(value);
+        self.cost.merge(value);
         self.queue.merge(value);
         // A whole daemon row always carries `compacting`; an optional field it
         // omits has cleared. Partial rows (state-only reconciliations, a
@@ -906,6 +907,9 @@ impl Session {
             .filter(|status| status.is_object())
         {
             self.limits.merge(status);
+        }
+        if let Some(asks) = value.pointer("/settings/toolsAsk") {
+            self.tools_ask = asks == true;
         }
         // Which configured ACP agent ran it; a row without them keeps what
         // the last one said.

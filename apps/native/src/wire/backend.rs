@@ -617,6 +617,16 @@ impl Backend {
             .await
     }
 
+    /// Start the configured agent `id` now and read what it offers. The hub
+    /// gives it 45 seconds to start, as it gives a session.
+    pub async fn test_acp_agent(&self, id: &str) -> Result<Value> {
+        let params = json!({"provider": Provider::Acp, "acpAgent": id, "cwd": "",
+            "useHomeDirectory": true, "test": true});
+        self.hub
+            .call_with_timeout(methods::LAUNCH_MODELS, params, Duration::from_secs(85))
+            .await
+    }
+
     /// Ask the owning hub for a handoff brief. The agent tier waits up to
     /// 150 s for the source's own brief, so this outlives the usual budget
     /// (the hub's own forwarding budget for it is 180 s); the summary tier

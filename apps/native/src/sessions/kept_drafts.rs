@@ -2,6 +2,7 @@
 //! crash or an update does not lose it: each session's composer draft with the
 //! quotes above it, the half-typed answers to an agent's questions, and the first message of a
 //! new session. One private file per hub, beside the settings.
+use crate::workspace::references::Choice;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -25,12 +26,23 @@ pub struct Kept {
     /// The quotes waiting above the text.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<String>,
+    /// What was picked into the text with `#` and `@`, while it names it.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "known")]
+    pub refs: Vec<Choice>,
     /// The typed answer per question ("" = none). Never a secret one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub typed: Vec<String>,
     /// The options chosen per question.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub picks: Vec<Vec<usize>>,
+}
+
+/// The entries this build can read: one a later build wrote must not cost
+/// every draft in the file.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Choice>, D::Error> {
+    let entries = Vec::<serde_json::Value>::deserialize(from)?;
+    let read = |entry| serde_json::from_value(entry).ok();
+    Ok(entries.into_iter().filter_map(read).collect())
 }
 
 impl Kept {
@@ -231,6 +243,20 @@ mod tests {
         assert!(!load(&path).contains_key(&draft_key("old")), "oldest first");
         std::fs::write(&path, b"{broken").unwrap();
         assert!(load(&path).is_empty());
+    }
+
+    /// A file from before references were kept, and one a later build wrote.
+    #[test]
+    fn older_and_newer_files_still_give_their_drafts() {
+        let path = scratch("versions");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for file in [
+            r#"{"draft:a":{"at":1,"text":"mine"}}"#,
+            r#"{"draft:a":{"at":1,"text":"mine","refs":[{"kind":"Novel"}],"more":1}}"#,
+        ] {
+            std::fs::write(&path, file).unwrap();
+            assert_eq!(load(&path), drafts(&[("a", "mine")]));
+        }
     }
 
     #[test]

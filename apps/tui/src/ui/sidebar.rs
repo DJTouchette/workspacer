@@ -140,14 +140,14 @@ pub(super) fn meta_line(a: &Agent, stats: &DerivedStats) -> String {
     } else if stats.context_waiting {
         s.push_str("  ctx waiting");
     }
-    if let Some(c) = stats.cost {
-        s.push_str(&format!("  ${c:.2}"));
+    if let Some(cost) = stats.cost_label() {
+        s.push_str(&format!("  {cost}"));
     }
     // No usage/statusLine yet — fall back to a raw tool-call count.
     if stats.model.is_none()
         && stats.context_pct.is_none()
         && !stats.context_waiting
-        && stats.cost.is_none()
+        && stats.cost_label().is_none()
         && a.tool_calls > 0
     {
         s.push_str(&format!("  {} tools", a.tool_calls));
@@ -317,6 +317,7 @@ mod tests {
             context_pct: ctx,
             context_waiting: false,
             cost,
+            unpriced: false,
         }
     }
 
@@ -346,6 +347,11 @@ mod tests {
         let line = meta_line(&a, &stats(None, Some(7.62), Some(2.0)));
         assert!(line.contains("8% ctx"), "rounded, not truncated: {line}");
         assert!(line.contains("$2.00"), "two decimals: {line}");
+        let mut some = stats(None, None, Some(2.0));
+        some.unpriced = true;
+        assert!(meta_line(&a, &some).ends_with("$2.00 + unpriced"));
+        some.cost = None;
+        assert!(meta_line(&a, &some).ends_with("  unpriced"));
     }
 
     /// Before any usage or status line arrives there is still something worth

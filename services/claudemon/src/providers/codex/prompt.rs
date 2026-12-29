@@ -417,6 +417,16 @@ pub(super) async fn run_session(
     // setting so the status line isn't blank (and the window-table fallback has
     // something to key on if the event omits `modelContextWindow`).
     acc.seed_model(model.as_deref());
+    // The totals of a thread that goes on cover its earlier models too.
+    let earlier = thread_id
+        .clone()
+        .or_else(|| fork.as_ref().map(|fork| fork.thread.clone()));
+    if let Some(earlier) = earlier {
+        let models = tokio::task::spawn_blocking(move || {
+            crate::providers::codex_rollout::models_of_thread(&earlier)
+        });
+        acc.counted_under(models.await.unwrap_or_default());
+    }
     // Server requests awaiting the user (approvals when not YOLO, and
     // questions), FIFO — the JSON-RPC request id plus the display fields. A
     // queue (not a single slot) so two requests arriving before the user
