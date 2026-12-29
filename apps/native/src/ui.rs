@@ -781,6 +781,7 @@ pub struct Workspace {
     settings_section: settings::SettingsSection,
     settings_agents_tab: settings::AgentsTab,
     usage_open: bool,
+    usage_pane: usage::history::UsagePane,
     smooth_scroll: smooth_scroll::SmoothScroll,
     navigation_selected: Option<wks_native::kernel::SessionId>,
     sidebar_collapsed: bool,
@@ -1392,6 +1393,7 @@ impl Workspace {
             settings_section: Default::default(),
             settings_agents_tab: Default::default(),
             usage_open: false,
+            usage_pane: Default::default(),
             smooth_scroll: Default::default(),
             navigation_selected: None,
             sidebar_collapsed: false,
@@ -2359,6 +2361,10 @@ impl Workspace {
         // Project names and icons appear beside every session, so the shared
         // registry is read on every (re)connection, not only on Projects.
         if reconnected {
+            // What the open Usage window asked for went with the connection.
+            if self.usage_open && self.usage_pane.history {
+                self.refresh_usage_window(cx);
+            }
             self.load_projects(cx);
             if self.new_session {
                 self.refresh_project_inspection(cx);

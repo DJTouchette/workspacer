@@ -253,6 +253,8 @@ impl TaskStore {
                     if let Ok(start)=chrono::DateTime::parse_from_rfc3339(text(&a["acceptedAt"])){a["metrics"]["wallMs"]=(chrono::Utc::now().signed_duration_since(start).num_milliseconds().max(0)).into();}
                     let sl=&s["statusLine"];let usage=&s["usage"];
                     for key in ["totalInputTokens","totalOutputTokens","costUSD"]{let input=sl.get(key).filter(|v|!v.is_null()).or_else(||usage.get(key).filter(|v|v.as_f64().is_some_and(|n|n>0.)));if let Some(v)=input.filter(|v|v.as_f64().is_some_and(|n|n>=0.&&n.is_finite())){a["metrics"][match key{"totalInputTokens"=>"inputTokens","totalOutputTokens"=>"outputTokens",_=>key}]=v.clone();}}
+                    // Never keep a price guessed for a model without a known one.
+                    let unpriced=&usage["unpricedTokens"];if unpriced.as_f64().is_some_and(|n|n>0.){a["metrics"]["costUSD"]=usage["pricedCostUSD"].clone();a["metrics"]["unpricedTokens"]=unpriced.clone();}else{remove(&mut a["metrics"],"unpricedTokens");}
                     if let Some(cache)=usage.get("cache"){a["metrics"]["cache"]=cache.clone();}
                     if sl["cachedInputTokens"].as_f64().is_some_and(|n|n>=0.){a["metrics"]["cachedInputTokens"]=sl["cachedInputTokens"].clone();}
                     let model=sl.get("modelDisplay").filter(|v|!text(v).is_empty()).or_else(||usage.get("model")).filter(|v|!text(v).is_empty());if let Some(model)=model{a["reportedModel"]=model.clone();}

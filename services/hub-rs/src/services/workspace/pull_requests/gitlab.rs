@@ -570,6 +570,7 @@ fn check(node: &Value) -> (Check, Outcome) {
     let check = Check {
         name: text(node, "name"),
         url: node["target_url"].as_str().map(str::to_owned),
+        id: None,
     };
     (check, outcome)
 }
