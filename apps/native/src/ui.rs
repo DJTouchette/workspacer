@@ -489,6 +489,9 @@ actions!(
         ViewerTab,
         ViewerToggleSource,
         ViewerFind,
+        FindInChat,
+        FindOlder,
+        FindNewer,
         ViewerSave,
         OpenEditor,
         ToggleTerminal,
@@ -664,6 +667,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-v", ViewerToggleSource, Some("FileViewer")),
         KeyBinding::new("ctrl-f", ViewerFind, Some("FileViewer")),
         KeyBinding::new("cmd-f", ViewerFind, Some("FileViewer")),
+        // Find in the chat. A terminal and a web page keep the key.
+        KeyBinding::new("ctrl-f", FindInChat, Some("Workspace")),
+        KeyBinding::new("cmd-f", FindInChat, Some("Workspace")),
+        KeyBinding::new("ctrl-f", FindInChat, Some("Workspace > Input")),
+        KeyBinding::new("cmd-f", FindInChat, Some("Workspace > Input")),
+        KeyBinding::new("ctrl-f", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("ctrl-f", gpui::NoAction, Some("BrowserPage")),
+        KeyBinding::new("cmd-f", gpui::NoAction, Some("BrowserPage")),
+        // Actions, so the key never reaches the field as text.
+        KeyBinding::new("enter", FindOlder, Some("ChatFind > Input")),
+        KeyBinding::new("shift-enter", FindNewer, Some("ChatFind > Input")),
         KeyBinding::new("ctrl-s", ViewerSave, Some("FileViewer")),
         KeyBinding::new("cmd-s", ViewerSave, Some("FileViewer")),
         // The editor on the selected session's folder, and its terminal.
@@ -747,6 +761,7 @@ pub struct Workspace {
     /// Session details' Tickets & links card.
     session_refs: sessions::session_refs::SessionRefsUi,
     omni: shell::palette::OmniUi,
+    find: conversation::find::FindUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
@@ -1341,6 +1356,7 @@ impl Workspace {
         let model_menu = launch::model_menu::ModelMenuUi::new(window, cx);
         let queue = message_queue::QueueUi::new(window, cx);
         let omni = shell::palette::OmniUi::new(window, cx);
+        let find = conversation::find::FindUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
@@ -1362,6 +1378,7 @@ impl Workspace {
             tickets: Default::default(),
             refs: Default::default(),
             omni,
+            find,
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
@@ -2320,6 +2337,7 @@ impl Workspace {
         }
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
+        self.sync_find(cx);
         if self.open_wait.1.pending() {
             let settled = !self.view.conversation.loading
                 && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref();
@@ -3301,6 +3319,7 @@ impl Render for Workspace {
             self.follow_browser(window, cx);
         }
         self.sync_chat_lines(window, cx);
+        self.sync_marks(cx);
         let terminal = self.render_terminal_overlay(window, cx);
         let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());
