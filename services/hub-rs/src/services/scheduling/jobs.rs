@@ -3,6 +3,7 @@
 mod device_tests;
 #[cfg(test)]
 mod docs_tests;
+mod events;
 #[cfg(test)]
 mod execution_tests;
 mod follow;
@@ -71,7 +72,7 @@ pub const MAX_ASSISTANT_JOBS: usize = 20;
 /// The permission modes an assistant's job may ask for: none that skips
 /// the Provider's own approvals.
 const ASSISTANT_MODES: &[&str] = &["", "default", "plan", "acceptEdits"];
-const TRIGGER_FIELDS: &[&str] = &["kind", "everyMinutes", "at", "days", "once"];
+const TRIGGER_FIELDS: &[&str] = &["kind", "everyMinutes", "at", "days", "once", "event"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -90,6 +91,10 @@ pub struct Trigger {
     #[serde(skip_serializing_if = "String::is_empty")]
     #[serde(deserialize_with = "null_default")]
     pub once: String,
+    /// What an `event` trigger waits for: one of [`events::EVENTS`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub event: String,
 }
 fn null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
@@ -164,6 +169,10 @@ impl Job {
     pub fn is_scheduled(&self) -> bool {
         self.trigger.kind != "manual"
     }
+    /// Starts when something happens ([`events`]).
+    pub fn on_event(&self) -> bool {
+        self.trigger.kind == events::KIND
+    }
     /// Runs through the work queue rather than inline.
     pub fn is_queued(&self) -> bool {
         !self.host.is_empty() && matches!(string(&self.action, "kind"), "spawn" | "shell")
@@ -229,6 +238,22 @@ pub fn validate(job: &Job) -> Result<()> {
                 .map_err(|e| anyhow!("once trigger needs an RFC3339 time: {e}"))?;
         }
         "manual" => (),
+        events::KIND => {
+            if !events::EVENTS.contains(&job.trigger.event.as_str()) {
+                bail!(
+                    "event trigger needs event as one of {}",
+                    events::EVENTS.join(", ")
+                );
+            }
+            // What happened goes to an agent, marked as data; a command or a
+            // call has no place for it.
+            if string(&job.action, "kind") != "spawn" {
+                bail!("an event can only start an agent (a spawn action)");
+            }
+            if !job.host.is_empty() {
+                bail!("a job that starts on an event runs on this hub (no host)");
+            }
+        }
         _ => bail!("unknown trigger kind {:?}", job.trigger.kind),
     }
     match job.action["kind"].as_str().unwrap_or("") {
@@ -691,6 +716,15 @@ struct State {
     /// `local` or the peer name. Not persisted; local items are also found by
     /// their `source.jobId` after a restart.
     queued: BTreeMap<String, (String, String)>,
+    /// What the jobs that start on events have seen, and as last written.
+    events: events::Events,
+    events_saved: events::Events,
+    /// The event each run about to start is for.
+    starting: BTreeMap<String, events::Happening>,
+    /// Why a job's event cannot be looked for now, by job.
+    unread: BTreeMap<String, String>,
+    /// When the providers were last asked for events (epoch ms).
+    looked_at: i64,
     hash: Option<Vec<u8>>,
     /// Size and mtime of the spec as last read, so an unchanged file is not
     /// re-read and re-hashed on every tick.
@@ -731,6 +765,7 @@ pub struct Service {
     path: PathBuf,
     history_path: PathBuf,
     timing_path: PathBuf,
+    events_path: PathBuf,
     hub: Handle,
     state: Mutex<State>,
     queue: mpsc::UnboundedSender<Job>,
@@ -740,8 +775,21 @@ pub struct Service {
     config: std::sync::OnceLock<Arc<crate::services::shell::config::Config>>,
     /// Where paired devices' credentials are kept; unset, none may call.
     devices: std::sync::OnceLock<PathBuf>,
+    /// Where events come from; unset, no job starts on one.
+    providers: std::sync::OnceLock<events::Providers>,
 }
 impl Service {
+    /// Let jobs start on events of these services.
+    pub(crate) fn attach_providers(
+        &self,
+        pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
+        tickets: Option<Arc<crate::services::workspace::tickets::Service>>,
+    ) {
+        let _ = self.providers.set(events::Providers {
+            pull_requests,
+            tickets,
+        });
+    }
     /// Let `jobs.list` say what access each spawn job starts with.
     pub(crate) fn attach_config(&self, config: Arc<crate::services::shell::config::Config>) {
         let _ = self.config.set(config);
@@ -765,11 +813,17 @@ impl Service {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let events_path = path.with_file_name("jobs-events.json");
+        let events: events::Events = std::fs::read(&events_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let (queue, receiver) = mpsc::unbounded_channel();
         let service = Arc::new(Self {
             path,
             history_path,
             timing_path,
+            events_path,
             hub,
             state: Mutex::new(State {
                 jobs: vec![],
@@ -780,6 +834,11 @@ impl Service {
                 timing,
                 history,
                 queued: BTreeMap::new(),
+                events_saved: events.clone(),
+                events,
+                starting: BTreeMap::new(),
+                unread: BTreeMap::new(),
+                looked_at: 0,
                 hash: None,
                 stamp: None,
             }),
@@ -787,6 +846,7 @@ impl Service {
             work_queue,
             config: std::sync::OnceLock::new(),
             devices: std::sync::OnceLock::new(),
+            providers: std::sync::OnceLock::new(),
         });
         service.reload(&mut service.state.lock().unwrap(), Utc::now());
         (service, receiver)
@@ -1029,7 +1089,7 @@ impl Service {
                     name: id.clone(),
                     action_kind: "unknown".into(),
                     next_run_ms: None,
-                    running: true,
+                    running: !state.following.contains_key(id),
                 });
             }
         }
@@ -1126,7 +1186,10 @@ impl Service {
                 if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
                     v["lastRun"] = json!(run);
                 }
-                let problems = method_problems(&j.action);
+                let mut problems = method_problems(&j.action);
+                if j.enabled && j.on_event() {
+                    problems.extend(state.unread.get(&j.id).cloned());
+                }
                 if !problems.is_empty() {
                     v["problems"] = json!(problems);
                 }
@@ -1580,6 +1643,7 @@ impl Service {
             state.running.insert(job.id.clone(), now.timestamp_millis());
             due.push(job);
         }
+        due.extend(self.due_events(&mut state, now));
         if !due.is_empty() {
             self.changed();
         }
@@ -1597,9 +1661,10 @@ impl Service {
         let started = Utc::now().timestamp_millis();
         // The agent the run goes on with once it is launched.
         let mut follow = None;
+        let event = self.state.lock().unwrap().starting.remove(&job.id);
         let work = async {
             if !job.is_queued() {
-                let detail = perform(&job, client).await?;
+                let detail = perform_for(&job, event.as_ref(), client).await?;
                 // A session without a task has nothing to finish.
                 if let Some(id) = detail.strip_prefix("spawned ")
                     && string(&job.action, "kind") == "spawn"
@@ -1701,6 +1766,17 @@ impl Service {
                 loop {
                     tokio::time::sleep(every).await;
                     service.follow(&runner, Utc::now().timestamp_millis()).await;
+                }
+            });
+        }
+        if let Some(providers) = self.providers.get().cloned() {
+            let service = self.clone();
+            let client = client.clone();
+            runs.spawn(async move {
+                loop {
+                    let now = Utc::now().timestamp_millis();
+                    service.look(&client, &providers, now).await;
+                    tokio::time::sleep(events::TICK).await;
                 }
             });
         }
@@ -1825,7 +1901,16 @@ impl Runner for Client {
         Box::pin(shell(action))
     }
 }
+#[cfg(test)]
 async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
+    perform_for(job, None, client).await
+}
+/// Run the job inline, for `event` when one started it.
+async fn perform_for(
+    job: &Job,
+    event: Option<&events::Happening>,
+    client: &impl Runner,
+) -> Result<String> {
     let action = &job.action;
     match string(action, "kind") {
         "shell" => {
@@ -1845,16 +1930,29 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
         "spawn" => {
             let spawn = &action["spawn"];
             let outputs = context_outputs(spawn, client).await?;
-            let prompt = fill_prompt(string(spawn, "prompt"), &outputs);
+            let mut prompt = fill_prompt(string(spawn, "prompt"), &outputs);
             let mut params = json!({"cwd":spawn["cwd"],"label":job.name,"jobId":job.id});
+            if let Some(event) = event {
+                // After the outputs are filled in, so nothing in it is.
+                prompt.push_str(&event.text);
+                params["label"] = json!(format!("{}: {}", job.name, event.subject));
+            }
             // The user's "jobs start with full access" choice (the hub's
             // `agents.jobFullAccess`): the provider's own approval policy,
             // read at fire time so a toggle applies to the next run.
             // Never for a job the assistant wrote: it launches as the
             // assistant's own launches do.
-            let full_access = !job.by_assistant() && job_full_access(client).await?;
+            let full_access =
+                !job.by_assistant() && !job.on_event() && job_full_access(client).await?;
             if full_access {
                 params["skipPermissions"] = json!(true);
+            }
+            // It reads what strangers wrote: no setting for sessions in
+            // general opens it up, only the job's own `permissionMode`. This
+            // hub's own tools, which can start agents, ask too.
+            if job.on_event() {
+                params["skipPermissions"] = json!(false);
+                params["toolsAsk"] = json!(true);
             }
             for key in ["provider", "model", "effort", "permissionMode"] {
                 if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
@@ -1912,7 +2010,10 @@ fn access(job: &Job, config: &Value) -> Option<Value> {
             string(&config["claude"], "defaultPermissionMode"),
             "bypassPermissions" | "yolo"
         );
-    if everyone || (!job.by_assistant() && config["agents"]["jobFullAccess"] == true) {
+    // The settings do not reach a job that reads what strangers wrote.
+    if !job.on_event()
+        && (everyone || (!job.by_assistant() && config["agents"]["jobFullAccess"] == true))
+    {
         return Some(json!({"mode":"bypassPermissions","source":"setting"}));
     }
     // Only these take a permission mode; the others start asking.

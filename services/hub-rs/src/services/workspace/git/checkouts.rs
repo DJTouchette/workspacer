@@ -131,7 +131,9 @@ async fn look(at: &Checkout, default: Option<&Trunk>) -> Result<Value> {
     if !at.path.is_dir() {
         return Ok(row);
     }
-    let status = run(&at.path, &args(&["status", "--porcelain", "-z"])).await?;
+    // Said here, not left to `status.showUntrackedFiles`: new files count.
+    let argv = args(&["status", "--porcelain", "-z", "--untracked-files=all"]);
+    let status = run(&at.path, &argv).await?;
     if !status.ok {
         return Err(read_error(&status, "git status failed"));
     }

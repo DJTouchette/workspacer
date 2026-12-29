@@ -74,7 +74,7 @@ Everything else on the row is unchanged.
 - **After a restart**, a request already pending in a row read at startup
   brings back only entries set before that hub run started.
 - **A failure**: a turn whose end needs the user (`lastTurn` with the outcome
-  `failed`, `sign_in` or `interrupted`; a usage limit lifts by itself) clears
+  `failed`, `sign_in`, `interrupted` or `blocked`; a usage limit lifts by itself) clears
   Later and Done set before the turn's own end time, so a failure the user
   set aside stays there, also after a restart. While agents still work for
   the session it waits, as Needs you does. An entry also records which

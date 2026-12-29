@@ -10,6 +10,12 @@ import { notice } from '../ui.js';
 
 const LIVE = ['nextRunAt', 'running', 'run', 'lastRun', 'problems', 'access'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const EVENTS = {
+  'pull-request-opened': 'when a pull request is opened',
+  'checks-failed': 'when checks fail on your pull request',
+  'ticket-assigned': 'when a ticket is assigned to you',
+  'session-finished': 'when a session in this project finishes',
+};
 const spec = (job) => { const s = { ...job }; for (const k of LIVE) delete s[k]; return s; };
 const proposed = (j) => !!String(j.proposedBy || '').trim();
 
@@ -19,6 +25,7 @@ function trigger(t) {
   if (t.kind === 'daily') { const days = (t.days || []).map((d) => DAYS[d]).filter(Boolean); return `daily ${t.at || '?'}${days.length ? ' · ' + days.join(' ') : ''}`; }
   if (t.kind === 'once') return t.once ? `once, ${t.once}` : 'once';
   if (t.kind === 'manual') return 'manual';
+  if (t.kind === 'event') return EVENTS[t.event] || `on ${t.event || 'an event'}`;
   return t.kind || '';
 }
 function action(a) {
@@ -39,6 +46,7 @@ const ACCESS = {
 /** Everything the job will do (there is no editor). */
 function details(j) {
   const rows = [['Name', j.name || j.id], ['When', trigger(j.trigger)]];
+  for (const problem of j.problems || []) rows.push(['Problem', problem]);
   const a = j.action || {};
   if (a.kind === 'spawn') {
     const s = a.spawn || {};

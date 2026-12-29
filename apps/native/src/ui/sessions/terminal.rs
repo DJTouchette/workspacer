@@ -964,7 +964,7 @@ impl Workspace {
             .cloned();
         let state = self.view.sessions.terminals.get(agent.as_str()).cloned();
         let view = self.terminal.views.get(agent.as_str()).cloned();
-        let height = window.viewport_size().height
+        let height = self.chat_size(window).height
             * if self.terminal.tall {
                 PANEL_SHARE_TALL
             } else {

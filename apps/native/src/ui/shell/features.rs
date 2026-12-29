@@ -1039,6 +1039,7 @@ impl Workspace {
         self.refresh_review_after_turn(next, cx);
         self.sync_pull_request(next, cx);
         self.sync_submitted_review(next, window, cx);
+        self.sync_merge(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions
@@ -1212,7 +1213,7 @@ impl Workspace {
                 let unfinished = s
                     .last_turn
                     .as_ref()
-                    .filter(|turn| turn.outcome.errored() && old.last_turn.is_none());
+                    .filter(|turn| turn.outcome.fell_short() && old.last_turn.is_none());
                 if (title == wks_native::sessions::session::WORK_COMPLETED || unfinished.is_some())
                     && (!s.parent_session_id.as_str().is_empty()
                         || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))
