@@ -275,6 +275,14 @@ fn an_unpriced_model_leaves_the_session_without_an_estimate() {
     assert!(turn("gpt-5-codex", 1_000_000).is_some());
     assert_eq!(turn("gpt-5.6", 2_000_000), None);
     assert_eq!(turn("gpt-5-codex", 3_000_000), None);
+
+    // Nor does resuming it on one, whose totals include that use.
+    let mut resumed = UsageAcc::new();
+    resumed.estimate_costs();
+    resumed.counted_under(["gpt-5-codex".into(), "gpt-5.6".into()]);
+    let (model, input) = (Some("gpt-5-codex".into()), Some(3_000_000));
+    resumed.merge(model, input, Some(0), None, None, None, None);
+    assert_eq!(resumed.status_line().cost_usd, None);
 }
 
 #[test]

@@ -434,7 +434,15 @@ export function context(s) {
   return fromUsage();
 }
 export const gaugeTone = (pct) => (pct >= 90 ? 'error' : pct >= 70 ? 'warning' : 'success');
-export const costOf = (s) => (s.statusLine && s.statusLine.costUSD) ?? (s.usage && s.usage.costUSD) ?? null;
+/** What a session cost, and whether that leaves out tokens on a model with no
+ *  known price (`costUSD` alone would guess one). `usd` is null when unknown. */
+export function costOf(s) {
+  const u = s.usage || {}, sl = s.statusLine || {};
+  if (u.unpricedTokens) return { usd: u.pricedCostUSD || null, unpriced: true };
+  const usd = sl.costUSD ?? (u.costUSD || null);
+  const used = (sl.totalInputTokens || 0) + (sl.totalOutputTokens || 0) > 0;
+  return { usd, unpriced: usd == null && used };
+}
 
 /** The session's prompt cache once it has expired, judged on this clock;
  *  null while warm, unknown, or working (its next request is on its way). */

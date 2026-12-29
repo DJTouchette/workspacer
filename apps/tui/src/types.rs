@@ -59,6 +59,10 @@ pub struct Usage {
     /// Cumulative cost (USD) for the session.
     #[serde(default)]
     pub cost_usd: f64,
+    /// `cost_usd` without the price guessed for models that have none known;
+    /// sent only for a session that used one.
+    #[serde(default)]
+    pub priced_cost_usd: Option<f64>,
     /// Fresh / cache-write / cache-read split of the prompt side, cumulative.
     /// Absent when the provider reported no cache fields. That is "not
     /// reported", not "nothing was cached", so the detail pane omits the line
@@ -287,13 +291,15 @@ pub fn derive_stats(agent: &Agent, sl: Option<&StatusLine>) -> DerivedStats {
     } else {
         sl.and_then(|s| s.context_used_pct).or_else(usage_pct)
     };
-    let cost = sl
-        .and_then(|s| s.cost_usd)
+    let priced = agent.usage.as_ref().and_then(|u| u.priced_cost_usd);
+    let cost = priced
+        .or_else(|| sl.and_then(|s| s.cost_usd))
         .filter(|c| *c > 0.0)
         .or_else(|| {
             agent
                 .usage
                 .as_ref()
+                .filter(|_| priced.is_none())
                 .map(|u| u.cost_usd)
                 .filter(|c| *c > 0.0)
         });

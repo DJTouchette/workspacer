@@ -216,12 +216,12 @@ fn describe(mut u: Usage, state: &super::state::SessionState) -> Usage {
         u.peak_context,
     );
     // Claude's own total also covers calls its transcript never shows
-    // (background Haiku calls, compaction), and prices models this build does
-    // not know. It restarts at zero when the process is killed, so it only
-    // ever raises the folded figure.
+    // (background Haiku calls, compaction). It restarts at zero when the
+    // process is killed, so it only ever raises the folded figure. It cannot
+    // say what it charged a model without a known price, so it never stands
+    // for the priced part of a session that used one.
     if let Some(own) = state.status_line.as_ref().and_then(|sl| sl.cost_usd) {
         u.cost_usd = u.cost_usd.max(own);
-        u.priced_cost_usd = u.priced_cost_usd.map(|cost| cost.max(own));
     }
     u
 }

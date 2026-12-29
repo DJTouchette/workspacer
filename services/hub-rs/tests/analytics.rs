@@ -368,10 +368,23 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
     // It then goes on without one: what came before stays priced.
     let mixed = read(&service, &[codex("gpt-5.6", 1_600, Value::Null)]);
     assert_eq!(of(&mixed, "byProvider", "codex"), (0.5, json!(600)));
+    assert_eq!(of(&mixed, "byModel", "gpt-5"), (0.5, json!(0)));
+    assert_eq!(of(&mixed, "byModel", "gpt-5.6"), (0., json!(600)));
     assert_eq!(
         read(&service, &[codex("gpt-5.6", 1_600, Value::Null)])["totals"],
         mixed["totals"]
     );
+    // Claude's own total may hold a price made up for the other model.
+    let mut own = claude.clone();
+    own["status_line"] = json!({"cost_usd":9.0});
+    assert_eq!(read(&service, &[own])["totals"], mixed["totals"]);
+    // Once the user names a price, the past is priced with it.
+    let rates = dir.path().join(".workspacer/model-rates.json");
+    std::fs::create_dir_all(rates.parent().unwrap()).unwrap();
+    std::fs::write(&rates, r#"{"glm-9":{"input":2,"output":2}}"#).unwrap();
+    let known = read(&service, std::slice::from_ref(&claude));
+    assert_eq!(of(&known, "byModel", "glm-9"), (2., json!(0)));
+    std::fs::remove_file(&rates).unwrap();
     drop(service);
 
     // A store written before unpriced tokens were counted: the guessed rate
@@ -382,8 +395,11 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
          ALTER TABLE session_model_usage DROP COLUMN unpriced_tokens;
          UPDATE session_history SET cost_usd=7 WHERE session_id='mixed';
          UPDATE session_model_usage SET cost_usd=3 WHERE model='glm-9';
-         UPDATE session_history SET cost_usd=0 WHERE session_id='codex';
-         UPDATE session_model_usage SET cost_usd=0 WHERE session_id='codex';",
+         UPDATE session_history SET cost_usd=0.9 WHERE session_id='codex';
+         UPDATE session_model_usage SET cost_usd=0.4 WHERE model='gpt-5.6';
+         INSERT INTO session_history(session_id,provider,model,started_at,input_tokens,output_tokens,cost_usd)
+             VALUES('unsplit','codex','gpt-5.6','2026-12-02',40,2,0.3),
+                   ('native','opencode','glm-9','2026-12-02',40,2,0.3);",
     )
     .unwrap();
     drop(db);
@@ -391,7 +407,8 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
     let summary = service.read("analytics.summary", &json!({})).unwrap();
     assert_eq!(of(&summary, "byProvider", "claude"), (4., json!(1_000_000)));
     assert_eq!(of(&summary, "byModel", "glm-9"), (0., json!(1_000_000)));
-    assert_eq!(of(&summary, "byProvider", "codex"), (0., json!(1_600)));
+    assert_eq!(of(&summary, "byProvider", "codex"), (0.5, json!(642)));
+    assert_eq!(of(&summary, "byProvider", "opencode"), (0.3, json!(0)));
 }
 #[test]
 fn a_transcript_under_a_removed_profile_keeps_its_usage_and_the_pass_saves_the_rest() {

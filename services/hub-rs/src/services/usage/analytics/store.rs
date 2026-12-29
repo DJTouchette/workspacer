@@ -140,7 +140,8 @@ fn unpriced(alias: &str) -> String {
     )
 }
 /// Add the count of tokens with no known price where it is missing, and take
-/// back the rate that was once guessed for them in Claude transcripts.
+/// back the rate that was once guessed for them. That is for the providers
+/// whose cost is our own estimate; the others report theirs.
 pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()> {
     for table in ["session_history", "session_model_usage"] {
         if !query(db, &format!("PRAGMA table_info({table})"), vec![])?
@@ -152,7 +153,7 @@ pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()
             ))?;
         }
     }
-    const GUESSED: &str = "FROM session_model_usage WHERE model=?1 AND cost_usd>0 AND unpriced_tokens IS NULL AND session_id IN (SELECT session_id FROM session_history WHERE provider IN ('','claude'))";
+    const GUESSED: &str = "FROM session_model_usage WHERE model=?1 AND cost_usd>0 AND unpriced_tokens IS NULL AND session_id IN (SELECT session_id FROM session_history WHERE provider IN ('','claude','codex','copilot'))";
     for row in query(
         db,
         "SELECT DISTINCT model FROM session_model_usage WHERE cost_usd>0 AND unpriced_tokens IS NULL",
@@ -171,7 +172,40 @@ pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()
             [model],
         )?;
     }
+    // The same for estimates recorded before usage was split by model.
+    const UNSPLIT: &str = "provider IN ('codex','copilot') AND cost_usd>0 AND unpriced_tokens IS NULL AND NOT EXISTS(SELECT 1 FROM session_model_usage smu WHERE smu.session_id=session_history.session_id)";
+    for row in query(
+        db,
+        &format!("SELECT DISTINCT model FROM session_history WHERE model!='' AND {UNSPLIT}"),
+        vec![],
+    )? {
+        let model = text(&row["model"]);
+        if !priced(model) {
+            db.execute(
+                &format!("UPDATE session_history SET unpriced_tokens=input_tokens+output_tokens,cost_usd=0 WHERE model=?1 AND {UNSPLIT}"),
+                [model],
+            )?;
+        }
+    }
     Ok(())
+}
+/// The models of session `id` that have tokens without a price.
+pub fn unpriced_models(db: &Connection, id: &str) -> Result<Vec<String>> {
+    let sql = "SELECT model FROM session_model_usage WHERE session_id=? AND unpriced_tokens>0";
+    let rows = query(db, sql, vec![id.to_string().into()])?;
+    Ok(rows.iter().map(|row| text(&row["model"]).into()).collect())
+}
+/// Session `id`'s recorded usage by model.
+pub fn models(db: &Connection, id: &str) -> Result<serde_json::Map<String, Value>> {
+    let sql = format!(
+        "SELECT model,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,{} AS unpricedTokens FROM session_model_usage WHERE session_id=?",
+        unpriced("")
+    );
+    let rows = query(db, &sql, vec![id.to_string().into()])?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (text(&row["model"]).to_owned(), row))
+        .collect())
 }
 /// session_history's columns and the record keys they are written from.
 const FIELDS: &[(&str, &str)] = &[

@@ -241,6 +241,11 @@ impl Workspace {
                 format!("Could not read the usage history: {error}"),
                 chrome::Tone::Warning,
             ))
+        } else if history.is_none() && asked && !slot.loading {
+            Some((
+                "The hub's usage history could not be read. Refresh to try again.".into(),
+                chrome::Tone::Warning,
+            ))
         } else if history.is_none() {
             Some(("Reading the usage history…".into(), chrome::Tone::Loading))
         } else {

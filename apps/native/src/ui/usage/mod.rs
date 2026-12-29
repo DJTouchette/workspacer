@@ -603,7 +603,7 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.disabled))
                     .child(if history {
-                        "On a subscription you pay for the plan, not for each token. A session counts on the UTC day it started."
+                        "On a subscription you pay for the plan, not for each token. A session counts on the UTC day it started. Linked machines keep their own history."
                     } else {
                         "Windows are account-wide: every session on a login shares them. The tick marks an even pace."
                     }),

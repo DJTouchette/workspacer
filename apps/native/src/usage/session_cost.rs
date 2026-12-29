@@ -34,11 +34,15 @@ impl SessionCost {
     }
 
     /// The dollars known, and the tokens they leave out. Claude's own total
-    /// restarts when its process does, so the larger figure stands. Another
-    /// provider's session has no fold: tokens without a cost have no price.
+    /// restarts when its process does, so the larger figure stands, unless it
+    /// may hold a price for what has none. Another provider's session has no
+    /// fold: tokens without a cost have no price.
     fn parts(&self, claude: bool) -> (f64, u64) {
-        let usd = self.folded.unwrap_or(0.).max(self.reported.unwrap_or(0.));
         let unpriced = self.unpriced.unwrap_or(0);
+        let usd = match (self.folded, self.reported) {
+            (Some(folded), _) if unpriced > 0 => folded,
+            (folded, reported) => folded.unwrap_or(0.).max(reported.unwrap_or(0.)),
+        };
         match claude || usd > 0. {
             true => (usd, unpriced),
             false => (usd, unpriced.max(self.counted)),
@@ -67,7 +71,7 @@ impl SessionCost {
         });
         let unknown = (unpriced > 0).then(|| {
             format!(
-                "{} tokens are on a model without a known price",
+                "{} tokens have no cost estimate: it used a model without a known price",
                 count(unpriced)
             )
         });
@@ -107,6 +111,9 @@ mod tests {
         let mixed =
             json!({"usage":{"costUSD":22.0,"pricedCostUSD":4.0,"unpricedTokens":1_000_000}});
         assert_eq!(read(std::slice::from_ref(&mixed), true).unwrap(), "≈$4.00+");
+        // The CLI's own total may be a guess too.
+        let own = json!({"statusLine":{"costUSD":9.0}});
+        assert_eq!(read(&[mixed.clone(), own], true).unwrap(), "≈$4.00+");
         let only = json!({"usage":{"costUSD":18.0,"pricedCostUSD":0.0,"unpricedTokens":5}});
         assert_eq!(read(&[only], true).unwrap(), "unpriced");
         let mut cost = SessionCost::default();

@@ -38,6 +38,8 @@ pub struct Telemetry {
     pub output_tokens: Option<u64>,
     pub observed_model: String,
     pub cost_usd: Option<f64>,
+    /// `cost_usd` leaves out tokens on a model without a known price.
+    pub unpriced: bool,
     pub tool_calls: Option<u64>,
     pub started_at_ms: Option<i64>,
     pub completed_at_ms: Option<i64>,
@@ -117,7 +119,18 @@ impl Telemetry {
             self.tokens = value.as_u64();
         }
         // Context tokens are current context, never cumulative consumption.
-        if let Some(cost) = first(v, &["costUSD", "totalCostUsd"])
+        let unpriced = usage
+            .and_then(|usage| usage.get("unpricedTokens"))
+            .or_else(|| v.get("unpricedTokens"))
+            .and_then(Value::as_u64);
+        if usage.is_some() || unpriced.is_some() {
+            self.unpriced = unpriced.is_some_and(|tokens| tokens > 0);
+        }
+        // The full figure guesses a price for those tokens.
+        let priced = usage.and_then(|usage| usage.get("pricedCostUSD"));
+        if let Some(cost) = priced
+            .filter(|_| self.unpriced)
+            .or_else(|| first(v, &["costUSD", "totalCostUsd"]))
             .or_else(|| usage.and_then(|usage| first(usage, &["costUSD", "cost_usd"])))
             .or_else(|| line.and_then(|line| first(line, &["costUSD", "cost_usd"])))
         {

@@ -232,13 +232,19 @@ fn apply(entry: &Value, stats: &mut Value, key: &mut Option<Value>, pricing: &Pr
                     stats["tokens"].as_f64().unwrap_or(0.)
                         + msg["usage"]["output_tokens"].as_f64().unwrap_or(0.),
                 );
-                stats["costUSD"] = json!(
-                    stats["costUSD"].as_f64().unwrap_or(0.)
-                        + pricing.turn_estimate(
-                            msg["model"].as_str().or_else(|| stats["model"].as_str()),
-                            &msg["usage"]
-                        )
-                );
+                let model = msg["model"].as_str().or_else(|| stats["model"].as_str());
+                match pricing.turn_cost(model, &msg["usage"]) {
+                    Some(cost) => {
+                        stats["costUSD"] = json!(stats["costUSD"].as_f64().unwrap_or(0.) + cost);
+                    }
+                    // No known price: counted, never guessed.
+                    None => {
+                        stats["unpricedTokens"] = number(
+                            stats["unpricedTokens"].as_f64().unwrap_or(0.)
+                                + msg["usage"]["output_tokens"].as_f64().unwrap_or(0.),
+                        );
+                    }
+                }
             }
         }
         for block in msg["content"]

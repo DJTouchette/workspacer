@@ -158,6 +158,16 @@ impl UsageAcc {
         }
     }
 
+    /// The session's totals already include earlier use of `models`: one of
+    /// them without a price leaves the whole without an estimate.
+    pub fn counted_under(&mut self, models: impl IntoIterator<Item = String>) {
+        self.unpriced_models.extend(
+            models
+                .into_iter()
+                .filter(|model| crate::session::pricing::rates_for(model).is_none()),
+        );
+    }
+
     /// Turn on pricing-table cost estimation (see the field's caveats).
     pub fn estimate_costs(&mut self) {
         self.estimate_costs = true;

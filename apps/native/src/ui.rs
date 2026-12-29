@@ -2264,6 +2264,10 @@ impl Workspace {
         // Project names and icons appear beside every session, so the shared
         // registry is read on every (re)connection, not only on Projects.
         if reconnected {
+            // What the open Usage window asked for went with the connection.
+            if self.usage_open && self.usage_pane.history {
+                self.refresh_usage_window(cx);
+            }
             self.load_projects(cx);
             if self.new_session {
                 self.refresh_project_inspection(cx);

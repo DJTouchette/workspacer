@@ -1866,7 +1866,8 @@
       ctxTokens: u.contextTokens,
       ctxLimit: (slWindowDisproved ? undefined : slWindow) || u.contextLimit,
       inTok, outTok,
-      costUSD: sl.costUSD ?? u.costUSD,
+      // `costUSD` guesses a price for tokens on a model without a known one.
+      costUSD: u.unpricedTokens ? (u.pricedCostUSD || undefined) : sl.costUSD ?? (u.costUSD || undefined),
       fiveHourPct: sl.fiveHourPct, fiveHourResetsAt: sl.fiveHourResetsAt,
       fiveHourWindowMins: sl.fiveHourWindowMins,
       sevenDayPct: sl.sevenDayPct, sevenDayResetsAt: sl.sevenDayResetsAt,

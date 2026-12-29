@@ -23,13 +23,6 @@ impl Pricing {
     pub fn turn_cost(&self, model: Option<&str>, usage: &Value) -> Option<f64> {
         Self::turn_cost_with(&self.overrides(), model, usage)
     }
-    /// [`Self::turn_cost`], with a model of no known price taken at Sonnet's
-    /// usual rates: for a live readout with nowhere to say "unpriced".
-    pub fn turn_estimate(&self, model: Option<&str>, usage: &Value) -> f64 {
-        self.turn_cost(model, usage)
-            .or_else(|| Self::turn_cost_with(&json!({}), Some("claude-sonnet-4"), usage))
-            .unwrap_or(0.)
-    }
     /// What a turn cost, or `None` for a model with no known price: history
     /// counts those tokens as unpriced rather than guess a rate.
     pub fn turn_cost_with(overrides: &Value, model: Option<&str>, usage: &Value) -> Option<f64> {

@@ -297,7 +297,13 @@ impl Analytics {
                             return Ok(());
                         }
                         folded.insert(id.to_string(), Instant::now());
-                        if previous["fingerprint"] != stamp {
+                        // A price that arrived since is applied to the past.
+                        let stale = previous["fingerprint"] != stamp
+                            || n(&[&prior["unpriced_tokens"]]) > 0.
+                                && store::unpriced_models(&tx, id)?
+                                    .iter()
+                                    .any(|model| Pricing::prices(&rates, model));
+                        if stale {
                             stamp_changed = true;
                             if let Some(fold) = fold::recompute(&files, &rates)? {
                                 record["model"] = fold.model.into();
@@ -349,15 +355,14 @@ impl Analytics {
                 }
                 // Claude's own total covers calls its transcript never
                 // shows; it restarts at zero after a kill, so it only raises.
+                // What it charged a model without a known price cannot be
+                // told apart, so it says nothing of a session that used one.
                 let own = n(&[&sl["costUSD"], &sl["cost_usd"]]);
-                if own > n(&[&record["costUSD"]]) {
+                if n(&[&record["unpricedTokens"]]) == 0. && own > n(&[&record["costUSD"]]) {
                     record["costUSD"] = own.into();
                 }
             } else if !model.is_empty() {
-                models = Some(serde_json::Map::from_iter([(
-                    model.to_string(),
-                    json!({"inputTokens":record["inputTokens"],"outputTokens":record["outputTokens"],"costUSD":record["costUSD"],"unpricedTokens":record["unpricedTokens"]}),
-                )]));
+                models = Some(split(store::models(&tx, id)?, model, &record));
             }
             // Rewriting an unchanged row every pass was most of this
             // service's disk traffic.
@@ -382,6 +387,39 @@ impl Analytics {
         drop(folded);
         store::read(&db, method, params, now_ms)
     }
+}
+/// A session's usage by model, where only its running totals are known: what
+/// came since the model changed is `model`'s, on top of the `known` split.
+fn split(
+    mut known: serde_json::Map<String, Value>,
+    model: &str,
+    record: &Value,
+) -> serde_json::Map<String, Value> {
+    const KEYS: [&str; 4] = ["inputTokens", "outputTokens", "costUSD", "unpricedTokens"];
+    known.remove(model);
+    if n(&[&record["unpricedTokens"]]) == 0. {
+        for slice in known.values_mut() {
+            slice["unpricedTokens"] = 0.into();
+        }
+    }
+    let rest = KEYS.map(|key| {
+        let others: f64 = known.values().map(|slice| n(&[&slice[key]])).sum();
+        n(&[&record[key]]) - others
+    });
+    // Totals below what is known already are not a continuation of it.
+    if rest.iter().any(|left| *left < -1e-9) {
+        known.clear();
+    }
+    let mut own = json!({});
+    for (key, left) in KEYS.iter().zip(rest) {
+        own[*key] = if known.is_empty() {
+            record[*key].clone()
+        } else {
+            left.max(0.).into()
+        };
+    }
+    known.insert(model.to_string(), own);
+    known
 }
 /// How many of a session's tokens its recorded cost leaves out, going by the
 /// provider's own figure: all of them while it names no cost (a model with no

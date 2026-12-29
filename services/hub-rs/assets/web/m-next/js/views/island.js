@@ -86,7 +86,7 @@ export function openMenu(s, { go }) {
         <div class="ctxbar">${c ? `<i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i>` : ''}</div>
         <div class="path muted">${ic('folder', 's12')}<span class="mono">${esc(cur.cwd || '—')}</span>${cur.hub ? `<span class="faint">·</span>${ic('server', 's12')}${esc(cur.hub)}` : ''}</div>
       </div>
-      <div class="stats"><div><div class="k">Cost</div><div class="v">${cost != null ? esc(fmtUSD(cost)) : '—'}</div></div>
+      <div class="stats"><div><div class="k">Cost</div><div class="v">${cost.usd != null ? esc(fmtUSD(cost.usd)) + (cost.unpriced ? ' + unpriced' : '') : cost.unpriced ? 'Unpriced' : '—'}</div></div>
         <div><div class="k">Turns</div><div class="v">${userTurns || '—'}</div></div>
         <div><div class="k">Time</div><div class="v">${first && last && last.timestamp > first.timestamp ? esc(fmtElapsed(last.timestamp - first.timestamp).replace(/ \d+s$/, '')) : '—'}</div></div></div>
       <div class="qa">
