@@ -96,6 +96,14 @@ check('the newest read is shown', p.details.title === 'New' && !p.error && !p.lo
 const { renderMarkdown } = await load('markdown.js');
 check('quotes in quotes end somewhere', renderMarkdown('>'.repeat(20000) + ' deep').includes('deep') && renderMarkdown('> > two').split('<blockquote>').length === 3);
 
+const spaces = ' '.repeat(60000), wide = 20000;
+for (const [what, words] of [['a heading', `# a${spaces}b`], ['a heading of #s', `# ${'#'.repeat(30000)} ${'#'.repeat(30000)}x`], ['a table', `${'|'.repeat(wide)}\n|${'-|'.repeat(wide - 2)}\n${'|\n'.repeat(wide)}`], ['a line under a bar', `a|\n${spaces}x`], ['a line under a bar, with a dash', `a|\n-${spaces}x`],
+  ['a rule', `- -${spaces}x`], ['stars', '**a '.repeat(16000)], ['brackets', '[a]('.repeat(16000)], ['ticks', '`a '.repeat(2700) + '\n\n' + '~~a_*'.repeat(1600)], ['lists', Array.from({ length: 340 }, (_, i) => `${' '.repeat(i)}- x`).join('\n')]]) {
+  const from = performance.now(), html = renderMarkdown(words), took = performance.now() - from;
+  check(`${what} cannot stop the page`, took < 1500 && html.length < 4e6, `${Math.round(took)} ms, ${html.length} long`);
+}
+check('headings and tables still are', renderMarkdown('## One ##') === '<h2>One</h2>' && renderMarkdown('# C#') === '<h1>C#</h1>' && (renderMarkdown('|a|b|\n|-|:-:|\n|1|').match(/<td/g) || []).length === 2 && !renderMarkdown('a|b\n-').includes('<table'));
+
 // ── words ─────────────────────────────────────────────────────────────────
 const stand = (more) => pulls.standing({ ...pr, ...more }).map((r) => r[1]).join('; ');
 check('how it stands', stand({ checks: { state: 'failing', failed: 1, total: 2, pending: 1 }, reviewDecision: 'approved', mergeable: 'clean' }) === '1 of 2 checks failed, 1 still running; Approved; No conflicts with main');

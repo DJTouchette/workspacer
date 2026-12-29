@@ -134,27 +134,42 @@ function codeBlock(lines, lang) {
 }
 
 // ── tables ───────────────────────────────────────────────────────────────
-const RE_TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+// Tried on a trimmed line: these run on strangers' text too, so none may
+// backtrack over a long run of spaces.
+const RE_TABLE_SEP = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
 const cells = (line) => {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
   if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 };
+/** A header with a line of dashes under it, of as many columns. */
+const isTable = (line, next) => line.includes('|') && next !== undefined && next.includes('-') && RE_TABLE_SEP.test(next.trim()) && cells(line).length === cells(next).length;
+/** The empty cells added to short rows, all told. */
+const PADDING = 5000;
 function tableHtml(head, align, rows) {
+  let room = PADDING;
+  const width = (r) => { const short = Math.max(0, head.length - r.length); if (short > room) return r.length; room -= short; return head.length; };
   const a = (i) => (align[i] ? ` style="text-align:${align[i]}"` : '');
   return `<div class="tablewrap"><table><thead><tr>${head.map((c, i) => `<th${a(i)}>${renderInline(c)}</th>`).join('')}</tr></thead>` +
-    `<tbody>${rows.map((r) => `<tr>${head.map((_, i) => `<td${a(i)}>${renderInline(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    `<tbody>${rows.map((r) => `<tr>${head.slice(0, width(r)).map((_, i) => `<td${a(i)}>${renderInline(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 const RE_FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
-const RE_HEAD = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
+const RE_HEAD = /^(#{1,6})\s+(\S.*)$/;
+/** A heading's words, without the #s that may close it. */
+function headWords(text) {
+  const s = text.trimEnd();
+  let end = s.length;
+  while (end && s[end - 1] === '#') end--;
+  return end && /\s/.test(s[end - 1]) ? s.slice(0, end).trimEnd() : s;
+}
 const RE_HR = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const RE_QUOTE = /^\s*>/;
 const RE_LI = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const RE_TASK = /^\[([ xX])\]\s+/;
 const isBlockStart = (l, next) => RE_FENCE.test(l) || RE_HEAD.test(l) || RE_HR.test(l) || RE_QUOTE.test(l) || RE_LI.test(l) ||
-  (l.includes('|') && next !== undefined && RE_TABLE_SEP.test(next));
+  isTable(l, next);
 
 /** Quotes in quotes are drawn this deep; what is deeper joins the last. */
 const QUOTES = 12;
@@ -178,7 +193,7 @@ export function renderMarkdown(text, depth = 0) {
       out.push(codeBlock(buf, fence[2]));
       continue;
     }
-    if (line.includes('|') && i + 1 < lines.length && RE_TABLE_SEP.test(lines[i + 1])) {
+    if (isTable(line, lines[i + 1])) {
       const head = cells(line);
       const align = cells(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
       i += 2;
@@ -188,7 +203,7 @@ export function renderMarkdown(text, depth = 0) {
       continue;
     }
     const h = RE_HEAD.exec(line);
-    if (h) { const lv = Math.min(4, h[1].length); out.push(`<h${lv}>${renderInline(h[2])}</h${lv}>`); i++; continue; }
+    if (h) { const lv = Math.min(4, h[1].length); out.push(`<h${lv}>${renderInline(headWords(h[2]))}</h${lv}>`); i++; continue; }
     if (RE_HR.test(line)) { out.push('<hr>'); i++; continue; }
     if (RE_QUOTE.test(line)) {
       const buf = [];

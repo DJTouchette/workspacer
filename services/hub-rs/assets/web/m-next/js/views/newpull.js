@@ -54,6 +54,7 @@ export function mount(root, ctx, params) {
     st.loading = false;
     if (st.gone) return;
     const looked = !!found && !found.failed && !found.problem;
+    if (st.lost && !looked) st.note = ['warning', 'No answer came, so it may have been opened, and looking for it failed. Look again before you open another.'];
     if (st.lost && looked) {
       st.lost = false;
       st.note = found.pullRequest ? null : ['warning', 'No answer came. There is no open pull request for this branch yet, so you can try again.'];
@@ -92,15 +93,16 @@ export function mount(root, ctx, params) {
     $('[data-form]').hidden = !d || !!problem || !!st.found || !!st.error || !s;
     for (const el of [title, body, base, $('[data-draft]')]) el.disabled = st.busy === 'create';
     setHtml($('[data-write]'), st.busy === 'write' ? `${spinner()}Writing…` : `${ic('sparkles', 's16')}Write with AI`);
-    $('[data-write]').disabled = !ready;
+    // Not while the branch is read: what is asked would be about the old one.
+    $('[data-write]').disabled = !ready || st.loading;
     $('[data-undo]').hidden = !st.replaced; $('[data-undo]').disabled = !!st.busy;
     $('[data-draft]').setAttribute('aria-checked', String(st.isDraft));
     $('[data-draft] .toggle').classList.toggle('on', st.isDraft);
     const left = Number(d && d.uncommitted) || 0;
     setHtml($('[data-left]'), left ? `<div class="small t-warning says">${left === 1 ? '1 uncommitted file' : `${left} uncommitted files`} will not be included.</div><button class="btn block" data-commit-first>Commit first</button>` : '');
-    setHtml($('[data-note]'), st.note ? `<div class="small t-${st.note[0]} says" role="${st.note[0] === 'error' ? 'alert' : 'status'}">${esc(st.note[1])}</div>` : '');
+    setHtml($('[data-note]'), st.note ? `<div class="small t-${st.note[0]} says" role="${st.note[0] === 'error' ? 'alert' : 'status'}">${esc(st.note[1])}</div>${st.lost && !st.loading && bus.connected ? '<button class="btn block" data-again>Look again</button>' : ''}` : '');
     setHtml($('[data-create]'), st.busy === 'create' ? `${spinner()}Opening…` : st.isDraft ? 'Open as a draft' : 'Open pull request');
-    $('[data-create]').disabled = !ready;
+    $('[data-create]').disabled = !ready || st.loading;
   }
 
   async function write() {
