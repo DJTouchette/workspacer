@@ -71,17 +71,18 @@ pub(super) struct Reruns(Mutex<HashMap<String, usize>>);
 fn terminal_codes() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        // CSI, OSC (ended by BEL or ST) and two-character sequences.
-        Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\^_])")
+        // CSI, OSC (ended by BEL or ST) and two-character sequences; and what
+        // GitLab folds a log's sections by.
+        Regex::new(r"section_(?:start|end):\d+:[\w.-]+(?:\[[^\]\n]*\])?\r?|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\^_])")
             .unwrap()
     })
 }
 
-/// The time each line of a GitHub, Gitea or Azure Pipelines log starts with.
+/// The time each line of a log starts with; on GitLab its stream follows.
 fn timestamp() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?m)^\u{feff}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?").unwrap()
+        Regex::new(r"(?m)^\u{feff}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?(?:[0-9a-f]{2}[EO](?:\+| |$))?").unwrap()
     })
 }
 
@@ -264,13 +265,7 @@ fn failed<'a>(checks: &'a Checks, asked: Option<&str>) -> Result<&'a Check> {
 }
 
 /// The provider's own id of `check`, or why there is nothing to ask it for.
-fn known(kind: Kind, check: &Check) -> Result<&str> {
-    if kind != Kind::Github {
-        bail!(
-            "logs and new runs of checks on {} are not supported here",
-            kind.label()
-        );
-    }
+fn known(check: &Check) -> Result<&str> {
     check.id.as_deref().ok_or_else(|| {
         let place = check.url.as_deref().map(|url| format!(": {url}"));
         anyhow!(
@@ -310,9 +305,7 @@ impl Service {
         }
         let checks = self.failed_checks(pr).await?;
         let check = failed(&checks, check)?;
-        let log = self
-            .log(pr, known(pr.repo.kind, check)?, &checks.commit, KEPT)
-            .await?;
+        let log = self.log(pr, known(check)?, &checks.commit, KEPT).await?;
         let (name, url, step) = (check.name.clone(), check.url.clone(), log.step.clone());
         let mut answer = tokio::task::spawn_blocking(move || page(&log, before, count)).await?;
         answer["check"] = json!(name);
@@ -368,7 +361,7 @@ impl Service {
     pub(crate) async fn rerun(&self, pr: &PrRef, check: Option<&str>) -> Result<Value> {
         let checks = self.failed_checks(pr).await?;
         let check = failed(&checks, check)?;
-        let id = known(pr.repo.kind, check)?;
+        let id = known(check)?;
         let of = format!("{} ", pr.url()).to_lowercase();
         let on = format!("{of}{} ", checks.commit).to_lowercase();
         let key = format!("{on}{}", check.name);
@@ -398,7 +391,7 @@ impl Service {
             }
         } else {
             // Also when the answer was lost: it may run all the same.
-            let failing = checks.failing.iter().filter_map(|c| c.id.clone()).collect();
+            let failing = checks.failing.iter().filter_map(Check::ran).collect();
             if let Err(error) = self.links.expect_rerun(pr, &checks.commit, failing) {
                 tracing::warn!(%error, "a check that runs again was not recorded");
             }

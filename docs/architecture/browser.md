@@ -121,6 +121,7 @@ Picked = {
   label, box: {x, y, width, height},
   // with `picture`:
   selector, html, url, frame?, host?,
+  board?: {id, title},
   picture?: {mimeType, data, width, height}, withheld?: true
 }
 ```
@@ -128,6 +129,7 @@ Picked = {
 - `label` is `button#save`; `box` is in the viewport's CSS pixels. `frame` is the
   address of the frame the element is in and `host` the component whose shadow
   tree it is in, and `selector` then counts from there.
+- On a board, `board` is its `id` and `title` as the hub has them.
 - `html` is at most about 2,000 characters on one line, without scripts, styles,
   event handlers and `data:` addresses. `picture` is the part on screen with 8
   pixels around it.
