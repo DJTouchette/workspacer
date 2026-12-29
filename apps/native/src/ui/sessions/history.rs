@@ -335,7 +335,7 @@ impl Workspace {
         self.extras.recent.cursor = 0;
         self.extras.recent.scroll.set_offset(gpui::Point::default());
         self.load_projects(cx);
-        self.load_outside(cx);
+        self.enter_outside(cx);
         self.extras
             .recent
             .query

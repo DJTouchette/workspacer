@@ -532,8 +532,17 @@ fn said(content: &Value) -> String {
 }
 
 fn title(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    text.chars().take(TITLE_CHARS).collect()
+    // Pasted text can hold what a one-line title must not: terminal codes,
+    // and marks that turn the text around it.
+    let hidden = |c: &char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let words = text
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !hidden(c)).collect());
+    let words: Vec<String> = words.filter(|word: &String| !word.is_empty()).collect();
+    words.join(" ").chars().take(TITLE_CHARS).collect()
 }
 
 /// What `<tag>…</tag>` holds in `text`.
@@ -725,6 +734,14 @@ mod tests {
         assert_eq!(
             claude(&[init, json!({"type":"assistant"})]).unwrap().title,
             "/init fast"
+        );
+    }
+
+    #[test]
+    fn a_title_holds_nothing_that_changes_the_text_around_it() {
+        assert_eq!(
+            title("fix\u{202e} the \u{1b}[31mparser\u{7}\u{2066}\n\u{200f} Größe\u{feff}"),
+            "fix the [31mparser Größe"
         );
     }
 

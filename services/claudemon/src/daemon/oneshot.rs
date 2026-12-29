@@ -172,8 +172,12 @@ async fn run_claude_print(
             "--disable-slash-commands",
             "--no-session-persistence",
             "--settings",
-            "{\"disableAllHooks\":true}",
+            // The CLI deletes old transcripts whenever it starts; a run nobody
+            // asked for must not (see `super::init::keep_transcripts`).
+            "{\"disableAllHooks\":true,\"cleanupPeriodDays\":36500}",
         ]);
+    } else {
+        cmd.args(["--settings", "{\"cleanupPeriodDays\":36500}"]);
     }
     if report {
         cmd.args(["--output-format", "stream-json", "--verbose"]);
@@ -329,7 +333,7 @@ mod summary_tests {
         assert!(out.contains("--tools"));
         assert!(out.contains("--strict-mcp-config"));
         assert!(out.contains("mcpServers"));
-        assert!(out.contains("disableAllHooks"));
+        assert!(out.contains(r#"{"disableAllHooks":true,"cleanupPeriodDays":36500}"#));
         assert!(!out.contains("--model"));
         let ordinary = run_claude_print(&argv, Some("haiku"), "data", "fake-session", false, false)
             .await

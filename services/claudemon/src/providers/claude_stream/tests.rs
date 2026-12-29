@@ -1023,6 +1023,7 @@ async fn a_blocked_session_survives_a_nudge_and_is_still_answerable() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
 
@@ -1160,6 +1161,7 @@ done
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -1296,6 +1298,7 @@ done
                 mcp_url: None,
                 instructions: Some(preamble.into()),
             },
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -1500,6 +1503,7 @@ done
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -1582,6 +1586,7 @@ async fn history_controls_round_trip_through_the_driver() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -1808,6 +1813,7 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     // The CLI is up and its history is still unread: the driver has told it
@@ -1903,6 +1909,7 @@ async fn idle_shutdown_stops_the_cli_and_everything_it_started() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid) && pidfile.exists()).await);
@@ -1983,6 +1990,7 @@ async fn background_task_list_pid_and_stop_task_round_trip() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -2109,6 +2117,7 @@ async fn a_shell_slower_than_its_task_frames_is_still_proven() {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     assert!(settles(|| store.is_managed(sid)).await);
@@ -2318,6 +2327,7 @@ fn spawn_logging(
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         },
     );
     (dir, store, conv, log)
@@ -2847,6 +2857,7 @@ mod replay {
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         };
         let (replayed, done) = tokio::sync::oneshot::channel();
         let driver = tokio::spawn(async move {
@@ -3173,4 +3184,91 @@ fn suggestions_are_asked_for_only_of_a_cli_that_has_them() {
     let without = ["--print", "--mcp-config", "/m.json"];
     assert_eq!(on(Some((2, 1, 320))), without);
     assert_eq!(on(None), without, "an unknown version may refuse the flag");
+}
+
+/// The real CLI deletes old transcripts at every start; a copy's launch must
+/// not. Needs `claude` on PATH, no login: a throwaway home, a made-up key and
+/// an address nothing answers at.
+#[cfg(unix)]
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn real_claude_keeps_an_old_original() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant, SystemTime};
+    // Whether the original outlived a copy's launch with these extra args.
+    let survives = |extra_args: Vec<String>| {
+        let home = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(home.path()).unwrap();
+        let source = uuid::Uuid::new_v4().to_string();
+        let cwd = root.to_string_lossy().into_owned();
+        let folder = crate::session::transcript::claude_project_dir_name(&cwd).unwrap();
+        let folder = root.join(".claude/projects").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let original = folder.join(format!("{source}.jsonl"));
+        let (user, reply) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let rows = [
+            json!({"type":"user","uuid":user,"parentUuid":null,"isSidechain":false,"userType":"external","entrypoint":"cli",
+                "timestamp":"2026-01-01T00:00:00.000Z","version":"2.1.0","cwd":cwd,"sessionId":source,
+                "message":{"role":"user","content":"hello"}}),
+            json!({"type":"assistant","uuid":reply,"parentUuid":user,"isSidechain":false,"userType":"external","entrypoint":"cli",
+                "timestamp":"2026-01-01T00:00:01.000Z","version":"2.1.0","cwd":cwd,"sessionId":source,
+                "message":{"id":"m","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"hi"}],
+                    "usage":{"input_tokens":1,"output_tokens":1}}}),
+        ];
+        std::fs::write(&original, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60 * 24 * 60 * 60);
+        let file = std::fs::File::options()
+            .append(true)
+            .open(&original)
+            .unwrap();
+        file.set_modified(old).unwrap();
+        let before = std::fs::read(&original).unwrap();
+        let argv = build_argv(&SpawnConfig {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            cwd,
+            bin: "claude".into(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: Some(source),
+            fork_session: true,
+            resume_at: None,
+            extra_args,
+            env: HashMap::new(),
+            yolo: false,
+            facade: Default::default(),
+            outside: None,
+        });
+        let mut cli = Command::new("claude")
+            .args(&argv)
+            .current_dir(&root)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &root)
+            .env("ANTHROPIC_API_KEY", "sk-ant-fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until && original.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(cli.try_wait().unwrap().is_none(), "the CLI took the launch");
+        let _ = cli.kill();
+        let _ = cli.wait();
+        std::fs::read(&original).is_ok_and(|now| {
+            now == before && std::fs::metadata(&original).unwrap().modified().unwrap() == old
+        })
+    };
+    assert!(
+        !survives(vec![]),
+        "this Claude Code no longer deletes old transcripts at start"
+    );
+    let mut kept = vec!["--settings".into(), r#"{"disableAllHooks":true}"#.into()];
+    crate::daemon::init::keep_transcripts(&mut kept, "/", None).unwrap();
+    assert!(survives(kept));
 }

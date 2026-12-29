@@ -2,12 +2,15 @@
 # Workspacer. Never contacts a model provider. Like Claude Code: `--resume`
 # needs the transcript in the folder it runs in and APPENDS to it, while
 # `--fork-session` only reads it and writes a copy under `--session-id` with
-# the first message.
+# the first message. Also like it, every start deletes the transcripts older
+# than `cleanupPeriodDays` (30 unless set; of several `--settings` only the
+# last one counts), whoever wrote them.
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import time
 
 root = Path(os.environ["WKS_OUTSIDE_FIXTURE"])
 args = sys.argv[1:]
@@ -25,7 +28,11 @@ if source is None and pinned is None:
 if kept:
     with (root / "claude-launches.jsonl").open("a") as out:
         out.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\n")
-folder = Path(os.environ["HOME"]) / ".claude" / "projects" / re.sub("[^A-Za-z0-9]", "-", os.getcwd())
+if "--fork-session" in args and (root / "claude-cannot-fork").exists():
+    print("error: unknown option '--fork-session'", file=sys.stderr)
+    sys.exit(1)
+base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path(os.environ["HOME"]) / ".claude")
+folder = base / "projects" / re.sub("[^A-Za-z0-9]", "-", os.getcwd())
 rows = []
 if source is not None:
     original = folder / (source + ".jsonl")
@@ -33,6 +40,19 @@ if source is not None:
         print("No conversation found with session ID: " + source, file=sys.stderr)
         sys.exit(1)
     rows = original.read_text().splitlines()
+
+
+def settings(text):
+    return json.loads(text) if text.lstrip().startswith("{") else json.loads(Path(text).read_text())
+
+
+effective = settings(str(base / "settings.json")) if (base / "settings.json").exists() else {}
+given = [args[i + 1] for i, arg in enumerate(args) if arg == "--settings"]
+effective.update(settings(given[-1]) if given else {})
+oldest = time.time() - effective.get("cleanupPeriodDays", 30) * 86400
+for old in base.glob("projects/*/*.jsonl"):
+    if old.stat().st_mtime < oldest:
+        old.unlink()
 session = pinned if "--fork-session" in args or source is None else source
 transcript = folder / (session + ".jsonl")
 
@@ -51,6 +71,9 @@ for line in sys.stdin:
         continue
     if frame.get("type") != "user":
         continue
+    if (root / "claude-dies").exists():
+        print("error: out of memory", file=sys.stderr)
+        sys.exit(1)
     content = frame["message"]["content"]
     prompt = content if isinstance(content, str) else "\n".join(b.get("text", "") for b in content)
     if kept and not transcript.exists():

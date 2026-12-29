@@ -447,10 +447,18 @@ fn thread_failed(err: &Value) -> String {
     format!("codex thread/start failed: {said}")
 }
 
-/// The id-101 answer to a fork, refused when it names the source itself: a
-/// turn there would write to the conversation being copied.
+/// What gives a fork its thread, the id-101 answer or `thread/started`,
+/// refused when it names the source itself: a turn there would write to the
+/// conversation being copied.
 pub(super) fn refuse_source(value: Value, source: &str) -> Value {
-    if value["id"] == 101 && thread_id_of(value.get("result")).as_deref() == Some(source) {
+    let named = if value["method"] == "thread/started" {
+        thread_id_of(value.get("params"))
+    } else if value["id"] == 101 {
+        thread_id_of(value.get("result"))
+    } else {
+        None
+    };
+    if named.as_deref() == Some(source) {
         return serde_json::json!({ "jsonrpc": "2.0", "id": 101,
             "error": { "message": "thread/fork answered with the original" } });
     }
@@ -490,5 +498,13 @@ mod tests {
         let same = json!({ "id": 101, "result": { "thread": { "id": "src" } } });
         assert!(refuse_source(same.clone(), "src")["error"].is_object());
         assert_eq!(refuse_source(same.clone(), "other"), same);
+        for params in [
+            json!({ "thread": { "id": "src" } }),
+            json!({ "threadId": "src" }),
+        ] {
+            let started = json!({ "method": "thread/started", "params": params });
+            assert!(refuse_source(started.clone(), "src")["error"].is_object());
+            assert_eq!(refuse_source(started.clone(), "other"), started);
+        }
     }
 }

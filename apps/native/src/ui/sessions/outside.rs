@@ -13,7 +13,7 @@ use wks_native::sessions::history;
 use wks_native::sessions::outside::{OutsideList, OutsideRow};
 use wks_native::sessions::session_controls::refusal;
 
-const ABOUT: &str = "Started with claude or codex in a terminal. Continue opens a copy as a new session; the original stays as it is.";
+const ABOUT: &str = "Started with claude or codex in a terminal. Continue opens a copy as a new session and does not change the original.";
 const SEARCH_DEBOUNCE_MS: u64 = 300;
 
 #[derive(Default)]
@@ -24,6 +24,8 @@ pub(in crate::ui) struct OutsideUi {
     /// The conversation being continued, and the number of the last such
     /// request before it: its session opens once it is made.
     pub continuing: Option<(u64, Provider, String)>,
+    /// The number of a refused request the page was opened after: old news.
+    seen_refusal: u64,
 }
 
 impl Workspace {
@@ -49,6 +51,15 @@ impl Workspace {
             .value
             .as_deref()
             .filter(|list| list.query == query.trim())
+    }
+
+    /// The page opens: what was refused on an earlier visit is not shown again.
+    pub(in crate::ui) fn enter_outside(&mut self, cx: &mut Context<Self>) {
+        let last = &self.view.launch.continue_outside;
+        if last.failure().is_some() {
+            self.extras.recent.outside.seen_refusal = last.number;
+        }
+        self.load_outside(cx);
     }
 
     pub(in crate::ui) fn load_outside(&mut self, cx: &mut Context<Self>) {
@@ -314,7 +325,9 @@ impl Workspace {
     }
 
     fn continue_message(&self) -> Div {
-        match self.view.launch.continue_outside.failure() {
+        let last = &self.view.launch.continue_outside;
+        let seen = last.number == self.extras.recent.outside.seen_refusal;
+        match last.failure().filter(|_| !seen) {
             Some(error) => chrome::notice_line(
                 format!("Could not continue: {}", refusal(error)),
                 chrome::Tone::Error,

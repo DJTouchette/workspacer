@@ -888,6 +888,29 @@ or once it changes after the copy was made. Codex's `archived_sessions` are left
 out (`thread/fork` cannot find them). Both methods answer only this hub's own
 callers with full access: no peer, triage or view scope.
 
+*Claude Code deletes transcripts at start.* Every start of the CLI (2.1.x, also
+`--print` and a control-only probe) removes transcripts older than
+`cleanupPeriodDays` (30 unless set) under its config root, whoever wrote them, so
+even `--fork-session` of an old conversation deleted the original. Only the last
+`--settings` counts; they are not merged. So every launch carrying `outside` (the
+fork, each redo, later resumes, pre-warms, a terminal resume) goes through
+`outside::keep_originals`, which merges `cleanupPeriodDays: 36500` into its one
+`--settings` (`init::keep_transcripts`: inline JSON stays inline, a file becomes
+a new file in `claude-settings/`), and is refused (409) when it cannot. Managed
+settings override `--settings`, so a policy file that sets the key refuses the
+fork. Limits: an ORDINARY Claude session, here or in a terminal, still cleans up
+by the user's own setting and so may delete an old original later; overriding
+that would override retention people chose. A policy from MDM or the
+server is not seen. Workspacer's own background runs (`/oneshot`, the usage
+probe, keep-warm) carry the setting too: naming a new session can start one.
+Opt-in check with the real CLI (no login or network needed):
+`cargo test real_claude_keeps_an_old_original -- --ignored` in claudemon.
+
+A copy counts as written only by its transcript on disk or a history copy to put
+back (`outside::copy_written`), never by the engine's message count. A copy whose
+start failed (`note_failed_start` covers these forks only) is made again by the
+next message; an ordinary fork is not, as it would start without its history.
+
 Ask a fork (claudemon `POST /sessions/:id/ask-fork {question}`, hub
 `lookout.askFork`, tool `ask_fork`; `providers/claude_stream/ask.rs`): a
 one-shot, read-only fork of a RUNNING Claude stream session. The live driver

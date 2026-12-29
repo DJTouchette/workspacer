@@ -1266,7 +1266,7 @@ impl ControllerLoop {
                     label: Some(title),
                     ..Default::default()
                 };
-                let notice = "Continuing in a copy; the original stays as it is".to_owned();
+                let notice = "Continuing in a copy; the original is not changed".to_owned();
                 self.open_made(id, row, notice).await;
             }
         }

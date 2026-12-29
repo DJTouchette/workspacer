@@ -2,9 +2,11 @@
 //! Conversations started with plain `claude` and `codex`, listed
 //! (`sessions.outside`) and continued (`launch.continueOutside`) through the
 //! real bus and the embedded engine with fake CLIs that, like the real ones,
-//! append to the transcript they resume. The originals must keep their exact
-//! bytes and modification time through all of it: continued, spoken to,
-//! closed before and after a first message, resumed and deleted here.
+//! append to the transcript they resume, and (Claude) delete old transcripts
+//! at every start. The originals must keep their exact bytes and modification
+//! time through all of it: continued, spoken to, closed before and after a
+//! first message, resumed and deleted here, by CLIs that fail to start, and
+//! across a restart of the hub.
 use claudemon::{
     child_env::SanitizeChildEnvironment,
     daemon::{ServeConfig, embedded::Options as EngineOptions},
@@ -22,6 +24,7 @@ const TEST: &str = "an_outside_conversation_is_continued_in_a_copy";
 const CLAUDE: &str = "0197a1b2-0000-7000-8000-00000000000a";
 const CODEX: &str = "0197a1b2-0000-7000-8000-00000000000b";
 const GONE: &str = "0197a1b2-0000-7000-8000-00000000000c";
+const SECOND: &str = "0197a1b2-0000-7000-8000-00000000000d";
 
 #[test]
 fn an_outside_conversation_is_continued_in_a_copy() {
@@ -254,6 +257,49 @@ impl Fixture {
                 (row["session_id"] == id || row["sessionId"] == id) && row["mode"] != "stopped"
             })
     }
+    /// Resume `id` here with a message.
+    async fn send(&self, id: &str, message: &str) -> Result<Value, String> {
+        self.client
+            .call(
+                "launch.spawn",
+                json!({"resumeSessionId": id, "message": message}),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+    /// The session's row once its agent has failed to start, and why.
+    async fn failed(&self, id: &str) -> String {
+        let mut why = String::new();
+        until("failed start", async || {
+            let rows = self
+                .client
+                .call("sessions.snapshots", json!({}))
+                .await
+                .unwrap();
+            why = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["session_id"] == id || row["sessionId"] == id)
+                .find_map(|row| row["startFailed"].as_str().or(row["start_failed"].as_str()))
+                .unwrap_or_default()
+                .to_owned();
+            !why.is_empty()
+        })
+        .await;
+        why
+    }
+    /// The threads Codex was given turns in.
+    fn turns(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("codex-turns.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let turn: Value = serde_json::from_str(line).unwrap();
+                turn["threadId"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
     /// The argv of each Claude launch so far.
     fn launches(&self) -> Vec<String> {
         std::fs::read_to_string(self.root.join("claude-launches.jsonl"))
@@ -299,12 +345,32 @@ async fn run(root: PathBuf) {
             json!({"type":"assistant","uuid":"a1","parentUuid":"u1","cwd":cwd,"sessionId":id,"entrypoint":"cli","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Backoff it is."}]}}),
         ]
     };
+    // A second account, whose launches bring a settings file of their own.
+    let second = root.join("second");
+    std::fs::create_dir(&second).unwrap();
+    let own = root.join("second-settings.json");
+    std::fs::write(&own, r#"{"env":{"FIXTURE":"private"}}"#).unwrap();
+    std::fs::write(
+        root.join("config/claude-profiles.json"),
+        json!({"profiles":[
+            {"id":"default","name":"Default","isDefault":true},
+            {"id":"work","name":"Work","configDir":second,"extraArgs":["--settings",own]}]})
+        .to_string(),
+    )
+    .unwrap();
     let gone = root.join("gone");
     let original = folder(&project).join(format!("{CLAUDE}.jsonl"));
     originals.write(original.clone(), &claude(CLAUDE, &project));
     originals.write(
         folder(&gone).join(format!("{GONE}.jsonl")),
         &claude(GONE, &gone),
+    );
+    originals.write(
+        second
+            .join("projects")
+            .join(folder(&project).file_name().unwrap())
+            .join(format!("{SECOND}.jsonl")),
+        &claude(SECOND, &project),
     );
     let text = |role: &str, kind: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":kind,"text":text}]}});
     originals.write(
@@ -327,7 +393,7 @@ async fn run(root: PathBuf) {
             .unwrap(),
         root: root.clone(),
     };
-    assert_eq!(fixture.listed().await, [CODEX, GONE, CLAUDE]);
+    assert_eq!(fixture.listed().await, [CODEX, SECOND, GONE, CLAUDE]);
     originals.unchanged("listing");
 
     // Claude: the history is there at once, the agent is started on a copy.
@@ -345,7 +411,16 @@ async fn run(root: PathBuf) {
     assert_eq!(row["cwd"], json!(project), "{row}");
     originals.unchanged("continuing with Claude");
     // It is an ordinary session now.
-    assert_eq!(fixture.listed().await, [CODEX, GONE]);
+    assert_eq!(fixture.listed().await, [CODEX, SECOND, GONE]);
+    // There is nothing of its own to fork yet.
+    let refused = fixture
+        .client
+        .call("launch.fork", json!({"sessionId": copy}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("send it a message"), "{refused}");
+    originals.unchanged("a refused fork of the copy");
 
     // Closed before anything was said: the copy has no transcript to resume,
     // so its next message copies the original again.
@@ -394,19 +469,46 @@ async fn run(root: PathBuf) {
         )
         .await
         .unwrap();
-    let turns = root.join("codex-turns.jsonl");
-    until("codex turn", async || turns.exists()).await;
-    let turn: Value = serde_json::from_str(
-        std::fs::read_to_string(&turns)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(turn["threadId"].is_string() && turn["threadId"] != CODEX);
+    until("codex turn", async || fixture.turns().len() == 1).await;
+    assert_ne!(fixture.turns()[0], CODEX);
     originals.unchanged("continuing with Codex");
-    assert_eq!(fixture.listed().await, [GONE]);
+    // Stopped and gone on with: still that thread.
+    fixture.stop(&thread).await;
+    fixture.send(&thread, "and in French?").await.unwrap();
+    until("second codex turn", async || fixture.turns().len() == 2).await;
+    assert_eq!(fixture.turns()[0], fixture.turns()[1]);
+    originals.unchanged("resuming the Codex copy");
+    assert_eq!(fixture.listed().await, [SECOND, GONE]);
+
+    // On its own account, with what that account's launches bring.
+    let other = fixture.resume("claude", SECOND).await.unwrap();
+    fixture.says(&other, "Backoff it is.").await;
+    fixture
+        .client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId": other, "text": "and here?"}),
+        )
+        .await
+        .unwrap();
+    fixture.says(&other, "I remember 2 rows").await;
+    let launch = fixture
+        .launches()
+        .into_iter()
+        .rfind(|launch| launch.contains(&other))
+        .unwrap();
+    assert!(launch.contains("claude-settings-") && !launch.contains("private"));
+    originals.unchanged("continuing on the second account");
+    // Its settings cannot be read any more: nothing runs without them.
+    fixture.stop(&other).await;
+    let settings = std::fs::read(&own).unwrap();
+    std::fs::write(&own, "{ not json").unwrap();
+    let before = fixture.launches().len();
+    let refused = fixture.send(&other, "go on").await.unwrap_err();
+    assert!(refused.contains("could not be kept safe"), "{refused}");
+    assert_eq!(fixture.launches().len(), before);
+    std::fs::write(&own, settings).unwrap();
+    originals.unchanged("settings that cannot be read");
 
     // The folder it ran in is gone, or the id is nothing to continue.
     let refused = fixture.resume("claude", GONE).await.unwrap_err();
@@ -430,11 +532,86 @@ async fn run(root: PathBuf) {
     originals.unchanged("deleting the copy");
     assert_eq!(fixture.listed().await, [GONE, CLAUDE]);
 
+    // A Claude too old to copy: the session says so, and the original is
+    // still there to try again.
+    std::fs::write(root.join("claude-cannot-fork"), "").unwrap();
+    let old = fixture.resume("claude", CLAUDE).await.unwrap();
+    let why = fixture.failed(&old).await;
+    assert!(
+        why.contains("Update Claude Code, then try again. The original was not changed."),
+        "{why}"
+    );
+    assert!(fixture.listed().await.contains(&CLAUDE.to_owned()));
+    originals.unchanged("a Claude that cannot copy");
+    std::fs::remove_file(root.join("claude-cannot-fork")).unwrap();
+    fixture.send(&old, "now then").await.unwrap();
+    fixture.says(&old, "I remember 2 rows").await;
+    originals.unchanged("trying again");
+
+    // One that dies with the message, before writing it down.
+    let dying = fixture.resume("claude", CLAUDE).await.unwrap();
+    fixture.says(&dying, "Backoff it is.").await;
+    std::fs::write(root.join("claude-dies"), "").unwrap();
+    fixture
+        .client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId": dying, "text": "hello?"}),
+        )
+        .await
+        .unwrap();
+    assert!(fixture.failed(&dying).await.contains("out of memory"));
+    std::fs::remove_file(root.join("claude-dies")).unwrap();
+    fixture.send(&dying, "hello again").await.unwrap();
+    fixture.says(&dying, "I remember 2 rows").await;
+    originals.unchanged("a start that failed with a message");
+
+    // The hub restarts before anything was said.
+    let waiting = fixture.resume("claude", CLAUDE).await.unwrap();
+    fixture.says(&waiting, "Backoff it is.").await;
+    fixture.client.close();
+    backend.shutdown().await.unwrap();
+    let backend = start(&root).await;
+    let address = backend.handle().ready().await.unwrap().unwrap();
+    let fixture = Fixture {
+        client: Client::connect_remote(&format!("ws://{address}/bus"), "fixture-owner")
+            .await
+            .unwrap(),
+        root: root.clone(),
+    };
+    if fixture.runs(&waiting).await {
+        fixture.says(&waiting, "Backoff it is.").await;
+    }
+    fixture.send(&waiting, "still there?").await.unwrap();
+    fixture.says(&waiting, "I remember 2 rows").await;
+    assert!(
+        fixture
+            .conversation(&waiting)
+            .await
+            .contains("Backoff it is.")
+    );
+    originals.unchanged("a restart before the first message");
+
     // A Codex too old to copy says so, and nothing is resumed in its place.
     std::fs::write(root.join("codex-cannot-fork"), "").unwrap();
     let failed = fixture.resume("codex", CODEX).await.unwrap();
     fixture.says(&failed, "Update Codex").await;
     originals.unchanged("a Codex that cannot copy");
+    std::fs::remove_file(root.join("codex-cannot-fork")).unwrap();
+    // Nor is one listened to that would go on in the original.
+    std::fs::write(root.join("codex-names-source"), "").unwrap();
+    let failed = fixture.resume("codex", CODEX).await.unwrap();
+    fixture
+        .client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId": failed, "text": "hello"}),
+        )
+        .await
+        .unwrap();
+    fixture.says(&failed, "Update Codex").await;
+    assert_eq!(fixture.turns().len(), 2);
+    originals.unchanged("a Codex that names the original");
 
     // Gone on with in its terminal since: worth listing again.
     let again = fixture.resume("claude", CLAUDE).await.unwrap();

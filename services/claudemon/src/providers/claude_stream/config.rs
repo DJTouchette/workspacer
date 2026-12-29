@@ -49,6 +49,10 @@ pub struct SpawnConfig {
     /// auto-answer any `can_use_tool` that still arrives.
     pub yolo: bool,
     pub facade: Facade,
+    /// This session goes on in a copy of a conversation started outside
+    /// Workspacer (see `daemon::outside`): every launch of it says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<crate::daemon::outside::Source>,
 }
 
 /// The protocol facts that decide which optional stream-json fields we may

@@ -827,6 +827,20 @@ pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
     original.is_file().then_some((original, row))
 }
 
+/// Whether [`restore_before_resume`] has a copy to put back for `id`. Blocking.
+pub fn can_restore(db: &Db, id: &str) -> bool {
+    let Ok(Some(row)) = db.history_row(id) else {
+        return false;
+    };
+    row.copy.is_some_and(|record| {
+        inside_copies(db, Path::new(&record.copy))
+            && restore_target_allowed(
+                row.provider.as_deref().unwrap_or("claude"),
+                Path::new(&record.original),
+            )
+    })
+}
+
 /// Before a resume: when the provider's transcript is gone and a copy exists,
 /// put the copy back at the provider's path so the provider can resume it.
 /// Never overwrites an existing file. Blocking. Returns the restored path.

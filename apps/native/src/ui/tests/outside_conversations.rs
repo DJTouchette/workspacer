@@ -149,10 +149,27 @@ fn a_terminal_conversation_is_found_from_history_and_continued(cx: &mut TestAppC
     settle_continue(&workspace, &mut visual, 3, "x2", Some("Update Codex"));
     bounds_of(&mut visual, "history-outside-refused");
     workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Recent));
+    // Old news once the page is opened again; a new refusal is not.
+    let open = |screen, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.show_screen(Screen::Conversation, window, cx);
+                this.open_feature(screen, window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    open(Screen::Recent, &mut visual);
+    assert!(visual.debug_bounds("history-outside-refused").is_none());
+    let _ = effects(&mut commands);
+    click(&mut visual, "outside-continue-1");
+    assert_eq!(outside_requests(&mut commands).len(), 1);
+    settle_continue(&workspace, &mut visual, 4, "x2", Some("Update Codex"));
+    bounds_of(&mut visual, "history-outside-refused");
     click(&mut visual, "outside-continue-1");
     assert_eq!(outside_requests(&mut commands).len(), 1);
     // Made: its conversation opens.
-    settle_continue(&workspace, &mut visual, 4, "x2", None);
+    settle_continue(&workspace, &mut visual, 5, "x2", None);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.screen, Screen::Conversation);
         assert!(this.extras.recent.outside.continuing.is_none());

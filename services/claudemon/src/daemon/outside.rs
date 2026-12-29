@@ -9,6 +9,9 @@
 //!
 //! Claude writes the copy with its first message. A session closed before
 //! that has nothing of its own to resume, so its next launch copies again.
+//!
+//! Claude Code also deletes old transcripts whenever it starts, the original
+//! among them. Every launch of a copy asks it not to ([`keep_originals`]).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -34,6 +37,7 @@ pub struct Source {
 /// fork it began as.
 pub(super) async fn copy_again_if_unwritten(
     store: &SessionStore,
+    db: &Db,
     payload: &mut SpawnManagedPayload,
     session_id: &str,
 ) {
@@ -43,7 +47,16 @@ pub(super) async fn copy_again_if_unwritten(
     let Some(source) = payload.outside.clone() else {
         return;
     };
-    if copy_written(store, payload, session_id).await {
+    if copy_written(
+        store,
+        db,
+        &payload.provider,
+        &payload.cwd,
+        &source,
+        session_id,
+    )
+    .await
+    {
         return;
     }
     tracing::info!(session = %session_id, "nothing was said in this copy yet; copying the original again");
@@ -53,31 +66,62 @@ pub(super) async fn copy_again_if_unwritten(
     payload.require_resume = false;
 }
 
-/// Whether session `id` has a conversation of its own to resume.
+/// Whether session `id` has a conversation of its own to resume. Only what
+/// is on disk says so: a message the engine took, the CLI may have died
+/// without writing.
 pub(super) async fn copy_written(
     store: &SessionStore,
-    payload: &SpawnManagedPayload,
+    db: &Db,
+    provider: &Provider,
+    cwd: &str,
+    source: &Source,
     id: &str,
 ) -> bool {
-    if payload.provider != Provider::Claude {
-        return codex_rollout::thread_for(id).is_some();
+    if *provider != Provider::Claude {
+        // Codex names the thread once it has written it. Never the original.
+        return codex_rollout::thread_for(id).is_some_and(|thread| thread != source.session);
     }
-    let known = store.get(id);
-    // Something was said, unless all there is is a message its failed start
-    // never read. The history can put a deleted transcript back.
-    if known
-        .as_ref()
-        .is_some_and(SessionState::conversation_recorded)
-        && !store.start_failed(id)
+    let mut state = store
+        .get(id)
+        .unwrap_or_else(|| SessionState::new(id.to_owned(), Some(cwd.to_owned())));
+    state.provider = Provider::Claude;
+    if crate::session::claude_subagents::discover_parent(&state)
+        .await
+        .is_some()
     {
         return true;
     }
-    let mut state =
-        known.unwrap_or_else(|| SessionState::new(id.to_owned(), Some(payload.cwd.clone())));
-    state.provider = Provider::Claude;
-    crate::session::claude_subagents::discover_parent(&state)
+    let (db, id) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || crate::store::history::can_restore(&db, &id))
         .await
-        .is_some()
+        .unwrap_or(false)
+}
+
+/// Have a Claude launch of a copy delete no transcripts, or say why it must
+/// not go ahead. `fork` is the start that reads the original.
+pub(super) fn keep_originals(args: &mut Vec<String>, cwd: &str, fork: bool) -> Result<(), String> {
+    if fork
+        && super::init::policy_deletes_transcripts(
+            &crate::providers::claude_stream::managed_settings_path(),
+        )
+    {
+        return Err(
+            "this computer's managed Claude Code settings delete old conversations, \
+             which could delete the original; it was not continued"
+                .into(),
+        );
+    }
+    let dir = super::HOOK_LAUNCH
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|(_, dir)| dir.clone());
+    super::init::keep_transcripts(args, cwd, dir.as_deref()).map_err(|err| {
+        format!(
+            "the Claude Code settings this launch uses could not be read, so the original \
+             conversation could not be kept safe; it was not continued ({err:#})"
+        )
+    })
 }
 
 /// The fork of `source`, read from the file the hub found it in.
@@ -181,6 +225,11 @@ pub(super) async fn post_known(
 mod tests {
     use super::*;
 
+    fn stores() -> (SessionStore, Db) {
+        let db = Db::open(crate::testtmp::db_path("outside")).unwrap();
+        (SessionStore::new(), db)
+    }
+
     fn payload(provider: &str, id: &str, source: &str, transcript: &Path) -> SpawnManagedPayload {
         serde_json::from_value(json!({
             "provider": provider, "cwd": "/work", "session_id": id, "resume": id,
@@ -250,18 +299,69 @@ mod tests {
     /// original again instead of starting an empty conversation.
     #[tokio::test]
     async fn an_unwritten_copy_is_made_again_on_resume() {
-        let store = SessionStore::new();
+        let (store, db) = stores();
         let id = uuid::Uuid::new_v4().to_string();
         for provider in ["claude", "codex"] {
             let mut launch = payload(provider, &id, "src", Path::new("/x/src.jsonl"));
-            copy_again_if_unwritten(&store, &mut launch, &id).await;
+            copy_again_if_unwritten(&store, &db, &mut launch, &id).await;
             assert!(launch.fork, "{provider}");
             assert_eq!(launch.resume.as_deref(), Some("src"));
             // An ordinary session's resume is left alone.
             let mut ordinary = payload(provider, &id, "src", Path::new("/x/src.jsonl"));
             ordinary.outside = None;
-            copy_again_if_unwritten(&store, &mut ordinary, &id).await;
+            copy_again_if_unwritten(&store, &db, &mut ordinary, &id).await;
             assert!(!ordinary.fork);
         }
+    }
+
+    /// The engine counts a message it took; only a transcript says the CLI
+    /// wrote it.
+    #[tokio::test]
+    async fn a_message_nobody_wrote_down_is_no_conversation() {
+        let (store, db) = stores();
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        store.register_managed_as(
+            &id,
+            "/work",
+            Provider::Claude,
+            None,
+            Some(&root.path().to_string_lossy()),
+        );
+        store.raise_use(
+            &id,
+            &crate::session::evidence::SessionUse {
+                prompts: 2,
+                tool_calls: 0,
+                first_prompt: Some("go on".into()),
+            },
+        );
+        assert!(store.get(&id).unwrap().conversation_recorded());
+        let mut launch = payload("claude", &id, "src", Path::new("/x/src.jsonl"));
+        copy_again_if_unwritten(&store, &db, &mut launch, &id).await;
+        assert!(launch.fork);
+        let project = root.path().join("projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        let mut launch = payload("claude", &id, "src", Path::new("/x/src.jsonl"));
+        copy_again_if_unwritten(&store, &db, &mut launch, &id).await;
+        assert!(!launch.fork);
+    }
+
+    /// Resuming the original itself would write to it.
+    #[tokio::test]
+    async fn a_codex_copy_never_resumes_the_original() {
+        if codex_rollout::threads_dir_for_test().is_none() {
+            return;
+        }
+        let (store, db) = stores();
+        let id = uuid::Uuid::new_v4().to_string();
+        for (thread, fork) in [("src", true), ("copy", false)] {
+            codex_rollout::record_thread(&id, thread);
+            let mut launch = payload("codex", &id, "src", Path::new("/x/src.jsonl"));
+            copy_again_if_unwritten(&store, &db, &mut launch, &id).await;
+            assert_eq!(launch.fork, fork, "{thread}");
+        }
+        codex_rollout::forget_thread(&id);
     }
 }

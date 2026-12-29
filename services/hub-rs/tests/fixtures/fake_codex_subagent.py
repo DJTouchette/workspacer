@@ -122,6 +122,10 @@ class Server(http.server.BaseHTTPRequestHandler):
                         send({"jsonrpc": "2.0", "id": request["id"], "error": {
                             "code": -32600, "message": "Invalid request: unknown variant `thread/fork`"}})
                         continue
+                    if (root / "codex-names-source").exists():
+                        send({"jsonrpc": "2.0", "id": request["id"], "result": {}})
+                        send({"method": "thread/started", "params": {"thread": {"id": params["threadId"]}}})
+                        continue
                     copy = str(uuid.uuid4())
                     rows = [json.loads(row) for row in source.read_text().splitlines()]
                     rows[0]["payload"].update(id=copy, forked_from_id=params["threadId"], originator="workspacer")

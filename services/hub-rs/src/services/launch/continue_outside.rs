@@ -90,7 +90,8 @@ pub(super) fn mark(plan: &mut Plan, session: &str, transcript: &Path) {
     });
 }
 
-/// A later launch of such a session names the original again.
+/// A later launch of such a session names the original again: the engine
+/// protects it at each of them.
 pub(super) fn carry(plan: &mut Plan, previous: &LaunchRecord) {
     let from = &previous.metadata["forkedFrom"];
     let (Some(session), Some(transcript)) = (
@@ -100,7 +101,7 @@ pub(super) fn carry(plan: &mut Plan, previous: &LaunchRecord) {
         return;
     };
     plan.metadata["forkedFrom"] = from.clone();
-    if plan.endpoint != "/sessions/spawn" && plan.provider == previous.provider {
+    if plan.provider == previous.provider {
         plan.request["outside"] = json!({"session": session, "transcript": transcript});
     }
 }
