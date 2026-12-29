@@ -640,6 +640,15 @@ a sandbox plus an approval policy (`codex/rpc.rs` `posture`):
   another level keeps them after a live switch, which the chat then says.
 - `workspace` keeps `.git` read-only, so `git commit` is refused, and it refuses
   MCP tools that are not marked read-only (`send_message`, `spawn_agent`).
+- What it refuses at the sandboxed two reaches the chat as a `blocked` Decision
+  (`codex/refusals.rs`). An unapproved MCP tool is read off its item. "Command
+  denied by sandbox" is only Codex's guess (a test run printing "sandbox" gets
+  it), so the command's real output in the thread's rollout decides. A refused
+  edit or escalation sends no event and is in the rollout alone. Most models run
+  tools from a script (`exec`), where one call holds several and a refusal is a
+  line of its output: test with one (`gpt-5.5` calls tools directly). A command
+  kept from the network looks like any failure, and a subagent's own refused
+  edits are not read.
 
 ### Codex extras (background terminals, plan mode, review, goals, names, Windows sandbox)
 
