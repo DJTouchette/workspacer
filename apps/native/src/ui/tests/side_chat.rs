@@ -738,3 +738,68 @@ fn a_half_written_answer_is_the_same_in_every_chat(cx: &mut TestAppContext) {
         "second"
     );
 }
+
+/// Text typed on after a message that is refused, and then resumed with,
+/// is still that session's draft once the chat shows another.
+#[gpui::test]
+fn what_is_typed_after_a_refused_message_is_kept(cx: &mut TestAppContext) {
+    use super::kept_sessions::{ENDED, fleet, open_set, refused, session, type_on};
+    let (mut side, mut visual) = side(cx, None, false);
+    let mut view = fleet(vec![session("b", "stopped"), session("c", "idle")], "b");
+    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+    let show = |visual: &mut VisualTestContext, chat: &Entity<Workspace>, view: &View| {
+        let view = Arc::new(view.clone());
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    let chat = side.chat.clone();
+    show(&mut visual, &chat, &view);
+    super::kept_sessions::send_text(&chat, &mut visual, "hi");
+    type_on(&chat, &mut visual, " and more");
+    show(&mut visual, &chat, &refused(&view, 1, "b", "hi", ENDED));
+    let (_, creates) = super::kept_sessions::sent(&mut side.chat_commands);
+    assert_eq!(creates.len(), 1, "resumed with the message");
+    let mut other = view.clone();
+    other.sessions.selected = Some("c".into());
+    show(&mut visual, &chat, &other);
+    chat.read_with(&visual, |this, _| {
+        assert_eq!(this.unsent().drafts["b"], "hi and more");
+    });
+}
+
+/// The message of a launch the window let go of comes back in the chat that
+/// shows its session, ahead of what is typed there.
+#[gpui::test]
+fn a_late_launchs_message_comes_back_beside(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("then this", window, cx));
+        })
+    });
+    let mut view = state("a");
+    view.launch
+        .late
+        .push(wks_native::launch::state::LateLaunch {
+            number: 7,
+            session: "b".into(),
+            error: None,
+            unsent_message: Some("first this".into()),
+            cwd: "/work/project".into(),
+            label: String::new(),
+        });
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            this.extras.background.insert(7);
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    side.chat.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.composer.read(cx).value().as_ref(),
+            "first this\nthen this"
+        );
+    });
+}

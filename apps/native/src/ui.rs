@@ -1307,11 +1307,19 @@ impl Workspace {
             this.save_kept_drafts(cx);
             std::future::ready(())
         }));
-        focus_watch.push(cx.on_release(|this, cx| {
+        let chat = cx.entity_id();
+        focus_watch.push(cx.on_release(move |this, cx| {
             this.flush_turn_saves();
             if !this.owns_window() {
                 this.stash_answers(cx);
                 this.put_draft_away(cx);
+                // The quotes of a resume still out went with its message.
+                let mut unsent = this.unsent_mut();
+                if let Some((id, sent)) = unsent.leaving.remove(&chat)
+                    && let Some(quotes) = unsent.quotes.get_mut(&id)
+                {
+                    quotes.retain(|quote| !sent.contains(quote));
+                }
             }
             this.save_kept_drafts(cx);
             // A popped-out file viewer or terminal never outlives its workspace.
@@ -1619,7 +1627,7 @@ impl Workspace {
             let typed = if open {
                 self.composer.read(cx).value().to_string()
             } else {
-                self.unsent_mut().drafts.remove(id).unwrap_or_default()
+                self.unsent().drafts.get(id).cloned().unwrap_or_default()
             };
             let mut words = late.unsent_message.clone().unwrap_or_default();
             if !typed.trim().is_empty() {
@@ -1630,12 +1638,14 @@ impl Workspace {
             }
             let Some(error) = &late.error else {
                 if open {
-                    self.composer
-                        .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
+                    self.unsent_mut()
+                        .drafts
+                        .insert(id.to_owned(), words.clone());
                 }
-                self.unsent_mut().drafts.insert(id.to_owned(), words);
+                self.set_draft_of(id, words, window, cx);
                 continue;
             };
+            self.unsent_mut().drafts.remove(id);
             if open {
                 // Its row is gone: nothing is saved under the id it had.
                 Arc::make_mut(&mut self.view).sessions.selected = None;
