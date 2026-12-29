@@ -277,6 +277,7 @@
     "sessions.forget",
     "sessions.history",
     "sessions.search",
+    "sessions.find",
     "sessions.recent",
     "sessions.snapshot",
     "sessions.snapshots",

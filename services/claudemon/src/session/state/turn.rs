@@ -14,6 +14,8 @@ pub struct TurnFacts {
     pub cut: bool,
     /// The last error, unless output followed it.
     pub fault: Option<String>,
+    /// The tool call it was refused, and why, unless a later one worked.
+    pub blocked: Option<String>,
     /// The agent's last message.
     pub reply: Option<String>,
     /// What kind of error `fault` is, when the provider says so itself.
@@ -39,6 +41,8 @@ impl TurnFacts {
                 known => known,
             };
             (outcome, reason(&fault))
+        } else if let Some(blocked) = self.blocked {
+            (TurnOutcome::Blocked, reason(&blocked))
         } else {
             (TurnOutcome::Finished, None)
         };

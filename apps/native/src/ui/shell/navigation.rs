@@ -527,6 +527,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.can_find() && self.close_find(window, cx) {
+            return;
+        }
         if self.extras.diff_pick.take().is_some() {
             cx.notify();
             return;
@@ -934,6 +937,15 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &SwitchSession, window, cx| this.toggle_omni(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                if this.can_find() {
+                    this.open_find(window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindOlder, _, cx| this.find_step(-1, cx)))
+            .on_action(cx.listener(|this, _: &FindNewer, _, cx| this.find_step(1, cx)))
             .on_action(
                 cx.listener(|this, _: &SearchEnter, window, cx| this.open_search_match(window, cx)),
             )

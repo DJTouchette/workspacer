@@ -256,6 +256,7 @@ fn unfinished(name: &str, turn: Option<&TurnEnd>, ran: i64) -> Option<(String, S
         TurnOutcome::SignIn => "needs a sign-in",
         TurnOutcome::Failed => "failed",
         TurnOutcome::Interrupted => "was cut off",
+        TurnOutcome::Blocked => "was blocked",
     };
     let why = turn.reason.as_deref().unwrap_or_default();
     Some((
@@ -316,7 +317,7 @@ impl Watcher {
                 // Its process died under a turn, or the turn's error ended it.
                 Some(previous)
                     if active(&previous.ambient)
-                        && turn.as_ref().is_some_and(|turn| turn.outcome.errored()) =>
+                        && turn.as_ref().is_some_and(|turn| turn.outcome.fell_short()) =>
                 {
                     let ran = previous.since.map_or(0, |since| (now - since).max(0));
                     let (title, body, detail) =

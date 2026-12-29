@@ -77,7 +77,7 @@ impl Decision {
         if item.kind != "decision"
             || !matches!(
                 item.outcome.as_str(),
-                "allowed" | "allowed_always" | "denied" | "answered" | "declined"
+                "allowed" | "allowed_always" | "denied" | "answered" | "declined" | "blocked"
             )
         {
             return None;
@@ -103,8 +103,20 @@ impl Decision {
         })
     }
 
+    /// It did not go ahead: somebody said no, or the provider refused it by
+    /// itself.
     pub fn denied(&self) -> bool {
-        matches!(self.outcome.as_str(), "denied" | "declined")
+        matches!(self.outcome.as_str(), "denied" | "declined" | "blocked")
+    }
+
+    /// What the note is: the words given with a denial, or why the provider
+    /// refused.
+    pub fn note_label(&self) -> &'static str {
+        if self.outcome == "blocked" {
+            "Why"
+        } else {
+            "Note"
+        }
     }
 
     /// A question set or a plan: it reads as a card of its own, where a
@@ -126,6 +138,7 @@ impl Decision {
             (_, "allowed") => "Allowed once".into(),
             (_, "answered") => "Answered".into(),
             (_, "declined") => "Declined".into(),
+            (_, "blocked") => "Blocked".into(),
             _ => "Denied".into(),
         }
     }
@@ -161,7 +174,7 @@ impl Decision {
                 .map(|q| format!("{}: {}", q.label(), q.answer_text())),
         );
         if !self.note.is_empty() {
-            lines.push(format!("Note: {}", self.note));
+            lines.push(format!("{}: {}", self.note_label(), self.note));
         }
         lines.join("\n")
     }
@@ -217,6 +230,15 @@ mod tests {
         assert_eq!(of("plan", "allowed"), "Plan approved");
         assert_eq!(of("plan", "denied"), "Kept planning");
         assert_eq!(of("elicitation", "declined"), "Declined");
+        let blocked = decision(
+            json!({"kind":"decision","subject":"approval","outcome":"blocked",
+            "tool":"Bash","summary":"git push","note":"Auto mode: skips review"}),
+        );
+        assert!(blocked.denied());
+        assert_eq!(
+            blocked.copy_text(),
+            "Blocked · Bash · git push\nWhy: Auto mode: skips review"
+        );
         // A newer engine's outcome is left out rather than misread.
         let unknown = json!({"kind":"decision","subject":"approval","outcome":"deferred"});
         assert!(Decision::from_item(&serde_json::from_value(unknown).unwrap()).is_none());

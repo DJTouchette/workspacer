@@ -970,7 +970,7 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 13] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 14] = [
             (
                 "open-assistant",
                 &assistant,
@@ -979,6 +979,18 @@ impl Workspace {
                 IconName::Bot,
                 self.lookout_reachable(),
                 |this, _, cx| this.click_lookout(cx),
+            ),
+            (
+                "find-in-chat",
+                "Find in this chat",
+                "find search messages words conversation",
+                "Ctrl+F",
+                IconName::Search,
+                has_session,
+                |this, window, cx| {
+                    this.show_screen(Screen::Conversation, window, cx);
+                    this.open_find(window, cx);
+                },
             ),
             (
                 "toggle-browser",
@@ -1148,6 +1160,40 @@ impl Workspace {
         self.run_omni_action(action, window, cx);
     }
 
+    /// Open the session of a Messages hit, with the find bar at the message.
+    pub(in crate::ui) fn open_search_hit(
+        &mut self,
+        hit: wks_native::sessions::search::SearchHit,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_screen(Screen::Conversation, window, cx);
+        let id: SessionId = hit.session_id.as_str().into();
+        if self.view.sessions.roster.iter().any(|s| s.id == id) {
+            self.command(Command::Select(id), cx);
+        } else {
+            // Only History knows it: open it as History does.
+            self.command(
+                Command::OpenRecent(Box::new(Session {
+                    id,
+                    cwd: hit.cwd.as_str().into(),
+                    label: hit.title.clone(),
+                    mode: Some("stopped".into()),
+                    ..Default::default()
+                })),
+                cx,
+            );
+        }
+        if hit.kind == "reference" {
+            // An attached issue or pull request: no message says it.
+            self.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.find_hit(hit, query, window, cx);
+        }
+    }
+
     fn run_omni_action(&mut self, action: OmniAction, window: &mut Window, cx: &mut Context<Self>) {
         self.omni.open = false;
         self.omni.pending = None;
@@ -1165,25 +1211,9 @@ impl Workspace {
                     .update(cx, |input, cx| input.focus(window, cx));
             }
             OmniAction::OpenSearchHit(hit) => {
-                self.show_screen(Screen::Conversation, window, cx);
-                let id: SessionId = hit.session_id.as_str().into();
-                if self.view.sessions.roster.iter().any(|s| s.id == id) {
-                    self.command(Command::Select(id), cx);
-                } else {
-                    // Only History knows it: open it as History does.
-                    self.command(
-                        Command::OpenRecent(Box::new(Session {
-                            id,
-                            cwd: hit.cwd.as_str().into(),
-                            label: hit.title.clone(),
-                            mode: Some("stopped".into()),
-                            ..Default::default()
-                        })),
-                        cx,
-                    );
-                }
-                self.composer
-                    .update(cx, |input, cx| input.focus(window, cx));
+                let found = self.view.sessions.search.ready();
+                let query = found.map_or_else(String::new, |found| found.query.clone());
+                self.open_search_hit(hit, &query, window, cx)
             }
             OmniAction::OpenFile(path) => self.open_omni_file(path, window, cx),
             OmniAction::OpenScreen(screen) => match screen {

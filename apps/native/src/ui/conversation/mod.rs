@@ -3,6 +3,7 @@
 //! a plan, questions) is a card at the end of the chat ([`decisions`]); the
 //! dock keeps it only while there is no transcript to put it in.
 pub(super) mod decisions;
+pub(super) mod find;
 pub(super) mod island;
 pub(super) mod lines;
 mod live_rail;
@@ -201,7 +202,7 @@ impl Workspace {
         })
         .flex_1()
         .min_h_0()
-        .pt(self.header_bounds.size.height + px(16.))
+        .pt(self.chat_top())
         // This is scrollable tail space, not a smaller viewport: history still
         // paints behind the floating dock, while the last message can clear it.
         .pb(if selected.is_some() {
@@ -266,6 +267,7 @@ impl Workspace {
                     .children(self.render_turn_rail(cx))
             })
             .child(header)
+            .children(self.render_find_bar(cx))
             .when_some(
                 selected.as_ref().filter(|_| self.live_rail_shows(narrow)),
                 |d, session| d.child(self.render_tool_rail(session, enabled, cx)),
