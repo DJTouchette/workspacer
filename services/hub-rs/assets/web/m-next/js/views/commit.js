@@ -2,9 +2,10 @@
 // lists with a box to stage each file, the commit message, and Commit, Push
 // and Pull under it. What they do is in js/work.js.
 import { bus } from '../bus.js';
-import { onChange, drafts } from '../store.js';
+import { onChange, drafts, sessions } from '../store.js';
 import { esc, ic, spinner } from '../util.js';
-import { sheet, setHtml } from '../ui.js';
+import { sheet, setHtml, nav } from '../ui.js';
+import { mayRead, mayOpen, over, web, short, pageOf, newPageOf } from '../pulls.js';
 import * as work from '../work.js';
 
 /** The agent goes on working while this is open. */
@@ -135,6 +136,15 @@ function follow(w, draw) {
   return () => { if (w.redraw === draw) { w.redraw = () => {}; w.shown = false; } clearInterval(timer); unsubscribe(); };
 }
 
+/** To the branch's pull request, or to opening one. */
+function pullHtml(w) {
+  const s = sessions.get(w.s.sessionId) || w.s, st = w.st || {}, pr = s.pullRequest;
+  if (!mayRead() || !st.branch) return '';
+  const its = pr && pr.role !== 'review' && web(pr.url) && pr.sourceBranch === st.branch && !over(pr);
+  if (!its && !mayOpen(s)) return '';
+  return `<button class="btn block" data-pull-page="${esc(its ? pageOf(pr, s.sessionId) : newPageOf(s.sessionId))}">${ic('git-pull-request', 's16')}${its ? `Pull request ${esc(short(pr))}` : 'Open a pull request…'}</button>`;
+}
+
 /** Push and Pull for the Branch view, whose files are those of `branch` at
  *  `head`. Once another branch or commit is checked out, `again` reads it anew
  *  first: what is pushed is the branch the sheet names. */
@@ -143,7 +153,7 @@ export function remoteBar(w, { branch, head }, again) {
   const html = () => (w.busy || !w.st || work.isAt(w, branch, head) ? actionsHtml(w, false)
     : `${w.said ? actionsHtml({ ...w, st: {} }, false) : ''}<button class="btn block" data-again>What is checked out has moved. Look again</button>`);
   return {
-    html: `<div class="chgdo" data-actions>${html()}</div>`,
+    html: `<div class="chgdo" data-actions>${html()}</div>${pullHtml(w)}`,
     bind(el, close) {
       const bar = el.querySelector('[data-actions]'), draw = () => setHtml(bar, html());
       bar.onclick = (e) => {
@@ -151,6 +161,8 @@ export function remoteBar(w, { branch, head }, again) {
         if (!t) return;
         if (t.hasAttribute('data-again')) { close(); again(); } else remote(w, t);
       };
+      const pr = el.querySelector('[data-pull-page]');
+      if (pr) pr.onclick = () => { close(); nav.go(pr.dataset.pullPage); };
       stop = follow(w, draw);
       draw();
     },
