@@ -805,3 +805,46 @@ async fn the_first_terminal_of_a_new_hub_always_answers() {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// A second chat in the app that runs its own hub: another in-process
+/// connection, whose events are its own.
+#[tokio::test]
+async fn another_in_process_connection_is_its_own() {
+    let options = workspacer_hub::Options::default()
+        .handler("sessions.snapshots", |_, _| async { Ok(json!([])) });
+    let hub = workspacer_hub::Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let (first, first_events) = Backend::in_process(&hub.handle()).await.unwrap();
+    let (second, second_events) = first.another().await.unwrap();
+    for events in [&first_events, &second_events] {
+        assert!(matches!(events.recv().await.unwrap(), Event::Connected));
+    }
+    second
+        .topics(["sessions.snapshot".into()].into())
+        .await
+        .unwrap();
+    second.snapshots().await.unwrap();
+    hub.handle()
+        .publish(workspacer_hub::protocol::Event::new(
+            "sessions.snapshot",
+            "fixture",
+            json!({"sessionId":"one"}),
+        ))
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), second_events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(event, Event::Data { topic, .. } if topic == "sessions.snapshot"));
+    assert!(first_events.is_empty());
+    // One project change at a time, whichever chat makes it.
+    let turn = first.project_write().await;
+    let waiting = tokio::time::timeout(Duration::from_millis(50), second.project_write()).await;
+    assert!(waiting.is_err());
+    drop(turn);
+    second.project_write().await;
+    // The first goes on without the second.
+    drop((second, second_events));
+    assert_eq!(first.snapshots().await.unwrap(), json!([]));
+    hub.shutdown().unwrap();
+}

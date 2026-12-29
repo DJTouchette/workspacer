@@ -76,6 +76,15 @@ pub struct Backend {
     /// The hub is this app's own (in process) or answers on loopback: its
     /// host's files and programs may be this machine's. See [`Self::on_this_machine`].
     loopback: bool,
+    door: Door,
+}
+
+/// How to connect to the same hub again.
+#[derive(Clone)]
+enum Door {
+    Remote(Box<Config>),
+    #[cfg(feature = "rust-hub")]
+    Embedded(workspacer_hub::Handle),
 }
 
 /// One project transaction lock and snapshot revision per hub in this process.
@@ -468,15 +477,29 @@ impl Backend {
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
             None => false,
         });
+        let door = Door::Remote(Box::new(config.clone()));
         let (hub, events) = Client::start(config);
         (
             Self {
                 hub: HubClient::Remote(hub),
                 project_writes,
                 loopback,
+                door,
             },
             events,
         )
+    }
+
+    /// Another connection to the same hub, with events of its own. Project
+    /// changes on either wait for each other.
+    pub async fn another(&self) -> Result<(Self, async_channel::Receiver<Event>)> {
+        let (mut backend, events) = match &self.door {
+            Door::Remote(config) => Self::connect((**config).clone()),
+            #[cfg(feature = "rust-hub")]
+            Door::Embedded(handle) => Self::in_process(handle).await?,
+        };
+        backend.project_writes = self.project_writes.clone();
+        Ok((backend, events))
     }
 
     #[cfg(feature = "rust-hub")]
@@ -496,9 +519,10 @@ impl Backend {
         Ok((
             Self {
                 hub: HubClient::Embedded(shared),
-                // An owned hub has exactly one in-process backend.
+                // The first of an owned hub; [`Self::another`] shares it.
                 project_writes: Default::default(),
                 loopback: true,
+                door: Door::Embedded(handle.clone()),
             },
             events,
         ))
