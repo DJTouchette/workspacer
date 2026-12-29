@@ -229,6 +229,22 @@ pub(crate) fn taken_over(cwd: &Path, ids: &[&str]) -> Option<String> {
         })
 }
 
+/// The jobs that have a worktree of `cwd`'s repository on `branch`.
+pub(crate) async fn jobs_on(cwd: &Path, branch: &str) -> Vec<String> {
+    let checkouts = super::super::git::checkouts::every(cwd).await;
+    checkouts
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|at| !at.main && at.branch.as_deref() == Some(branch))
+        .filter_map(|at| {
+            let (_, git_dir) = artifact_cleanup::linked_worktree(&at.path).ok()??;
+            let bytes = std::fs::read(git_dir.join(WORKTREE_ALLOCATION)).ok()?;
+            let record: Value = serde_json::from_slice(&bytes).ok()?;
+            record[JOB].as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
 /// The record of a worktree this hub made for `job`, and its git directory;
 /// `None` for any other folder, and for one replaced since.
 fn record_of(path: &Path, root: &Path, job: &str) -> Option<(Value, PathBuf)> {
