@@ -24,11 +24,17 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
     let waiting = fleet().filter(|a| a.needs_you()).count();
     let busy = fleet().filter(|a| a.is_busy() && !a.hub_offline).count();
     let idle = total.saturating_sub(waiting + busy + offline);
-    let cost: f64 = fleet()
-        .filter_map(|a| derive_stats(a, app.status_lines.get(a.session_id.as_str())).cost)
-        .fold(0.0, |total, cost| total + cost); // an empty sum() is -0
-                                                // Rate limits are account-wide (identical across sessions) — show the first
-                                                // session that reports them.
+    let (cost, unpriced) = fleet()
+        .map(|a| derive_stats(a, app.status_lines.get(a.session_id.as_str())))
+        .fold((0.0, false), |(total, unpriced), stats| {
+            (
+                total + stats.cost.unwrap_or(0.0),
+                unpriced || stats.unpriced,
+            )
+        });
+    let cost = crate::types::cost_label(Some(cost), unpriced).unwrap_or_default();
+    // Rate limits are account-wide (identical across sessions) — show the first
+    // session that reports them.
     let rate = app.status_lines.values().find(|s| {
         s.five_hour_pct.is_some() || s.seven_day_pct.is_some() || s.monthly_pct.is_some()
     });
@@ -58,7 +64,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
         ]),
         Line::from(vec![
             Span::styled("total cost ", Style::default().fg(t.dim)),
-            Span::styled(format!("${cost:.2}"), Style::default().fg(t.ok)),
+            Span::styled(cost, Style::default().fg(t.ok)),
         ]),
     ];
     if offline > 0 {
@@ -173,9 +179,9 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(t.dim),
             ));
         }
-        if let Some(c) = stats.cost {
+        if let Some(cost) = stats.cost_label() {
             row.push(Span::styled(
-                format!("  ${c:.2}"),
+                format!("  {cost}"),
                 Style::default().fg(t.dim),
             ));
         }

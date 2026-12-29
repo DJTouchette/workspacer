@@ -29,6 +29,8 @@ pub enum Request {
     HubSettings {
         set: Option<crate::shell::hub_settings::HubChange>,
     },
+    /// Start a configured ACP agent and say whether it answers.
+    TestAcpAgent { id: String },
     /// The hub's Claude launch profiles (`profiles.*`): read (`None`) or make
     /// one change, then read the list back (see
     /// [`crate::shell::launch_profiles`]).
@@ -59,6 +61,7 @@ impl Policy for Request {
             | Self::JobAccess { .. }
             | Self::ExternalMcp { .. }
             | Self::HubSettings { .. }
+            | Self::TestAcpAgent { .. }
             | Self::ClaudeProfiles { .. }
             | Self::Diagnose(_)
             | Self::OpenBoard { .. }
@@ -74,6 +77,7 @@ impl Policy for Request {
             Self::JobAccess { .. } => "job-access",
             Self::ExternalMcp { .. } => "external-mcp",
             Self::HubSettings { .. } => "hub-settings",
+            Self::TestAcpAgent { .. } => "acp-test",
             Self::ClaudeProfiles { .. } => "claude-profiles",
             Self::Diagnose(_) => "diagnose",
             Self::OpenBoard { .. } => "board-open",
@@ -90,6 +94,7 @@ impl Policy for Request {
             Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
             Self::OpenBoard { .. } => Some(methods::BOARDS_OPEN),
             Self::BoardDesign(_) => Some(methods::BOARDS_DESIGN),
+            Self::TestAcpAgent { .. } => Some(methods::LAUNCH_MODELS),
             Self::ClaudeProfiles { change: None } => Some(methods::PROFILES_LIST),
             Self::ClaudeProfiles {
                 change: Some(change),
@@ -180,6 +185,12 @@ impl Request {
                 let config = match set {
                     // Objects deep-merge on save, so only this path changes.
                     Some(change) => {
+                        let change = if change.acp.is_some() {
+                            let now = backend.call(methods::CONFIG_GET, json!({})).await?;
+                            &change.made_on(&now)?
+                        } else {
+                            change
+                        };
                         let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
                         ensure!(
                             change.kept(&saved),
@@ -191,6 +202,7 @@ impl Request {
                 };
                 Ok(crate::shell::hub_settings::hub_settings(&config))
             }
+            Self::TestAcpAgent { id } => backend.test_acp_agent(id).await,
             Self::ClaudeProfiles { change } => {
                 let mut outcome = None;
                 if let Some(change) = change {

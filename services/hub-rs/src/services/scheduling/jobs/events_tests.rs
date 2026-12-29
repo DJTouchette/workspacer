@@ -201,6 +201,7 @@ fn checked(mut pr: PullRequest, commit: &str, outcomes: &[Outcome]) -> PullReque
         let check = Check {
             name: "build".into(),
             url: None,
+            id: None,
         };
         (check, *outcome)
     });

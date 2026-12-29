@@ -86,6 +86,7 @@ pub struct Session {
     pub effort: String,
     pub context: ContextUsage,
     pub telemetry: crate::sessions::child_agents::Telemetry,
+    pub cost: crate::usage::session_cost::SessionCost,
     /// The pending Approval, decoded from the hub's document.
     pub approval: Option<crate::sessions::approval::Approval>,
     pub questions: Option<crate::sessions::question_card::QuestionSet>,
@@ -206,6 +207,23 @@ impl TurnMark {
 }
 
 impl Session {
+    /// What it has cost so far, briefly; see [`SessionCost::short`].
+    ///
+    /// [`SessionCost::short`]: crate::usage::session_cost::SessionCost::short
+    pub fn cost_short(&self) -> Option<String> {
+        self.cost.short(self.is_claude())
+    }
+
+    /// The same in a sentence, for a tooltip.
+    pub fn cost_sentence(&self, count: impl Fn(u64) -> String) -> Option<String> {
+        self.cost.sentence(self.is_claude(), count)
+    }
+
+    /// A row that never named its provider is Claude's.
+    fn is_claude(&self) -> bool {
+        matches!(self.provider_id(), "" | "claude")
+    }
+
     /// See [`TurnMark`].
     pub fn turn_mark(&self) -> TurnMark {
         let t = &self.telemetry;

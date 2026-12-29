@@ -224,8 +224,13 @@ impl Workspace {
             if let Some(tokens) = child.telemetry.tokens {
                 metadata.push(format!("{} tokens", count(tokens)));
             }
-            if let Some(cost) = child.telemetry.cost_usd {
-                metadata.push(format!("${cost:.3}"));
+            match (child.telemetry.cost_usd, child.telemetry.unpriced) {
+                (Some(cost), true) if cost > 0. => {
+                    metadata.push(format!("${cost:.3} + unpriced"));
+                }
+                (_, true) => metadata.push("unpriced".into()),
+                (Some(cost), false) => metadata.push(format!("${cost:.3}")),
+                (None, false) => {}
             }
             // Offline clocks freeze at their last observation rather than
             // inventing ongoing work after losing the source connection.

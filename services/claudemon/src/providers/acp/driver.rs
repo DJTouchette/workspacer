@@ -1770,26 +1770,9 @@ async fn drive<P: Preset>(
     // Drain stderr so the child never blocks on a full pipe; keep a bounded
     // tail for diagnostics.
     let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
-    let stderr_task = io.stderr.map(|stderr| {
-        let tail = stderr_tail.clone();
-        tokio::spawn(async move {
-            let mut reader = BoundedLines::new(BufReader::new(stderr), MAX_STDERR_LINE);
-            while let Ok(Some((line, _))) = reader.next_line().await {
-                tracing::debug!(target: "acp_agent_stderr", "{line}");
-                if let Ok(mut buf) = tail.lock() {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&line);
-                    if buf.len() > 2048 {
-                        let cut = buf.len() - 2048;
-                        let boundary = buf.ceil_char_boundary(cut);
-                        buf.drain(..boundary);
-                    }
-                }
-            }
-        })
-    });
+    let stderr_task = io
+        .stderr
+        .map(|stderr| keep_stderr(stderr, stderr_tail.clone()));
 
     let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<ManagedPrompt>();
     let (dec_tx, mut dec_rx) = mpsc::unbounded_channel::<ManagedDecision>();
@@ -2170,6 +2153,56 @@ async fn drive<P: Preset>(
     Ok(())
 }
 
+/// Read the agent's stderr to its end, keeping the last 2 KiB in `tail`.
+fn keep_stderr(
+    stderr: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    tail: Arc<std::sync::Mutex<String>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut reader = BoundedLines::new(BufReader::new(stderr), MAX_STDERR_LINE);
+        while let Ok(Some((line, _))) = reader.next_line().await {
+            tracing::debug!(target: "acp_agent_stderr", "{line}");
+            if let Ok(mut buf) = tail.lock() {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+                if buf.len() > 2048 {
+                    let cut = buf.len() - 2048;
+                    let boundary = buf.ceil_char_boundary(cut);
+                    buf.drain(..boundary);
+                }
+            }
+        }
+    })
+}
+
+/// [`probe_session`] for somebody testing the agent: it gets as long to start
+/// as a session does, and a failure ends with the agent's last stderr output,
+/// which may hold anything the agent was given.
+pub async fn test_session(mut cmd: Command, cwd: &str, label: &str) -> anyhow::Result<Value> {
+    cmd.stderr(Stdio::piped());
+    let tail = Arc::new(std::sync::Mutex::new(String::new()));
+    let outcome = probe(
+        cmd,
+        cwd,
+        label,
+        false,
+        true,
+        HANDSHAKE_TIMEOUT,
+        Some(tail.clone()),
+    )
+    .await;
+    outcome.map_err(|error| {
+        let said = tail.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+        if said.is_empty() {
+            error
+        } else {
+            anyhow::anyhow!("{error:#}; its last output: {said}")
+        }
+    })
+}
+
 /// A short-lived handshake (`initialize` → `session/new` → `session/close`)
 /// for the agent's model catalog: the `session/new` result. `cmd` is the
 /// agent's command (program, argv, env); `close` sends `session/close` even
@@ -2181,16 +2214,36 @@ pub async fn probe_session(
     close: bool,
     check_version: bool,
 ) -> anyhow::Result<Value> {
+    cmd.stderr(Stdio::null());
+    let within = Duration::from_secs(20);
+    probe(cmd, cwd, label, close, check_version, within, None).await
+}
+
+/// The handshake behind both; the agent's stderr goes to `said` if it is
+/// piped.
+async fn probe(
+    mut cmd: Command,
+    cwd: &str,
+    label: &str,
+    close: bool,
+    check_version: bool,
+    within: Duration,
+    said: Option<Arc<std::sync::Mutex<String>>>,
+) -> anyhow::Result<Value> {
     cmd.current_dir(cwd)
         .scrub_host_authority()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .kill_on_drop(true)
         .no_console_window();
-    let mut child = cmd
-        .spawn()
+    // Its own group: a wrapper (`npx`, a script) may leave the agent behind.
+    let mut group = crate::provider_group::ProviderGroup::spawn(&mut cmd)
         .with_context(|| format!("failed to launch {label}"))?;
+    let child = group.child_mut();
+    let testing = said.is_some();
+    let stderr_task = said
+        .and_then(|tail| Some((child.stderr.take()?, tail)))
+        .map(|(stderr, tail)| keep_stderr(stderr, tail));
     let mut stdin = child
         .stdin
         .take()
@@ -2244,7 +2297,12 @@ pub async fn probe_session(
             anyhow::bail!("{label} session/new failed: {}", p::format_rpc_error(err));
         }
         let result = new_reply.get("result").cloned().unwrap_or(Value::Null);
-        if let Some(sid) = result.get("sessionId").and_then(Value::as_str) {
+        let sid = result.get("sessionId").and_then(Value::as_str);
+        // As a session would refuse it.
+        if testing && sid.is_none_or(str::is_empty) {
+            anyhow::bail!("{label} session/new returned no sessionId");
+        }
+        if let Some(sid) = sid {
             if close || caps.close_session {
                 let _ = write_json_line(
                     &mut stdin,
@@ -2259,10 +2317,22 @@ pub async fn probe_session(
         Ok::<Value, anyhow::Error>(result)
     };
 
-    let outcome = tokio::time::timeout(Duration::from_secs(20), work)
+    let outcome = tokio::time::timeout(within, work)
         .await
-        .map_err(|_| anyhow::anyhow!("timed out waiting for {label}'s model catalog"))?;
-    let _ = child.kill().await;
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "timed out waiting for {label}'s model catalog"
+            ))
+        });
+    // An agent that exits by itself says why just after it closes stdout.
+    drop(stdin);
+    let _ = group.shutdown(Duration::ZERO).await;
+    if let Some(mut task) = stderr_task {
+        // A process of the agent's own may hold stderr open for longer.
+        if tokio::time::timeout(STDERR_GRACE, &mut task).await.is_err() {
+            task.abort();
+        }
+    }
     outcome
 }
 
