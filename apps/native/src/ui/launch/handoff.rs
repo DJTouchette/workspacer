@@ -245,6 +245,7 @@ impl Workspace {
             let kept = self.extras.attachments.entry(to.to_string()).or_default();
             kept.extend(files);
         }
+        self.move_uploads(from, Some(to.as_str()));
         if let Some(mut quotes) = self.extras.quotes.remove(from) {
             let kept = self.extras.quotes.entry(to.to_string()).or_default();
             kept.retain(|quote| !quotes.contains(quote));

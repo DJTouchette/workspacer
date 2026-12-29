@@ -444,6 +444,15 @@ impl SessionStore {
         }
     }
 
+    /// The session goes on on the account of config root key `root`, from the
+    /// copy of its transcript at `path`.
+    pub fn set_account(&self, session_id: &str, root: &str, path: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.config_root = Some(root.to_owned());
+            entry.transcript_path = Some(path.to_owned());
+        }
+    }
+
     /// The config root recorded for a session, if the daemon spawned it.
     ///
     /// Three-valued on purpose, and the values must stay apart all the way to

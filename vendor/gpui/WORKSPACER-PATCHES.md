@@ -236,3 +236,7 @@ frames does not collect them.
 The app draws 1280 × 800 and 1920 × 1200 pictures this way with one tile held
 and flat memory (`apps/native/examples/browser_frames.rs`; the tile count is
 pinned by `replaced_frames_leave_one_tile` in the native UI tests).
+
+`From<Vec<PathBuf>>` for `ExternalPaths` (`src/interactive.rs`, 2026-12-29):
+upstream's field is private to the crate, so a UI test could not drop files on
+a window (`apps/native/src/ui/tests/attachments.rs`).

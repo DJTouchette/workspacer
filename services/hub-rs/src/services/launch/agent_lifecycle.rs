@@ -330,6 +330,21 @@ impl Lifecycle {
             .map(|(session, entry)| (session.clone(), entry.record.clone()))
             .collect()
     }
+    /// Put back what `session` was launched with (`metadata`), after a launch
+    /// with other settings failed: a resume reads them from the record.
+    pub async fn restore_launch(&self, session: &str, metadata: Value) -> Result<()> {
+        let _operation = self.operations.lock().await;
+        self.update(|rows| {
+            match rows.get_mut(session) {
+                Some(row) if matches!(row.phase, Phase::Preparing | Phase::Running) => {
+                    bail!("the session was started meanwhile")
+                }
+                Some(row) => row.metadata = metadata,
+                None => {}
+            }
+            Ok(())
+        })
+    }
     pub fn record(&self, session: &str) -> Option<LaunchRecord> {
         self.rows.lock().unwrap().get(session).cloned()
     }
