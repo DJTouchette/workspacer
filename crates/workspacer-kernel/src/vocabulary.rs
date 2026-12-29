@@ -140,6 +140,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::REMOTE_TOKEN_GET_OR_CREATE,
     methods::REMOTE_TOKEN_REVOKE,
     methods::REMOTE_TOKENS_LIST,
+    methods::SEARCH_FILES,
     methods::SEARCH_PROJECT,
     methods::SESSION_ARCHIVE_GET,
     methods::SESSION_ARCHIVE_SET,
@@ -631,6 +632,8 @@ pub mod methods {
     pub const REMOTE_TOKEN_REVOKE: &str = "remote.tokenRevoke";
     /// `remote.tokensList`
     pub const REMOTE_TOKENS_LIST: &str = "remote.tokensList";
+    /// `search.files`
+    pub const SEARCH_FILES: &str = "search.files";
     /// `search.project`
     pub const SEARCH_PROJECT: &str = "search.project";
     /// `sessionArchive.get`

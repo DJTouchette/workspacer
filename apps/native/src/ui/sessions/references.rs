@@ -240,7 +240,7 @@ impl Workspace {
         self.ref_picked(menu).unwrap_or(0)
     }
 
-    fn ref_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::ui) fn ref_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.composer
             .update(cx, |input, cx| {
                 gpui::EntityInputHandler::marked_text_range(input, window, cx)

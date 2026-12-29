@@ -11,6 +11,7 @@ pub(super) mod changes_card;
 pub(super) mod children;
 pub(super) mod cleanup;
 pub(super) mod default_shell;
+pub(super) mod file_mentions;
 pub(super) mod first_tidy;
 pub(super) mod history;
 pub(super) mod kept;

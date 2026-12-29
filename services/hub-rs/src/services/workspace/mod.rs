@@ -11,6 +11,7 @@
 //! `git.*`, `worktrees.*`, `pr.*`, `tickets.*`, `library.*`, `memory.*`,
 //! `search.*`. A session's link
 //! to a pull request is Sessions' (`sessions.linkPullRequest`).
+pub mod file_search;
 pub mod files;
 pub mod filewatch;
 pub mod git;
@@ -137,6 +138,7 @@ pub(crate) fn install(
             worktrees::install(worktrees, registrar);
         }
         search::install(registrar);
+        file_search::install(registrar);
     }
     let (watches, task) = filewatch::install(registrar, host.home_dir.as_deref(), handle.clone());
     registrar.leave();
