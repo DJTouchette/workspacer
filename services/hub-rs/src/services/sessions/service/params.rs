@@ -28,6 +28,13 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
             bail!("{key} must be text");
         }
     }
+    if method == "sessions.signal"
+        && params
+            .get("processes")
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+    {
+        bail!("processes must be true or false");
+    }
     // An explicit always grant names the card it was offered on: the option
     // goes only with a plain "yes", and always with that card's `requestId`.
     if method == "sessions.approve"
@@ -354,6 +361,16 @@ mod tests {
                 ok["requestId"] = json!("req-1");
             }
             assert!(validate(method, &mut ok).is_ok(), "{method} {key}");
+        }
+    }
+
+    #[test]
+    fn ending_a_sessions_processes_is_never_guessed() {
+        for bad in [json!("yes"), json!(1), json!({})] {
+            assert!(validate("sessions.signal", &mut json!({ "processes": bad })).is_err());
+        }
+        for ok in [json!(true), json!(false), json!(null)] {
+            assert!(validate("sessions.signal", &mut json!({ "processes": ok })).is_ok());
         }
     }
 

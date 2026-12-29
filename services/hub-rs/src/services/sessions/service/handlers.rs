@@ -836,9 +836,11 @@ struct Answer {
     request_id: Option<String>,
 }
 
-/// `sessions.signal { sessionId, signal, requestId? }`. `requestId`: the card
-/// (`pendingRequestId`) the signal declines; the engine refuses it once that
-/// card is no longer the one shown.
+/// `sessions.signal { sessionId, signal, requestId?, processes? }`.
+/// `requestId`: the card (`pendingRequestId`) the signal declines; the engine
+/// refuses it once that card is no longer the one shown. `processes`: with
+/// SIGTERM or SIGKILL, also end the builds and servers the agent leaves
+/// running.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Signal {
@@ -848,6 +850,8 @@ struct Signal {
     signal: Option<String>,
     #[serde(deserialize_with = "lenient")]
     request_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    processes: Option<bool>,
 }
 
 /// `sessions.gate { sessionId, on? }`.
@@ -1395,7 +1399,9 @@ impl Sessions {
         let root = root(id);
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
-        if signal == "SIGTERM" && self.end_paused(id).await? {
+        let processes = params.processes == Some(true);
+        let paused = signal == "SIGTERM" && self.end_paused(id).await?;
+        if paused && !processes {
             return Ok(json!({"ok":true}));
         }
         // Whoever waits for this session is told who ended it.
@@ -1409,10 +1415,17 @@ impl Sessions {
         if let Some(request) = non_empty(&params.request_id) {
             payload["requestId"] = request.into();
         }
+        if processes {
+            payload["processes"] = true.into();
+        }
         let reply = self
             .request("POST", format!("{root}/signal"), Some(payload))
-            .await?;
-        Ok(signal_result(&reply))
+            .await;
+        match reply {
+            // It had ended already, and left nothing running either.
+            Err(_) if paused => Ok(json!({"ok":true})),
+            reply => Ok(signal_result(&reply?)),
+        }
     }
 
     /// Whether the credential `token_id` names is one agents act with: a

@@ -20,9 +20,13 @@
 //! parent that waited for them ([`table::Process::waited`]). Nothing is
 //! measured until somebody asks ([`sample`]).
 //!
-//! This only observes: nothing here stops or slows a process.
+//! Measuring only observes. A session's processes are ended in one case: a
+//! person stopped it and asked for that ([`Leftovers`]).
 
+mod end;
 mod table;
+
+pub(crate) use end::Leftovers;
 
 use serde::{Deserialize, Serialize};
 use std::{
