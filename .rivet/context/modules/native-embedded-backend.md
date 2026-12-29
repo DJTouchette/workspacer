@@ -140,5 +140,8 @@ shares of the room, the one in use), in `native-splits.json` beside the settings
   editor there asks about unsaved edits, the newcomer opens over its own chat (`over_chat`).
 - A page about a side chat's session (`Screen::of_session`) covers the split
   (`SplitUi::page`) until it is closed or another chat is used.
+- An archived chat leaves its splits, here or by another device, and goes back when that is
+  undone (`settle_archived`, `SplitUi::taken`); a deleted one leaves for good. Opened though
+  it is archived, it stays until it is closed or the app restarts: that is not saved.
 - To see one: `native-harness serve --rich-transcript --sidebar-mix --sessions 6`, then
   `scripts/smoke.py --bus ... --no-input --split demo-0000 demo-0002`.

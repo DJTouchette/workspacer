@@ -1637,6 +1637,185 @@ fn a_launch_keeps_the_keyboard_over_a_split(cx: &mut TestAppContext) {
     });
 }
 
+/// Sessions a, b, c and d with `archived` of them in the hub's archive.
+fn with_archive(open: &str, number: i64, archived: &[&str]) -> View {
+    let mut view = four(open);
+    view.sessions
+        .set_archive(super::archiving::archive_doc(number, archived));
+    view
+}
+
+/// `view` as it is once `session` was deleted for good here.
+fn deleted(session: &str, mut view: View) -> View {
+    view.put_request(wks_native::requests::RequestState {
+        request: wks_native::requests::SessionsRequest::ForgetSession {
+            session: session.into(),
+        }
+        .into(),
+        number: 1,
+        loading: false,
+        error: None,
+        value: Arc::new(serde_json::json!({})),
+    });
+    view
+}
+
+/// The hub takes a deleted session off the archive too: that is not undoing it.
+#[gpui::test]
+fn an_archived_chat_that_is_deleted_does_not_come_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    let window = f.window.clone();
+    // By another device: it is listed no more.
+    f.show_view(&window, with_archive("a", 1, &["b"]));
+    assert!(f.split().is_none());
+    let mut gone = with_archive("a", 2, &[]);
+    let roster = Arc::make_mut(&mut gone.sessions.roster);
+    roster.retain(|s| s.id.as_str() != "b");
+    f.show_view(&window, gone);
+    assert!(f.split().is_none());
+    f.show_view(&window, with_archive("a", 3, &[]));
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    // Here: whether it is listed still or not.
+    f.show_view(&window, with_archive("a", 4, &["b"]));
+    f.show_view(&window, deleted("b", with_archive("a", 5, &[])));
+    f.show_view(&window, with_archive("a", 6, &[]));
+    assert!(f.split().is_none());
+}
+
+/// Nor does it come back along with another.
+#[gpui::test]
+fn a_deleted_chat_does_not_come_back_with_another(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    let window = f.window.clone();
+    f.show_view(&window, with_archive("a", 1, &["c"]));
+    f.show_view(&window, deleted("b", with_archive("a", 1, &["c"])));
+    assert!(f.split().is_none());
+    f.show_view(&window, with_archive("a", 2, &[]));
+    assert_eq!(f.split().unwrap().chats, ["a", "c"]);
+}
+
+/// The button that was clicked is gone with its row, not the keyboard.
+#[gpui::test]
+fn archiving_by_a_click_leaves_the_keyboard_in_a_chat(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("c");
+    f.open("b");
+    let window = f.window.clone();
+    let archive = |f: &mut Fixture, id: &str| {
+        let ix = window.read_with(&f.visual, |this, _| {
+            let mut roster = this.view.sessions.roster.iter();
+            roster.position(|s| s.id.as_str() == id).unwrap()
+        });
+        let button = bounds_of(&mut f.visual, &format!("sidebar-archive-{ix}"));
+        f.visual
+            .simulate_click(button.center(), gpui::Modifiers::default());
+        f.settle();
+    };
+    // One that was not in use, and then the one that was.
+    archive(&mut f, "c");
+    assert!(composing(&mut f, "b"));
+    archive(&mut f, "b");
+    assert!(f.split().is_none());
+    assert!(composing(&mut f, "a"));
+}
+
+/// An archived chat makes room for the others, which stay on screen, and has
+/// its place again when that is undone.
+#[gpui::test]
+fn an_archived_chat_leaves_its_split_until_undone(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    let window = f.window.clone();
+    f.selects();
+    let archive = |f: &mut Fixture, id: &str| {
+        f.visual
+            .update(|win, cx| window.update(cx, |this, cx| this.archive_from_ui(id, win, cx)));
+        f.settle();
+    };
+    archive(&mut f, "c");
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    assert_eq!(f.sides(), ["b"]);
+    assert!(f.selects().is_empty(), "nothing else is opened");
+    assert!(composing(&mut f, "b"));
+    archive(&mut f, "c");
+    assert_eq!(f.split().unwrap().chats, ["a", "b", "c"]);
+    // The window's own chat goes too, and the others stay.
+    archive(&mut f, "a");
+    assert_eq!(f.split().unwrap().chats, ["b", "c"]);
+    assert!(f.selects().is_empty());
+    archive(&mut f, "c");
+    assert!(f.split().is_none());
+    assert_eq!(f.selects(), ["b"], "what is left has the whole place");
+    f.show("b");
+    // Both are undone: the split is open again, as it was.
+    archive(&mut f, "c");
+    assert_eq!(f.split().unwrap().chats, ["b", "c"]);
+    archive(&mut f, "a");
+    assert_eq!(f.split().unwrap().chats, ["a", "b", "c"]);
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+}
+
+/// When the window's own chat goes, the other one of the two is typed in
+/// still, in its new place.
+#[gpui::test]
+fn what_is_left_of_two_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    assert!(composing(&mut f, "b"));
+    f.show_view(&window, with_archive("a", 1, &["a"]));
+    assert!(f.split().is_none());
+    f.show_view(&window, with_archive("b", 1, &["a"]));
+    f.visual.simulate_input("for b");
+    assert_eq!(f.text(&window), "for b");
+}
+
+/// What another device does takes the keyboard from nothing else.
+#[gpui::test]
+fn an_archive_elsewhere_leaves_the_switcher_its_keys(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    press(&mut f.visual, "ctrl-k");
+    f.visual.simulate_input("ch");
+    f.show_view(&window, with_archive("a", 1, &["b"]));
+    assert!(f.split().is_none());
+    f.visual.simulate_input("at");
+    window.read_with(&f.visual, |this, cx| {
+        assert_eq!(this.omni.query.read(cx).value().as_ref(), "chat");
+    });
+}
+
+/// The same when another device archives it, or did before the app started.
+/// One that is opened though it is archived stays.
+#[gpui::test]
+fn what_another_device_archives_leaves_the_split(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    let window = f.window.clone();
+    f.write(&window, "still typing");
+    f.show_view(&window, with_archive("a", 1, &["c"]));
+    assert_eq!(f.split().unwrap().chats, ["a", "b"]);
+    assert_eq!(f.text(&window), "still typing");
+    f.show_view(&window, with_archive("a", 2, &[]));
+    assert_eq!(f.split().unwrap().chats, ["a", "b", "c"]);
+    f.show_view(&window, with_archive("a", 3, &["d"]));
+    f.close("c");
+    f.open("d");
+    f.show_view(&window, with_archive("a", 3, &["d"]));
+    assert!(f.split().unwrap().place("d").is_some());
+    f.close("d");
+    // Deleted for good, it is in no split.
+    f.show_view(&window, deleted("b", with_archive("a", 4, &[])));
+    assert!(f.split().is_none());
+    window.read_with(&f.visual, |this, _| assert!(this.kept_splits().is_empty()));
+}
+
 /// The switcher finds the files of the chat in use, which opens them.
 #[gpui::test]
 fn the_switcher_finds_files_of_the_chat_in_use(cx: &mut TestAppContext) {

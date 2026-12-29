@@ -89,6 +89,12 @@ pub(in crate::ui) struct SplitUi {
     /// as a page of the window's own chat does.
     page: Option<String>,
     pub(super) panel: side_panel::PanelPlace,
+    /// Archived out of a split, to go back when they are restored.
+    taken: Vec<splits::Taken>,
+    /// Opened here though archived: they stay until they are closed.
+    opened_archived: std::collections::HashSet<String>,
+    /// Deleted for good, still to be taken out.
+    deleted: Vec<String>,
     /// Counts the panels that were opened, to know the last.
     pub(super) panels: u64,
 }
@@ -384,6 +390,11 @@ impl Workspace {
             return;
         };
         self.close_peek(window, cx);
+        for id in [shown.as_str(), session] {
+            if self.archived(id) {
+                self.split.opened_archived.insert(id.to_owned());
+            }
+        }
         match self.split.saved.beside(shown.as_str(), session) {
             Beside::Shown => self.show_split(window, cx),
             Beside::Full => self.say_full(window, cx),
@@ -485,6 +496,7 @@ impl Workspace {
         let stays = open.and_then(Split::active).map(str::to_owned);
         let showing = self.split_showing();
         self.split.saved.separate(id);
+        self.split.taken.retain(|taken| taken.was.id != id);
         let Some(stays) = stays else {
             self.save_splits();
             cx.notify();
@@ -533,11 +545,128 @@ impl Workspace {
             return;
         };
         let left = self.split.saved.take_out(id, session);
+        self.split.taken.retain(|taken| taken.was.id != id);
         self.arrange_split(window, cx);
         if let Some(left) = left {
             self.show_alone(&left, cx);
         }
         self.focus_active(window, cx);
+    }
+
+    /// `session` was deleted for good.
+    pub(in crate::ui) fn forget_in_splits(&mut self, session: &str) {
+        self.split.taken.retain(|taken| taken.session != session);
+        for taken in &mut self.split.taken {
+            taken.was.forget(session);
+        }
+        let mut chats = self.split.saved.all.iter().flat_map(|split| &split.chats);
+        if self.splits_on() && chats.any(|chat| chat == session) {
+            self.split.deleted.push(session.to_owned());
+        }
+    }
+
+    /// Archived, and not opened here all the same.
+    fn kept_away(&self, id: &str) -> bool {
+        self.archived(id) && !self.split.opened_archived.contains(id)
+    }
+
+    /// Nothing keeps a chat that was taken out of its split from it. The hub
+    /// takes a deleted session off the archive too, and lists it no more.
+    fn may_return(&self, taken: &splits::Taken) -> bool {
+        let mut listed = self.view.sessions.roster.iter();
+        !self.archived(&taken.session) && listed.any(|s| s.id.as_str() == taken.session) && {
+            &self.split.saved
+        }
+        .can_return(taken, |id| self.kept_away(id))
+    }
+
+    /// An archived session leaves its splits, here or on another device, and
+    /// is back in them when that is undone; one that is deleted is not.
+    /// `here`: by a click in this window.
+    pub(in crate::ui) fn settle_archived(
+        &mut self,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.splits_on() || !self.split.restored {
+            return;
+        }
+        let deleted = std::mem::take(&mut self.split.deleted);
+        let mut opened = std::mem::take(&mut self.split.opened_archived);
+        opened.retain(|id| self.archived(id));
+        self.split.opened_archived = opened;
+        let chats = self.split.saved.all.iter().flat_map(|split| &split.chats);
+        let archived = chats.filter(|id| self.kept_away(id));
+        let gone: std::collections::BTreeSet<String> = archived.chain(&deleted).cloned().collect();
+        let waiting = std::mem::take(&mut self.split.taken);
+        if gone.is_empty() && !waiting.iter().any(|taken| self.may_return(taken)) {
+            self.split.taken = waiting;
+            return;
+        }
+        let was = self
+            .open_split()
+            .map(|split| (split.id, split.chats.clone()));
+        let in_use = self.open_split().and_then(Split::active).map(str::to_owned);
+        // Another device's doing takes the keyboard from nothing else.
+        let typing = here
+            || self.focus.is_focused(window)
+            || window.focused(cx).is_none()
+            || match self.chat_in_use() {
+                Some(chat) => chat.read(cx).keyboard_inside(window, cx),
+                None => self.composer.read(cx).focus_handle(cx).is_focused(window),
+            };
+        let normal = self.in_normal_mode(window, cx);
+        let mut went = Vec::new();
+        for session in &gone {
+            let before = [&waiting[..], &went[..]].concat();
+            let taken = self.split.saved.take_away(session, &before);
+            if !deleted.contains(session) {
+                went.extend(taken);
+            }
+        }
+        let (back, mut waiting): (Vec<_>, Vec<_>) =
+            { waiting.into_iter() }.partition(|taken| self.may_return(taken));
+        waiting.extend(went);
+        self.split.taken = waiting;
+        let shown = self
+            .navigation_selected
+            .as_ref()
+            .or(self.view.sessions.selected.as_ref());
+        let shown = shown.map(|id| id.to_string());
+        // The last one that went is the first to come back.
+        for taken in back.into_iter().rev() {
+            let mut saved = std::mem::take(&mut self.split.saved);
+            saved.put_back(taken, shown.as_deref(), |id| {
+                // One that waits for its own return may have been deleted.
+                self.kept_away(id) || self.split.taken.iter().any(|taken| taken.session == id)
+            });
+            self.split.saved = saved;
+        }
+        let now = self
+            .open_split()
+            .map(|split| (split.id, split.chats.clone()));
+        if was == now {
+            self.save_splits();
+            cx.notify();
+            return;
+        }
+        let ended = was.is_some() && now.is_none();
+        self.arrange_split(window, cx);
+        if let Some((_, chats)) = was.filter(|_| now.is_none()) {
+            // What is left of the split that was on screen.
+            let left = chats.iter().find(|id| !gone.contains(*id));
+            if let Some(left) = left.cloned() {
+                self.show_alone(&left, cx);
+            }
+        }
+        // The keyboard was in the chat that went, or in one that is the
+        // window's own from now on.
+        let showing = self.screen == Screen::Conversation && !self.new_session;
+        let moved = typing && (ended || in_use.is_some_and(|id| gone.contains(&id)));
+        if showing && (here || moved) {
+            self.focus_active_in(normal, window, cx);
+        }
     }
 
     /// The window's workspace is told to open a chat: it opens by itself, and
@@ -722,6 +851,7 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
         }
+        self.settle_archived(false, window, cx);
         if self.open_split().is_none() {
             self.wake(window, cx);
             return;

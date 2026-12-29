@@ -71,7 +71,10 @@ fn archiving_the_open_session_opens_the_next_then_the_new_agent_screen(cx: &mut 
     });
 }
 
-fn archive_doc(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::ArchiveSet> {
+pub(super) fn archive_doc(
+    version: i64,
+    ids: &[&str],
+) -> Option<wks_native::sessions::sets::ArchiveSet> {
     let archived: serde_json::Map<_, _> = ids
         .iter()
         .map(|id| (id.to_string(), serde_json::json!(1)))
