@@ -250,10 +250,11 @@ pub enum Submitted {
     CommentOnly(String),
     /// Nothing was sent: the pull request is at this commit now.
     Moved(String),
-    /// The first `posted` line comments arrived, and nothing after them:
+    /// The first `posted` of `total` line comments arrived, and nothing after them:
     /// `uncertain` when the next thing sent may have too.
     Partial {
         posted: usize,
+        total: usize,
         message: String,
         uncertain: bool,
     },
@@ -272,6 +273,7 @@ impl Reply for Submitted {
             Some("submitted") => Some(Self::Done),
             Some("partial") => Some(Self::Partial {
                 posted: reply["posted"].as_u64()? as usize,
+                total: reply["total"].as_u64()? as usize,
                 message: message(),
                 uncertain: reply["uncertain"] == true,
             }),

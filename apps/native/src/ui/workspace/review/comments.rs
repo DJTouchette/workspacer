@@ -302,6 +302,7 @@ impl Workspace {
                 if kept != ui.all {
                     ui.revision += 1;
                     ui.all = kept.clone();
+                    self.pr_diff.look_again();
                 }
                 ui.saved = kept;
             }

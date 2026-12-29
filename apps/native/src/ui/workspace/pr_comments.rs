@@ -227,6 +227,16 @@ impl Workspace {
         Some(posting.request.clone())
     }
 
+    /// The comment that was sent with `request` as its `nth`, by its place.
+    pub(super) fn posted_nth(&self, url: &str, request: &str, nth: usize) -> Option<String> {
+        let comments = self.review.comments.all.get(&place(url))?;
+        let is = |c: &&LineComment| {
+            let posting = c.posting.as_ref();
+            posting.is_some_and(|p| p.request == request && p.nth == nth)
+        };
+        comments.iter().find(is).map(LineComment::place)
+    }
+
     /// The first `there` comments of the review `request` are on the pull
     /// request now, and the others are not when `sure`. One rewritten
     /// meanwhile is not that one any more, so it stays.

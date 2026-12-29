@@ -39,6 +39,9 @@ struct Draft {
     request: Option<(String, String)>,
     /// The hub was asked and does not know either: only the user can say.
     asked: bool,
+    /// Only the line comment with this place in the review is in doubt: those
+    /// before it are there, and nothing after it was sent.
+    doubt: Option<usize>,
     note: Option<(chrome::Tone, String)>,
 }
 
@@ -509,6 +512,7 @@ impl Workspace {
             Ok(going) => (going, None),
             Err(why) => (0, Some(why)),
         };
+        let doubt = draft.doubt.is_some();
         let unsure = !sending && (draft.unsure || unanswered.is_some());
         let ask = unanswered
             .or_else(|| draft.request.as_ref().map(|(id, _)| id.clone()))
@@ -661,10 +665,22 @@ impl Workspace {
                         }
                         None => d.children(
                             [
-                                ("pr-review-there", "It is there", IconName::Check),
+                                (
+                                    "pr-review-there",
+                                    if doubt {
+                                        "That comment is there"
+                                    } else {
+                                        "It is there"
+                                    },
+                                    IconName::Check,
+                                ),
                                 (
                                     "pr-review-again",
-                                    "It isn't there, let me submit again",
+                                    if doubt {
+                                        "That comment isn't there"
+                                    } else {
+                                        "It isn't there, let me submit again"
+                                    },
                                     IconName::Undo,
                                 ),
                             ]
@@ -712,14 +728,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_review_comments();
+        let doubt = self.reviews.drafts.get(url).and_then(|d| d.doubt);
         if let Some(id) = self.unanswered_review(url) {
-            self.line_comments_arrived(url, &id, if there { usize::MAX } else { 0 }, true);
+            let there = match (there, doubt) {
+                (true, Some(nth)) => nth + 1,
+                (true, None) => usize::MAX,
+                (false, _) => 0,
+            };
+            self.line_comments_arrived(url, &id, there, true);
         }
-        if there {
+        // With one comment in doubt, the text did not go out.
+        if there && doubt.is_none() {
             self.review_arrived(url, window, cx);
         }
         let draft = self.reviews.drafts.entry(url.to_owned()).or_default();
-        (draft.unsure, draft.asked) = (false, false);
+        (draft.unsure, draft.asked, draft.doubt) = (false, false, None);
         (draft.request, draft.note) = (None, None);
         cx.notify();
     }
@@ -749,6 +773,14 @@ impl Workspace {
     /// Ask the hub what became of the review `id`; nothing is sent again.
     fn ask_after_review(&mut self, pr: &Link, id: String, cx: &mut Context<Self>) {
         if self.reviews.sent.is_some() {
+            return;
+        }
+        self.sync_review_comments();
+        // Settled in another window since.
+        let known = self.reviews.drafts.get(&pr.url);
+        let known = known.is_some_and(|d| d.request.as_ref().is_some_and(|(r, _)| *r == id));
+        if !known && self.unanswered_review(&pr.url).as_ref() != Some(&id) {
+            cx.notify();
             return;
         }
         let check = Submit::check(pr.into(), id);
@@ -786,6 +818,9 @@ impl Workspace {
         if self.unanswered_review(&url).is_some() {
             cx.notify();
             return;
+        }
+        if let (Some(diff), ..) = self.pr_diff(&pr) {
+            self.check_pr_comments(&diff, cx);
         }
         let commit = self.reviews.drafts.get(&url).map(|d| d.commit.clone());
         let placed = self.comments_to_post(&pr, &commit.unwrap_or_default());
@@ -830,6 +865,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let slot = &next.workspace.pr_submit_review;
+        let Some(WorkspaceRequest::PrSubmitReview(Submit { pr, .. })) = &slot.request else {
+            return;
+        };
         let Some(Sent {
             url, review, check, ..
         }) = self.reviews.sent.take_if(|sent| {
@@ -850,13 +888,25 @@ impl Workspace {
             (None, None) => Ok(Submitted::Uncertain(String::new())),
         };
         let reads = next.workspace.pr_details.number;
+        let next_one = match &outcome {
+            Ok(Submitted::Partial { posted, .. }) => self.posted_nth(&url, &review, *posted),
+            _ => None,
+        };
+        // Other providers may have some of the comments without the rest.
+        let some = match pr.provider.as_str() {
+            "github" | "gitea" => "",
+            _ if self.unanswered_review(&url).is_none() => "",
+            _ => {
+                " If only some line comments are there, delete those from the list here, then submit again."
+            }
+        };
         let draft = self.reviews.drafts.entry(url.clone()).or_default();
         let mut arrived = false;
         // How many of its line comments are there now.
         let mut there = 0;
         // Whether that is all there is to know.
         let mut sure = true;
-        draft.asked = false;
+        (draft.asked, draft.doubt) = (false, None);
         draft.note = match outcome {
             Ok(Submitted::Done) => {
                 arrived = true;
@@ -883,6 +933,7 @@ impl Workspace {
             }
             Ok(Submitted::Partial {
                 posted,
+                total,
                 message,
                 uncertain,
             }) => {
@@ -890,6 +941,7 @@ impl Workspace {
                 sure = !uncertain;
                 // Asked again, the hub would say the same.
                 draft.asked = uncertain;
+                draft.doubt = (uncertain && posted < total).then_some(posted);
                 Some((
                     chrome::Tone::Warning,
                     format!(
@@ -900,10 +952,18 @@ impl Workspace {
                             n => format!("{n} line comments were"),
                         },
                         message.trim_end_matches('.'),
-                        if uncertain {
-                            "What came next may be there too: look at the pull request before submitting the rest."
-                        } else {
-                            "The rest is still here to submit again."
+                        match (draft.doubt, next_one) {
+                            _ if !uncertain => "The rest is still here to submit again.".to_owned(),
+                            (None, _) => {
+                                "Your text may be there too: look at the pull request.".to_owned()
+                            }
+                            (Some(_), Some(place)) => format!(
+                                "The next one, on {place}, may be there too: look at the pull request."
+                            ),
+                            (Some(_), None) => {
+                                "The next one may be there too: look at the pull request."
+                                    .to_owned()
+                            }
                         }
                     ),
                 ))
@@ -920,8 +980,9 @@ impl Workspace {
                 draft.asked = true;
                 Some((
                     chrome::Tone::Warning,
-                    "The hub does not know whether your review arrived. Look at the pull request."
-                        .into(),
+                    format!(
+                        "The hub does not know whether your review arrived. Look at the pull request.{some}"
+                    ),
                 ))
             }
             Ok(Submitted::Uncertain(message)) => {

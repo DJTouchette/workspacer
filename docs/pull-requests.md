@@ -115,7 +115,8 @@ you submit, also after a restart, and listed under **Your review**.
   posted and keeps the rest.
 - If no answer comes back, the comments stay and are not offered again, also
   after a restart. **Check whether it arrived** asks the hub and sends nothing.
-  Only when the hub does not know either are you asked to look.
+  Only when the hub does not know either are you asked to look, and told which
+  comment to look for when just one is in doubt.
 - GitHub and Azure DevOps mark several lines. On GitLab and Gitea the comment is
   on the last line and starts with "Lines 3 to 7:".
 - There is no way here to comment on a file without a diff, or on lines the

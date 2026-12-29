@@ -589,7 +589,9 @@ fn line_comments_go_with_the_review(cx: &mut TestAppContext) {
         &mut visual,
         1,
         &review,
-        Ok(json!({"status": "partial", "posted": 1, "message": "No", "uncertain": false})),
+        Ok(
+            json!({"status": "partial", "posted": 1, "total": 3, "message": "No", "uncertain": false}),
+        ),
     );
     assert_eq!(waiting(&workspace, &visual).len(), 2, "the first is there");
 
@@ -668,7 +670,7 @@ fn line_comments_of_an_unanswered_review_are_asked_after(cx: &mut TestAppContext
         (2, json!({"status": "sending"}), 2),
         (
             3,
-            json!({"status": "partial", "posted": 1, "message": "No", "uncertain": false}),
+            json!({"status": "partial", "posted": 1, "total": 3, "message": "No", "uncertain": false}),
             1,
         ),
     ] {
@@ -695,4 +697,44 @@ fn line_comments_of_an_unanswered_review_are_asked_after(cx: &mut TestAppContext
     );
     tap(&mut visual, "pr-review-there");
     assert!(waiting(&workspace, &visual).is_empty());
+}
+
+/// A provider that takes comments one by one stopped answering at the second
+/// of three: only that one is in doubt, and nothing else is lost over it.
+#[gpui::test]
+fn only_the_comment_in_doubt_goes_when_it_is_there(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    opened(&workspace, &mut visual, &mut commands);
+    visual.simulate_resize(size(px(1400.), px(3000.)));
+    refresh(&mut visual);
+    let patch = "@@ -4,2 +5,2 @@\n ctx\n-old\n+new\n";
+    read_diff(&workspace, &mut visual, 20, HEAD, patch);
+    write(&workspace, &mut visual, "Overall");
+    for (row, text) in [(3, "Two"), (5, "Three"), (4, "One")] {
+        comment(&mut visual, row, text);
+    }
+    // One is posted and Two is not there; then Two is, unanswered.
+    for (number, posted, total, button, left) in [
+        (1, 1, 3, "pr-review-again", 2),
+        (2, 0, 2, "pr-review-there", 1),
+    ] {
+        tap(&mut visual, "pr-review-submit");
+        let review = submitted(&mut commands).remove(0);
+        assert_eq!(review.comments.len(), total);
+        visual.update(|window, _| window.clear_debug_bounds());
+        settle(
+            &workspace,
+            &mut visual,
+            number,
+            &review,
+            Ok(
+                json!({"status": "partial", "posted": posted, "total": total,
+                "message": "No answer", "uncertain": true}),
+            ),
+        );
+        tap(&mut visual, button);
+        assert_eq!(waiting(&workspace, &visual).len(), left);
+        assert_eq!(typed(&workspace, &visual), "Overall", "it was not sent");
+    }
+    assert_eq!(waiting(&workspace, &visual), ["src/lib.rs:6 Three"]);
 }

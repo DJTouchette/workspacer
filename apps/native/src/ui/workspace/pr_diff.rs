@@ -49,6 +49,13 @@ pub(in crate::ui) struct PrDiffUi {
     toggled: HashSet<(String, String)>,
 }
 
+impl PrDiffUi {
+    /// There are comments that were not looked for yet.
+    pub(in crate::ui) fn look_again(&mut self) {
+        self.checked = Default::default();
+    }
+}
+
 impl Workspace {
     /// `pr.diff`'s answer for `link`, whether it is being read, and why it
     /// could not be.

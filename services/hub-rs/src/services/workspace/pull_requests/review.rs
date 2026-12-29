@@ -100,7 +100,7 @@ async fn send(
                 Some(error) if arrived == 0 && !super::http::uncertain(&error) => {
                     return Err(error);
                 }
-                Some(error) => return Ok(partial(arrived, &error)),
+                Some(error) => return Ok(partial(arrived, comments.len(), &error)),
                 None => posted = arrived,
             }
         }
@@ -120,7 +120,7 @@ async fn send(
             Ok(Sent::CommentOnly(message)) => {
                 json!({"status": "comment-only", "message": message})
             }
-            Err(error) if posted > 0 => return Ok(partial(posted, &error)),
+            Err(error) if posted > 0 => return Ok(partial(posted, comments.len(), &error)),
             Err(error) if super::http::uncertain(&error) => {
                 return Ok(once::uncertain(&error.to_string()));
             }
@@ -138,10 +138,10 @@ async fn send(
     })
 }
 
-/// The first `posted` line comments are there, and nothing after them, unless
-/// `uncertain`: then the next thing sent may be too.
-fn partial(posted: usize, error: &anyhow::Error) -> Value {
-    json!({"status": "partial", "posted": posted, "message": error.to_string(),
+/// The first `posted` of `total` line comments are there, and nothing after
+/// them, unless `uncertain`: then the next thing sent may be too.
+fn partial(posted: usize, total: usize, error: &anyhow::Error) -> Value {
+    json!({"status": "partial", "posted": posted, "total": total, "message": error.to_string(),
         "uncertain": super::http::uncertain(error)})
 }
 

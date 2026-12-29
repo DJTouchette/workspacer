@@ -155,8 +155,13 @@ async fn gitlab_takes_them_one_at_a_time_and_says_where_it_stopped() {
     let first = params(&url, "comment", "Overall", rows.clone());
     let sent = submit(service.clone(), caller(), first).await.unwrap();
     assert_eq!(
-        (&sent["status"], &sent["posted"], &sent["uncertain"]),
-        (&json!("partial"), &json!(1), &json!(false)),
+        (
+            &sent["status"],
+            &sent["posted"],
+            &sent["total"],
+            &sent["uncertain"]
+        ),
+        (&json!("partial"), &json!(1), &json!(3), &json!(false)),
         "{sent}"
     );
     // The rest, with the text last.
