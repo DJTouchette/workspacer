@@ -94,6 +94,12 @@ pub(crate) struct Service {
     fixed: Option<(Settings, Arc<Transport>)>,
 }
 
+/// Whether `url` is a page of `site`.
+fn under(site: &str, url: &str) -> bool {
+    url.strip_prefix(site)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 impl Service {
     pub(crate) fn new(
         config: Arc<crate::services::shell::config::Config>,
@@ -141,13 +147,17 @@ impl Service {
 
     fn forge(&self, on: TrackerId) -> forge::Settings {
         let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
-        let mut settings = forge::Settings::read(&config, on, self.home.as_deref());
+        self.forge_in(&config, on)
+    }
+
+    fn forge_in(&self, config: &Value, on: TrackerId) -> forge::Settings {
+        let mut settings = forge::Settings::read(config, on, self.home.as_deref());
         // A key does not say which server it is on: the first has it.
         for first in REPOSITORIES.into_iter().take_while(|first| *first != on) {
             if settings.projects.is_empty() {
                 break;
             }
-            let others = forge::Settings::read(&config, first, None);
+            let others = forge::Settings::read(config, first, None);
             settings.projects.retain(|project| {
                 let twice = others.lists(project).is_some();
                 if twice {
@@ -215,12 +225,7 @@ impl Service {
         key: &str,
         url: Option<&str>,
     ) -> Option<String> {
-        let on_site = |url: &str| {
-            site.is_none_or(|site| {
-                url.strip_prefix(site)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-        };
+        let on_site = |url: &str| site.is_none_or(|site| under(site, url));
         if on == TrackerId::Jira {
             return (!key.contains('/') && url.is_none_or(on_site)).then(|| key.to_owned());
         }
@@ -228,17 +233,34 @@ impl Service {
         (found == on && site.is_some() && url.is_some_and(on_site)).then_some(key)
     }
 
-    /// Whether changes on the ticket a session has attached are read at all:
-    /// links to other people's issues are attached too.
-    pub(crate) fn follows(&self, key: &str, url: Option<&str>) -> bool {
-        TrackerId::ALL.into_iter().any(|on| {
-            // Jira's keys are taken without a look at its settings.
-            let site = match on {
-                TrackerId::Jira => None,
-                _ => self.site(on),
-            };
-            self.watched(on, site.as_deref(), key, url).is_some()
-        })
+    /// For each ticket (key and web address) sessions have attached, whether
+    /// its changes are read at all: links to other people's issues are
+    /// attached too. Every session row asks, so the settings are read once.
+    pub(crate) fn follows(&self, tickets: &[(String, Option<String>)]) -> Vec<bool> {
+        let listed = |key: &str| key.contains('/');
+        let forges = if tickets.iter().any(|(key, _)| listed(key)) {
+            let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
+            REPOSITORIES
+                .map(|on| self.forge_in(&config, on))
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        tickets
+            .iter()
+            .map(|(key, url)| {
+                // Jira's keys are taken without a look at its settings.
+                if !listed(key) {
+                    return true;
+                }
+                let project = key.split_once('#').map_or(key.as_str(), |(p, _)| p);
+                let forge = forges.iter().find(|forge| forge.lists(project).is_some());
+                let site = forge.and_then(|forge| forge.site().ok());
+                site.zip(url.as_deref())
+                    .is_some_and(|(site, url)| under(&site, url))
+            })
+            .collect()
     }
 
     /// `write`, checked and spelled as its tracker does.

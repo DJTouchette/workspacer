@@ -11,7 +11,10 @@ use super::{
 };
 use crate::services::{
     sessions::session_references::{Draft, SessionReferences, Source, admit},
-    workspace::{pull_requests::review::tests::caller, tickets::proposals::Proposals},
+    workspace::{
+        pull_requests::{credentials::Auth, remote::Kind, review::tests::caller},
+        tickets::proposals::Proposals,
+    },
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -254,6 +257,68 @@ async fn a_repository_that_cannot_be_read_does_not_hide_the_others() {
     );
 }
 
+/// GitHub leads from a repository's old name to it, but its search does not.
+#[tokio::test]
+async fn a_renamed_repository_is_searched_by_its_name_now() {
+    let desk = open(Arc::new(|seen| {
+        let vars = &seen.body["variables"];
+        let mut found = issue(7, "Upload stalls", "OPEN", Value::Null);
+        found["repository"]["nameWithOwner"] = json!("team/new");
+        let none = json!({"pageInfo": {"hasNextPage": false}, "nodes": []});
+        let (mut data, mut errors) = (json!({}), Vec::new());
+        for n in 0..2 {
+            if let Some(terms) = vars[format!("q{n}")].as_str() {
+                let mut part = none.clone();
+                if terms.contains("repo:team/new ") {
+                    part["nodes"] = json!([found]);
+                }
+                // Neither the old name nor the other repository can be read.
+                if terms.contains("stalls") && !terms.contains("repo:team/new ") {
+                    let message = format!("timed out on {n}");
+                    errors.push(json!({"path": [format!("s{n}")], "message": message}));
+                }
+                data[format!("s{n}")] = part;
+            } else if let Some(name) = vars[format!("n{n}")].as_str() {
+                let now = if name == "lib" {
+                    "team/new"
+                } else {
+                    "Team/app"
+                };
+                data[format!("r{n}")] = json!({"nameWithOwner": now, "issues": none});
+            }
+        }
+        (200, json!({"data": data, "errors": errors}))
+    }))
+    .await;
+    let found = desk.service.search("upload", 50).await.unwrap();
+    assert_eq!(
+        (keys(&found), found.problem.clone()),
+        (vec!["team/lib#7"], None)
+    );
+    // What was said of the old name is dropped, of the other one it is kept.
+    let found = desk.service.search("stalls", 50).await.unwrap();
+    assert_eq!(
+        (keys(&found), found.problem.as_deref()),
+        (vec!["team/lib#7"], Some("Team/app: timed out on 0"))
+    );
+}
+
+/// Nothing usable is listed: that is said, and GitHub is not asked nonsense.
+#[tokio::test]
+async fn a_misspelled_repository_is_the_only_problem_told() {
+    let extra = json!({"tickets": {"github": {"projects": ["app"]}}});
+    let desk = super::forge_tests::desk(TrackerId::Github, extra, github(empty())).await;
+    let tested = desk.service.git_servers(&caller()).await.unwrap();
+    let problems = tested[0]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let asked = sent(&desk);
+    assert!(
+        asked
+            .iter()
+            .all(|s| !s.body.to_string().contains("query(){"))
+    );
+}
+
 /// Answers `limited` to everything.
 fn refusing(status: u16, body: Value) -> Reply {
     Arc::new(move |_| (status, body.clone()))
@@ -261,16 +326,32 @@ fn refusing(status: u16, body: Value) -> Reply {
 
 #[tokio::test]
 async fn a_failure_is_told_apart_from_a_limit() {
-    let desk = open(refusing(
-        200,
-        json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}),
-    ))
-    .await;
+    for error in [
+        json!({"type": "RATE_LIMITED", "message": "exceeded"}),
+        json!({"type": "RATE_LIMIT", "code": "graphql_rate_limit", "message": "exceeded"}),
+        json!({"message": "You have exceeded a secondary rate limit"}),
+    ] {
+        let desk = open(refusing(200, json!({"errors": [error]}))).await;
+        let error = desk.service.mine(50).await.unwrap_err();
+        assert_eq!(changes::throttled(&error), Some(None), "{error}");
+        let key = "Team/app#1".to_owned();
+        let rows = desk.service.rows(TrackerId::Github, &[key]).await;
+        assert!(rows.missing.is_empty() && rows.stopped.is_some());
+    }
+    // How long is in the headers, also when it is refused as if forbidden.
+    let resets = chrono::Utc::now().timestamp() + 900;
+    let spent = json!({"resetsAt": resets, "message": "API rate limit exceeded",
+        "errors": [{"type": "RATE_LIMIT", "message": "exceeded"}]});
+    for status in [200, 403] {
+        let desk = open(refusing(status, spent.clone())).await;
+        let error = desk.service.mine(50).await.unwrap_err();
+        let wait = changes::throttled(&error).flatten().unwrap().as_secs();
+        assert!((800..=900).contains(&wait), "{wait}");
+    }
+    // Without those a 403 is about permissions.
+    let desk = open(refusing(403, json!({"message": "Forbidden"}))).await;
     let error = desk.service.mine(50).await.unwrap_err();
-    assert_eq!(changes::throttled(&error), Some(None), "{error}");
-    let key = "Team/app#1".to_owned();
-    let rows = desk.service.rows(TrackerId::Github, &[key]).await;
-    assert!(rows.missing.is_empty() && rows.stopped.is_some());
+    assert_eq!(changes::throttled(&error), None, "{error}");
 
     // The question itself refused: never an empty list, or a missing issue.
     let desk = open(refusing(
@@ -288,6 +369,19 @@ async fn a_failure_is_told_apart_from_a_limit() {
     let error = desk.service.mine(50).await.unwrap_err();
     assert!(error.to_string().contains("gh auth login"), "{error}");
     assert_eq!(desk.seen.lock().unwrap().len(), 2, "signed in again once");
+
+    // A token kept from before is not used again once GitHub refused it.
+    let answers = github(empty());
+    let desk = open(Arc::new(move |seen| match seen.auth.as_str() {
+        "Bearer stale" => (401, json!({"message": "Bad credentials"})),
+        _ => answers(seen),
+    }))
+    .await;
+    let host = desk.service.forge(TrackerId::Github).server.unwrap().host;
+    let stale = Auth::Bearer("stale".into());
+    desk.service.credentials.keep(Kind::Github, &host, stale);
+    assert_eq!(keys(&desk.service.mine(50).await.unwrap()), ["Team/app#1"]);
+    assert_eq!(desk.seen.lock().unwrap()[0].auth, "Bearer stale");
 }
 
 #[tokio::test]
@@ -442,7 +536,7 @@ async fn an_attached_issue_is_followed_when_its_repository_is_listed() {
 
     let store = SessionReferences::default();
     let service = desk.service.clone();
-    store.follow(Box::new(move |key, url| service.follows(key, url)));
+    store.follow(Box::new(move |attached| service.follows(attached)));
     // Six issues of other people's projects take no place from the user's.
     let others = (1..=6).map(|n| format!("https://github.com/other/app/issues/{n}"));
     let ours = format!("{}/Team/app/issues/1", desk.site);

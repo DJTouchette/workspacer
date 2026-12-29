@@ -114,8 +114,8 @@ pub enum Updates {
     Limit,
 }
 
-/// Whether a ticket (its key and web address) is one whose changes are read.
-pub type Follows = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
+/// For each ticket (its key and web address), whether its changes are read.
+pub type Follows = Box<dyn Fn(&[(String, Option<String>)]) -> Vec<bool> + Send + Sync>;
 
 impl Reference {
     /// The ticket this names, as its tracker spells it, when it may be on one
@@ -464,13 +464,22 @@ impl SessionReferences {
         let _ = self.follows.set(follows);
     }
 
-    /// The key of a ticket whose changes are read.
-    fn followed(&self, reference: &Reference) -> Option<String> {
-        let key = reference.watched_key()?;
-        let follows = self.follows.get();
-        follows
-            .is_none_or(|follows| follows(&key, reference.url.as_deref()))
-            .then_some(key)
+    /// For each reference, whether it is a ticket whose changes are read.
+    fn followed(&self, list: &[Reference]) -> Vec<bool> {
+        let keys: Vec<_> = list.iter().map(Reference::watched_key).collect();
+        let tickets: Vec<_> = keys
+            .iter()
+            .zip(list)
+            .filter_map(|(key, reference)| Some((key.clone()?, reference.url.clone())))
+            .collect();
+        let mut read = match self.follows.get() {
+            Some(follows) if !tickets.is_empty() => follows(&tickets),
+            _ => vec![true; tickets.len()],
+        }
+        .into_iter();
+        keys.iter()
+            .map(|key| key.is_some() && read.next() == Some(true))
+            .collect()
     }
 
     /// For each of a session's references: `None` when it has no updates to
@@ -479,8 +488,11 @@ impl SessionReferences {
     pub fn updates(&self, list: &[Reference]) -> Vec<Option<Updates>> {
         let mut on = 0;
         list.iter()
-            .map(|reference| {
-                self.followed(reference)?;
+            .zip(self.followed(list))
+            .map(|(reference, followed)| {
+                if !followed {
+                    return None;
+                }
                 if !reference.notifies() {
                     return Some(Updates::Muted);
                 }
@@ -587,7 +599,7 @@ impl SessionReferences {
             else {
                 bail!("{key} is not attached to this session");
             };
-            if self.followed(reference).is_none() {
+            if self.followed(std::slice::from_ref(reference)) != [true] {
                 bail!(
                     "only tickets in Jira, or in a repository listed in Settings, report what changes on them"
                 );
