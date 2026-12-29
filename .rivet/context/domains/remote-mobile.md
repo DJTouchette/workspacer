@@ -492,6 +492,11 @@ Chromium, not in make):
   Full control may call. Without them the turn card is an estimate from the tool
   calls. `can()` says yes before the hello, so check `bus.scope.methods.length`
   before a first read.
+- `js/work.js` stages, commits, pushes and pulls for Changes (`views/commit.js`
+  draws it), one thing at a time per folder and outliving the sheet. Commit and
+  push stop when the branch, its commit or the list of staged files differs from
+  what was shown ([git-review](../modules/git-review.md)). After a lost answer it
+  reads the folder again and never resends.
 - `launch.progress` is matched by the `sessionId` the phone proposes for a new
   session (a lowercase v4 UUID; the hub refuses any other form).
 - `can('jobs.list')` is true for any operator scope; `store.seesJobs` also asks

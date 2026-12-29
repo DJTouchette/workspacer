@@ -43,6 +43,7 @@ function fakeBus({ source, scope, methods }) {
     row('hands', 'Draw the page', { pullRequest: { url: 'https://github.com/o/app/pull/7', provider: 'github', repo: 'o/app', number: 7, title: 'Draw the page', state: 'open', checks: { commit: 'c', state: 'failing', total: 3, pending: 0, failed: 1 } },
       references: [{ kind: 'pullRequest', key: 'o/app#7', url: 'https://github.com/o/app/pull/7' }, { kind: 'pullRequest', key: 'o/lib#12', url: 'https://github.com/o/lib/pull/12', title: 'The part it needs' }, { kind: 'pullRequest', key: 'x', url: 'javascript:alert(1)' }] }),
     row('moved', 'Port the parser', { provider: 'codex', continuesFrom: 'before', settings: { model: 'gpt-5.5', permissionMode: 'default' } }),
+    row('code', 'Retry uploads', { cwd: '/w/code' }),
     row('held', 'Tidy the docs', { queuedMessages: [{ id: 'q1', text: 'Then update the changelog', createdAt: now }], queuePaused: true }),
     row('site', 'Compare the docs', { ambientState: 'responding', mode: 'responding', compacting: false, browserAsk: { id: 'q-1', site: 'https://docs.example.com', at: now } }),
     row('busy', 'Long build', { ambientState: 'thinking', mode: 'thinking', queuedMessages: [], queuePaused: false }),
@@ -76,6 +77,11 @@ function fakeBus({ source, scope, methods }) {
     { id: 'j3', name: 'Weekly notes', enabled: true, trigger: { kind: 'manual' }, action: { kind: 'spawn', spawn: { cwd: '/w', prompt: 'write' } }, access: { mode: 'default', source: 'job' }, running: true, run: { jobId: 'j3', startedAt: now - 60000, status: 'waiting', sessionId: 's' }, createdAt: 1, updatedAt: 1 },
   ];
   w.__calls = []; w.__refused = []; w.__hold = ''; w.__release = null; w.__rows = rows; w.__maySites = false;
+  // The folder of 'code', as git would answer about it.
+  const code = w.__code = { branch: 'fix/uploads', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0, files: [
+    { path: 'src/upload.js', staged: 'M', unstaged: 'M' }, { path: 'src/retry.js', staged: ' ', unstaged: 'M' }, { path: 'docs/uploads.md', staged: '?', unstaged: '?' }] };
+  const staging = (p, on) => { for (const f of code.files) if (p.path === '/w/code' || p.path === f.path) { if (on) Object.assign(f, { staged: f.staged === '?' ? 'A' : 'M', unstaged: ' ' }); else Object.assign(f, f.staged === 'A' ? { staged: '?', unstaged: '?' } : { staged: ' ', unstaged: 'M' }); } return { ok: true }; };
+  const asShown = (p, what) => { if (p.branch !== code.branch || p.head !== code.head) throw new Error(`The branch has moved since you looked. Nothing was ${what}.`); };
   const may = (m) => methods.includes('*') || methods.includes(m);
   const answer = (method, p) => {
     switch (method) {
@@ -101,8 +107,13 @@ function fakeBus({ source, scope, methods }) {
         { turn: 1, startedAt: now - 300000, anchorAt: now - 288000, files: 2, insertions: 2, deletions: 2, headMoved: true, complete: true }] } : { sessionId: p.sessionId, enabled: true, available: true, turns: [] };
       case 'sessions.turnDiff': return { sessionId: 'live', turn: 1, headMoved: true, truncated: false, patch: patch('limits.toml', 'five') + patch('src/retry.js', 'retry'),
         files: [{ path: 'limits.toml', status: 'modified', insertions: 1, deletions: 1 }, { path: 'src/retry.js', status: 'modified', insertions: 1, deletions: 1 }] };
-      case 'git.status': return { branch: 'fix/retry', root: '/w/app', files: [] };
-      case 'git.branchChanges': return { root: '/w/app', branch: 'fix/retry', head: 'h', base: { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 },
+      case 'git.stage': return staging(p, true);
+      case 'git.unstage': return staging(p, false);
+      case 'git.commit': asShown(p, 'committed'); code.head = 'b'.repeat(40); code.files = code.files.filter((f) => f.unstaged !== ' '); if (code.upstream) code.ahead++; return { ok: true };
+      case 'git.push': asShown(p, 'pushed'); code.ahead = 0; if (code.upstream) return { ok: true }; code.upstream = 'origin/' + code.branch; return { ok: true, tracking: code.upstream };
+      case 'git.pull': code.behind = 0; return { ok: true };
+      case 'git.status': if (p.cwd === '/w/code') return { ...JSON.parse(JSON.stringify(code)), root: '/w/code' }; return { branch: 'fix/retry', root: '/w/app', files: [] };
+      case 'git.branchChanges': return { root: '/w/app', branch: p.cwd === '/w/code' ? code.branch : 'fix/retry', head: p.cwd === '/w/code' ? code.head : 'h', base: { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 },
         bases: [{ name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 }], truncated: false, problem: null,
         files: [{ path: 'limits.toml', status: 'M', added: 1, deleted: 1 }, { path: 'src/retry.js', status: 'M', added: 1, deleted: 1 }] };
       case 'git.branchDiff': return { diff: patch(p.path, 'on the branch') };
@@ -267,6 +278,52 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     await it.tap('.sheet [data-close]');
   }
   await it.quiet('a chat with changes');
+
+  // ── committing and pushing from the phone ───────────────────────────────
+  if (full) {
+    await it.open('#/s/code', '[data-island]');
+    await it.tap('[data-island]'); await it.tap('.qa [data-changes]'); await page.waitForSelector('.sheet [data-view="now"]');
+    if (await page.getAttribute('[data-view="now"]', 'aria-selected') !== 'true') await it.tap('[data-view="now"]');
+    await page.waitForSelector('[data-stage]');
+    say(await page.$$eval('[data-stage]', (els) => els.map((e) => e.getAttribute('aria-checked')).join()) === 'mixed,false,false', 'each file says how much of it is staged');
+    await it.tap('[data-stage="1"]');
+    say((await it.calls('git.stage')).at(-1)?.path === 'src/retry.js' && /2 of 3 files staged/.test(await it.text('[data-bulk]')), 'a tap stages one', await it.text('[data-bulk]'));
+    await it.shot('commit-staging');
+    await it.tap('[data-stage-all]');
+    say(/Commit 3 staged/.test(await it.text('[data-commit]')), 'or all of them', await it.text('[data-commit]'));
+    await it.tap('[data-commit]');
+    say(!(await it.calls('git.commit')).length && /Write a commit message/.test(await it.text('[data-actions]')), 'a commit needs a message');
+    await page.fill('[data-message]', 'Retry an upload three times');
+    await it.shot('commit-message');
+    // An agent commits in the same folder before the tap lands.
+    await page.evaluate(() => { window.__code.head = 'c'.repeat(40); });
+    await it.tap('[data-commit]'); await sleep(200);
+    say(!(await it.calls('git.commit')).length && /has moved since you looked/.test(await it.text('[data-actions]')) && await page.inputValue('[data-message]') === 'Retry an upload three times', 'a folder that moved is not committed, and the message stays', await it.text('[data-actions]'));
+    await it.shot('commit-moved');
+    await it.tap('[data-commit]'); await sleep(200);
+    const made = (await it.calls('git.commit')).at(-1);
+    say(made && made.message === 'Retry an upload three times' && made.branch === 'fix/uploads' && made.head === 'c'.repeat(40) && !('allowMarkers' in made), 'looked at again, it is', JSON.stringify(made));
+    say(/Committed\./.test(await it.text('[data-actions]')) && !await it.has('[data-message]'), 'and nothing is left to commit');
+    say(/Publish branch/.test(await it.text('[data-push]')), 'a branch the server does not have is published', await it.text('[data-actions]'));
+    await it.shot('commit-publish');
+    await it.tap('[data-push]'); await sleep(200);
+    const pushed = (await it.calls('git.push')).at(-1);
+    say(pushed && pushed.head === 'b'.repeat(40) && pushed.branch === 'fix/uploads' && /Pushed\. Now tracking origin\/fix\/uploads/.test(await it.text('[data-actions]')) && !await it.has('[data-push]'), 'with the commit that was shown', JSON.stringify(pushed));
+    await it.tap('[data-view="branch"]'); await page.waitForSelector('.sheet [data-view="branch"][aria-selected="true"]');
+    await page.evaluate(() => Object.assign(window.__code, { ahead: 2 })); await it.tap('.sheet [data-close]');
+    await it.tap('[data-island]'); await it.tap('.qa [data-changes]'); await page.waitForSelector('.sheet [data-push]');
+    say(await page.getAttribute('[data-view="branch"]', 'aria-selected') === 'true' && /Push ↑2/.test(await it.text('[data-push]')), 'the branch can be pushed where its changes are read', await it.text('.sheet'));
+    await it.shot('commit-branch');
+    // Looked at while an agent commits: what would be pushed is shown first.
+    const before = (await it.calls('git.push')).length;
+    await page.evaluate(() => Object.assign(window.__code, { head: 'd'.repeat(40), ahead: 3 }));
+    await it.tap('[data-push]'); await sleep(200);
+    say((await it.calls('git.push')).length === before && await it.has('[data-again]') && !await it.has('[data-push]'), 'a branch that moved is looked at again', await it.text('[data-actions]'));
+    await it.tap('[data-again]'); await page.waitForSelector('.sheet [data-push]');
+    say(/Push ↑3/.test(await it.text('[data-push]')), 'and then pushed', await it.text('.sheet'));
+    await it.tap('.sheet [data-close]');
+    await it.quiet('committing');
+  }
 
   // ── a new agent in a worktree ───────────────────────────────────────────
   if (full) {

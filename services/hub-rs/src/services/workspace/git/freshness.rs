@@ -66,7 +66,7 @@ pub(super) async fn apart(root: &Path, one: &str, two: &str) -> Result<Option<(u
 }
 
 /// The branch checked out in `root`; None when HEAD is detached.
-async fn checked_out(root: &Path) -> Result<Option<String>> {
+pub(super) async fn checked_out(root: &Path) -> Result<Option<String>> {
     Ok(read(root, &["symbolic-ref", "--quiet", "HEAD"])
         .await?
         .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned))

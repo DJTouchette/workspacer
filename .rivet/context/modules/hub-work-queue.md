@@ -97,8 +97,12 @@ heaviest; both go out in `hosts.resources`. Its limits are fixed and apart from
 the gate's: an owner who sets `queue.maxCpuUsage` to 40 wants work to wait, not
 a warning. It only informs; nothing may stop or refuse a session because of it.
 What each session uses comes from the engine (`GET /sessions/load`, see
-`session-load`) at every sample, with a 2 s budget because admission waits
-behind it.
+`session-load`) at every sample, in a task of its own: admission must not wait
+for an engine that is slow because the machine is.
+
+On macOS `sysinfo`'s available memory is free + inactive + purgeable *less* the
+compressor's pages, so it is near zero on a Mac that is fine. Only the kernel's
+pressure level (`Sample::memory_critical`) counts as short there.
 
 ## When an item is finished
 

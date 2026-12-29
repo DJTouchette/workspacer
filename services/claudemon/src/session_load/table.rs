@@ -282,8 +282,9 @@ mod platform {
         while more != 0 {
             if only.is_none_or(|pid| pid == entry.th32ProcessID) {
                 // One created since took over a listed pid: the entry's
-                // name and parent are not its.
-                found.extend(timed(&entry).filter(|p| p.started <= asked));
+                // name and parent are not its. (Later than now is an old
+                // one, from before the clock was set back.)
+                found.extend(timed(&entry).filter(|p| p.started <= asked || p.started > now()));
             }
             more = unsafe { Process32NextW(snapshot.0, &mut entry) };
         }

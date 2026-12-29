@@ -84,7 +84,7 @@ ends or changes cause):
   started: builds, servers, shells. `sessions.uses` is what all of them use
   together. `cpuPct` is a mean of the last minute as a share of the whole
   machine, so it compares with `cpu.usageAvgPct`; `null` until measured. Both
-  are `null` when the engine has not answered for 30 s.
+  are `null` when the engine has not answered for a minute.
 - Older hubs send `queue.agentSlots`, and none of `usageAvgPct`, `model`,
   `swap*`, `system`, `overload`, `sessions`, `sessions.uses`,
   `sessions.heaviest` or `history`. Clients ignore the first and
@@ -113,8 +113,8 @@ of what:
 
 | Cause | Starts | Ends |
 |---|---|---|
-| `cpu` | `usageAvgPct` at 90 or more | below 80 for 30 s |
-| `memory` | for 15 s: available memory below 5% of the total (4 GB on machines above 80 GB), or memory pressure at 25 or more | neither for 30 s |
+| `cpu` | `usageAvgPct` at 90 or more | below 80 for 6 samples (about 30 s) |
+| `memory` | for 3 samples: available memory below 5% of the total (4 GB on machines above 80 GB), or memory pressure at 25 or more. On macOS only the system's own critical memory pressure | neither for 6 samples |
 
 It is apart from the gate, whose limits below are the owner's and say when new
 work waits. An overload only informs: the hub never stops, slows or refuses a
