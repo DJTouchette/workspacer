@@ -135,6 +135,11 @@ impl Pane {
             window.refresh();
         });
         self.visual.run_until_parked();
+        // Anything that finished meanwhile drew once more, reusing views.
+        self.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
     }
 
     fn click(&mut self, selector: &'static str) {
