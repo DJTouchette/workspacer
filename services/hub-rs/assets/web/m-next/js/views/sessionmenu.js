@@ -7,6 +7,7 @@ import { sidebar, rowOf, listedPins, clearChildren, laterUntil, untilLabel } fro
 import * as act from '../actions.js';
 import { esc, ic, copyText, errText } from '../util.js';
 import { notice, sheet } from '../ui.js';
+import * as push from '../push.js';
 
 const TRIAGE = { pin: 'pin', unpin: 'unpin', 'move-up': 'reorder', 'move-down': 'reorder', done: 'done', 'bring-back': 'restore' };
 /** Whether this phone can do `item` for the row now. */
@@ -34,6 +35,11 @@ export function menuGroups(id, only = () => true) {
     const w = words[item];
     if (!w || !offered(item, row) || !only(item, w)) continue;
     (groups[w.group] ||= []).push(`<button class="mi${w.danger ? ' danger' : ''}" data-item="${esc(item)}">${ic(w.icon)}${esc(w.label)}</button>`);
+  }
+  // This phone's own: the hub's other clients keep theirs.
+  if (push.permission() === 'granted') {
+    const on = push.isMuted(id);
+    groups.push([`<button class="mi" data-item="${on ? 'unmute' : 'mute'}">${ic('bell')}${on ? 'Unmute notifications' : 'Mute notifications'}</button>`]);
   }
   return groups.filter(Boolean).map((rows) => `<div class="group menu">${rows.join('')}</div>`).join('');
 }
@@ -69,6 +75,10 @@ export async function runItem(id, item, ctx) {
     case 'new-here': ctx.go('#/new?cwd=' + encodeURIComponent(row.cwd)); return;
     case 'filter-project': ctx.filter(row.cwd); return;
     case 'copy-folder': case 'copy-id': notice(await copyText(item === 'copy-id' ? id : row.cwd) ? 'Copied' : 'Copy failed'); return;
+    case 'mute': case 'unmute':
+      push.setMuted(id, item === 'mute');
+      notice(item === 'mute' ? 'Muted — this phone gets no notifications about it' : 'Notifications on for this session');
+      return;
     case 'pin': say(await pinRoot(root), 'pin the session'); return;
     case 'unpin': say(await unpinRoot(root), 'unpin the session'); return;
     case 'move-up': case 'move-down': say(await movePin(root, item === 'move-up' ? -1 : 1, (x) => listedPins().includes(x)), 'move the pin'); return;
