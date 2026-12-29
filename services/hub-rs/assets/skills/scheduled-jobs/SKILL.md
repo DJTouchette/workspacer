@@ -34,10 +34,15 @@ from it, not from memory.
    full access for them, and leave the default when they do not say. A Codex
    job takes no mode: it asks, unless the user turned on "Jobs start sessions
    with full access" in Settings.
-4. Prefer a guarded spawn over an unguarded one. When a cheap check can tell
+4. A job whose agent changes files should set `"worktree": true` in its spawn:
+   it then works in a git worktree on a branch of its own instead of the
+   checkout the user is working in. Leave it out for a job that only reads, or
+   whose folder is not in a git repository. Have the prompt say where the work
+   ends up (commit, push, open a pull request).
+5. Prefer a guarded spawn over an unguarded one. When a cheap check can tell
    there is nothing to do, make it a context step with `skipIfEmpty` or
    `skipUnlessMatch` so a quiet run spends no model.
-5. Call `propose_job` with the spec.
+6. Call `propose_job` with the spec.
 
 ## Where it runs: `host` and `priority`
 
@@ -74,6 +79,7 @@ while the job's previous item is still queued or running is skipped.
 A proposal is saved switched off and does nothing until the user approves it
 in their Jobs view (Settings → Jobs on the desktop, Jobs in the native app).
 Say that plainly, give the job's name, its trigger in words, what the
-action does and its access: whether it will wait for them at an approval, or
+action does, whether it works in its own worktree or in their checkout, and
+its access: whether it will wait for them at an approval, or
 runs without asking. They can change the access when they approve. Never say a job is scheduled, armed or changed before it has been
 approved, and do not try to approve it yourself.

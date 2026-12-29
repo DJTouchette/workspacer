@@ -6,6 +6,7 @@
 use crate::services::{
     launch::spawn_plan::Plan,
     platform::{atomic_bytes, paths},
+    workspace::worktrees::artifact_cleanup::CleanupState,
 };
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
@@ -47,6 +48,11 @@ pub trait LaunchEngine: Send + Sync + 'static {
     fn sessions(&self) -> Operation<'_, Value> {
         Box::pin(async { bail!("engine session reconciliation is unavailable") })
     }
+    /// Every session's row, archived and empty ones too, and the folders
+    /// pre-warmed CLIs run in: who is in a folder.
+    fn occupants(&self) -> Operation<'_, (Value, Value)> {
+        Box::pin(async { Ok((self.sessions().await?, json!([]))) })
+    }
     /// The engine's row for one session, in memory or in its history.
     fn session<'a>(&'a self, _session: &'a str) -> Operation<'a, Value> {
         Box::pin(async { bail!("engine session lookup is unavailable") })
@@ -79,6 +85,21 @@ impl LaunchEngine for EmbeddedClient {
                 payload: None,
             })
             .await
+        })
+    }
+    fn occupants(&self) -> Operation<'_, (Value, Value)> {
+        Box::pin(async move {
+            let read = |path: &str| {
+                self.request(Command::Request {
+                    method: "GET".into(),
+                    path: path.into(),
+                    payload: None,
+                })
+            };
+            tokio::try_join!(
+                read("/sessions?state_only=true&include_archived=true&include_empty=true"),
+                read("/sessions/prewarm/held")
+            )
         })
     }
     fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
@@ -254,6 +275,20 @@ impl crate::services::sessions::snapshots::SnapshotEnricher for Lifecycle {
     }
 }
 
+/// See [`crate::services::workspace::worktrees::reuse::taken_over`].
+fn worktree_taken_over(plan: &Plan) -> Option<String> {
+    let text = |value: &'_ Value| value.as_str().unwrap_or("").to_owned();
+    let from = [
+        plan.session_id.clone(),
+        // A fork's source, and the session a handoff continues.
+        text(&plan.request["resume"]),
+        text(&plan.metadata["continuesFrom"]),
+    ];
+    let from: Vec<&str> = from.iter().map(String::as_str).collect();
+    let cwd = std::path::Path::new(plan.request["cwd"].as_str()?);
+    crate::services::workspace::worktrees::reuse::taken_over(cwd, &from)
+}
+
 impl Lifecycle {
     pub fn open(
         path: PathBuf,
@@ -318,6 +353,15 @@ impl Lifecycle {
             .as_array()
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         Ok(rows.iter().any(|row| row["session_id"] == session))
+    }
+    /// Which folders sessions are in, for [`Worktrees::create_for_job`].
+    ///
+    /// [`Worktrees::create_for_job`]: crate::services::workspace::worktrees::Worktrees::create_for_job
+    pub async fn occupants(&self) -> Result<CleanupState> {
+        let (sessions, held) = self
+            .phase("engine inventory", self.engine.occupants())
+            .await?;
+        CleanupState::read(sessions, &held)
     }
     /// Whether `session` ran in a terminal, as the engine that ran it
     /// recorded: a resume that names no transport of one this hub did not
@@ -795,6 +839,9 @@ impl Lifecycle {
         validate(&plan)?;
         let _worktree_admission =
             claudemon::daemon::WorktreeAdmission::acquire(plan.request["cwd"].as_str().unwrap())?;
+        if let Some(why) = worktree_taken_over(&plan) {
+            bail!("{why}");
+        }
         let inventory = self
             .phase("engine inventory", self.engine.sessions())
             .await?;

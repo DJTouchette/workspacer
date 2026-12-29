@@ -923,6 +923,10 @@ fn spawn_params(item: &Item) -> Value {
     }
     if item.source.kind == "job" && !item.source.job_id.is_empty() {
         params["jobId"] = json!(item.source.job_id);
+        // The job's own from an earlier run, where that loses nothing.
+        if spec.worktree {
+            params["reuseWorktree"] = json!(true);
+        }
     }
     params
 }

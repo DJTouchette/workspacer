@@ -463,11 +463,8 @@ impl Workspace {
         }
 
         let waiting = self
-            .view
-            .sessions
-            .roster
-            .iter()
-            .any(|s| s.approval.is_some() || s.questions.is_some());
+            .next_needing_you(cx)
+            .is_some_and(|id| Some(&id) != self.view.sessions.selected.as_ref());
         // Listed unasked only while there is somewhere to jump.
         if (waiting || searching)
             && let Some(rank) = match_rank(
@@ -475,7 +472,7 @@ impl Workspace {
                 "Next session waiting on you",
                 &[
                     "Next session waiting on you",
-                    "jump attention needs me approval permission question decide",
+                    "jump attention needs me approval permission question decide failed unread finished",
                 ],
             )
         {
@@ -483,7 +480,7 @@ impl Workspace {
                 id: "action-next-waiting".into(),
                 section: OmniSection::Actions,
                 title: "Next session waiting on you".into(),
-                subtitle: "Open the next permission request, question or plan".into(),
+                subtitle: "Open the next request, failure or unread finish".into(),
                 badge: "Ctrl+J".into(),
                 key_prefix: String::new(),
                 icon: OmniIcon::Name(IconName::Bell),
