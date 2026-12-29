@@ -2,7 +2,8 @@
 //! names the heaviest agents, and stops one only when asked twice.
 use super::*;
 use serde_json::{Value, json};
-use wks_native::requests::{Policy, RequestState, SessionsRequest};
+use wks_native::requests::SessionsRequest;
+use wks_native::sessions::state::EndReceipt;
 use wks_native::topology::requests::Request as TopologyRequest;
 
 fn sample(since: Option<i64>) -> Value {
@@ -96,27 +97,69 @@ fn stop_asks_first_and_takes_the_builds_along(cx: &mut TestAppContext) {
     click(&mut visual, "overload-stop-confirm-0");
     assert_eq!(stops(&mut commands), [("b".to_owned(), true)]);
 
-    // Refused: it says so.
-    let request = ContextRequest::Sessions(SessionsRequest::EndSession {
-        session: "b".into(),
-        processes: true,
-    });
-    assert_eq!(request.key(), "session-end");
+    // A second one meanwhile. Each says how it went, in whatever order.
+    click(&mut visual, "overload-stop-1");
+    click(&mut visual, "overload-stop-confirm-1");
+    assert_eq!(stops(&mut commands), [("gone".to_owned(), true)]);
+    let receipt = |number, session: &str, error: Option<&str>| EndReceipt {
+        number,
+        session: session.into(),
+        error: error.map(str::to_owned),
+    };
     let mut refused = view(&sample(Some(5)));
-    refused.put_request(RequestState {
-        number: 1,
-        request,
-        loading: false,
-        value: Arc::new(Value::Null),
-        error: Some("no wrapper attached".into()),
-    });
-    show(&workspace, &mut visual, refused);
+    refused.sessions.end_receipts = [
+        receipt(2, "gone", None),
+        receipt(1, "b", Some("no wrapper attached")),
+    ]
+    .into();
+    show(&workspace, &mut visual, refused.clone());
     let notice = workspace.read_with(&visual, |this, _| this.extras.notice.clone());
-    assert_eq!(notice, "Could not stop the agent: no wrapper attached");
+    assert!(notice.starts_with("Could not stop "), "{notice}");
+    assert!(notice.ends_with(": no wrapper attached"), "{notice}");
     // And can be tried again.
     click(&mut visual, "overload-stop-0");
     click(&mut visual, "overload-stop-confirm-0");
     assert_eq!(stops(&mut commands), [("b".to_owned(), true)]);
+    // The old refusal is not taken for the new stop's.
+    show(&workspace, &mut visual, refused);
+    assert!(visual.debug_bounds("overload-stop-0").is_none());
+}
+
+#[gpui::test]
+fn a_confirmation_stays_with_its_agent(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, view(&sample(Some(5))));
+    click(&mut visual, "overload-stop-0");
+    let mut reordered = sample(Some(5));
+    let agents = reordered["sessions"]["heaviest"].as_array_mut().unwrap();
+    agents.swap(0, 1);
+    show(&workspace, &mut visual, view(&reordered));
+    assert!(visual.debug_bounds("overload-stop-confirm-0").is_none());
+    click(&mut visual, "overload-stop-confirm-1");
+    assert_eq!(stops(&mut commands), [("b".to_owned(), true)]);
+
+    // Its name leads to its chat, from any page.
+    workspace.update(&mut visual, |this, _| this.screen = Screen::Hosts);
+    click(&mut visual, "overload-open-1");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.screen == Screen::Conversation)
+    });
+    let opened = effects(&mut commands);
+    assert!(
+        opened
+            .iter()
+            .any(|c| matches!(c, Command::Select(id) if id.as_str() == "b"))
+    );
+}
+
+#[gpui::test]
+fn a_connection_that_may_not_signal_is_offered_no_stop(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut watching = view(&sample(Some(5)));
+    watching.shell.methods = Some(Arc::new(vec!["hosts.resources".to_owned()]));
+    show(&workspace, &mut visual, watching);
+    assert!(visual.debug_bounds("overload-agent-0").is_some());
+    assert!(visual.debug_bounds("overload-stop-0").is_none());
 }
 
 #[gpui::test]

@@ -136,8 +136,6 @@ mod reread_tests {
         json!({"resources": {"host": "studio", "sampledAt": 1, "memory": {"totalMb": memory}}})
     }
 
-    /// The Hosts page re-reads every ten seconds: blanking it for each one
-    /// loses the page and where it was scrolled to.
     #[test]
     fn only_the_connected_machines_overload_is_kept_and_only_while_it_lasts() {
         let mut state = TopologyState::default();
@@ -157,6 +155,8 @@ mod reread_tests {
         assert!(state.overloaded.is_none());
     }
 
+    /// The Hosts page re-reads every ten seconds: blanking it for each one
+    /// loses the page and where it was scrolled to.
     #[test]
     fn hosts_stay_on_screen_through_a_reread_and_a_later_write_wins() {
         let read = || ContextRequest::Topology(TopologyRequest::Hosts);

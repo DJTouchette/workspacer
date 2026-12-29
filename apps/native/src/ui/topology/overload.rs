@@ -6,7 +6,7 @@
 //! and then confirmed, and nothing limits how many agents run.
 use super::*;
 use crate::ui::shell::portrait;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use wks_native::conversation::timing::now_ms;
 use wks_native::requests::{ContextRequest, SessionsRequest};
 use wks_native::topology::federation;
@@ -28,7 +28,8 @@ pub(in crate::ui) struct OverloadUi {
     confirm: Option<String>,
     /// Agents told to stop, and when.
     stopping: BTreeMap<String, i64>,
-    seen_end: u64,
+    /// Settled stops already looked at.
+    seen_ends: BTreeSet<u64>,
 }
 
 impl Workspace {
@@ -44,16 +45,24 @@ impl Workspace {
 
     /// A stop the hub refused says so, and can be tried again.
     pub(in crate::ui) fn sync_overload(&mut self, view: &View) {
-        let state = &view.sessions.end;
-        if !state.loading && state.number > self.overload.seen_end {
-            self.overload.seen_end = state.number;
-            if let (Some(error), Some(SessionsRequest::EndSession { session, .. })) =
-                (&state.error, &state.request)
-                && self.overload.stopping.remove(session).is_some()
+        if !view.shell.connected {
+            // Whether they ended is not known; the next reading tells.
+            self.overload.stopping.clear();
+        }
+        let receipts = &view.sessions.end_receipts;
+        for receipt in receipts {
+            if self.overload.seen_ends.contains(&receipt.number) {
+                continue;
+            }
+            if let Some(error) = &receipt.error
+                && self.overload.stopping.remove(&receipt.session).is_some()
             {
-                self.extras.notice = format!("Could not stop the agent: {error}");
+                let name = self.agent_title(&receipt.session);
+                let name = name.unwrap_or_else(|| "the agent".into());
+                self.extras.notice = format!("Could not stop {name}: {error}");
             }
         }
+        self.overload.seen_ends = receipts.iter().map(|r| r.number).collect();
         if view.topology.overloaded.is_none() {
             // Nothing in the sidebar to confirm on any more; a new overload
             // starts from its first click.
@@ -63,9 +72,12 @@ impl Workspace {
         }
     }
 
+    fn agent(&self, key: &str) -> Option<&Session> {
+        self.view.sessions.roster.iter().find(|s| s.id == key)
+    }
+
     fn agent_title(&self, key: &str) -> Option<String> {
-        let session = self.view.sessions.roster.iter().find(|s| s.id == key)?;
-        Some(session.title().to_owned())
+        Some(self.session_title(self.agent(key)?))
     }
 
     fn stop_agent(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -110,7 +122,9 @@ impl Workspace {
             .get(&key)
             .is_some_and(|at| now_ms() - at < STOPPING_MS);
         let confirming = !stopping && self.overload.confirm.as_deref() == Some(&key);
+        // A linked machine's Lookout refuses it from here.
         let can_stop = self.view.shell.connected
+            && !self.agent(&key).is_some_and(Session::read_only_here)
             && self
                 .view
                 .may_call(wks_native::kernel::methods::SESSIONS_SIGNAL);
@@ -128,8 +142,8 @@ impl Workspace {
             move || id
         };
         let open = key.clone();
-        let name = div()
-            .id(SharedString::from(id("open")))
+        let name = div().id(SharedString::from(id("open")));
+        let name = chrome::interactive_control(name, p, known)
             .debug_selector(selector("open"))
             .flex_1()
             .min_w_0()
@@ -138,10 +152,13 @@ impl Workspace {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(p.text))
             .when(known, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.command(Command::Select(open.as_str().into()), cx)
-                    }))
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    if this.in_open_split(&open) {
+                        this.go_to_session(open.as_str().into(), window, cx)
+                    } else {
+                        this.open_from_menu(&open.as_str().into(), cx)
+                    }
+                }))
             })
             .child(title.unwrap_or_else(|| "An agent not listed here".into()));
         let ask = key.clone();
@@ -225,15 +242,27 @@ impl Workspace {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        let note = match (&machine.heaviest, agents.is_empty()) {
-            (None, _) => Some("Which agents use it is not known yet.".to_owned()),
-            (Some(_), true) => {
-                Some("No agent uses much of it. It is something else on this machine.".to_owned())
-            }
-            (Some(_), false) => machine.elsewhere_line(),
-        };
-        let mut card = div()
+        let note = machine
+            .elsewhere_line()
+            .or_else(|| machine.together_line())
+            .or_else(|| {
+                let unknown = machine.heaviest.is_none();
+                unknown.then(|| "Which agents use it is not known yet.".to_owned())
+            });
+        let mut list = div()
+            .id("overload-agents")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        for (ix, agent) in agents.into_iter().take(LISTED).enumerate() {
+            list = list.child(self.render_agent_use("overload", ix, None, agent, cx));
+        }
+        let card = div()
             .debug_selector(|| "overload-banner".into())
+            // The sessions below keep their room in a low window.
+            .max_h(gpui::relative(0.5))
             .mx_3()
             .mb_3()
             .px_3()
@@ -246,10 +275,8 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .child(chrome::notice_line(TITLE, chrome::Tone::Warning, p))
-            .child(caption(machine.overload_line()));
-        for (ix, agent) in agents.into_iter().take(LISTED).enumerate() {
-            card = card.child(self.render_agent_use("overload", ix, None, agent, cx));
-        }
+            .child(caption(machine.overload_line()))
+            .child(list);
         Some(
             card.children(note.map(caption)).child(
                 div()

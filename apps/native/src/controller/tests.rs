@@ -99,6 +99,19 @@ mod republish_tests {
         assert!(resources.contains_key("laptop"));
     }
 
+    /// The machine's overload is known on every page, for as long as the
+    /// connection to it lasts.
+    #[tokio::test]
+    async fn an_overload_is_kept_until_the_connection_ends() {
+        let mut ctl = controller_loop();
+        let busy = json!({"sampledAt": 1, "overload": {"since": 1, "causes": ["cpu"]}});
+        ctl.event(data(events::HOSTS_RESOURCES, busy)).await;
+        assert!(ctl.dirty && !ctl.hosts_watch);
+        assert!(ctl.view.topology.overloaded.is_some());
+        ctl.disconnected("gone".into(), false);
+        assert!(ctl.view.topology.overloaded.is_none());
+    }
+
     /// The window's wake loop holds the feed from the channel's first view,
     /// published before any controller loop exists; the loop must queue into it.
     #[tokio::test]

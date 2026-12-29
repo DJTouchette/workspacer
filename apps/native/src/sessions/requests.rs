@@ -531,9 +531,13 @@ impl Policy for Request {
         )
     }
 
-    /// Every archive and triage change settles its own receipt.
+    /// Every archive and triage change, and every end, settles its own
+    /// receipt.
     fn settles_out_of_order(&self) -> bool {
-        matches!(self, Self::SetArchive { .. } | Self::ChangeTriage { .. })
+        matches!(
+            self,
+            Self::SetArchive { .. } | Self::EndSession { .. } | Self::ChangeTriage { .. }
+        )
     }
 }
 
@@ -981,6 +985,16 @@ pub fn apply(
             state.archive_receipts.pop_front();
         }
     }
+    if let Request::EndSession { session, .. } = request {
+        state.end_receipts.push_back(super::state::EndReceipt {
+            number: settled.number,
+            session: session.clone(),
+            error: settled.error.map(str::to_owned),
+        });
+        if state.end_receipts.len() > 64 {
+            state.end_receipts.pop_front();
+        }
+    }
     if let Request::ChangeTriage { change } = request {
         state.triage_receipts.push_back(TriageReceipt {
             number: settled.number,
@@ -1257,6 +1271,23 @@ mod tests {
             processes: false,
         };
         assert_eq!(end.key(), "session-end");
+        // Two agents stopped at once: each says how it went, in any order.
+        assert!(end.settles_out_of_order());
+        let mut state = SessionsState::default();
+        for (number, error) in [(2, None), (1, Some("no wrapper attached"))] {
+            let settled = Settled {
+                number,
+                reply: &Value::Null,
+                error,
+            };
+            apply(&end, &settled, &mut state);
+        }
+        let errors: Vec<_> = state
+            .end_receipts
+            .iter()
+            .map(|r| r.error.as_deref())
+            .collect();
+        assert_eq!(errors, [None, Some("no wrapper attached")]);
         // Gated on the same bus method as "End session".
         assert_eq!(end.method(), Some("sessions.signal"));
         assert_eq!(

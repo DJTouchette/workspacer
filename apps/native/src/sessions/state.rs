@@ -60,6 +60,9 @@ pub struct SessionsState {
     archive: Option<Arc<ArchiveSet>>,
     /// Last 128 completed archive/restore requests.
     pub archive_receipts: VecDeque<ArchiveReceipt>,
+    /// The last 64 ends that settled, in the order they did: several can be
+    /// in flight, and `end` holds one.
+    pub end_receipts: VecDeque<EndReceipt>,
     /// The hub's shared open-session set (`sessionOpen.get`, newest version
     /// seen). `None` until a read succeeds, and for hubs that predate it
     /// (then nothing reads as Paused).
@@ -672,6 +675,14 @@ pub const MAX_UNCONFIRMED: usize = 8;
 pub struct TriageReceipt {
     pub number: u64,
     pub change: crate::sessions::requests::TriageChange,
+    pub error: Option<String>,
+}
+
+/// A settled `sessions.signal` that ended a session, or could not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndReceipt {
+    pub number: u64,
+    pub session: String,
     pub error: Option<String>,
 }
 

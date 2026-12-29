@@ -273,6 +273,8 @@ impl AgentUse {
 /// An agent using less than this, in percent of the machine, of both CPU and
 /// memory is not what weighs on it.
 const WEIGHS: f64 = 5.;
+/// Memory use, in percent, that by itself explains an overload.
+const MEMORY_FULL: f64 = 90.;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resources {
@@ -315,6 +317,14 @@ pub struct Resources {
     pub gate: Option<Gate>,
     /// The last ten minutes; empty when not asked for or not sent.
     pub history: Vec<Point>,
+}
+
+/// `"62% of the CPU and 10% of the memory"`.
+fn shares(parts: &[(&str, f64, f64)]) -> String {
+    let each = parts
+        .iter()
+        .map(|(what, agents, _)| format!("{} of the {what}", pct(Some(*agents))));
+    each.collect::<Vec<_>>().join(" and ")
 }
 
 impl Resources {
@@ -494,15 +504,25 @@ impl Resources {
 
     /// The agents that weigh on the machine, heaviest first.
     pub fn weighing(&self) -> Vec<&AgentUse> {
-        let memory = |mb: Option<f64>| Some(100. * mb? / self.memory_total_mb.filter(|t| *t > 0.)?);
-        self.heaviest
+        let heavy: Vec<_> = self
+            .heaviest
             .iter()
             .flatten()
             .filter(|agent| {
                 agent.cpu_pct.is_some_and(|v| v >= WEIGHS)
-                    || memory(agent.memory_mb).is_some_and(|v| v >= WEIGHS)
+                    || self.of_memory(agent.memory_mb).is_some_and(|v| v >= WEIGHS)
             })
-            .collect()
+            .collect();
+        if !heavy.is_empty() || self.overload.is_none() || self.elsewhere_line().is_some() {
+            return heavy;
+        }
+        // Many agents, none of them large, can fill a machine too.
+        self.heaviest.iter().flatten().collect()
+    }
+
+    /// Memory as a share of the machine's.
+    fn of_memory(&self, mb: Option<f64>) -> Option<f64> {
+        Some(100. * mb? / self.memory_total_mb.filter(|total| *total > 0.)?)
     }
 
     /// What the machine is short of: `"CPU 97% over a minute · memory 95%
@@ -515,9 +535,12 @@ impl Resources {
                 None => "CPU busy".into(),
             }),
             overload.memory.then(|| match self.memory_pct() {
+                // The system can be short of it with some still free.
+                Some(used) if used < MEMORY_FULL => "memory under pressure".into(),
                 Some(used) => format!("memory {} used", pct(Some(used))),
                 None => "memory short".into(),
             }),
+            (!overload.cpu && !overload.memory).then(|| "short of resources".into()),
         ]
         .into_iter()
         .flatten()
@@ -525,26 +548,54 @@ impl Resources {
         .join(" · ")
     }
 
-    /// Said when stopping agents would not help much: what the machine is
-    /// short of is mostly used by something else. `None` when it is agents,
-    /// or not known.
-    pub fn elsewhere_line(&self) -> Option<String> {
+    /// What agents together use of each thing the machine is short of, and
+    /// what is used of it in all, in percent. `None` when not all is known.
+    fn agents_part(&self) -> Option<Vec<(&'static str, f64, f64)>> {
         let overload = self.overload.as_ref()?;
         self.heaviest.as_ref()?;
-        let (what, agents, all) = if overload.cpu {
-            ("CPU", self.agents_cpu_pct?, self.cpu_avg_pct?)
-        } else {
-            let total = self.memory_total_mb.filter(|&mb| mb > 0.)?;
-            (
-                "memory",
-                100. * self.agents_memory_mb? / total,
-                self.memory_pct()?,
-            )
-        };
-        (agents < all / 2.).then(|| {
+        let mut parts = Vec::new();
+        if overload.cpu {
+            parts.push(("CPU", self.agents_cpu_pct?, self.cpu_avg_pct?));
+        }
+        if overload.memory {
+            let agents = self.of_memory(self.agents_memory_mb)?;
+            parts.push(("memory", agents, self.memory_pct()?));
+        }
+        (!parts.is_empty()).then_some(parts)
+    }
+
+    /// Said when stopping agents would not help much: all that the machine
+    /// is short of is mostly used by something else. `None` when it is
+    /// agents, or not known.
+    pub fn elsewhere_line(&self) -> Option<String> {
+        let parts = self.agents_part()?;
+        parts
+            .iter()
+            .all(|(_, agents, all)| *agents < all / 2.)
+            .then(|| {
+                // Windows does not count a process that ended between two
+                // readings, such as a compiler's.
+                let rest = if self.os.contains("Windows") {
+                    "something else, or programs too short-lived to count"
+                } else {
+                    "something else on this machine"
+                };
+                format!("Agents use {}. The rest is {rest}.", shares(&parts))
+            })
+    }
+
+    /// Said when it is agents, but no one of them stands out.
+    pub fn together_line(&self) -> Option<String> {
+        let parts = self.agents_part()?;
+        let largest = self.weighing();
+        let small = largest.iter().all(|agent| {
+            agent.cpu_pct.is_none_or(|v| v < WEIGHS)
+                && self.of_memory(agent.memory_mb).is_none_or(|v| v < WEIGHS)
+        });
+        (small && !largest.is_empty()).then(|| {
             format!(
-                "Agents use {} of the {what}. The rest is something else on this machine.",
-                pct(Some(agents))
+                "Many agents share it. Together they use {}.",
+                shares(&parts)
             )
         })
     }
@@ -2461,6 +2512,36 @@ mod tests {
                 .unwrap()
                 .starts_with("Agents use 10% of the memory.")
         );
+        // Short of both, and agents hold one of them: stopping them helps.
+        let mut held = both.clone();
+        (held.agents_cpu_pct, held.agents_memory_mb) = (Some(10.), Some(20_000.));
+        assert_eq!(held.elsewhere_line(), None);
+        // Pressure with memory still free is not "40% used".
+        let mut pressed = both.clone();
+        pressed.memory_available_mb = Some(19_200.);
+        assert_eq!(
+            pressed.overload_line(),
+            "CPU 96% over a minute · memory under pressure"
+        );
+        // Many agents, none large: listed, and never called something else.
+        let small: Vec<Value> = (0..8)
+            .map(|n| json!({"sessionId": format!("s{n}"), "cpuPct": 4.0, "memoryMb": 200}))
+            .collect();
+        let many = sample(80., cpu.clone(), json!(small));
+        assert_eq!((many.weighing().len(), many.elsewhere_line()), (8, None));
+        assert_eq!(
+            many.together_line().unwrap(),
+            "Many agents share it. Together they use 80% of the CPU."
+        );
+        assert_eq!(own.together_line(), None);
+        // Not measured yet is not "something else" either.
+        let mut unmeasured = many.clone();
+        unmeasured.agents_cpu_pct = None;
+        assert_eq!(unmeasured.elsewhere_line(), None);
+        assert_eq!(unmeasured.weighing().len(), 8);
+        // Calm, nothing small is worth a row.
+        let calm = sample(8., Value::Null, json!(small));
+        assert!(calm.weighing().is_empty());
         // An older hub, or an engine that did not answer: unknown is not none.
         let unknown = sample(0., cpu, Value::Null);
         assert_eq!(
