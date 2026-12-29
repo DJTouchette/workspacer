@@ -139,11 +139,16 @@ once a second) and after each start, resume or cancel, refused ones included.
 An event that arrives while a read is out makes one more read afterwards
 instead of cutting it short. A failed read leaves the last list of the
 connection on screen, says so, and is made again after 5 seconds, then after
-twice as long each time. A list from another connection is dropped.
+twice as long each time. A list from another connection is dropped. A hub that
+answers that it has no such method, or not for this client, is asked once per
+connection and nothing is shown: an owner's method list is `*`, so an older hub
+cannot be told apart before.
 
 **The dialog has the keyboard.** While it is open the window's key context is
 `MoveDialog` and focus is held in it (`hold_move_focus`), so no letter answers a
-permission request or types into the chat behind it.
+permission request or types into the chat behind it. The question before the
+window closes is above it and does the same for itself (`ClosingQuestion`,
+`hold_closing_focus`): one Tab trap, `dialog_tab`, serves whichever is on top.
 
 **Who is offered it.** `offer()` needs both methods, a hub that has listed its
 moves, a session of this computer or of a machine linked directly, and no move

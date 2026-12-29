@@ -88,14 +88,18 @@ impl TopologyState {
         self.moves.value.as_deref().or(self.last_moves.as_deref())
     }
 
-    /// Why the last read of them failed. It is made again after a while.
+    /// Why the last read of them failed. It is made again after a while. A
+    /// hub that has no moves, or none for this client, did not fail: asking
+    /// again on this connection gets the same answer.
     pub fn moves_failure(&self) -> Option<&str> {
         let slot = &self.moves;
         let settled = slot.request.is_some() && !slot.loading;
-        (settled && slot.value.is_none()).then(|| {
-            slot.failure()
-                .unwrap_or("the hub's answer was not understood.")
-        })
+        (settled && slot.value.is_none())
+            .then(|| {
+                slot.failure()
+                    .unwrap_or("the hub's answer was not understood.")
+            })
+            .filter(|why| !super::hosts::unsupported(why) && !why.contains("not authorized"))
     }
 
     /// Another hub's moves are never shown as this one's.

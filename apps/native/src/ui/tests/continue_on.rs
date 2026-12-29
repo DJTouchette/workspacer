@@ -733,6 +733,95 @@ fn no_key_reaches_the_chat_behind_the_dialog(cx: &mut TestAppContext) {
     assert!(on_screen(&mut visual, "decision-keys"), "and back again");
 }
 
+/// What asks before the window closes is above the dialog: its keys are its
+/// own, and the dialog has them back after.
+#[gpui::test]
+fn no_key_reaches_the_dialog_under_the_closing_question(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(900.)));
+    let mut now = view("s1", json!([]));
+    show(&workspace, &mut visual, now.clone());
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, _| {
+            this.settings.vim_navigation = true;
+            // Answered with closing, the test's window stays.
+            this.main_window = None;
+        });
+    });
+    open_dialog(&workspace, &mut visual, "s1");
+    put(
+        &mut now,
+        2,
+        TopologyRequest::MoveCheck(to_studio()),
+        Ok(checked(json!({}))),
+    );
+    show(&workspace, &mut visual, now);
+    // Its Continue has the focus when the question comes up.
+    visual.simulate_keystrokes("shift-tab");
+    let _ = effects(&mut commands);
+    let ask = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.extras.closing.asking = Some(Default::default());
+                cx.notify()
+            })
+        });
+        redraw(visual);
+        assert!(on_screen(visual, "closing-jobs"));
+    };
+    let asking = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| this.extras.closing.asking.is_some())
+    };
+    let quiet = |visual: &VisualTestContext, commands: &mut _| {
+        assert!(effects(commands).is_empty());
+        workspace.read_with(visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value(), "");
+        });
+    };
+    ask(&mut visual);
+    press(&mut visual, "enter");
+    visual.simulate_keystrokes("y i n");
+    visual.simulate_input("typed");
+    assert!(asking(&visual), "no answer has the focus yet");
+    quiet(&visual, &mut commands);
+
+    // Tab goes round the two answers only.
+    let focused = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            let focus = workspace.read(cx).extras.closing.focus.clone().unwrap();
+            assert!(focus.contains_focused(window, cx) && !focus.is_focused(window));
+            window.focused(cx).unwrap()
+        })
+    };
+    visual.simulate_keystrokes("tab");
+    let first = focused(&mut visual);
+    visual.simulate_keystrokes("tab");
+    assert!(focused(&mut visual) != first);
+    visual.simulate_keystrokes("tab");
+    assert!(focused(&mut visual) == first);
+    press(&mut visual, "enter");
+    assert!(!asking(&visual), "the first is Keep open");
+    redraw(&mut visual);
+
+    ask(&mut visual);
+    visual.simulate_keystrokes("shift-tab");
+    focused(&mut visual);
+    press(&mut visual, "enter");
+    assert!(!asking(&visual), "the last is Close anyway");
+    quiet(&visual, &mut commands);
+    redraw(&mut visual);
+
+    ask(&mut visual);
+    press(&mut visual, "escape");
+    redraw(&mut visual);
+    assert!(!asking(&visual));
+    assert!(on_screen(&mut visual, "move-dialog"), "one at a time");
+    visual.simulate_keystrokes("shift-tab");
+    let _ = effects(&mut commands);
+    press(&mut visual, "enter");
+    assert_eq!(started(&mut commands), Some(to_studio()), "its own again");
+}
+
 /// Two starts at once: the slot holds one, and drops the other.
 #[gpui::test]
 fn a_second_start_waits_for_the_answer_of_the_first(cx: &mut TestAppContext) {

@@ -196,14 +196,19 @@ impl Workspace {
         }
     }
 
-    /// To the next control of the dialog, and round.
-    pub(in crate::ui) fn move_dialog_tab(
+    /// To the next control of the dialog on top, and round.
+    pub(in crate::ui) fn dialog_tab(
         &mut self,
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(focus) = self.linked.moving.focus.clone() else {
+        let closing = &self.extras.closing;
+        let focus = match closing.asking.is_some() {
+            true => &closing.focus,
+            false => &self.linked.moving.focus,
+        };
+        let Some(focus) = focus.clone() else {
             return;
         };
         let mut first = None;

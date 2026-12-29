@@ -4176,6 +4176,32 @@ mod session_move_tests {
         assert!(ctl.view.topology.moves().is_none());
     }
 
+    /// An owner's list of methods is `*`: only the answer tells.
+    #[tokio::test]
+    async fn a_hub_that_has_no_moves_is_asked_once_per_connection() {
+        for why in [
+            "no provider for sessions.moves",
+            "sessions.moves: not authorized. Only you can move a session",
+        ] {
+            let mut ctl = connected().await;
+            let asked = ctl.view.topology.moves.number;
+            assert!(ctl.view.topology.moves.is_loading());
+            answer(&mut ctl, "moves", Err(anyhow!(why))).await;
+            assert_eq!(ctl.view.topology.moves_failure(), None);
+            assert!(ctl.moves_failed.is_none(), "nothing waits to ask again");
+            ctl.maintain();
+            assert_eq!(ctl.view.topology.moves.number, asked);
+            assert!(!ctl.view.topology.moves.is_loading());
+
+            // It may be a newer hub by then.
+            ctl.event(Event::Disconnected("gone".into())).await;
+            ctl.event(Event::Connected).await;
+            assert!(ctl.view.topology.moves.is_loading());
+            answer(&mut ctl, "moves", Ok(list("sending", 10))).await;
+            assert_eq!(shown(&ctl), Some((State::Sending, 10)));
+        }
+    }
+
     #[tokio::test]
     async fn a_hub_without_moves_is_not_asked() {
         let mut ctl = connected().await;

@@ -26,6 +26,8 @@ pub(in crate::ui) struct Closing {
     pub stops_agents: Box<dyn Fn() -> Option<bool>>,
     /// What is being asked about.
     pub asking: Option<Ending>,
+    /// The question's own, while it is asked.
+    pub focus: Option<FocusHandle>,
 }
 
 impl Default for Closing {
@@ -34,6 +36,7 @@ impl Default for Closing {
             running: Box::new(wks_native::embedded::running_terminal_jobs),
             stops_agents: Box::new(wks_native::embedded::closing_stops_agents),
             asking: None,
+            focus: None,
         }
     }
 }
@@ -128,6 +131,28 @@ impl Workspace {
         true
     }
 
+    /// The keyboard is the question's while it is asked: Tab goes round its
+    /// answers, and nothing behind it is pressed.
+    pub(in crate::ui) fn hold_closing_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closing = &mut self.extras.closing;
+        if closing.asking.is_none() {
+            if let Some(focus) = closing.focus.take()
+                && focus.contains_focused(window, cx)
+            {
+                window.focus(&self.focus);
+            }
+            return;
+        }
+        let focus = closing.focus.get_or_insert_with(|| cx.focus_handle());
+        if !focus.is_focused(window) && !focus.contains_focused(window, cx) {
+            window.focus(focus);
+        }
+    }
+
     /// Escape, Cancel or Keep open. `false` when nothing was being asked.
     pub(in crate::ui) fn keep_open(&mut self, cx: &mut Context<Self>) -> bool {
         let asked = self.extras.closing.asking.take().is_some();
@@ -148,6 +173,7 @@ impl Workspace {
 
     pub(in crate::ui) fn render_closing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let ending = self.extras.closing.asking.as_ref()?;
+        let focus = self.extras.closing.focus.as_ref()?;
         let p = self.palette();
         let agents = ending.agents();
         let (cancel, stop) = match agents {
@@ -172,6 +198,7 @@ impl Workspace {
         }));
         let card = div()
             .debug_selector(|| "closing-jobs".into())
+            .track_focus(focus)
             .occlude()
             .w(px(460.))
             .max_w(gpui::relative(0.9))
