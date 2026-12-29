@@ -457,7 +457,9 @@ impl Workspace {
                                                 this.ui_bus.notice.clear();
                                                 this.ui_bus.offer = None;
                                                 this.ui_bus.payload = None;
-                                                this.open_in_browser_pane(&url, window, cx);
+                                                this.with_chat_in_use(window, cx, |chat, window, cx| {
+                                                    chat.open_in_browser_pane(&url, window, cx)
+                                                });
                                                 cx.notify();
                                             })),
                                         )

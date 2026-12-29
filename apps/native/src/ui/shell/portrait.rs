@@ -111,10 +111,17 @@ impl Workspace {
     /// Where a side panel docks, or `None` when the window cannot keep the
     /// conversation usable beside or above it (the panel is then a sheet).
     pub(in crate::ui) fn dock(&self, window: &Window) -> Option<Dock> {
-        // Over its own column: the window's one dock is not a side chat's.
-        if !self.owns_window() {
+        if !self.on_screen || !self.panel.may_dock() {
             return None;
         }
+        if !self.owns_window() {
+            return self.panel.offered;
+        }
+        self.window_dock(window)
+    }
+
+    /// The room the window has for the panel, whichever chat's it is.
+    pub(in crate::ui) fn window_dock(&self, window: &Window) -> Option<Dock> {
         let width = unzoom(window.viewport_size().width);
         let available = width - self.sidebar_footprint(width);
         if self.portrait(window) {
@@ -149,6 +156,10 @@ impl Workspace {
             Some(Dock::Below { height, .. }) if showing => height,
             _ => 0.,
         }
+    }
+
+    pub(in crate::ui) fn dragging_dock(&self) -> bool {
+        self.layout.dock_drag.is_some()
     }
 
     /// The slot a panel docked below the conversation sits in: it grows up

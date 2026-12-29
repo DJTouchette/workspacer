@@ -28,6 +28,13 @@ pub(in crate::ui) enum Screen {
     Tickets,
 }
 
+/// From one chat of a split to the next.
+fn step_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
+    shell
+        .on_action(cx.listener(|this, _: &PreviousChat, window, cx| this.step_chat(-1, window, cx)))
+        .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step_chat(1, window, cx)))
+}
+
 /// A listener for an action both kinds of workspace have. The window's shell
 /// is around its side chats', so an action a side chat passed on comes by here
 /// too: that is not one for the first chat.
@@ -36,7 +43,10 @@ fn chat_action<A: gpui::Action>(
     act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |this, action: &A, window, cx| {
-        if this.side_chat_focused(window, cx) {
+        if let Some(chat) = this.side_panel_focused(window, cx) {
+            // Its panel is drawn in the window, not in the chat.
+            chat.update(cx, |chat, cx| act(chat, action, window, cx));
+        } else if this.side_chat_focused(window, cx) {
             cx.propagate();
         } else {
             act(this, action, window, cx);
@@ -761,7 +771,7 @@ impl Workspace {
 
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let viewer = self.viewer_owns_keys(window, cx);
+        let viewer = self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx);
         let owns = self.owns_window();
         div()
             .relative()
@@ -838,7 +848,8 @@ impl Workspace {
             // sidebar or conversation, and only the viewer's own keys work.
             .map(|shell| {
                 if viewer {
-                    shell
+                    // But the way out of a file over one of several chats.
+                    shell.when(owns, |shell| step_keys(shell, cx))
                 } else {
                     let shell = self.chat_keys(shell, cx);
                     if owns {
@@ -934,7 +945,7 @@ impl Workspace {
 
     /// What only the window's own workspace does.
     fn window_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
-        shell
+        step_keys(shell, cx)
             // Escape in a side chat is that chat's, but not under these.
             .capture_action(cx.listener(|this, _: &NormalMode, window, cx| {
                 if this.side_chat_focused(window, cx) && this.close_sidebar_layers(window, cx) {
@@ -1055,10 +1066,6 @@ impl Workspace {
                 cx.listener(|this, _: &OpenBeside, window, cx| this.choose_beside(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &PreviousChat, window, cx| this.step_chat(-1, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step_chat(1, window, cx)))
-            .on_action(
                 cx.listener(|this, _: &CloseChat, window, cx| this.close_chat_in_use(window, cx)),
             )
             .on_action(
@@ -1067,9 +1074,11 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FirstItem, _, cx| this.edge(false, cx)))
             .on_action(cx.listener(|this, _: &LastItem, _, cx| this.edge(true, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.command(Command::Refresh, cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
+                this.with_chat_in_use(window, cx, |chat, window, cx| {
+                    chat.toggle_browser(window, cx)
+                })
+            }))
     }
 
     /// The editor on the selected session's folder.

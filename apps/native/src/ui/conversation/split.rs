@@ -38,6 +38,8 @@ struct SideChat {
     resting: bool,
     /// The subagent it had open when the sidebar last marked it.
     child: Option<wks_native::controller::ChildTarget>,
+    /// Its file, browser or tasks, docked in the window.
+    panel: Entity<side_panel::SidePanel>,
     _watch: gpui::Subscription,
 }
 
@@ -83,6 +85,12 @@ pub(in crate::ui) struct SplitUi {
     railed_for: Option<(Option<u64>, usize, u32)>,
     /// A resting chat with unsaved edits, shown while the app asks about them.
     asking: Option<String>,
+    /// A chat with a page about its session open: it has the whole place,
+    /// as a page of the window's own chat does.
+    page: Option<String>,
+    pub(super) panel: side_panel::PanelPlace,
+    /// Counts the panels that were opened, to know the last.
+    pub(super) panels: u64,
 }
 
 impl SplitUi {
@@ -414,6 +422,44 @@ impl Workspace {
         self.split.side(session).map(|side| &side.chat)
     }
 
+    /// The chats beside the window's own that are on screen, or would be but
+    /// for a page or the room.
+    pub(in crate::ui) fn chats_on_screen(&self) -> Vec<Entity<Workspace>> {
+        let chats = self.split.chats.iter().filter(|side| !side.resting);
+        chats.map(|side| side.chat.clone()).collect()
+    }
+
+    /// The panel of `chat`, which has the place for it.
+    pub(in crate::ui) fn render_side_panel(
+        &self,
+        chat: &Entity<Workspace>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::AnyElement> {
+        chat.read(cx).dock(window)?;
+        let side = self.split.chats.iter().find(|side| side.chat == *chat)?;
+        Some(side.panel.clone().into_any_element())
+    }
+
+    /// One chat covers the others: its page, or its editor's question.
+    fn covering(&self) -> Option<&String> {
+        self.split.asking.as_ref().or(self.split.page.as_ref())
+    }
+
+    /// Find the chat that has a page open, the one in use first.
+    fn settle_page(&mut self, cx: &mut Context<Self>) {
+        let active = self.open_split().and_then(Split::active);
+        let on_page =
+            |side: &&SideChat| !side.resting && side.chat.read(cx).screen != Screen::Conversation;
+        let mut pages: Vec<_> = self.split.chats.iter().filter(on_page).collect();
+        pages.sort_by_key(|side| Some(side.session.as_str()) != active);
+        let page = pages.first().map(|side| side.session.clone());
+        if self.split.page != page {
+            self.split.page = page;
+            cx.notify();
+        }
+    }
+
     /// `None`: it goes by its chats' names.
     pub(in crate::ui) fn rename_split(
         &mut self,
@@ -515,6 +561,8 @@ impl Workspace {
             }
         }
         self.drop_rested(cx);
+        // One that is gone says nothing of its page any more.
+        self.settle_page(cx);
     }
 
     /// Let go of the resting chats that are done.
@@ -628,12 +676,16 @@ impl Workspace {
         let watch = cx.observe_in(&chat, window, |this, chat, window, cx| {
             this.follow_beside(chat.entity_id(), window, cx);
             this.follow_child(&chat, cx);
+            this.settle_page(cx);
+            this.settle_panel(window, cx);
             this.run_pending_command(window, cx);
             if this.split.chats.iter().any(|side| side.resting) {
                 this.drop_rested(cx);
             }
         });
+        let panel = cx.new(|cx| side_panel::SidePanel::new(&chat, cx));
         self.split.chats.push(SideChat {
+            panel,
             session,
             chat,
             resting: false,
@@ -699,6 +751,16 @@ impl Workspace {
     /// `session`'s chat is in use now: it has the line, and what is opened
     /// next opens beside it.
     fn use_chat(&mut self, session: &str, cx: &mut Context<Self>) {
+        // Another chat's page makes way for the chats.
+        if let Some(page) = self.split.page.take_if(|page| page != session)
+            && let Some(chat) = self.side_showing(&page).cloned()
+        {
+            chat.update(cx, |chat, cx| {
+                chat.screen = Screen::Conversation;
+                cx.notify();
+            });
+            cx.notify();
+        }
         let Some(split) = self.split.saved.shown_mut() else {
             return;
         };
@@ -708,6 +770,29 @@ impl Workspace {
             split.active = ix;
             self.save_splits();
             cx.notify();
+        }
+    }
+
+    /// The keyboard went into a chat's panel: that chat is in use.
+    fn follow_panel_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.split_showing() || self.split.page.is_some() {
+            return;
+        }
+        let side = self
+            .side_panel_focused(window, cx)
+            .map(|chat| chat.entity_id());
+        let mut sides = self.split.chats.iter();
+        let session = match side {
+            Some(id) => sides
+                .find(|side| !side.resting && side.chat.entity_id() == id)
+                .map(|side| side.session.clone()),
+            None if self.viewer_has_focus(window, cx) || self.browser_has_focus(window, cx) => {
+                self.split.home.clone()
+            }
+            None => None,
+        };
+        if let Some(session) = session {
+            self.use_chat(&session, cx);
         }
     }
 
@@ -852,6 +937,11 @@ impl Workspace {
         self.leave_unsent(cx);
         self.resting = true;
         self.on_screen = false;
+        // Its page covers no split when it comes back.
+        if !self.owns_window() {
+            self.screen = Screen::Conversation;
+        }
+        self.rest_browser();
         cx.notify();
     }
 
@@ -951,6 +1041,7 @@ impl Workspace {
             });
         }
         self.settle_rail(window);
+        self.follow_panel_focus(window, cx);
         let showing = self.split_showing();
         if !showing && self.split.asking.is_none() {
             if std::mem::take(&mut self.split.shares_room) {
@@ -960,7 +1051,11 @@ impl Workspace {
         }
         let alone = showing && self.split_fit(window) == Fit::One;
         let active = self.open_split().and_then(Split::active).map(str::to_owned);
-        let drawn = |session: &str| !alone || active.as_deref() == Some(session);
+        let page = self.split.page.clone();
+        let drawn = |session: &str| match &page {
+            Some(page) => page == session,
+            None => !alone || active.as_deref() == Some(session),
+        };
         let home = match &self.split.home {
             Some(home) if showing => drawn(home),
             None if showing => false,
@@ -974,14 +1069,34 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| this.mark_viewed_seen(window, cx));
             });
         }
+        let room = self.window_dock(window);
         for side in &self.split.chats {
-            let on = showing && !side.resting && drawn(&side.session);
+            // One off the screen has no part in the window: when its editor
+            // asks, that is over the chat.
+            let offered = room.filter(|_| !side.resting);
+            let was = side.chat.read(cx).panel.offered;
+            if was != offered {
+                // Its panel is drawn after this; the chat itself changes
+                // only when the panel comes over it, or leaves it.
+                side.chat.update(cx, |chat, _| chat.panel.offered = offered);
+                if was.is_some() != offered.is_some() {
+                    let chat = side.chat.downgrade();
+                    window.defer(cx, move |_, cx| {
+                        let _ = chat.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            }
+            let asks = self.split.asking.as_ref() == Some(&side.session);
+            let on = asks || showing && !side.resting && drawn(&side.session);
             if side.chat.read(cx).on_screen != on {
                 let chat = side.chat.downgrade();
                 window.defer(cx, move |window, cx| {
                     let _ = chat.update(cx, |chat, cx| {
                         chat.on_screen = on;
                         chat.mark_viewed_seen(window, cx);
+                        // Its browser is only read while it is seen.
+                        cx.notify();
+                        chat.follow_browser(window, cx);
                     });
                 });
             }
@@ -1019,14 +1134,14 @@ impl Workspace {
 
     /// How many chats share the row the side panel would dock in.
     pub(in crate::ui) fn chats_in_row(&self) -> usize {
-        match self.split_showing() {
+        match self.split_showing() && self.split.page.is_none() {
             true => self.open_split().map_or(1, |split| split.chats.len()),
             false => 1,
         }
     }
 
     fn split_fit(&self, window: &Window) -> Fit {
-        let Some(split) = self.open_split() else {
+        let Some(split) = self.open_split().filter(|_| self.split.page.is_none()) else {
             return Fit::One;
         };
         let size = self.split.room.unwrap_or_else(|| {
@@ -1048,10 +1163,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let asking = self.split.asking.clone();
-        if asking.is_none() && !self.split_showing() {
+        if self.split.asking.is_none() && !self.split_showing() {
             return None;
         }
+        let asking = self.covering().cloned();
         let split = self.open_split().cloned();
         let fit = match (&asking, &split) {
             (None, Some(_)) => self.split_fit(window),
@@ -1099,7 +1214,12 @@ impl Workspace {
                             this.click_chat(&session, window, cx)
                         }),
                     )
-                    .child(self.render_conversation(narrow, compact, window, cx))
+                    .child(match self.render_browser_in_place(window, cx) {
+                        Some(browser) => browser,
+                        None => self
+                            .render_conversation(narrow, compact, window, cx)
+                            .into_any_element(),
+                    })
                     .child(chrome::measure(
                         cx.entity().downgrade(),
                         |this: &mut Self, bounds, _| {
@@ -1150,7 +1270,7 @@ impl Workspace {
 
     /// The names of the split's chats, when only one of them fits.
     fn render_split_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let split = self.open_split().filter(|_| self.split.asking.is_none())?;
+        let split = self.open_split().filter(|_| self.covering().is_none())?;
         let p = self.palette();
         let names = split.chats.iter().enumerate().map(|(ix, id)| {
             let session = self
@@ -1214,10 +1334,10 @@ impl Workspace {
                 .w(bounds.size.width)
                 .h(bounds.size.height)
         };
-        let asking = self.split.asking.as_ref();
-        if asking.is_none() && !self.split_showing() {
+        if self.split.asking.is_none() && !self.split_showing() {
             return Vec::new();
         }
+        let asking = self.covering();
         let p = self.palette();
         let mut drawn: Vec<gpui::AnyElement> = Vec::new();
         for side in &self.split.chats {
@@ -1440,4 +1560,13 @@ fn selected_is(view: &View, session: &str) -> bool {
         .selected
         .as_ref()
         .is_some_and(|id| id.as_str() == session)
+}
+
+impl Workspace {
+    /// The keyboard is in the file of a chat beside the window's own, or that
+    /// covers the chat in use: no key is the window's then.
+    pub(in crate::ui) fn side_viewer_owns_keys(&self, window: &Window, cx: &App) -> bool {
+        let mut chats = self.split.chats.iter();
+        chats.any(|side| !side.resting && side.chat.read(cx).viewer_owns_keys(window, cx))
+    }
 }

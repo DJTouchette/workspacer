@@ -168,6 +168,7 @@ impl Workspace {
         self.tasks.applied = self.view.status("task-output").map_or(0, |s| s.number);
         self.tasks.stop_seen = self.view.status("task-stop").map_or(0, |s| s.number);
         self.tasks.opened += 1;
+        self.panel.asked += 1;
         self.ensure_task_clock(cx);
         cx.notify();
     }
@@ -1076,7 +1077,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.tasks_showing() || self.dock(window).is_some() {
+        if !self.on_screen || !self.tasks_showing() || self.dock(window).is_some() {
             return None;
         }
         let p = self.palette();
@@ -1088,11 +1089,7 @@ impl Workspace {
                 div()
                     .id("tasks-backdrop")
                     .debug_selector(|| "tasks-backdrop".into())
-                    .absolute()
-                    .inset_0()
-                    .when(chrome::custom_caption(), |d| {
-                        d.top(px(chrome::CAPTION_HEIGHT))
-                    })
+                    .map(|d| self.over_chat(d))
                     .occlude()
                     .bg(gpui::Hsla::from(rgb(p.shadow)).opacity(0.45))
                     .flex()

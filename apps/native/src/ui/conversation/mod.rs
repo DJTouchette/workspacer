@@ -12,6 +12,7 @@ pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
 pub(super) mod side_chat;
+pub(super) mod side_panel;
 pub(super) mod split;
 pub(super) mod tools;
 pub(super) mod transcript;

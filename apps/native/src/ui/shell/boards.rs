@@ -149,7 +149,9 @@ impl Workspace {
             }
             _ => browser::Go::Url(url),
         };
-        self.show_own_browser(window, cx);
+        self.with_chat_in_use(window, cx, |chat, window, cx| {
+            chat.show_own_browser(window, cx)
+        });
         self.command(
             Command::Browser(browser::Command::Navigate {
                 session: browser::OWN.to_owned(),

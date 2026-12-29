@@ -4,17 +4,17 @@ use super::*;
 use wks_native::controller::beside::Opening;
 use wks_native::shell::splits::Split;
 
-struct Fixture {
-    window: Entity<Workspace>,
-    visual: VisualTestContext,
-    commands: tokio::sync::mpsc::Receiver<Command>,
+pub(super) struct Fixture {
+    pub(super) window: Entity<Workspace>,
+    pub(super) visual: VisualTestContext,
+    pub(super) commands: tokio::sync::mpsc::Receiver<Command>,
     /// Held: a connection that is gone says so in its chat.
     openings: Vec<Opening>,
     _updates: tokio::sync::watch::Sender<Arc<View>>,
 }
 
 /// Sessions a, b, c and d, with `id` open.
-fn four(id: &str) -> View {
+pub(super) fn four(id: &str) -> View {
     let mut view = state(id);
     let named = |id: &str| Session {
         id: id.into(),
@@ -27,7 +27,11 @@ fn four(id: &str) -> View {
 }
 
 impl Fixture {
-    fn new(cx: &mut TestAppContext, width: f32, path: Option<std::path::PathBuf>) -> Self {
+    pub(super) fn new(
+        cx: &mut TestAppContext,
+        width: f32,
+        path: Option<std::path::PathBuf>,
+    ) -> Self {
         let (window, mut visual, commands, updates) = fixture(cx);
         visual.simulate_resize(size(px(width), px(800.)));
         visual.update(|win, cx| {
@@ -50,11 +54,11 @@ impl Fixture {
     }
 
     /// The window's own connection has `id` open.
-    fn show(&mut self, id: &str) {
+    pub(super) fn show(&mut self, id: &str) {
         self.show_view(&self.window.clone(), four(id));
     }
 
-    fn show_view(&mut self, chat: &Entity<Workspace>, view: View) {
+    pub(super) fn show_view(&mut self, chat: &Entity<Workspace>, view: View) {
         self.visual.update(|window, cx| {
             chat.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
         });
@@ -62,7 +66,7 @@ impl Fixture {
     }
 
     /// Draw until every place is measured, and every chat has its view.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.visual.run_until_parked();
         for (session, chat, _) in self.beside() {
             let fresh = chat.read_with(&self.visual, |this, _| !this.view.shell.connected);
@@ -76,23 +80,23 @@ impl Fixture {
         self.visual.run_until_parked();
     }
 
-    fn beside(&self) -> Vec<(String, Entity<Workspace>, bool)> {
+    pub(super) fn beside(&self) -> Vec<(String, Entity<Workspace>, bool)> {
         self.window
             .read_with(&self.visual, |this, _| this.chats_beside())
     }
 
-    fn chat(&self, session: &str) -> Entity<Workspace> {
+    pub(super) fn chat(&self, session: &str) -> Entity<Workspace> {
         let mut chats = self.beside().into_iter();
         chats.find(|(id, _, _)| id == session).unwrap().1
     }
 
     /// Sessions that have a workspace of their own, on screen.
-    fn sides(&self) -> Vec<String> {
+    pub(super) fn sides(&self) -> Vec<String> {
         let chats = self.beside().into_iter();
         chats.filter(|chat| !chat.2).map(|chat| chat.0).collect()
     }
 
-    fn open(&mut self, session: &str) {
+    pub(super) fn open(&mut self, session: &str) {
         self.visual.update(|window, cx| {
             self.window
                 .update(cx, |this, cx| this.open_beside(session, window, cx))
@@ -100,13 +104,13 @@ impl Fixture {
         self.settle();
     }
 
-    fn split(&self) -> Option<Split> {
+    pub(super) fn split(&self) -> Option<Split> {
         self.window
             .read_with(&self.visual, |this, _| this.kept_splits().shown().cloned())
     }
 
     /// The sessions the window's connection was told to open.
-    fn selects(&mut self) -> Vec<String> {
+    pub(super) fn selects(&mut self) -> Vec<String> {
         let mut selects = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match command {
@@ -118,7 +122,7 @@ impl Fixture {
         selects
     }
 
-    fn place(&mut self, session: &str) -> gpui::Bounds<gpui::Pixels> {
+    pub(super) fn place(&mut self, session: &str) -> gpui::Bounds<gpui::Pixels> {
         self.draw_whole();
         bounds_of(&mut self.visual, &format!("split-chat-{session}"))
     }
@@ -132,7 +136,7 @@ impl Fixture {
         });
     }
 
-    fn drawn(&mut self, selector: &'static str) -> bool {
+    pub(super) fn drawn(&mut self, selector: &'static str) -> bool {
         // Places outlive the frame they were drawn in.
         self.visual.update(|window, _| {
             window.clear_debug_bounds();
@@ -143,7 +147,7 @@ impl Fixture {
         self.visual.debug_bounds(selector).is_some()
     }
 
-    fn write(&mut self, chat: &Entity<Workspace>, text: &'static str) {
+    pub(super) fn write(&mut self, chat: &Entity<Workspace>, text: &'static str) {
         self.visual.update(|window, cx| {
             chat.update(cx, |this, cx| {
                 this.composer
@@ -153,14 +157,14 @@ impl Fixture {
         self.visual.run_until_parked();
     }
 
-    fn text(&self, chat: &Entity<Workspace>) -> String {
+    pub(super) fn text(&self, chat: &Entity<Workspace>) -> String {
         chat.read_with(&self.visual, |this, cx| {
             this.composer.read(cx).value().to_string()
         })
     }
 
     /// Close the chat of `session` by the button in its corner.
-    fn close(&mut self, session: &str) {
+    pub(super) fn close(&mut self, session: &str) {
         let place = self.place(session);
         // The chat under the window's own buttons has it to their left.
         let width = self.visual.update(|window, _| window.viewport_size().width);
@@ -559,19 +563,7 @@ fn closing_asks_every_chats_editor(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, 1700., None);
     f.open("b");
     let (window, side) = (f.window.clone(), f.chat("b"));
-    preview_state(
-        &side,
-        &mut f.visual,
-        "b",
-        file_target("/repo/src/lib.rs"),
-        1,
-        false,
-        None,
-        serde_json::json!({"contents": "one\n", "size": 4}),
-    );
-    super::settle(&mut f.visual);
-    f.visual.simulate_input("X");
-    f.settle();
+    edit_file(&mut f, &side, "b");
     assert!(side.read_with(&f.visual, |this, cx| this.has_unsaved_edits(cx)));
     // Off the screen, it stays for its edits.
     window.update(&mut f.visual, |this, cx| {
@@ -609,6 +601,10 @@ fn edit_file(f: &mut Fixture, chat: &Entity<Workspace>, session: &str) {
         serde_json::json!({"contents": "one\n", "size": 4}),
     );
     super::settle(&mut f.visual);
+    // Docked, it leaves the keyboard with the composer.
+    let pane = pane_of(chat, &f.visual);
+    f.visual
+        .update(|win, cx| pane.read(cx).focus_content(win, cx));
     f.visual.simulate_input("X");
     f.settle();
 }
