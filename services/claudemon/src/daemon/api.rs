@@ -3,6 +3,7 @@
 //! contract and the HTTP route registry scan it); the handlers live in one
 //! submodule per resource.
 
+mod account;
 mod ask_fork;
 mod checkpoints;
 mod controls;
@@ -19,6 +20,7 @@ mod streams;
 mod tasks;
 mod usage_routes;
 
+use account::*;
 use ask_fork::*;
 use checkpoints::*;
 use controls::*;
@@ -321,6 +323,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/decide", post(post_decide))
         .route("/sessions/:id/gate", post(post_gate))
         .route("/sessions/:id/signal", post(post_signal))
+        .route("/sessions/:id/account", post(post_account))
         .route("/sessions/:id/permission-mode", post(post_permission_mode))
         .route("/sessions/:id/model", post(post_model))
         .route("/sessions/:id/resize", post(post_resize))

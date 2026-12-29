@@ -134,6 +134,7 @@ fn lifts(row: &Value, now: i64) -> Result<AtReset> {
             .saturating_add(AFTER_RESET_MS))
         .max(now),
         turn: turn.at,
+        restarted: false,
     })
 }
 
@@ -285,8 +286,7 @@ impl Sessions {
         let Some(row) = self.row_now(id).await else {
             return;
         };
-        let turn = TurnEnd::read(&row["lastTurn"]);
-        let carried = if !turn.is_some_and(|turn| turn.at == reset.turn) || self.marked_ended(id) {
+        let carried = if !reset.stands(&row) || self.marked_ended(id) {
             // The user went on, or ended it, in the meantime.
             self.queue.set_at_reset(id, None).await
         } else {
@@ -307,6 +307,48 @@ impl Sessions {
             tracing::warn!(session = %id, %error, "could not carry on at the usage limit's reset");
         }
         self.queue_changed(id).await;
+    }
+
+    /// Before a session changes account, its queue lock held: whether a usage
+    /// limit cut its last turn short, and the reset it was to go on at. What
+    /// is queued then waits for [`Self::carry_on_elsewhere`], and nothing for
+    /// the old account's reset. Refused while it works.
+    pub(super) async fn leave_account(&self, id: &str) -> Result<(bool, Option<AtReset>)> {
+        let row = self.row_now(id).await.unwrap_or_default();
+        if row["mode"] == "responding" {
+            bail!("the agent is working; wait for it or stop it first");
+        }
+        let turn = TurnEnd::read(&row["lastTurn"]);
+        let reset = self.queue.at_reset(id).filter(|reset| reset.stands(&row));
+        let cut_short =
+            reset.is_some() || turn.is_some_and(|turn| turn.outcome == TurnOutcome::Limit);
+        if cut_short {
+            self.queue.hold(id).await?;
+        }
+        self.queue.set_at_reset(id, None).await?;
+        Ok((cut_short, reset))
+    }
+
+    /// The session runs on another account now, its queue lock still held: a
+    /// turn the last one's limit cut short goes on, with what is queued or
+    /// "continue". A message that got there first is that already; what is
+    /// queued then follows it. Whether anything was sent.
+    pub(super) async fn carry_on_elsewhere(&self, id: &str) -> Result<bool> {
+        let row = self.row_now(id).await.unwrap_or_default();
+        let sent = if row["mode"] == "responding" {
+            self.queue.resume_sending(id, &row).await.map(|()| false)
+        } else {
+            match self.queue.take_reset(id, CONTINUE).await {
+                Ok(head) => {
+                    let deliver = |entry| self.deliver(id, entry, SendDelivery::Steer, true);
+                    let sent = self.queue.send_now(id, &head, Some(&row), deliver).await;
+                    sent.map(|()| true)
+                }
+                Err(error) => Err(error),
+            }
+        };
+        self.queue_changed(id).await;
+        sent
     }
 
     /// `sessions.queueRemove`.
@@ -421,6 +463,18 @@ impl Sessions {
         // (never resends it, and never lifts a pause).
         if self.queue.confirm(id).await {
             self.queue_changed(id).await;
+        }
+        if self
+            .queue
+            .at_reset(id)
+            .is_some_and(|reset| reset.overtaken(&row))
+        {
+            match self.queue.set_at_reset(id, None).await {
+                Ok(()) => self.queue_changed(id).await,
+                Err(error) => {
+                    tracing::warn!(session = %id, %error, "could not drop an overtaken reset")
+                }
+            }
         }
         if !self.queue.wants_flush(id, &row) {
             return;

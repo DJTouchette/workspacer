@@ -2021,6 +2021,7 @@ mod tests {
             confirmed: Default::default(),
             tokens: None,
             config_dir: None,
+            home_dir: Default::default(),
             mutations: tokio::sync::Mutex::new(()),
             publishing: Default::default(),
             engine,

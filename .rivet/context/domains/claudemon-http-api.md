@@ -100,6 +100,12 @@ the provider's own transcript holds that message, whatever the live log echoed.
 said: no ids stamped, no readable transcript, the uuid named some other way, or
 a session that still runs and has not written it.
 
+`POST /sessions/:id/account {config_dir, settle}` copies a Claude session's
+conversation to another of the user's config folders (`daemon/api/account.rs`).
+Without `settle` nothing else changes and the agent may be running; with it the
+session must be stopped, and is recorded there from then on. The reply's `from`
+is the folder it was in. Only `sessions.endAndResume` asks this.
+
 A `decision` item says how a pending request was settled (`subject`, `outcome`,
 `note`, `questions` with their answers) and names its call with `tool_use_id`.
 It can come before that `tool_use`: a terminal agent writes a call down only

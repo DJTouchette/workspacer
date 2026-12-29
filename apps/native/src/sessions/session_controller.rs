@@ -496,7 +496,10 @@ impl ControllerLoop {
                     || matches!(&action, Action::Queue(op) if !op.needs_live_session())
                     || matches!(
                         &action,
-                        Action::Rename(_) | Action::React { .. } | Action::Continue
+                        Action::Rename(_)
+                            | Action::React { .. }
+                            | Action::Continue
+                            | Action::ContinueOnAccount { .. }
                     )
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
@@ -506,6 +509,9 @@ impl ControllerLoop {
                         Action::ApproveSame(cards) => s.approval.is_some() && !cards.is_empty(),
                         Action::Continue => !s.working(),
                         Action::EndAndResume => s.provider.resumable(),
+                        Action::ContinueOnAccount { .. } => {
+                            s.provider == Provider::Claude && !s.working()
+                        }
                         Action::DenyWithNote(note, _) => {
                             s.approval.is_some()
                                 && !note.trim().is_empty()
@@ -1108,6 +1114,7 @@ impl ControllerLoop {
                     Action::AlwaysAllow { label, .. } => format!("Allowed · {label}"),
                     Action::ApproveSame(cards) => format!("Allowed for {}", cards.len()),
                     Action::EndAndResume => "The agent was ended and started again".into(),
+                    Action::ContinueOnAccount { name, .. } => format!("Continuing on {name}"),
                     Action::Compact(_) => "Compacting context…".into(),
                     Action::Revert(_) => {
                         "Undone: the conversation now ends before that message".into()

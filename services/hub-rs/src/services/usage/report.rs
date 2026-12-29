@@ -2,14 +2,19 @@
 //! shared, bounded fetch, and served as `usage.report` / `usage.refresh` with
 //! each window's pace (see [`super::limits`]).
 use super::limits;
+use crate::services::accounts::profiles::{Profile, Profiles, config_root};
 use anyhow::{Context, Result, bail};
-use claudemon::daemon::embedded::{Command, EmbeddedClient};
+use claudemon::{
+    daemon::embedded::{Command, EmbeddedClient},
+    session::account_usage::normalize_root,
+};
 use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared},
 };
 use serde_json::{Value, json};
 use std::{
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -186,14 +191,46 @@ impl UsageSampler {
     }
 }
 
+/// Name on each Claude account the launch profiles that sign in to it
+/// (`profiles: [{id, name}]`), so a client can offer an account and launch on it without
+/// comparing folder spellings.
+fn name_profiles(report: &mut Value, profiles: &[Profile], home: &Path) {
+    let roots: Vec<(String, Value)> = profiles
+        .iter()
+        .filter(|profile| profile.serves("claude"))
+        .map(|profile| {
+            let root = config_root(profile, home).unwrap_or_default();
+            let named = json!({"id": profile.id, "name": profile.name});
+            (normalize_root(&root.to_string_lossy()), named)
+        })
+        .collect();
+    for provider in report["providers"].as_array_mut().into_iter().flatten() {
+        if provider["provider"] != "claude" {
+            continue;
+        }
+        for account in provider["accounts"].as_array_mut().into_iter().flatten() {
+            let Some(root) = account["account"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let own = roots.iter().filter(|(own, _)| *own == root);
+            account["profiles"] = own.map(|(_, profile)| profile.clone()).collect();
+        }
+    }
+}
+
 /// Registers `usage.report` (a reading up to a minute old) and
 /// `usage.refresh` (the engine re-reads every account now).
-pub(crate) fn install(registrar: &mut crate::Registrar, daemon: Option<Daemon>) {
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    daemon: Option<Daemon>,
+    profiles: Option<(Profiles, PathBuf)>,
+) {
     let sampler = Arc::new(UsageSampler::new(daemon));
+    let profiles = Arc::new(profiles);
     for method in ["usage.report", "usage.refresh"] {
-        let sampler = sampler.clone();
+        let (sampler, profiles) = (sampler.clone(), profiles.clone());
         registrar.handler(method, move |_caller, params| {
-            let sampler = sampler.clone();
+            let (sampler, profiles) = (sampler.clone(), profiles.clone());
             async move {
                 if !params.is_null() && params != json!({}) {
                     bail!("{method}: no parameters accepted");
@@ -209,11 +246,16 @@ pub(crate) fn install(registrar: &mut crate::Registrar, daemon: Option<Daemon>) 
                         .await
                         .context("usage.report unavailable")?
                 };
-                Ok(limits::projection(
-                    &report,
-                    &limits::pacing(),
-                    chrono::Utc::now().timestamp(),
-                ))
+                let mut report =
+                    limits::projection(&report, &limits::pacing(), chrono::Utc::now().timestamp());
+                tokio::task::spawn_blocking(move || {
+                    if let Some((profiles, home)) = &*profiles {
+                        name_profiles(&mut report, &profiles.list(), home);
+                    }
+                    report
+                })
+                .await
+                .context("launch profiles could not be read")
             }
         });
     }
@@ -223,6 +265,37 @@ pub(crate) fn install(registrar: &mut crate::Registrar, daemon: Option<Daemon>) 
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_claude_account_names_the_profiles_that_sign_in_to_it() {
+        let profile = |id: &str, dir: &str, provider: &str| Profile {
+            id: id.into(),
+            name: id.to_uppercase(),
+            config_dir: dir.into(),
+            provider: provider.into(),
+            ..Default::default()
+        };
+        let profiles = [
+            profile("default", "", ""),
+            profile("work", "~/.claude-work", ""),
+            profile("again", "/home/u/.claude-work/", ""),
+            profile("cx", "", "codex"),
+        ];
+        let account = |root: Value| json!({"account":root});
+        let mut report = json!({"providers":[
+            {"provider":"claude","accounts":[account(json!("")),
+                account(json!("/home/u/.claude-work")),account(json!("/elsewhere")),account(Value::Null)]},
+            {"provider":"codex","accounts":[account(json!(""))]}]});
+        name_profiles(&mut report, &profiles, Path::new("/home/u"));
+        let ids = |at: &str| report.pointer(at).cloned();
+        let claude = |ix: usize| ids(&format!("/providers/0/accounts/{ix}/profiles"));
+        let named = |id: &str| json!({"id":id,"name":id.to_uppercase()});
+        assert_eq!(claude(0), Some(json!([named("default")])));
+        assert_eq!(claude(1), Some(json!([named("work"), named("again")])));
+        assert_eq!(claude(2), Some(json!([])));
+        assert_eq!(claude(3), None, "whose account it is, is not known");
+        assert_eq!(ids("/providers/1/accounts/0/profiles"), None);
+    }
     #[tokio::test]
     async fn daemon_usage_joins_inflight_but_decisions_do_not_reuse_completed_cache() {
         let reads = Arc::new(AtomicUsize::new(0));
