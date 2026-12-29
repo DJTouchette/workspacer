@@ -287,7 +287,7 @@ impl App {
             if self.composer_for.as_deref() == Some(proposed) {
                 self.composer_for = Some(actual.to_string());
                 if let Some(there) = self.drafts.remove(actual.as_str()) {
-                    self.input = join_text(there, std::mem::take(&mut self.input));
+                    self.input.prepend(&ahead_of(there, &self.input));
                 }
             }
             if let Some(first) = self.unconfirmed_first.remove(proposed) {
@@ -541,7 +541,7 @@ impl App {
             return;
         };
         let typed = if self.composer_for.as_deref() == Some(proposed) {
-            Some(self.input.clone())
+            Some(self.input.to_string())
         } else {
             self.drafts.get(proposed).cloned()
         };
@@ -668,15 +668,13 @@ impl App {
             return;
         }
         if let Some(left) = self.composer_for.take() {
-            let typed = std::mem::take(&mut self.input);
+            let typed = self.input.take();
             if !typed.is_empty() {
                 self.add_draft(&left, typed);
             }
         }
-        self.input = now
-            .as_deref()
-            .and_then(|id| self.drafts.remove(id))
-            .unwrap_or_default();
+        let draft = now.as_deref().and_then(|id| self.drafts.remove(id));
+        self.input.set(draft.unwrap_or_default());
         self.composer_for = now;
     }
 
@@ -684,21 +682,13 @@ impl App {
     /// chat's composer, ahead of anything typed there. Returns whether that
     /// chat is the one shown; otherwise it waits as the chat's draft.
     pub(in crate::app) fn hand_back(&mut self, session_id: &str, text: String) -> bool {
-        let join = |text: String, typed: String| {
-            if typed.is_empty() {
-                text
-            } else {
-                format!("{text}\n\n{typed}")
-            }
-        };
         if self.composer_for.as_deref() == Some(session_id) {
-            let typed = std::mem::take(&mut self.input);
-            self.input = join(text, typed);
+            self.input.prepend(&ahead_of(text, &self.input));
             true
         } else {
             let typed = self.drafts.remove(session_id).unwrap_or_default();
             self.drafts
-                .insert(session_id.to_string(), join(text, typed));
+                .insert(session_id.to_string(), ahead_of(text, &typed) + &typed);
             false
         }
     }
@@ -813,5 +803,15 @@ pub(in crate::app) fn join_text(first: String, second: String) -> String {
         (true, _) => second,
         (_, true) => first,
         _ => format!("{first}\n\n{second}"),
+    }
+}
+
+/// `text` as it goes ahead of what is `typed` in a composer: a blank line
+/// between, when both hold something.
+fn ahead_of(text: String, typed: &str) -> String {
+    if text.is_empty() || typed.is_empty() {
+        text
+    } else {
+        text + "\n\n"
     }
 }
