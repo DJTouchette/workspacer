@@ -164,6 +164,22 @@ fn my_tickets_open_into_details_and_go_to_the_agent(cx: &mut TestAppContext) {
     assert_eq!(screen, Screen::Conversation);
 }
 
+/// An issue on GitHub says so where the agent and the user read it.
+#[test]
+fn a_github_issue_names_github() {
+    let mut issue = summary("acme/web#12", "Login fails on Safari");
+    issue["provider"] = json!("github");
+    issue["url"] = json!("https://github.com/acme/web/issues/12");
+    issue["description"] = json!("Steps");
+    let ticket = wks_native::workspace::tickets::Ticket::parse(&issue).unwrap();
+    let brief = crate::ui::workspace::tickets::ticket_brief(&ticket);
+    assert!(brief.contains("quoted from GitHub"), "{brief}");
+    assert!(
+        brief.contains("https://github.com/acme/web/issues/12"),
+        "{brief}"
+    );
+}
+
 /// Jira is set up but signed out, GitLab works: its issues show, under their
 /// own names and the reason the others are missing.
 #[gpui::test]

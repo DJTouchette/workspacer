@@ -24,7 +24,7 @@ const KEY_WIDTH: f32 = 96.;
 const PREVIEW_LINES: usize = 4000;
 
 /// How to set Jira up, shown while the hub cannot reach it.
-const SETUP: &str = "Save your site, email and token file in Settings, or sign in to Atlassian's CLI on the hub's machine (`acli jira auth login`); attachments then open in the browser. For the issues of a GitLab or Gitea server, use its form there.";
+const SETUP: &str = "Save your site, email and token file in Settings, or sign in to Atlassian's CLI on the hub's machine (`acli jira auth login`); attachments then open in the browser. For GitHub, GitLab or Gitea issues, use that form there.";
 
 pub(in crate::ui) fn icon() -> Icon {
     Icon::empty().path(ICON)
@@ -263,6 +263,9 @@ impl Workspace {
         let setup = match tracker.id.as_str() {
             "gitlab" | "gitea" => {
                 "Check its site, token file and projects in Settings. They are saved on the hub's machine."
+            }
+            "github" => {
+                "Sign in on the hub's machine with `gh auth login`, as for pull requests, and check the projects in Settings."
             }
             _ => SETUP,
         };

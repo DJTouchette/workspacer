@@ -280,6 +280,7 @@ impl SettingsSection {
                 HUB_OWNER,
                 &[
                     "jira-tickets",
+                    "github-issues",
                     "gitlab-server",
                     "gitea-server",
                     "ticket-updates",
@@ -1002,6 +1003,15 @@ impl Workspace {
             "jira tickets issues tracker atlassian site email token file jql projects hash #",
             Layout::Block,
             self.render_jira_settings(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "github-issues",
+            "GitHub Issues",
+            "Show the issues of the repositories you list as tickets.",
+            "github tickets issues tracker enterprise site projects repositories gh",
+            Layout::Block,
+            self.render_git_server(GitServer::Github, cx),
         ));
         entries.push(Entry::new(
             S::Integrations,

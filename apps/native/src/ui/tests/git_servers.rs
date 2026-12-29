@@ -1,4 +1,4 @@
-//! Settings → Integrations: the GitLab and Gitea forms.
+//! Settings → Integrations: the GitHub, GitLab and Gitea forms.
 use super::*;
 use crate::ui::shell::settings::SettingsSection;
 use serde_json::json;
@@ -241,6 +241,58 @@ fn a_git_server_is_filled_in_saved_and_tested(cx: &mut TestAppContext) {
         sent.unwrap().value["gitServers"]["gitlab"]["site"],
         "https://gitlab.com"
     );
+}
+
+/// GitHub has no token file: the repositories are all it needs.
+#[gpui::test]
+fn github_needs_only_its_repositories(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    let hub = |github: serde_json::Value| hub_settings(&json!({"tickets": {"github": github}}));
+    page.answer(
+        ShellRequest::HubSettings { set: None },
+        15,
+        hub(json!(null)),
+    );
+    let bounds = |page: &mut Opened, id| page.visual.debug_bounds(id).is_some();
+    assert!(bounds(&mut page, "setting-github-issues"));
+    assert!(bounds(&mut page, "github-projects-input"));
+    assert!(bounds(&mut page, "github-site-input"));
+    assert!(!bounds(&mut page, "github-token-file-input"));
+    page.typed(
+        |this| this.extras.git_servers[2].projects.clone(),
+        "acme/web acme/api",
+    );
+    effects(&mut page.commands);
+    tap(&mut page.visual, "github-server-save");
+    let change = effects(&mut page.commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Request(ContextRequest::Shell(ShellRequest::HubSettings { set })) => set,
+            _ => None,
+        })
+        .expect("a save");
+    let kept = json!({"site": "", "projects": ["acme/web", "acme/api"]});
+    assert_eq!(change.value, json!({"tickets": {"github": kept.clone()}}));
+    // Saved: tested without another click.
+    page.answer(
+        ShellRequest::HubSettings { set: Some(change) },
+        16,
+        hub(kept),
+    );
+    assert_eq!(page.tests_asked(), 1);
+    request_state(
+        &page.workspace,
+        &mut page.visual,
+        ContextRequest::Workspace(WorkspaceRequest::GitServers),
+        17,
+        json!([{"id": "github", "label": "GitHub", "site": "https://github.com",
+            "available": true, "signedIn": true, "user": "dana", "transport": "gh",
+            "projects": ["acme/web", "acme/api"], "problems": []}]),
+    );
+    let status = page.workspace.read_with(&page.visual, |this, _| {
+        this.git_server_status(GitServer::Github, true, false)
+    });
+    assert_eq!(status[0].0, "Connected to https://github.com as dana.");
 }
 
 /// The hub's idle pause: a time set in the config is offered beside the
