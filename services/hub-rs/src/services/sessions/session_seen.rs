@@ -247,6 +247,7 @@ mod tests {
             ("sign_in", false),
             ("stopped", false),
             ("interrupted", false),
+            ("blocked", false),
         ] {
             let seen = SessionSeen::open(None, None);
             seen.observe(&row("a", "responding"));
