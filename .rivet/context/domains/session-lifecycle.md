@@ -460,8 +460,8 @@ turn's file changes can be shown as a diff and put back.
   snapshot. Each points at a small wrapper tree: `meta` (a blob, one JSON
   object with the session, turn, phase, times, HEAD, counts and the anchor
   below), `snapshot` (the work tree's tree), `untracked` (a blob, below) and,
-  for a safety snapshot, `restored` (the tree that restore put back, so Undo
-  outlives the turn). A tree and not a commit because `git fetch` offers the
+  when the metadata names another tree, `restored` (what a restore put back, so
+  Undo outlives the turn, or what a turn that pulled is compared with). A tree and not a commit because `git fetch` offers the
   commit of every ref to the server, which knows none of these: 1,000 of them
   cost six round trips instead of one. HEAD is recorded by name only, so an
   amended-away one is not kept alive; only telling pulled code apart reads it. A session id must pass
@@ -514,6 +514,18 @@ turn's file changes can be shown as a diff and put back.
   row) and the repository that holds it, a linked worktree included. The diff
   is `diff-tree` between the turn's two snapshots, its patch capped at 1 MiB,
   and it says when HEAD moved during the turn (`headMoved`).
+- **Pulled code is left out of a turn.** The end capture compares with the start
+  as the pull alone would have left it (`upstream::carry`, below). That tree is
+  named by `beforeTree` in the end's `meta` and kept as its `restored` entry.
+  `pulledFiles` counts what was left out, `mixedFiles` the files in which
+  the two cannot be told apart (counted whole), and `pulledUnknown` says git could
+  not tell in half of the time left. A file that ends the turn as it began is
+  neither pulled nor changed (`upstream::landed`): `git reset --soft` onto
+  upstream, a submodule whose checkout a pull does not move. A turn that only
+  pulled keeps no refs, so a later pull of a file it touched can show in
+  `outsideChanges`. Work committed in another worktree, pushed, and merged here
+  counts as pulled, as it does for a restore. Turns recorded before this compare
+  whole folders.
 - **Restore** previews by default: which files would be put back, removed or
   recreated, and `outsideChanges`, the files changed again after the turn
   (restoring loses those edits too). The preview returns `previewTree`, a

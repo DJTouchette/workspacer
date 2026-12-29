@@ -102,6 +102,155 @@ fn read(dir: &Path, rel: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(rel)).ok()
 }
 
+impl Shared {
+    async fn diff(&self, turn: u64) -> Value {
+        let checkpoints = self.store.checkpoints();
+        checkpoints
+            .turn_diff(&self.store, None, ID, turn)
+            .await
+            .unwrap()
+    }
+}
+
+fn paths(diff: &Value) -> Vec<String> {
+    let files = diff["files"].as_array().unwrap();
+    let path = |f: &Value| f["path"].as_str().unwrap().to_owned();
+    files.iter().map(path).collect()
+}
+
+#[tokio::test]
+async fn a_turns_changes_leave_out_what_it_pulled() {
+    for how in [&["--no-rebase", "--no-edit"][..], &["--rebase"][..]] {
+        let s = Shared::new();
+        let t = s
+            .turn(|| {
+                s.fx.write("shared.txt", &numbered(1..=30, &[(15, "agent")]));
+                s.fx.git(&["commit", "-q", "-am", "agent"]);
+                s.teammate(&[
+                    ("shared.txt", Some(&numbered(1..=30, &[(3, "upstream")]))),
+                    ("a.txt", Some("upstream a\n")),
+                    ("new-upstream.txt", Some("upstream\n")),
+                ]);
+                s.fx.git(&[&["pull", "-q"], how].concat());
+                s.fx.write("mine.txt", "the agent's\n");
+            })
+            .await;
+        // The trees it compares outlive a collection.
+        s.fx.git(&["gc", "-q", "--prune=now"]);
+        let diff = s.diff(t).await;
+        assert_eq!(paths(&diff), ["mine.txt", "shared.txt"], "{how:?}");
+        assert_eq!(diff["insertions"], 2);
+        assert_eq!(diff["deletions"], 1);
+        assert_eq!(diff["pulledFiles"], 3);
+        assert_eq!(diff["mixedFiles"], 0);
+        assert_eq!(diff["pulledUnknown"], false);
+        let patch = diff["patch"].as_str().unwrap();
+        assert!(patch.contains("+agent") && !patch.contains("+upstream"));
+        let list = s
+            .store
+            .checkpoints()
+            .list(&s.store, None, ID)
+            .await
+            .unwrap();
+        assert_eq!(list["turns"][0]["files"], 2, "{list:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_only_pulled_changed_nothing() {
+    let s = Shared::new();
+    s.fx.write("mine.txt", "from before\n");
+    mode(&s.store, ID, SessionMode::Responding);
+    until_working(&s.store, ID).await;
+    s.teammate(&[("a.txt", Some("upstream a\n"))]);
+    s.fx.git(&["pull", "-q", "--ff-only"]);
+    mode(&s.store, ID, SessionMode::Input);
+    until_list(&s.store, ID, |l| {
+        l["working"] == false && l["turns"].as_array().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(s.fx.refs(), Vec::<String>::new());
+}
+
+/// HEAD moves onto upstream's commits, and not one file does.
+#[tokio::test]
+async fn moving_only_head_onto_upstream_changes_nothing() {
+    let s = Shared::new();
+    mode(&s.store, ID, SessionMode::Responding);
+    until_working(&s.store, ID).await;
+    s.teammate(&[("a.txt", Some("upstream a\n")), ("n.txt", Some("new\n"))]);
+    s.fx.git(&["fetch", "-q"]);
+    s.fx.git(&["reset", "-q", "--soft", "origin/main"]);
+    mode(&s.store, ID, SessionMode::Input);
+    until_list(&s.store, ID, |l| {
+        l["working"] == false && l["turns"].as_array().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(s.fx.refs(), Vec::<String>::new());
+}
+
+/// A pull moves the commit recorded for a submodule, not its checkout. What
+/// was ignored when the turn began is in neither snapshot.
+#[tokio::test]
+async fn a_pull_that_leaves_a_file_alone_does_not_show_it_changed() {
+    let s = Shared::new();
+    let sub = s.fx.root.join("sub");
+    git_in(&s.fx.root, &["clone", "-q", "repo", "sub"]);
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+    ];
+    s.fx.git(&[&add[..], &[sub.to_str().unwrap(), "sm"]].concat());
+    s.fx.write(".gitignore", "dist/\n");
+    s.fx.git(&["add", "-A"]);
+    s.fx.git(&["commit", "-q", "-m", "submodule"]);
+    s.fx.git(&["push", "-q", "origin", "HEAD:main"]);
+    std::fs::create_dir_all(s.fx.top.join("dist")).unwrap();
+    s.fx.write("dist/out.js", "built\n");
+    let t = s
+        .turn(|| {
+            git_in(&s.mate, &["pull", "-q", "--ff-only"]);
+            let to = git_in(&s.mate, &["rev-parse", "HEAD"]);
+            let entry = format!("160000,{},sm", to.trim());
+            git_in(&s.mate, &["update-index", "--cacheinfo", &entry]);
+            std::fs::create_dir_all(s.mate.join("dist")).unwrap();
+            std::fs::write(s.mate.join("dist/keep.txt"), "kept\n").unwrap();
+            git_in(&s.mate, &["add", "-f", "dist/keep.txt"]);
+            std::fs::write(s.mate.join("a.txt"), "upstream a\n").unwrap();
+            git_in(&s.mate, &["add", "a.txt"]);
+            git_in(&s.mate, &["commit", "-q", "-m", "bump"]);
+            git_in(&s.mate, &["push", "-q", "origin", "main"]);
+            s.fx.git(&["pull", "-q", "--ff-only", "--no-recurse-submodules"]);
+            s.fx.write("mine.txt", "the agent's\n");
+        })
+        .await;
+    let diff = s.diff(t).await;
+    assert_eq!(paths(&diff), ["mine.txt"], "{diff:#}");
+    assert_eq!(diff["pulledFiles"], 1);
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_split_is_counted_whole_and_said() {
+    let s = Shared::new();
+    s.fx.write("a.txt", "one\nuser\nthree\n");
+    let t = s
+        .turn(|| {
+            s.teammate(&[("a.txt", Some("one\nupstream\nthree\n"))]);
+            s.fx.git(&["checkout", "-q", "--", "."]);
+            s.fx.git(&["pull", "-q", "--ff-only"]);
+        })
+        .await;
+    let diff = s.diff(t).await;
+    assert_eq!(paths(&diff), ["a.txt"]);
+    assert_eq!(
+        (&diff["pulledFiles"], &diff["mixedFiles"]),
+        (&0.into(), &1.into())
+    );
+}
+
 #[tokio::test]
 async fn a_fast_forward_pull_survives_a_restore() {
     let s = Shared::new();

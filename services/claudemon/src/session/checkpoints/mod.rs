@@ -71,7 +71,9 @@
 //! cannot confirm was not ignored). An unreadable record refuses the
 //! restore.
 //!
-//! **Pulled code.** A restore takes back what was done here, not what a pull,
+//! **Pulled code.** A turn's changes leave it out: the end is compared with
+//! the start as the pull alone would have left it, kept as
+//! [`Meta::before_tree`]. A turn that only pulled changed nothing. A restore takes back what was done here, not what a pull,
 //! a rebase or a merge brought from a remote since: it goes to the snapshot
 //! with upstream's changes carried onto it (see [`upstream`]). A file both
 //! changed in the same place is left as it is and listed as skipped.
@@ -114,7 +116,7 @@ use self::git::{
     Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Save, Skip, Snapshot, Stored,
     Untracked, REF_ROOT,
 };
-use self::upstream::Since;
+use self::upstream::{Carried, Since};
 use super::conversation::ConversationStore;
 use super::state::{SessionMode, SessionState};
 use super::store::SessionStore;
@@ -691,7 +693,7 @@ impl Checkpoints {
                     tree: &snapshot.tree,
                     meta: &meta.to_json(),
                     untracked: snapshot.record.as_deref(),
-                    restored: None,
+                    keep: None,
                     replaces: None,
                 },
                 deadline,
@@ -776,11 +778,35 @@ impl Checkpoints {
                     },
                 )
                 .await?;
-            if tree == active.start_tree {
+            // What the turn pulled is not its work: compare with its start as
+            // the pull alone would have left it.
+            let since = Since {
+                tree: &active.start_tree,
+                head: active.start_head.as_deref(),
+                at: active.started_at,
+            };
+            // At most half of the time left: without it, the turn is still
+            // recorded, with the pulled code in it.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let half = Instant::now() + left / 2;
+            let start = &active.start_tree;
+            let carried = match upstream::carry(repo, since, head.as_deref(), start, half).await {
+                Ok(carried) => upstream::landed(repo, start, carried, &tree, half).await,
+                failed => failed,
+            };
+            let pulled_unknown = carried.is_err();
+            let carried = carried.unwrap_or_else(|skip| {
+                tracing::debug!(reason = %skip, "pulled code is counted with the turn's");
+                Carried {
+                    tree: active.start_tree.clone(),
+                    ..Carried::default()
+                }
+            });
+            if tree == carried.tree {
                 return Ok(None);
             }
-            let (files, insertions, deletions) =
-                repo.stats(&active.start_tree, &tree, deadline).await?;
+            let (files, insertions, deletions) = repo.stats(&carried.tree, &tree, deadline).await?;
+            let before_tree = (carried.tree != active.start_tree).then_some(carried.tree);
             let shared_with = self
                 .others_at_work(repo, id, active.started_at, deadline)
                 .await;
@@ -799,6 +825,10 @@ impl Checkpoints {
                 deletions: Some(deletions),
                 anchor_at: anchor(conv, id, active.conv_seq, active.ended_at),
                 shared_with,
+                before_tree: before_tree.clone(),
+                pulled_files: carried.pulled.len() as u64,
+                mixed_files: carried.overlaps.len() as u64,
+                pulled_unknown,
                 restored_tree: None,
             };
             repo.save(
@@ -807,7 +837,7 @@ impl Checkpoints {
                     tree: &tree,
                     meta: &meta.to_json(),
                     untracked: None,
-                    restored: None,
+                    keep: before_tree.as_deref(),
                     replaces: None,
                 },
                 deadline,
@@ -942,9 +972,16 @@ impl Checkpoints {
             )));
         };
         let (start, end) = (start.readable()?, end.readable()?);
+        let before = end
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.before_tree.as_deref());
+        let before = before
+            .filter(|tree| git::is_hash(tree))
+            .unwrap_or(&start.tree);
         let (files, (patch, truncated)) = tokio::try_join!(
-            repo.changes(&start.tree, &end.tree, true, deadline),
-            repo.patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline),
+            repo.changes(before, &end.tree, true, deadline),
+            repo.patch(before, &end.tree, MAX_PATCH_BYTES, deadline),
         )?;
         let mut out = turn_json(turn, pair);
         out["sessionId"] = json!(id);
@@ -1153,7 +1190,7 @@ impl Checkpoints {
                 tree: &current,
                 meta: &meta.to_json(),
                 untracked: snapshot.record.as_deref(),
-                restored: Some(goal),
+                keep: Some(goal),
                 replaces: None,
             },
             deadline,
@@ -1591,6 +1628,9 @@ fn turn_json(turn: u64, pair: &TurnPair) -> Value {
         "insertions": end.as_ref().and_then(|e| e.insertions).unwrap_or(0),
         "deletions": end.as_ref().and_then(|e| e.deletions).unwrap_or(0),
         "headMoved": end.as_ref().is_some_and(|e| e.head != e.start_head),
+        "pulledFiles": end.as_ref().map_or(0, |e| e.pulled_files),
+        "mixedFiles": end.as_ref().map_or(0, |e| e.mixed_files),
+        "pulledUnknown": end.as_ref().is_some_and(|e| e.pulled_unknown),
         "sharedWith": end.as_ref().map(|e| e.shared_with.clone()).unwrap_or_default(),
         "complete": complete,
     })
