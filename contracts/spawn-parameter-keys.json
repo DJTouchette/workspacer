@@ -62,6 +62,7 @@
     "templateParams",
     "ticketId",
     "toolScope",
+    "toolsAsk",
     "trackTask",
     "transport",
     "workflowReservationToken",
@@ -90,6 +91,7 @@
     "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing.",
     "reviewPullRequest": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do.",
     "reuseWorktree": "Job runs only, with worktree: true and a jobId: take again a worktree this hub made for an earlier launch of the same job, when no session is in it and git shows no uncommitted file and no commit that a remote or the new start lacks; otherwise a new worktree is made as without it. It names no path and nothing is removed, so it grants no authority.",
+    "toolsAsk": "Launches that read what strangers wrote (a job started by an event): this hub's tools, but for a few that read the work's own pull request or ticket, and the library's MCP servers ask before each use instead of being allowed at the launch. Boolean only; a resume, fork, provider switch, handoff or respawn keeps it, and it can only narrow what the launch may do.",
     "requireWorktree": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority.",
     "worktreeBase": "Where a new worktree's branch starts: a branch, <remote>/<branch>, tag or commit of the project's own repository, or HEAD for what its folder has checked out. It must pass check_name (no option, revision or wildcard characters) and is resolved to a commit before git worktree add sees it; a base that cannot be used refuses the launch. Read only with worktree: true; it selects among commits already in, or fetchable from the remotes of, the project and grants no authority."
   },
@@ -157,6 +159,12 @@
       "key": "reuseWorktree",
       "alias": "REUSEWORKTREE",
       "why": "Job runs only, with worktree: true and a jobId: take again a worktree this hub made for an earlier launch of the same job, when no session is in it and git shows no uncommitted file and no commit that a remote or the new start lacks; otherwise a new worktree is made as without it. It names no path and nothing is removed, so it grants no authority."
+    },
+    {
+      "name": "toolsAsk canonical spelling",
+      "key": "toolsAsk",
+      "alias": "TOOLSASK",
+      "why": "Launches that read what strangers wrote (a job started by an event): this hub's tools, but for a few that read the work's own pull request or ticket, and the library's MCP servers ask before each use instead of being allowed at the launch. Boolean only; a resume, fork, provider switch, handoff or respawn keeps it, and it can only narrow what the launch may do."
     },
     {
       "name": "requireWorktree canonical spelling",

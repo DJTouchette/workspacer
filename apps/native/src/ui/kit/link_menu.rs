@@ -232,8 +232,10 @@ impl Workspace {
                     .id("link-menu")
                     .debug_selector(|| "link-menu".into())
                     .absolute()
-                    .left(menu.position.x)
-                    .top(menu.position.y)
+                    // The click is in window coordinates; the layer starts
+                    // where this chat does.
+                    .left(menu.position.x - self.terminal.origin.x)
+                    .top(menu.position.y - self.terminal.origin.y)
                     .min_w(px(180.))
                     .p_1()
                     .flex()
