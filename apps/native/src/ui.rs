@@ -135,6 +135,7 @@ bundled_icons!(
     "brand/juno.svg",
     "lucide/file-diff.svg",
     "lucide/message-square-plus.svg",
+    "lucide/message-square.svg",
     "lucide/user-round.svg",
     "lucide/reply.svg",
     "lucide/smile-plus.svg",
@@ -449,6 +450,8 @@ actions!(
         PickCancel,
         QueueEditSave,
         QueueEditCancel,
+        CommentSave,
+        CommentClose,
         SubmitAsyncAnswers,
         SubmitAnswers,
         AnswerEnter,
@@ -610,7 +613,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SlashEnter, Some("SlashMenu > Input")),
         KeyBinding::new("tab", SlashAccept, Some("SlashMenu > Input")),
         KeyBinding::new("escape", SlashClose, Some("SlashMenu > Input")),
-        // The open `#` menu, the same way.
+        // The open `#` or `@` menu, the same way.
         KeyBinding::new("up", RefUp, Some("RefMenu > Input")),
         KeyBinding::new("down", RefDown, Some("RefMenu > Input")),
         KeyBinding::new("enter", RefEnter, Some("RefMenu > Input")),
@@ -633,6 +636,11 @@ pub fn bind_keys(cx: &mut App) {
             Some("QueueEditor > Input"),
         ),
         KeyBinding::new("escape", QueueEditCancel, Some("QueueEditor > Input")),
+        // The editor of a comment on diff lines.
+        KeyBinding::new("ctrl-enter", CommentSave, Some("CommentForm > Input")),
+        KeyBinding::new("cmd-enter", CommentSave, Some("CommentForm > Input")),
+        KeyBinding::new("escape", CommentClose, Some("CommentForm > Input")),
+        KeyBinding::new("escape", CommentClose, Some("CommentForm")),
         // An async question card: Ctrl/Cmd+Enter sends its answers, never the
         // composer draft (the Workspace bindings above would).
         KeyBinding::new("ctrl-enter", SubmitAsyncAnswers, Some("AsyncQuestion")),
@@ -759,6 +767,7 @@ pub struct Workspace {
     merges: workspace::pr_merge::MergeUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
+    mentions: sessions::file_mentions::MentionsUi,
     /// Session details' Tickets & links card.
     session_refs: sessions::session_refs::SessionRefsUi,
     omni: shell::palette::OmniUi,
@@ -1084,7 +1093,7 @@ impl Workspace {
                 }
             },
         )];
-        // The `#` menu follows what is typed.
+        // The `#` and `@` menus follow what is typed.
         focus_watch.push(cx.subscribe_in(
             &composer,
             window,
@@ -1092,6 +1101,7 @@ impl Workspace {
                 match event {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
+                        this.follow_mention(cx);
                         this.follow_sent_draft(cx);
                         this.keep_drafts_soon(cx);
                         this.dismiss_suggestion_on_typing(cx);
@@ -1365,6 +1375,7 @@ impl Workspace {
             merges: Default::default(),
             tickets: Default::default(),
             refs: Default::default(),
+            mentions: Default::default(),
             omni,
             find,
             explorer: Default::default(),
@@ -2715,6 +2726,11 @@ impl Workspace {
             || !self.view.shell.connected
             || self.uploading()
         {
+            return;
+        }
+        if let Some(problem) = self.comments_too_long(id.as_str(), &text) {
+            self.extras.notice = problem;
+            cx.notify();
             return;
         }
         // Its resume is still on the way to the hub (the row already reads

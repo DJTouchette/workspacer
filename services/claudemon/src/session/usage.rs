@@ -583,6 +583,13 @@ fn fold_transcript(
 ) -> bool {
     let mut any = false;
     for m in &tx.messages {
+        let flag = |key: &str| m.raw.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let sidechain = force_sidechain || flag("isSidechain");
+        // A compaction's summary takes the place of what the last request
+        // sent, so that request no longer says what the next one costs.
+        if !sidechain && flag("isCompactSummary") {
+            usage.last_request = None;
+        }
         if m.role != "assistant" {
             continue;
         }
@@ -593,11 +600,6 @@ fn fold_transcript(
         let Some(u) = msg.get("usage") else { continue };
         any = true;
 
-        let sidechain = force_sidechain
-            || m.raw
-                .get("isSidechain")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
         // Neutralize Claude's `<synthetic>` placeholder (and any `<...>` marker):
         // it is not a real model, so it must not clobber the reported model nor
         // force default pricing — synthetic turns inherit the thread model.
@@ -699,7 +701,8 @@ struct Fold {
 
 /// Bump when the fold's meaning changes, so persisted folds are rebuilt.
 /// 2: tokens per model instead of a priced total.
-const FOLD_VERSION: u32 = 2;
+/// 3: a compaction ends the last request.
+const FOLD_VERSION: u32 = 3;
 const TAIL_BYTES: u64 = 64;
 
 impl Fold {
@@ -785,10 +788,13 @@ impl Fold {
                         .map_or(0, |at| at + 1);
                     let text = String::from_utf8_lossy(&bytes[..complete]);
                     // A row can only bill or move the gauge through its
-                    // `usage` block, so rows without one (tool output, which
-                    // is most of a transcript's bytes) are never parsed.
-                    let rows: Vec<&str> =
-                        text.lines().filter(|l| l.contains("\"usage\"")).collect();
+                    // `usage` block, and a compaction's summary ends the last
+                    // request; the rest (tool output, which is most of a
+                    // transcript's bytes) is never parsed.
+                    let counts = |line: &&str| {
+                        line.contains("\"usage\"") || line.contains("\"isCompactSummary\"")
+                    };
+                    let rows: Vec<&str> = text.lines().filter(counts).collect();
                     let tx = Transcript {
                         messages: super::transcript::parse_jsonl(&rows.join("\n")),
                         ..Default::default()
@@ -2257,6 +2263,41 @@ mod tests {
         assert_eq!(incremental.context_limit, scratch.context_limit);
         assert_eq!(incremental.peak_context, scratch.peak_context);
         assert_eq!(incremental.last_request, scratch.last_request);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Through the file, which is not parsed whole.
+    #[test]
+    fn a_compaction_in_the_file_ends_the_last_request() {
+        let path = temp_transcript("compacted");
+        let p = path.to_str().unwrap();
+        let at = |id: &str, time: &str| {
+            let mut row: Value = serde_json::from_str(&jsonl_row(id, 500)).unwrap();
+            row["timestamp"] = time.into();
+            row
+        };
+        let summary = serde_json::json!({
+            "type": "user", "isCompactSummary": true, "isSidechain": false,
+            "timestamp": "2026-10-07T12:00:00.000Z",
+            "message": {"role": "user", "content": "This session is being continued"}
+        });
+        std::fs::write(&path, "").unwrap();
+        for (row, last) in [
+            (at("m1", "2026-10-07T10:00:00.000Z"), Some("m1")),
+            (summary, None),
+            (at("m2", "2026-10-07T12:01:00.000Z"), Some("m2")),
+        ] {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{row}").unwrap();
+            for usage in [usage_for_path(Some(p)), folded_from_scratch(&path)] {
+                let id = usage.last_request.and_then(|request| request.message_id);
+                assert_eq!(id.as_deref(), last, "{row}");
+            }
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

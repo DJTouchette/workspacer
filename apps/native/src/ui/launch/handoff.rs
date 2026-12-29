@@ -252,6 +252,7 @@ impl Workspace {
             quotes.append(kept);
             *kept = quotes;
         }
+        self.carry_comments(from, to.as_str());
         self.keep_drafts_soon(cx);
     }
 

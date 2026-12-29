@@ -16,7 +16,7 @@
 // so any asset change installs a fresh shell.
 
 // <generated-shell>
-const CACHE = 'wks-m-next-fa2e3f9ea476';
+const CACHE = 'wks-m-next-e89f7bb950b5';
 const SHELL = [
   "./",
   "app.bundle.css",
@@ -95,6 +95,7 @@ async function showPush(data) {
     badge: '/icon-192.png',
     tag,
     renotify: true,
+    ...(data.silent === true ? { silent: true } : {}),
     timestamp: at,
     requireInteraction: data.kind === 'needs',
     data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '', proposalId: data.proposalId || '' },

@@ -86,6 +86,7 @@ impl Workspace {
         self.fonts.sync(&self.settings, window, cx);
         self.apply_typography(cx);
         self.load_kept_drafts(window, cx);
+        self.load_review_comments();
     }
 
     /// Say in the window what happened to a settings file that did not load.
@@ -779,6 +780,7 @@ impl Workspace {
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
+            .children(self.render_comment_editor(cx))
             .key_context(if viewer {
                 "FileViewer"
             } else {
@@ -853,6 +855,11 @@ impl Workspace {
             .on_action(chat_action(cx, Self::ref_accept))
             .on_action(chat_action(cx, Self::ref_enter))
             .on_action(chat_action(cx, Self::ref_close))
+            .on_action(chat_action(cx, Self::mention_up))
+            .on_action(chat_action(cx, Self::mention_down))
+            .on_action(chat_action(cx, Self::mention_accept))
+            .on_action(chat_action(cx, Self::mention_enter))
+            .on_action(chat_action(cx, Self::mention_close))
             .on_action(chat_action(cx, Self::composer_enter))
             .on_action(chat_action(cx, |this, _: &NormalMode, window, cx| {
                 this.normal_mode(window, cx)

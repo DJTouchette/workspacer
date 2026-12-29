@@ -39,6 +39,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Changes per turn | Each turn that changed files in a git repository has a card with its files and diffs. "Restore files to before this turn" puts them back, with a preview and Undo; on Claude, "Rewind files to here" on a message opens it too. When another session worked in the folder, the card says so. Codex also has "Undo from here", which shortens the conversation and restores no files | Solid (not yet tried against every live provider) |
 | Background tasks | Claude's background shells and agents, each with a live log and a Stop button. See [background-tasks.md](features/background-tasks.md) | Working |
 | Usage | Limits per account in the sidebar, a context meter in the composer, and a note when a cold prompt cache will cost more. Costs are estimates, and newer GPT models show none | Working |
+| Name a file | Type `@` in the message box to find a file of the session's folder by name, on a linked machine too. The palette (`Ctrl/Cmd+K`) opens one. Files Git ignores are left out. App only | Working |
 | Attachments | Images and PDFs in the app, images from the phone | Working |
 | Codex Persistent mode | On models that offer it, `/persistent` keeps Codex working toward a goal within the turn | Partial (not yet tried on a live model that has it) |
 
@@ -80,7 +81,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Pick lines to quote in a message, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
+| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Comment on lines and send the comments to the agent as one message. Pick lines to quote, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
 | Push | Publishes the checked-out branch under its own name. Never forced | Working |
 | Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in, or on GitLab or Gitea with a token. Agents can open one with `create_pull_request` | Partial (tried against real GitLab and Gitea servers, not yet against live GitHub or Azure DevOps) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks (with the end of their logs), conflicts and the merge while it is idle. It can answer threads, read more of a log and run a failed check again | Working |
@@ -104,7 +105,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Feature | What it does | State |
 |---|---|---|
 | Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs. No terminal, commit or push | Working |
-| Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
+| Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. On the new page (`/m-next`), also sound, quiet hours and muting a session, for that phone only. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
 | Sharing | Off by default. Settings → Remote shares the hub over Tailscale HTTPS. See [remote-sharing-security.md](remote-sharing-security.md) | Working |
 | Pairing | A link or QR code that works once, within ten minutes. Each device is listed and can be revoked | Working |
 | Access levels | Read-only, Triage (the default) and Full control, enforced by the hub. A Triage device cannot message an agent that never asks for permission unless you allow it when pairing | Solid |
@@ -141,8 +142,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 ## What is not here
 
-- Line comments on a local diff, staging part of a file, and merging a pull
-  request.
+- Staging part of a file.
 - Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
   and Gitea (so not Linear, GitHub Issues or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.

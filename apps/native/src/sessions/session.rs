@@ -490,32 +490,91 @@ pub const WORK_COMPLETED: &str = "Work completed";
 /// The hub carried a session on when its usage limit reset.
 pub const LIMIT_RESET: &str = "Usage limit reset: work goes on";
 
-/// Notification transitions, never historical state inferred on initial connection.
-pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str> {
-    if new.approval.is_some() && new.approval != old.approval {
-        Some("Approval needed")
-    } else if new.questions.is_some() && new.questions != old.questions {
-        Some("Your answer is needed")
-    } else if new.site_ask.is_some() && new.site_ask != old.site_ask {
-        Some("A site needs your OK")
-    } else if new.queue.continued_at.is_some() && new.queue.continued_at != old.queue.continued_at {
-        Some(LIMIT_RESET)
-    } else if old.mid_turn() && (new.at_prompt() || new.life().stopped()) {
-        match new.last_turn.as_ref().map(|turn| turn.outcome) {
-            Some(TurnOutcome::Failed) => Some("Work failed"),
-            Some(TurnOutcome::Limit) => Some("Usage limit reached"),
-            Some(TurnOutcome::SignIn) => Some("Sign-in needed"),
-            Some(TurnOutcome::Blocked) => Some("An action was blocked"),
-            // Whoever stopped it, or closed the app, knows.
-            Some(TurnOutcome::Stopped | TurnOutcome::Interrupted) => None,
-            None | Some(TurnOutcome::Finished) => new.at_prompt().then_some(WORK_COMPLETED),
+/// What a desktop alert is about; each can be switched off in Settings.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    /// An approval, a question or a site waits for the user.
+    Requests,
+    Finished,
+    /// Work failed, or stopped at a limit or a sign-in; and going on again.
+    Problems,
+    PullRequests,
+    /// What a job, a plugin or an agent posts for the user.
+    Messages,
+}
+impl AlertKind {
+    pub const ALL: [Self; 5] = [
+        Self::Requests,
+        Self::Finished,
+        Self::Problems,
+        Self::PullRequests,
+        Self::Messages,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Requests => "Approvals and questions",
+            Self::Finished => "Finished work",
+            Self::Problems => "Failures and usage limits",
+            Self::PullRequests => "Pull requests",
+            Self::Messages => "Messages from jobs and plugins",
         }
-    } else {
+    }
+}
+
+/// Notification transitions, never historical state inferred on initial
+/// connection: the first of a kind the user `wants` to hear of.
+pub fn attention_transition(
+    old: &Session,
+    new: &Session,
+    wants: impl Fn(AlertKind) -> bool,
+) -> Option<(AlertKind, &'static str)> {
+    let request = || {
+        if new.approval.is_some() && new.approval != old.approval {
+            Some("Approval needed")
+        } else if new.questions.is_some() && new.questions != old.questions {
+            Some("Your answer is needed")
+        } else if new.site_ask.is_some() && new.site_ask != old.site_ask {
+            Some("A site needs your OK")
+        } else {
+            None
+        }
+    };
+    let went_on = || {
+        let at = new.queue.continued_at;
+        (at.is_some() && at != old.queue.continued_at).then_some(LIMIT_RESET)
+    };
+    let ended = old.mid_turn() && (new.at_prompt() || new.life().stopped());
+    let outcome = new.last_turn.as_ref().map(|turn| turn.outcome);
+    let problem = || match outcome {
+        Some(TurnOutcome::Failed) => Some("Work failed"),
+        Some(TurnOutcome::Limit) => Some("Usage limit reached"),
+        Some(TurnOutcome::SignIn) => Some("Sign-in needed"),
+        Some(TurnOutcome::Blocked) => Some("An action was blocked"),
+        // Whoever stopped or interrupted it, or closed the app, knows.
+        Some(TurnOutcome::Stopped | TurnOutcome::Interrupted) => None,
+        None | Some(TurnOutcome::Finished) => None,
+    };
+    let finished = || {
+        let done = matches!(outcome, None | Some(TurnOutcome::Finished));
+        (done && new.at_prompt()).then_some(WORK_COMPLETED)
+    };
+    let pull_request = || {
         crate::workspace::pull_requests::attention_transition(
             old.pull_request.as_ref(),
             new.pull_request.as_ref()?,
         )
-    }
+    };
+    let alert = |kind, title: &dyn Fn() -> Option<&'static str>| {
+        wants(kind).then(title).flatten().map(|title| (kind, title))
+    };
+    alert(AlertKind::Requests, &request)
+        .or_else(|| alert(AlertKind::Problems, &went_on))
+        .or_else(|| alert(AlertKind::Problems, &|| ended.then(problem).flatten()))
+        .or_else(|| alert(AlertKind::Finished, &|| ended.then(finished).flatten()))
+        .or_else(|| alert(AlertKind::PullRequests, &pull_request))
 }
 
 /// What a session is waiting to be told, in one line: the tool and what it
@@ -618,29 +677,50 @@ mod tests {
             mode: Some("idle".into()),
             ..Default::default()
         };
-        assert_eq!(attention_transition(&old, &new), Some("Work completed"));
-        assert_eq!(attention_transition(&new, &new), None);
+        assert_eq!(
+            attention_transition(&old, &new, |_| true),
+            Some((AlertKind::Finished, "Work completed"))
+        );
+        assert_eq!(attention_transition(&new, &new, |_| true), None);
+        // Its end is not wanted: a pull request merged with it still is.
+        let merged = |state: &str| {
+            Some(crate::workspace::pull_requests::Link {
+                url: "https://github.com/o/r/pull/1".into(),
+                state: state.into(),
+                ..Default::default()
+            })
+        };
+        let (mut before, mut after) = (old.clone(), new.clone());
+        (before.pull_request, after.pull_request) = (merged("open"), merged("merged"));
+        assert_eq!(
+            attention_transition(&before, &after, |kind| kind != AlertKind::Finished),
+            Some((AlertKind::PullRequests, "Pull request merged"))
+        );
         for (outcome, idle, over) in [
-            (TurnOutcome::Finished, Some("Work completed"), None),
+            (
+                TurnOutcome::Finished,
+                Some((AlertKind::Finished, "Work completed")),
+                None,
+            ),
             (
                 TurnOutcome::Failed,
-                Some("Work failed"),
-                Some("Work failed"),
+                Some((AlertKind::Problems, "Work failed")),
+                Some((AlertKind::Problems, "Work failed")),
             ),
             (
                 TurnOutcome::Limit,
-                Some("Usage limit reached"),
-                Some("Usage limit reached"),
+                Some((AlertKind::Problems, "Usage limit reached")),
+                Some((AlertKind::Problems, "Usage limit reached")),
             ),
             (
                 TurnOutcome::SignIn,
-                Some("Sign-in needed"),
-                Some("Sign-in needed"),
+                Some((AlertKind::Problems, "Sign-in needed")),
+                Some((AlertKind::Problems, "Sign-in needed")),
             ),
             (
                 TurnOutcome::Blocked,
-                Some("An action was blocked"),
-                Some("An action was blocked"),
+                Some((AlertKind::Problems, "An action was blocked")),
+                Some((AlertKind::Problems, "An action was blocked")),
             ),
             (TurnOutcome::Stopped, None, None),
             (TurnOutcome::Interrupted, None, None),
@@ -656,12 +736,12 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                attention_transition(&old, &ended("input")),
+                attention_transition(&old, &ended("input"), |_| true),
                 idle,
                 "{outcome:?}"
             );
             assert_eq!(
-                attention_transition(&old, &ended("stopped")),
+                attention_transition(&old, &ended("stopped"), |_| true),
                 over,
                 "{outcome:?}"
             );
@@ -670,17 +750,20 @@ mod tests {
         held.queue.continues_at = Some(9);
         let mut on = held.clone();
         (on.queue.continues_at, on.queue.continued_at) = (None, Some(10));
-        assert_eq!(attention_transition(&held, &on), Some(LIMIT_RESET));
-        assert_eq!(attention_transition(&on, &on), None, "once");
+        assert_eq!(
+            attention_transition(&held, &on, |_| true),
+            Some((AlertKind::Problems, LIMIT_RESET))
+        );
+        assert_eq!(attention_transition(&on, &on, |_| true), None, "once");
         let approval = Session {
             approval: Some(crate::wire::dto::session::approval(&json!({"tool":"Read"}))),
             ..new
         };
         assert_eq!(
-            attention_transition(&old, &approval),
-            Some("Approval needed")
+            attention_transition(&old, &approval, |_| true),
+            Some((AlertKind::Requests, "Approval needed"))
         );
-        assert_eq!(attention_transition(&approval, &approval), None);
+        assert_eq!(attention_transition(&approval, &approval, |_| true), None);
     }
 
     use super::*;

@@ -67,6 +67,10 @@ pub enum Action {
     /// Summarise the conversation out of the context window now
     /// (`sessions.compact`), optionally steering what the summary keeps.
     Compact(String),
+    /// The same for a Claude session no driver runs now: `/compact` as the
+    /// user's message, which starts a paused one again and types it in a
+    /// terminal.
+    CompactByMessage,
     /// Codex: drop the turns from this user message on (`sessions.revert`);
     /// the conversation is re-read from the cut.
     Revert(String),
@@ -164,6 +168,10 @@ impl Action {
                 }
                 (methods::SESSIONS_COMPACT, params)
             }
+            Self::CompactByMessage => (
+                methods::SESSIONS_SEND_MESSAGE,
+                json!({"sessionId":id, "text":"/compact", "resumePaused":true}),
+            ),
             Self::Revert(uuid) => (
                 methods::SESSIONS_REVERT,
                 json!({"sessionId":id,"userMessageId":uuid}),

@@ -617,6 +617,21 @@ impl Fixture {
             methods::FS_LIST_ENTRIES => {
                 fixture_listing(params["path"].as_str().unwrap_or_default())
             }
+            methods::SEARCH_FILES => {
+                let query = params["query"].as_str().unwrap_or_default().to_lowercase();
+                let files: Vec<_> = [
+                    "README.md",
+                    "src/main.rs",
+                    "src/settings.rs",
+                    "src/ui/sidebar.rs",
+                    "docs/first steps.md",
+                ]
+                .into_iter()
+                .filter(|path| path.to_lowercase().contains(&query))
+                .map(|path| json!({"path": path}))
+                .collect();
+                json!({"root": params["cwd"], "files": files, "more": false, "truncated": false})
+            }
             methods::TERMINALS_CREATE => {
                 let shell = format!("fixture-shell-{}", self.shells.len() + 1);
                 let cwd = params["cwd"].as_str().unwrap_or_default().to_owned();
@@ -2002,6 +2017,65 @@ fn fixture_branch(params: &Value) -> Value {
         "bases": bases,
         "truncated": false,
     })
+}
+
+/// Comments on [`fixture_branch`]'s lines, as this device would keep them:
+/// two that wait, one whose line has changed and one that was sent.
+pub fn review_comments() -> crate::workspace::line_comments::store::Comments {
+    use crate::workspace::line_comments::{LineComment, Side, View};
+    let comment = |id: &str, path: &str, side, line, code: &str, body: &str| LineComment {
+        id: id.into(),
+        path: path.into(),
+        side,
+        lines: (line, line),
+        code: vec![code.into()],
+        view: View::Branch {
+            head: Some("feature/native-basics".into()),
+            base: Some("origin/main".into()),
+            commit: "5dfbc77a".repeat(5),
+        },
+        body: body.into(),
+        sent_at: None,
+        outdated: false,
+        repeated: false,
+    };
+    let mut comments = vec![
+        comment(
+            "outdated",
+            "README.md",
+            Side::New,
+            3,
+            "Sessions are restored.",
+            "Say where the sessions are kept.",
+        ),
+        comment(
+            "removed",
+            "src/main.rs",
+            Side::Old,
+            2,
+            "    start();",
+            "Does anything still need this to run first?",
+        ),
+        comment(
+            "added",
+            "src/main.rs",
+            Side::New,
+            2,
+            "    restore_workspace();",
+            "What happens here when the saved layout is broken? Fall back to an empty workspace.",
+        ),
+        comment(
+            "sent",
+            "src/workspace/layout.rs",
+            Side::New,
+            1,
+            "//! Puts the saved panes back.",
+            "Name the file these come from.",
+        ),
+    ];
+    comments[0].outdated = true;
+    comments[3].sent_at = Some(1);
+    [("demo-0000".to_owned(), comments)].into()
 }
 
 /// `git.branchDiff` for one of [`fixture_branch`]'s files.
