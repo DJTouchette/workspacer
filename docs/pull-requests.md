@@ -67,6 +67,22 @@ belong to is not.
 Press a pull request to read its description, checks, reviews and comments.
 No session is needed for that.
 
+## Read the changes
+
+**Show changes** on the pull request's page lists the files it changes, as the
+provider compares them. Press a file to open its diff. Lines you click can be
+copied, and on a session's own pull request quoted in its next message.
+
+- The diff is read when you ask for it, and is of the pull request's latest
+  commit then. When the page moves on to a newer one, it says so. Press **Read
+  again**.
+- A file without a diff says why. GitHub and GitLab leave out very large ones,
+  and one answer holds 4 MB of diffs, 1 MB for each file.
+- The page lists the first 300 files.
+- Azure DevOps has no diffs to ask for, so the hub reads both versions of the
+  first 100 files (up to 1 MB each) and compares them itself.
+- On a Gitea pull request with a diff over 32 MB, nothing is shown.
+
 ## Submit your review
 
 **Your review** on the pull request's page takes a comment, an approval or a

@@ -248,13 +248,17 @@ impl Workspace {
             pick.screen == self.screen
                 && !self.new_session
                 && pick.owner == self.view.sessions.selected
-                && (self.review_shows(&pick.from.diff) || self.turn_diff_shows(&pick.from.diff))
+                && (self.review_shows(&pick.from.diff)
+                    || self.turn_diff_shows(&pick.from.diff)
+                    || self.pr_diff_shows(&pick.from.diff))
         })
     }
 
-    /// Whether the open session has a composer for a quote to land in.
+    /// Whether the open session has a composer for a quote to land in. The
+    /// Pull requests page is about no session.
     pub(in crate::ui) fn takes_quotes(&self) -> bool {
-        self.view.sessions.child.is_none()
+        self.screen != Screen::PullRequests
+            && self.view.sessions.child.is_none()
             && self
                 .selected_session()
                 .is_some_and(|session| !self.nothing_to_resume(session))

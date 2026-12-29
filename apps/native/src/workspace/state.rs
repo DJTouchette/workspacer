@@ -14,6 +14,7 @@ use crate::workspace::project_links;
 use crate::workspace::project_memory::ProjectMemory;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
+use crate::workspace::pull_request_diff::PrDiff;
 use crate::workspace::pull_requests::{
     BranchLookup, Details, Detected, Opened, Proposal, ProviderClis, Threads,
 };
@@ -37,6 +38,8 @@ pub struct WorkspaceState {
     pub pr_threads: Slot<Threads, WorkspaceRequest>,
     /// A pull request's reviews, CI and description; its request names it.
     pub pr_details: Slot<Details, WorkspaceRequest>,
+    /// A pull request's changed files; its request names it.
+    pub pr_diff: Slot<PrDiff, WorkspaceRequest>,
     /// The pull requests to review and the user's own.
     pub pr_inbox: Slot<Inbox, WorkspaceRequest>,
     /// The user's review of one; its request names it.
@@ -168,6 +171,7 @@ crate::typed_slots!(WorkspaceState {
     "project-links" => links,
     "pr-threads" => pr_threads,
     "pr-details" => pr_details,
+    "pr-diff" => pr_diff,
     "pr-inbox" => pr_inbox,
     "pr-submit-review" => pr_submit_review,
     "pr-action" => pr_action,
