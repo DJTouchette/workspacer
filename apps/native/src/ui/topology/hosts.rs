@@ -186,6 +186,7 @@ impl Workspace {
                         .unwrap_or_else(|| "Submitted to the queue.".into());
                     self.prompt
                         .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.unsent_mut().attachments.remove(NEW_SESSION);
                     self.spawn_error.clear();
                     self.open_feature(Screen::Hosts, window, cx);
                     self.extras.notice = line;

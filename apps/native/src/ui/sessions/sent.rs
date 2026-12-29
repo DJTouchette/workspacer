@@ -170,6 +170,9 @@ impl Workspace {
         if let Some(files) = self.unsent_mut().attachments.get_mut(session) {
             files.retain(|item| !sent.attachments.contains(item));
         }
+        if !sent.attachments.is_empty() {
+            self.keep_drafts_soon(cx);
+        }
         if let Some(quotes) = self.unsent_mut().quotes.get_mut(session) {
             quotes.retain(|quote| !sent.quotes.contains(quote));
         }

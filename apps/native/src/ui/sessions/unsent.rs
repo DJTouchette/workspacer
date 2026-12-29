@@ -23,14 +23,34 @@ pub(in crate::ui) struct Unsent {
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
     pub attachment_sizes: HashMap<String, u64>,
+    /// The name each uploaded file had, by hub path.
+    pub attachment_names: HashMap<String, String>,
+    /// Why files could not be attached to a session's draft, said beside it.
+    pub attach_refusals: HashMap<String, Vec<String>>,
     /// References picked into each session's draft (shown as icon chips above
     /// the composer).
     pub picked: HashMap<String, Vec<Choice>>,
     /// Answers of cards that are not on screen now, given back when they are.
     pub answers: Drafts,
-    /// The quotes each chat's resume is taking to the hub, with their
-    /// session: they are not written down without their text.
-    pub leaving: HashMap<gpui::EntityId, (String, Vec<String>)>,
+    /// What each chat's resume is taking to the hub, with its session: it is
+    /// not written down without its text.
+    pub leaving: HashMap<gpui::EntityId, (String, Leaving)>,
+}
+
+/// The quotes and the files (by hub path) that go with a message.
+pub(in crate::ui) struct Leaving {
+    pub quotes: Vec<String>,
+    pub files: Vec<String>,
+}
+
+impl Leaving {
+    pub fn of(sent: &super::sent::SentDraft) -> Self {
+        let files = sent.attachments.iter();
+        Self {
+            quotes: sent.quotes.clone(),
+            files: files.map(|(_, path)| path.clone()).collect(),
+        }
+    }
 }
 
 pub(in crate::ui) type Store = Rc<RefCell<Unsent>>;
@@ -102,7 +122,7 @@ impl Workspace {
         self.stash_answers(cx);
         self.put_draft_away(cx);
         let out = self.extras.resume_out.as_ref();
-        let out = out.map(|(id, sent)| (id.clone(), sent.quotes.clone()));
+        let out = out.map(|(id, sent)| (id.clone(), Leaving::of(sent)));
         let mut unsent = self.unsent_mut();
         match out {
             Some(out) => unsent.leaving.insert(cx.entity_id(), out),

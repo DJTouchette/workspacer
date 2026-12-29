@@ -3,6 +3,7 @@
 //! out.
 use super::*;
 use crate::ui::sessions::questions::{question_list, secret};
+use crate::ui::sessions::unsent::Leaving;
 use std::path::PathBuf;
 use std::time::Duration;
 use wks_native::sessions::kept_drafts::{self as disk, Drafts, Kept};
@@ -56,7 +57,13 @@ impl Workspace {
             *self.unsent_mut() = Default::default();
         }
         let saved = path.as_deref().map(disk::load).unwrap_or_default();
+        let now = timing::now_ms();
         for (key, kept) in &saved {
+            let session = disk::draft_session(key).unwrap_or(key);
+            if !disk::is_answers(key) && !self.unsent().attachments.contains_key(session) {
+                let files = kept.files.iter().filter(|file| !file.expired(now));
+                self.hold_files(session, &files.cloned().collect::<Vec<_>>());
+            }
             if let Some(session) = disk::draft_session(key) {
                 let mut unsent = self.unsent_mut();
                 let draft = unsent.drafts.entry(session.to_owned());
@@ -142,16 +149,23 @@ impl Workspace {
         // Those a resume is taking to the hub go with its text, which the
         // composer let go of too.
         let out = self.extras.resume_out.as_ref();
-        let out = out.map(|(id, sent)| (id, &sent.quotes));
-        let beside = unsent.leaving.values().map(|(id, quotes)| (id, quotes));
-        for (id, quotes) in out.into_iter().chain(beside) {
+        for id in unsent.attachments.keys() {
+            let key = match id.as_str() {
+                disk::NEW_SESSION => id.clone(),
+                id => disk::draft_key(id),
+            };
+            now.entry(key).or_default().files = self.held_files(id);
+        }
+        let out = out.map(|(id, sent)| (id.clone(), Leaving::of(sent)));
+        for (id, gone) in out.iter().chain(unsent.leaving.values()) {
             if let Some(kept) = now.get_mut(&disk::draft_key(id)) {
-                kept.quotes.retain(|quote| !quotes.contains(quote));
+                kept.quotes.retain(|quote| !gone.quotes.contains(quote));
+                kept.files.retain(|file| !gone.files.contains(&file.path));
             }
         }
         drop(unsent);
         let prompt = Kept::text(self.prompt.read(cx).value().as_ref());
-        now.insert(disk::NEW_SESSION.to_owned(), prompt);
+        now.entry(disk::NEW_SESSION.to_owned()).or_default().text = prompt.text;
         now.retain(|_, kept| !kept.is_empty());
         now
     }
@@ -219,6 +233,7 @@ impl Workspace {
         let mut unsent = self.unsent_mut();
         unsent.drafts.remove(session);
         unsent.quotes.remove(session);
+        unsent.attachments.remove(session);
         unsent
             .answers
             .retain(|key, _| !disk::of_session(key, session));

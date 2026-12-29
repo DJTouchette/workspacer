@@ -73,4 +73,6 @@ pub struct SidebarSet {
     pub cleared: BTreeMap<String, crate::sessions::child_agents::ClearMark>,
 }
 
-pub use crate::kernel::sidebar::triage::{Later, LookoutMarks, Pin, Triage, TriageSet};
+pub use crate::kernel::sidebar::triage::{
+    Later, LookoutMarks, MERGED_NOTE, MERGED_TAG, Pin, Triage, TriageSet,
+};

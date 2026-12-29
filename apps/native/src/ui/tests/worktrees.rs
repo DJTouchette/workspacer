@@ -273,6 +273,13 @@ fn a_merged_pull_request_offers_what_is_left_to_do(cx: &mut TestAppContext) {
         "not while it is open"
     );
     show(&workspace, &mut visual, in_worktree(link("merged")));
+    assert!(visual.debug_bounds("merged-bring-back").is_none());
+    // The hub moved it to Done.
+    let mut moved = in_worktree(link("merged"));
+    let done = json!({"version": 1, "done": {"a": {"at": 1, "by": "merge"}}});
+    let done = wks_native::wire::dto::session_sets::triage_set(&done).unwrap();
+    moved.sessions.set_triage(Some(done));
+    show(&workspace, &mut visual, moved);
     assert!(asked(&mut commands).contains(&said(&WorkspaceRequest::TicketProviders)));
     answer(
         &workspace,
@@ -283,6 +290,13 @@ fn a_merged_pull_request_offers_what_is_left_to_do(cx: &mut TestAppContext) {
             "problems": [], "available": true, "signedIn": true, "canWrite": true}]),
     );
     bounds_of(&mut visual, "merged-archive");
+    click(&mut visual, "merged-bring-back");
+    assert!(effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Sessions(SessionsRequest::ChangeTriage {
+            change: wks_native::sessions::requests::TriageChange::Restore { session }
+        })) if session == "a"
+    )));
     click(&mut visual, "merged-update-main");
     let update = WorkspaceRequest::UpdateDefault {
         cwd: "/work/shop".into(),

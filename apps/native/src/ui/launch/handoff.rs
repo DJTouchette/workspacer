@@ -246,6 +246,7 @@ impl Workspace {
             self.unsent_mut().drafts.insert(to.to_string(), typed);
         }
         self.unsent_mut().carry(from, to.as_str());
+        self.move_uploads(from, Some(to.as_str()));
         self.keep_drafts_soon(cx);
     }
 

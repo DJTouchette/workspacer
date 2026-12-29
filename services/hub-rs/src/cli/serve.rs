@@ -478,6 +478,9 @@ pub(super) async fn run(
         usage_poll_on_boot: plan.usage_poll_on_boot,
     };
     let mut backend = if serve.hub_only {
+        if let Some(store) = &serve.claudemon_db_path {
+            claudemon::session::images::keep_uploads_beside(store);
+        }
         Owner::Hub(None)
     } else {
         Owner::Backend(crate::backend::Backend::prepare(
