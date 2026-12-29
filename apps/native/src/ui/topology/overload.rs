@@ -144,6 +144,8 @@ impl Workspace {
         let open = key.clone();
         let name = div().id(SharedString::from(id("open")));
         let name = chrome::interactive_control(name, p, known)
+            // Its focus ring reaches out, so the name lines up with the rest.
+            .ml(px(-2.))
             .debug_selector(selector("open"))
             .flex_1()
             .min_w_0()
@@ -256,13 +258,23 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2();
-        for (ix, agent) in agents.into_iter().take(LISTED).enumerate() {
+        // Asked about one, the card shows only that one, as tall as it needs:
+        // its buttons stay in view in a low window.
+        let asked = agents
+            .iter()
+            .position(|agent| self.overload.confirm.as_deref() == Some(&agent.session));
+        let rows = asked.map_or(0..LISTED, |ix| ix..ix + 1);
+        for (ix, agent) in agents.into_iter().enumerate() {
+            if !rows.contains(&ix) {
+                continue;
+            }
             list = list.child(self.render_agent_use("overload", ix, None, agent, cx));
         }
         let card = div()
             .debug_selector(|| "overload-banner".into())
             // The sessions below keep their room in a low window.
-            .max_h(gpui::relative(0.5))
+            .when(asked.is_none(), |d| d.max_h(gpui::relative(0.5)))
+            .flex_shrink_0()
             .mx_3()
             .mb_3()
             .px_3()
@@ -277,6 +289,9 @@ impl Workspace {
             .child(chrome::notice_line(TITLE, chrome::Tone::Warning, p))
             .child(caption(machine.overload_line()))
             .child(list);
+        if asked.is_some() {
+            return Some(card);
+        }
         Some(
             card.children(note.map(caption)).child(
                 div()

@@ -544,6 +544,8 @@ impl ControllerLoop {
     /// so it is said in the notice instead.
     pub(crate) fn settle_starting(&mut self, request: ContextRequest, asked: bool) {
         let key = request.key();
+        self.action_number += 1;
+        self.note_refused_end(&request, STILL_STARTING);
         let busy = self.view.slot(key).is_some_and(|slot| {
             slot.status().is_some_and(|status| status.loading)
                 && slot
@@ -572,7 +574,6 @@ impl ControllerLoop {
         if let Some(abort) = self.request_aborts.remove(key) {
             abort.abort();
         }
-        self.action_number += 1;
         let number = self.action_number;
         let error = if asked {
             STILL_STARTING
@@ -582,6 +583,16 @@ impl ControllerLoop {
         };
         if let Some(slot) = self.view.slot_mut(key) {
             slot.finish(number, request, &Value::Null, Some(error.into()));
+        }
+    }
+
+    /// An end that was refused here has its receipt too, under the latest
+    /// number.
+    pub(crate) fn note_refused_end(&mut self, request: &ContextRequest, error: &str) {
+        use crate::sessions::requests::Request::EndSession;
+        if let ContextRequest::Sessions(EndSession { session, .. }) = request {
+            let number = self.action_number;
+            self.view.sessions.note_end(number, session, Some(error));
         }
     }
 

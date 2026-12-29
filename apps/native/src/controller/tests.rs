@@ -2365,6 +2365,15 @@ mod republish_tests {
         let archive = ctl.view.status("archive-set").expect("settled");
         assert!(!archive.loading);
         assert_eq!(archive.error, Some(STILL_STARTING));
+        ctl.request(R::EndSession {
+            session: id.clone(),
+            processes: true,
+        });
+        let ended = ctl.view.sessions.end_receipts.back().expect("a receipt");
+        assert_eq!(
+            (&ended.session, ended.error.as_deref()),
+            (&id, Some(STILL_STARTING))
+        );
 
         // A write naming others too: sent for the others.
         ctl.request(R::DoneMany {
@@ -3883,6 +3892,8 @@ mod federation_tests {
         assert!(ctl.in_flight.is_empty(), "nothing was sent");
         let ended = ctl.view.status("session-end").unwrap();
         assert!(ended.error.unwrap().contains("read-only here"));
+        let receipt = ctl.view.sessions.end_receipts.back().unwrap();
+        assert!(receipt.error.as_ref().unwrap().contains("read-only here"));
 
         // The same machine's other session takes controls.
         let worker = qualify("laptop", "w1");

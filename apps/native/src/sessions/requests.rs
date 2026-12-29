@@ -986,14 +986,7 @@ pub fn apply(
         }
     }
     if let Request::EndSession { session, .. } = request {
-        state.end_receipts.push_back(super::state::EndReceipt {
-            number: settled.number,
-            session: session.clone(),
-            error: settled.error.map(str::to_owned),
-        });
-        if state.end_receipts.len() > 64 {
-            state.end_receipts.pop_front();
-        }
+        state.note_end(settled.number, session, settled.error);
     }
     if let Request::ChangeTriage { change } = request {
         state.triage_receipts.push_back(TriageReceipt {

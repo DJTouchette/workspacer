@@ -30,6 +30,8 @@ fn view(sample: &Value) -> View {
 
 fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
+        // Earlier frames' bounds stay until cleared.
+        window.clear_debug_bounds();
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.update_view(Arc::new(view), window, cx)
@@ -134,11 +136,13 @@ fn a_confirmation_stays_with_its_agent(cx: &mut TestAppContext) {
     let agents = reordered["sessions"]["heaviest"].as_array_mut().unwrap();
     agents.swap(0, 1);
     show(&workspace, &mut visual, view(&reordered));
-    assert!(visual.debug_bounds("overload-stop-confirm-0").is_none());
+    // Alone in the card, so its buttons are in view in a low window too.
+    assert!(visual.debug_bounds("overload-agent-0").is_none());
     click(&mut visual, "overload-stop-confirm-1");
     assert_eq!(stops(&mut commands), [("b".to_owned(), true)]);
 
     // Its name leads to its chat, from any page.
+    show(&workspace, &mut visual, view(&reordered));
     workspace.update(&mut visual, |this, _| this.screen = Screen::Hosts);
     click(&mut visual, "overload-open-1");
     workspace.read_with(&visual, |this, _| {

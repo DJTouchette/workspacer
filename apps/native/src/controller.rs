@@ -1141,6 +1141,7 @@ impl ControllerLoop {
         {
             self.action_number += 1;
             let number = self.action_number;
+            self.note_refused_end(&request, &notice);
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.finish(number, request, &Value::Null, Some(notice));
             }

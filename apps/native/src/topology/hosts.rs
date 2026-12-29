@@ -504,20 +504,35 @@ impl Resources {
 
     /// The agents that weigh on the machine, heaviest first.
     pub fn weighing(&self) -> Vec<&AgentUse> {
-        let heavy: Vec<_> = self
-            .heaviest
-            .iter()
-            .flatten()
-            .filter(|agent| {
-                agent.cpu_pct.is_some_and(|v| v >= WEIGHS)
-                    || self.of_memory(agent.memory_mb).is_some_and(|v| v >= WEIGHS)
-            })
-            .collect();
-        if !heavy.is_empty() || self.overload.is_none() || self.elsewhere_line().is_some() {
-            return heavy;
+        if self.spread() {
+            return self.heaviest.iter().flatten().collect();
         }
-        // Many agents, none of them large, can fill a machine too.
-        self.heaviest.iter().flatten().collect()
+        self.heavy().collect()
+    }
+
+    /// The agents that use much each by itself.
+    fn heavy(&self) -> impl Iterator<Item = &AgentUse> {
+        self.heaviest.iter().flatten().filter(|agent| {
+            agent.cpu_pct.is_some_and(|v| v >= WEIGHS)
+                || self.of_memory(agent.memory_mb).is_some_and(|v| v >= WEIGHS)
+        })
+    }
+
+    /// Many agents fill the machine, and those that use much each are the
+    /// smaller part of it.
+    fn spread(&self) -> bool {
+        let Some(overload) = &self.overload else {
+            return false;
+        };
+        if self.elsewhere_line().is_some() {
+            return false;
+        }
+        let cpu: f64 = self.heavy().filter_map(|agent| agent.cpu_pct).sum();
+        let memory: f64 = self.heavy().filter_map(|agent| agent.memory_mb).sum();
+        let small = |heavy: f64, all: Option<f64>| all.is_some_and(|all| heavy < all / 2.);
+        self.heavy().next().is_none()
+            || overload.cpu && small(cpu, self.agents_cpu_pct)
+            || overload.memory && small(memory, self.agents_memory_mb)
     }
 
     /// Memory as a share of the machine's.
@@ -587,12 +602,8 @@ impl Resources {
     /// Said when it is agents, but no one of them stands out.
     pub fn together_line(&self) -> Option<String> {
         let parts = self.agents_part()?;
-        let largest = self.weighing();
-        let small = largest.iter().all(|agent| {
-            agent.cpu_pct.is_none_or(|v| v < WEIGHS)
-                && self.of_memory(agent.memory_mb).is_none_or(|v| v < WEIGHS)
-        });
-        (small && !largest.is_empty()).then(|| {
+        let listed = self.heaviest.as_ref()?;
+        (self.spread() && !listed.is_empty()).then(|| {
             format!(
                 "Many agents share it. Together they use {}.",
                 shares(&parts)
@@ -2534,6 +2545,11 @@ mod tests {
             "Many agents share it. Together they use 80% of the CPU."
         );
         assert_eq!(own.together_line(), None);
+        // Nor does one that is a little larger hide the others.
+        let mut mixed = many.clone();
+        mixed.heaviest.as_mut().unwrap()[0].cpu_pct = Some(6.);
+        assert_eq!(mixed.weighing().len(), 8);
+        assert!(mixed.together_line().is_some());
         // Not measured yet is not "something else" either.
         let mut unmeasured = many.clone();
         unmeasured.agents_cpu_pct = None;

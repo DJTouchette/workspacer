@@ -278,6 +278,18 @@ impl SessionsState {
             .count()
     }
 
+    /// An end of `session` settled, or was refused without being sent.
+    pub fn note_end(&mut self, number: u64, session: &str, error: Option<&str>) {
+        self.end_receipts.push_back(EndReceipt {
+            number,
+            session: session.to_owned(),
+            error: error.map(str::to_owned),
+        });
+        if self.end_receipts.len() > 64 {
+            self.end_receipts.pop_front();
+        }
+    }
+
     /// Record a settled action: the newest receipt, kept among the recent.
     pub fn push_receipt(&mut self, receipt: ActionReceipt) {
         if self.receipts.len() >= MAX_ACTION_RECEIPTS {
