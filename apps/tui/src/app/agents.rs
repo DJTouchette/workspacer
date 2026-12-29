@@ -192,9 +192,22 @@ impl App {
         if self.alerts == Alerts::Off {
             return;
         }
+        // One that has been answered is over.
+        let waits = |id| {
+            self.all_agents
+                .iter()
+                .any(|a| a.session_id == id && a.is_waiting())
+        };
+        if self
+            .alerted
+            .as_ref()
+            .is_some_and(|(_, _, id)| id.clone().is_some_and(|id| !waits(id)))
+        {
+            self.alerted = None;
+        }
         let here = self.presence.here();
         let was: HashMap<_, _> = before.iter().map(|a| (&a.session_id, a)).collect();
-        let news: Vec<String> = self
+        let news: Vec<(String, Option<SessionId>)> = self
             .all_agents
             .iter()
             .filter_map(|new| {
@@ -204,13 +217,14 @@ impl App {
                     return None;
                 }
                 let name = self.agent_name(new);
-                Some(plain(&match alert.about {
+                let text = plain(&match alert.about {
                     Some(about) => format!("{}: {name} · {about}", alert.title),
                     None => format!("{}: {name}", alert.title),
-                }))
+                });
+                Some((text, new.is_waiting().then(|| new.session_id.clone())))
             })
             .collect();
-        let Some((first, more)) = news.split_first() else {
+        let Some(((first, waits), more)) = news.split_first() else {
             return;
         };
         let text = match more.len() {
@@ -221,7 +235,7 @@ impl App {
             // The header says it to somebody who is here.
             notify: (self.alerts == Alerts::Desktop && !here).then(|| text.clone()),
         });
-        self.alerted = Some((text, Instant::now()));
+        self.alerted = Some((text, Instant::now(), waits.clone()));
     }
 
     /// Whether the content pane shows this session: its chat or terminal, or

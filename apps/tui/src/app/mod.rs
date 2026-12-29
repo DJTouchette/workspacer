@@ -87,8 +87,9 @@ pub struct App {
     /// How the user hears that a session needs them, failed or finished.
     pub alerts: Alerts,
     pub presence: Presence,
-    /// The last alert, in the header wherever a toast is not over it.
-    pub(super) alerted: Option<(String, Instant)>,
+    /// The last alert, in the header wherever a toast is not over it, and the
+    /// session it waits for the user to answer.
+    pub(super) alerted: Option<(String, Instant, Option<SessionId>)>,
     /// What the terminal is still to be asked for. The event loop takes it.
     pub rings: Vec<Ring>,
     pub theme: Theme,
@@ -654,17 +655,16 @@ impl App {
     // ── live toast ──────────────────────────────────────────────────────────
 
     pub fn toast(&self) -> Option<&str> {
-        let live = |said: &'_ Option<(String, Instant)>, ttl| {
-            said.as_ref().is_some_and(|(_, at)| at.elapsed() < ttl)
-        };
-        let said = if live(&self.toast, TOAST_TTL) {
-            &self.toast
-        } else if live(&self.alerted, ALERT_TTL) {
-            &self.alerted
-        } else {
-            return None;
-        };
-        said.as_ref().map(|(msg, _)| msg.as_str())
+        let toast = self.toast.as_ref().map(|(text, at)| (text, at, TOAST_TTL));
+        let alert = self
+            .alerted
+            .as_ref()
+            .map(|(text, at, _)| (text, at, ALERT_TTL));
+        [toast, alert]
+            .into_iter()
+            .flatten()
+            .find(|(_, at, ttl)| at.elapsed() < *ttl)
+            .map(|(text, _, _)| text.as_str())
     }
 
     pub(super) fn set_toast(&mut self, msg: impl Into<String>) {
