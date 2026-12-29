@@ -436,7 +436,10 @@ What shipped, and where reality corrected the proposal:
   sidebar, Triage Inbox, attention — then works off the existing snapshot
   flow, with action routing branching on `hub`. Remote sessions are excluded
   from local-directory context by `snapshotIsLocalLiveSession`, and their
-  cwd-bound panes (terminal, git review, editor) are hidden.
+  cwd-bound panes (terminal, git review, editor) are hidden. (That was the
+  Electron client. The native app shows a remote session's changes and files,
+  read-only, over `hub:<peer>/git.*` and `fs.*`, and its terminal; see the native section of
+  `.rivet/context/modules/hub-federation.md`.)
 - **Current verification:** the Rust federation integration and qualified-routing
   unit commands above cover real isolated peer links. The original
   `services/hub/scripts/federation-harness.sh` is historical tooling, available

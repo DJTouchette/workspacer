@@ -667,11 +667,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_selected_editor(window, cx);
-        // Without a session, or with one on a linked machine, that said why.
-        let reachable = !self.selected_remote()
-            && self
-                .selected_session()
-                .is_some_and(|session| !session.cwd.as_str().is_empty());
+        // Without a session or a folder, that said why.
+        let reachable = self
+            .selected_session()
+            .is_some_and(|session| !session.cwd.as_str().is_empty());
         if !reachable {
             return;
         }
@@ -687,9 +686,7 @@ impl Workspace {
 
     /// Whether the command palette offers it: there are files to search.
     pub(in crate::ui) fn project_search_reachable(&self) -> bool {
-        self.selected_session().is_some()
-            && !self.selected_remote()
-            && self.view.may_call(methods::SEARCH_PROJECT)
+        self.selected_session().is_some() && self.view.may_call(methods::SEARCH_PROJECT)
     }
 
     /// Send a search. Returns the request number its answer will exceed, or

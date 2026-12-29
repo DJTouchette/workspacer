@@ -329,6 +329,10 @@ pub enum TokenCommand {
         /// asking for permission, which is refused otherwise.
         #[arg(long)]
         drives_full_access: bool,
+        /// With `--scope operator`: let the linked hub that holds it show and
+        /// use the browsers of this machine's agents (see `token browsers`).
+        #[arg(long)]
+        browsers: bool,
         /// The hub this credential is for, by the name of this hub's own link
         /// to it (`peers.json`): see `token bind-peer`.
         #[arg(long)]
@@ -352,6 +356,17 @@ pub enum TokenCommand {
         /// The peers file (default: `peers.json` in the config directory).
         #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
         peers_file: Option<PathBuf>,
+    },
+    /// Let the linked hub that holds a credential show and use the browsers of
+    /// this machine's agents: watch, click, type, open pages. It sees what the
+    /// pages show, but never your own browser here. Off unless given.
+    Browsers {
+        /// The credential: full token, token prefix, or id prefix (`token list`).
+        #[arg(allow_hyphen_values = true)]
+        reference: String,
+        /// Take it away again.
+        #[arg(long)]
+        off: bool,
     },
     /// Mint a single-use pairing code (ten minutes) for a phone or browser.
     Pair {

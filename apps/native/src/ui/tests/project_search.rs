@@ -333,19 +333,10 @@ fn search_is_offered_only_where_the_hub_has_it_and_the_files_are_here(cx: &mut T
     let mut view = on("/work/proj");
     view.sessions.selected = Some("hub:studio/a".into());
     Arc::make_mut(&mut view.sessions.roster)[0].id = "hub:studio/a".into();
+    // A linked machine's folder is searched there: `linked_machines`.
     show(&workspace, &mut visual, view);
     effects(&mut commands);
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            assert!(!this.project_search_reachable());
-            this.open_project_search(window, cx);
-            assert_eq!(
-                this.extras.notice,
-                wks_native::topology::federation::REMOTE_ONLY_THERE
-            );
-        })
-    });
-    assert!(effects(&mut commands).is_empty());
+    workspace.read_with(&visual, |this, _| assert!(this.project_search_reachable()));
     // The palette has it where it works.
     show(&workspace, &mut visual, on("/work/proj"));
     visual.simulate_keystrokes("ctrl-k");

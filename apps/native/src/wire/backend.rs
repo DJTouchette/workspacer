@@ -194,20 +194,12 @@ impl EmbeddedClient {
 
 impl HubClient {
     /// Every call passes [`crate::topology::federation::route`]: one naming a
-    /// linked machine's session goes to `hub:<peer>/<method>` with the id that
-    /// machine knows, and its reply names the session the way this client
-    /// does. One a peer's session cannot take is refused before it is sent.
+    /// linked machine's session, or a folder or file there, goes to
+    /// `hub:<peer>/<method>` with the id or path that machine knows, and its
+    /// reply names them the way this client does. One the peer cannot take is
+    /// refused before it is sent.
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let routed = crate::topology::federation::route(method, params)?;
-        let reply = match self {
-            Self::Remote(client) => client.call(&routed.method, routed.params).await,
-            #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => {
-                let client = client.current();
-                timed(&routed.method, client.call(&routed.method, routed.params)).await
-            }
-        }?;
-        Ok(requalified(routed.host.as_deref(), reply))
+        self.send(method, params, None).await
     }
     async fn call_with_timeout(
         &self,
@@ -215,24 +207,37 @@ impl HubClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        let routed = crate::topology::federation::route(method, params)?;
-        let reply = match self {
-            Self::Remote(client) => {
+        self.send(method, params, Some(timeout)).await
+    }
+    async fn send(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value> {
+        let mut routed = crate::topology::federation::route(method, params)?;
+        let params = std::mem::take(&mut routed.params);
+        let sent = match (self, timeout) {
+            (Self::Remote(client), Some(timeout)) => {
                 client
-                    .call_with_timeout(&routed.method, routed.params, timeout)
+                    .call_with_timeout(&routed.method, params, timeout)
                     .await
             }
+            (Self::Remote(client), None) => client.call(&routed.method, params).await,
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => {
+            (Self::Embedded(client), Some(timeout)) => {
                 let client = client.current();
                 timed(
                     &routed.method,
-                    client.call_with_timeout(&routed.method, routed.params, timeout),
+                    client.call_with_timeout(&routed.method, params, timeout),
                 )
                 .await
             }
-        }?;
-        Ok(requalified(routed.host.as_deref(), reply))
+            #[cfg(feature = "rust-hub")]
+            (Self::Embedded(client), None) => {
+                let client = client.current();
+                timed(&routed.method, client.call(&routed.method, params)).await
+            }
+        };
+        match sent {
+            Ok(reply) => Ok(routed.answered(reply)),
+            Err(error) => Err(routed.failed(error)),
+        }
     }
     async fn topics(&self, topics: BTreeSet<String>) -> Result<()> {
         match self {
@@ -830,13 +835,6 @@ impl Backend {
             }));
         }
         Ok(reply)
-    }
-}
-
-fn requalified(host: Option<&str>, reply: Value) -> Value {
-    match host {
-        Some(host) => crate::topology::federation::requalify(host, reply),
-        None => reply,
     }
 }
 
