@@ -61,6 +61,14 @@ The retired Go `services/hub/internal/push` is historical only (see
   notifications in both `/m` and `/m-next` gets each notification once
   (whichever client subscribed last delivers). Separate iOS home-screen
   installs have separate storage, so they count as separate devices.
+- `prefs.sound`, `prefs.muted` (session ids, at most 200, oldest dropped) and
+  `prefs.quiet` (`from`/`to` in minutes of the day, `tz`, `offsetMin`; the same
+  times mean never) come from `/m-next` only. `/m` shares the device's row and
+  leaves them out, so an absent one keeps the row's old value
+  (`Preferences::over`); `/m-next` always sends all three, also to switch them
+  off. Nothing is held back for later: what a phone misses in its quiet hours
+  is in the app. `push.test` ignores quiet hours and mutes. `sound: false` puts
+  `silent: true` in the payload.
 - `push.list` (operator only) returns each row's `endpoint`, `tokenId`,
   `scope`, `host` (subscribed with the hub's own host token, not a pairing;
   the native list shows it as "This machine's token"), `created`, `revoked`, `service` (the push service host),
