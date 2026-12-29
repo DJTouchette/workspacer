@@ -6,6 +6,9 @@
 //! expires; this judges against the clock, so a row turns cold while you
 //! watch, and a timer redraws at the moment it does.
 use super::*;
+use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::Provider;
+use wks_native::topology::federation;
 use wks_native::usage::prompt_cache::PromptCache;
 
 /// The composer note speaks up from this context size. Below it a cold
@@ -38,12 +41,21 @@ pub(in crate::ui) fn now() -> i64 {
 }
 
 /// The session's cache once it has expired; `None` while warm, unknown, or
-/// while the session is working (its next request is already on its way).
+/// while the session is working (its next request is already on its way) or
+/// after a compaction: what it last sent is not what it sends next.
 pub(in crate::ui) fn cold(session: &Session, now: i64) -> Option<&PromptCache> {
     session
         .prompt_cache
         .as_ref()
         .filter(|cache| cache.cold_at(now) && !session.working())
+        .filter(|cache| !compacted_since(session, cache))
+}
+
+/// A compaction is dated in whole seconds, rounded down.
+fn compacted_since(session: &Session, cache: &PromptCache) -> bool {
+    session
+        .last_compact_at
+        .is_some_and(|at| at.saturating_add(999) >= cache.last_request_at)
 }
 
 /// "just now", "4m", "2h", "3d".
@@ -180,6 +192,7 @@ impl Workspace {
                 .occlude()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .px_3()
@@ -192,7 +205,8 @@ impl Workspace {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        // The buttons take the next line before it is squeezed.
+                        .min_w(px(220.))
                         .text_size(px(chrome::scale::META))
                         .line_height(gpui::relative(1.45))
                         .text_color(rgb(p.warning))
@@ -226,9 +240,33 @@ impl Workspace {
         )
     }
 
-    /// Buttons offered beside the cold-cache note's Dismiss: "Start fresh
-    /// from a summary" hands off to a new session seeded with a cheap-model
-    /// brief instead of resending the whole cold context.
+    /// What compacts `session` now, when something can: its driver, or for
+    /// Claude a `/compact` message, which a paused session starts again for.
+    /// Not a linked machine's paused session, which a message from here does
+    /// not wake, and no message to a Lookout or manager: the hub adds to it or
+    /// sends it to another conversation.
+    fn cold_compact(&self, session: &Session) -> Option<Action> {
+        let by_message =
+            (session.provider == Provider::Claude && !session.lookout && !session.wake_target)
+                .then_some(Action::CompactByMessage);
+        let linked = federation::host_of(session.id.as_str()).is_some();
+        let action = if session.stopped() {
+            by_message.filter(|_| self.paused(session) && !linked)?
+        } else if session.compacting || session.blocked() {
+            // Waiting for an answer, it is in the middle of a turn.
+            return None;
+        } else if session.provider == Provider::Claude && !session.transport.is_stream() {
+            by_message?
+        } else {
+            Action::Compact(String::new())
+        };
+        self.view.may_call(action.wire("").0).then_some(action)
+    }
+
+    /// Buttons offered beside the cold-cache note's Dismiss: "Compact"
+    /// shortens this conversation where it is; "Start fresh from a summary"
+    /// hands off to a new session seeded with a cheap-model brief instead of
+    /// resending the whole cold context.
     fn cold_note_actions(
         &self,
         session: &Session,
@@ -237,15 +275,31 @@ impl Workspace {
         if !session.provider.launchable() {
             return Vec::new();
         }
+        let can = self.view.shell.connected && !self.view.shell.busy && !self.demo;
+        let compact = self.cold_compact(session).map(|action| {
+            self.button("cold-compact", "Compact", can)
+                .debug_selector(|| "cold-compact".into())
+                .tooltip(|window, cx| {
+                    Tooltip::new(
+                        "Summarises this conversation in place, so later messages send less. \
+                         Writing the summary reads the whole context once more, without the cache.",
+                    )
+                    .build(window, cx)
+                })
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+                })
+                .into_any_element()
+        });
         let session = session.clone();
-        vec![
-            self.button("cold-start-fresh", "Start fresh from a summary", true)
-                .debug_selector(|| "cold-start-fresh".into())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_summary_handoff(&session, window, cx)
-                }))
-                .into_any_element(),
-        ]
+        let fresh = self
+            .button("cold-start-fresh", "Start fresh from a summary", true)
+            .debug_selector(|| "cold-start-fresh".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_summary_handoff(&session, window, cx)
+            }))
+            .into_any_element();
+        compact.into_iter().chain([fresh]).collect()
     }
 
     /// The expiry the pending redraw is for.

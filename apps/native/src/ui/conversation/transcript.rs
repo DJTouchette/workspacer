@@ -4,6 +4,7 @@ use crate::ui::sessions::{async_questions, changes_card};
 use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
+use wks_native::workspace::line_comments;
 use wks_native::{
     conversation::agent_message,
     conversation::link_updates::link_update,
@@ -682,7 +683,9 @@ impl Workspace {
             }
             content
         } else {
-            let images = self.sent_images(words);
+            // What a review comment quotes names no file of this message.
+            let (_, own) = line_comments::message::split(words);
+            let images = self.sent_images(own);
             self.schedule_previews(cx);
             match from {
                 Some(_) => self.sent_words(&key, words, &images, true, window, cx),
@@ -792,7 +795,7 @@ impl Workspace {
         parts
     }
 
-    /// A sent message's own content: its quotes, what it carried, and its
+    /// A sent message's own content: its review comments, its quotes, what it carried, and its
     /// words as typed with fenced code set apart.
     fn sent_words(
         &self,
@@ -809,6 +812,13 @@ impl Workspace {
             return vec![async_questions::render_reply(&replies, p).into_any_element()];
         }
         let mut parts = Vec::new();
+        let (comments, text) = line_comments::message::split(text);
+        if !comments.is_empty() {
+            parts.push(
+                self.render_sent_comments(key, &comments, cx)
+                    .into_any_element(),
+            );
+        }
         let (text, files) = content::attachments(text);
         let cwd = self.chat_cwd();
         let (shown, named): (Vec<_>, Vec<_>) = files
