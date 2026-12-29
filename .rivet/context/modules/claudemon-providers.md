@@ -636,6 +636,8 @@ a sandbox plus an approval policy (`codex/rpc.rs` `posture`):
 - A new `workspace` thread starts read only and its first turn opens the folder.
   Codex writes a folder down as trusted, in the user's `config.toml`, when a
   thread starts there able to write; that gives every later session in it more.
+  Its `config` leaves out the user's own `writable_roots`; a thread created at
+  another level keeps them after a live switch, which the chat then says.
 - `workspace` keeps `.git` read-only, so `git commit` is refused, and it refuses
   MCP tools that are not marked read-only (`send_message`, `spawn_agent`).
 

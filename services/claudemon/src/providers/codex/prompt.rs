@@ -638,6 +638,10 @@ pub(super) async fn run_session(
                         input.send_access(&out_tx, &mut req_id, tid, &policy);
                     }
                     aux.hold_goal(conv, &out_tx, thread_id.as_deref());
+                    // One created at that level leaves the user's extra folders out.
+                    if access != CodexAccess::Workspace {
+                        aux.check_extra_folders(&out_tx);
+                    }
                 }
             },
             control = status_rx.recv(), if status_open => match control {

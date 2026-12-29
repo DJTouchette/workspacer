@@ -141,6 +141,7 @@ enum Inflight {
     },
     GoalGet,
     GoalHold,
+    ExtraFolders,
     CollaborationList,
     Readiness,
     TerminalsList,
@@ -278,6 +279,22 @@ impl Extras {
                 .access
                 .as_ref()
                 .is_some_and(|access| access.thread_has_more())
+    }
+
+    fn own_folder_only(&self) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.get() == workspacer_kernel::CodexAccess::Workspace)
+    }
+
+    /// A thread keeps the extra folders of the user's own configuration when
+    /// it is switched to own folder only: codex has no request that takes them
+    /// back. Say so if there are any.
+    pub(super) fn check_extra_folders(&mut self, out_tx: &mpsc::UnboundedSender<Value>) {
+        if self.headless && self.own_folder_only() {
+            let params = json!({ "cwd": self.cwd });
+            self.send(out_tx, "config/read", params, Inflight::ExtraFolders);
+        }
     }
 
     /// Pause an active goal that would go on at a level taken away.
@@ -452,6 +469,26 @@ impl Extras {
                 Err(err) => tracing::debug!(session = %self.session_id, error = %err,
                     "codex thread/goal/get unavailable — no goal on the snapshot"),
             },
+            Inflight::ExtraFolders => {
+                let extra = result
+                    .ok()
+                    .and_then(|result| {
+                        let set =
+                            result.pointer("/config/sandbox_workspace_write/writable_roots")?;
+                        let set = set.as_array()?.iter().filter_map(Value::as_str);
+                        Some(set.collect::<Vec<_>>().join(", "))
+                    })
+                    .filter(|extra| !extra.is_empty() && self.own_folder_only());
+                if let Some(extra) = extra {
+                    self.notice(
+                        conv,
+                        format!(
+                            "Your Codex configuration also lets this session change files in {extra}. \
+                             A session started or forked at Own folder only leaves that out."
+                        ),
+                    );
+                }
+            }
             Inflight::GoalHold => {
                 if let Err(err) = result {
                     tracing::warn!(session = %self.session_id, error = %err, "codex goal pause refused");

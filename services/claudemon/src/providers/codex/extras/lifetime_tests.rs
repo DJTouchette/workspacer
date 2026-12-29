@@ -283,3 +283,23 @@ fn a_goal_or_review_waits_for_a_lower_level_to_reach_the_thread() {
     access.told(CodexAccess::ReadOnly);
     assert!(ask(&mut x, set("active")).0.is_some());
 }
+
+#[test]
+fn extra_folders_of_the_users_configuration_are_told_at_own_folder_only() {
+    let (store, conv, mut x, _) = setup(false);
+    let access = LiveCodexAccess::new(CodexAccess::Ask);
+    x.watch_access(access.clone(), true);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    x.check_extra_folders(&tx);
+    assert!(rx.try_recv().is_err(), "only at that level");
+    access.set(CodexAccess::Workspace);
+    for (roots, told) in [(json!([]), 0), (json!(["/srv"]), 1)] {
+        x.check_extra_folders(&tx);
+        let sent = rx.try_recv().unwrap();
+        assert_eq!(sent["method"], "config/read");
+        let answer = json!({"id":sent["id"],"result":{"config":
+            {"sandbox_workspace_write":{"writable_roots":roots}}}});
+        assert!(x.intercept(&answer, &store, &conv, &tx, Some("t")));
+        assert_eq!(notices(&conv), told);
+    }
+}

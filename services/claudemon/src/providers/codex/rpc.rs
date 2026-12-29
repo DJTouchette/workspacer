@@ -81,12 +81,17 @@ fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess, 
         params["approvalsReviewer"] = json!("user");
     }
     if access == CodexAccess::Workspace {
-        // The user's own `[sandbox_workspace_write]` may open more.
-        params["config"] = json!({
-            "sandbox_workspace_write.network_access": false,
-            "sandbox_workspace_write.writable_roots": [],
-        });
+        own_folder_only(params);
     }
+}
+
+/// The user's own `[sandbox_workspace_write]` may open more. Codex reads it as
+/// the thread is created; no later request takes it back.
+fn own_folder_only(params: &mut Value) {
+    params["config"] = json!({
+        "sandbox_workspace_write.network_access": false,
+        "sandbox_workspace_write.writable_roots": [],
+    });
 }
 
 /// The headless bootstrap `thread/start` (id 101) — this client creates the
@@ -100,6 +105,7 @@ pub(super) fn thread_start_request(cwd: &str, headless: bool, access: CodexAcces
     if headless && access == CodexAccess::Workspace {
         params["sandbox"] = json!("read-only");
         params["approvalPolicy"] = json!("never");
+        own_folder_only(&mut params);
     } else {
         state_thread_access(&mut params, headless, access, false);
     }
@@ -758,6 +764,17 @@ mod tests {
             let params = &thread_start_request("/w", true, access)["params"];
             assert_eq!(params["sandbox"], "read-only");
             assert_eq!(params["approvalPolicy"], approval);
+        }
+        let own = CodexAccess::Workspace;
+        for request in [
+            thread_start_request("/w", true, own),
+            thread_resume_request("th", true, own, true),
+        ] {
+            assert_eq!(
+                request["params"]["config"],
+                json!({"sandbox_workspace_write.network_access": false,
+                    "sandbox_workspace_write.writable_roots": []})
+            );
         }
     }
 
