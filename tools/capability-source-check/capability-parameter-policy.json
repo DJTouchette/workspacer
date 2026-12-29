@@ -1388,6 +1388,10 @@
       }
     },
     "launch.models": {
+      "test": {
+        "kind": "inert",
+        "reason": "starts the configured ACP agent acpAgent names now instead of answering from the cache, and quotes its stderr when it does not answer. Refused to anyone but the hub's owner; the command, arguments and environment still come from the config"
+      },
       "profileId": {
         "kind": "id",
         "reason": "names a stored launch profile whose account's model list to read. An unknown id lists the default login's models; the reply carries model ids and names, never the profile's folder, arguments or environment"

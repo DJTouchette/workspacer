@@ -267,6 +267,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "launch.spawn" => 360,
         // The agent ends, then that launch runs.
         "sessions.endAndResume" => 390,
+        // A tested ACP agent has 45 seconds to start; the engine's command
+        // has 75 (`command_timeout`).
+        "launch.models" => 80,
         // Inventory, preparation and the engine starting a CLI.
         "launch.prewarm" => 90,
         "launch.handoffAgentBrief" => 180,
