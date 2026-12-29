@@ -8,7 +8,7 @@
 // (`git.commit` and `git.push`, `branch` and `head`). Nothing is sent twice:
 // when an answer is lost, the folder is read again and says what became of it.
 import { call, can } from './bus.js';
-import { qualify, hubOf, online, readOnlyLookout, drafts, sessions } from './store.js';
+import { qualify, hubOf, linkedAs, online, readOnlyLookout, drafts, sessions } from './store.js';
 import { sendUnknown } from './actions.js';
 import { errText } from './util.js';
 import { notice } from './ui.js';
@@ -37,7 +37,7 @@ const works = new Map();
  *  markers in it; `taken`: the message of the last commit made;
  *  `shown`: a sheet draws it now. */
 export function workOf(s) {
-  const key = `commit:${hubOf(s)}:${s.cwd}`;
+  const hub = hubOf(s), key = `commit:${linkedAs.get(hub) ?? hub}:${s.cwd}`;
   let w = works.get(key);
   if (!w) works.set(key, w = { key, s, st: null, error: '', busy: '', said: null, markers: false, reads: 0, taken: '', shown: false, redraw() {} });
   w.s = s;

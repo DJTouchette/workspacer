@@ -101,7 +101,7 @@ function sessionRow(r, now) {
       <span class="l1"><span class="title">${esc(row.title)}</span>${when ? `<span class="when">${esc(when)}</span>` : ''}${row.working && !off ? spinner() : ''}${row.asks ? '<span class="dot t-warning"></span>' : ''}</span>
       <span class="l2">${badge(row.provider, row.model)}${where ? `<span class="host${gone ? ' off' : ''}">${ic('globe', 's12')}${esc(where)}</span>` : ''}${row.job ? `<span class="job">${ic('calendar', 's12')}Job</span>` : ''}` +
       `<span class="sep">·</span>${ic('folder', 's12')}<span class="pj">${esc(row.project)}</span>${row.coldAt && row.coldAt <= now ? `<span class="cold" title="Prompt cache expired">${ic('snowflake', 's12')}</span>` : ''}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}` +
-      `${row.midTurn && !off ? '' : `<span class="st t-${tone}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
+      `${row.midTurn && !off ? '' : `<span class="st t-${esc(tone)}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
     </button>
   </div>`;
 }
@@ -111,7 +111,7 @@ function subagentRow(c, parent, depth, at) {
     <div class="acts">${c.clear && !off && can('sidebar.clear', at) ? `<button class="clear" data-clear="${esc(JSON.stringify([c.clear]))}">${ic('eye-off', 's18')}Clear</button>` : ''}</div>
     <button class="row child" data-child-open="${esc(parent)}" data-agent="${esc(c.id)}" aria-label="${esc(c.title)}, ${esc(word)}">
       <span class="l1"><span class="title">${esc(c.title)}</span>${c.working && !off ? spinner() : ''}</span>
-      <span class="l2">${badge(c.provider, c.model)}${c.working && !off ? '' : `<span class="st t-${tone}">${esc(word)}</span>`}</span>
+      <span class="l2">${badge(c.provider, c.model)}${c.working && !off ? '' : `<span class="st t-${esc(tone)}">${esc(word)}</span>`}</span>
     </button>
   </div>`;
 }
@@ -147,8 +147,8 @@ function listBlocks(now = Date.now()) {
   for (const sec of shown.sections) {
     const words = `${esc(sec.label)}<span class="n">${sec.count}</span>`;
     parts.push(sec.collapsed === null
-      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${sec.id}"><span class="overline">${words}</span></div>`
-      : `<button class="secthead fold" data-fold="${sec.id}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
+      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${esc(sec.id)}"><span class="overline">${words}</span></div>`
+      : `<button class="secthead fold" data-fold="${esc(sec.id)}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
     for (const r of sec.rows) {
       parts.push(sessionRow(r, now));
       for (const c of r.row.subagents || []) parts.push(subagentRow(c, r.id, r.depth + 1, r.row.at));

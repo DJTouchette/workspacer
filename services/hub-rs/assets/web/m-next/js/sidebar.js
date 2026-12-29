@@ -84,8 +84,11 @@ const SECTIONS = {
   status: [['needsYou', 'NEEDS YOU'], ['working', 'WORKING'], ['inactive', 'INACTIVE']],
   triage: [['pinned', 'PINNED'], ['needsYou', 'NEEDS YOU'], ['working', 'WORKING'], ['idle', 'IDLE'], ['later', 'LATER'], ['done', 'DONE']],
 };
+const KNOWN = new Set(Object.values(SECTIONS).flat().map(([id]) => id));
 function placeIn(view, id, rows) {
   const has = (what) => rows.some(({ row }) => row[what]), { row: root } = rows[0];
+  // Another hub's word: only what this page draws itself.
+  if (!KNOWN.has(id)) return view === 'triage' ? 'idle' : 'inactive';
   if (view === 'triage') return id !== 'inactive' ? id : root.later ? 'later' : root.done ? 'done' : 'idle';
   if (id === 'pinned') return has('asks') || has('unseen') ? 'needsYou' : has('working') ? 'working' : 'inactive';
   return id === 'idle' || id === 'later' || id === 'done' ? 'inactive' : id;
@@ -98,6 +101,9 @@ function sortedBy(section, { lineage, rows }) {
   if (section === 'working') return time(root.startedAt || root.started_at || root.createdAt || root.created_at);
   return lineage.at || Math.max(0, ...rows.map((r) => time(session(r).lastActivity || session(r).updatedAt)));
 }
+/** What a machine reached as `hub` is called: by its own name where it is known
+ *  to be one of the phone's, '' for this page's own. */
+const hostOf = (hub, name) => (!linkedAs.has(hub) ? name : linkedAs.get(hub) ? machines.get(linkedAs.get(hub))?.name ?? name : '');
 let one = null, oneAt = '';
 /** `{view, sections, total, rows}`: this page's own list, or all as one. */
 function merged() {
@@ -127,8 +133,8 @@ function merged() {
         const own = lineage.rows.filter(({ id }) => from.get(id)?.key === key && doc.rows[id]);
         if (!own.length) continue;
         const top = own[0].depth;
-        const kin = own.map(({ id, depth }) => ({ id, depth: Math.max(0, depth - top), row: !key ? doc.rows[id]
-          : { ...doc.rows[id], at: key, linked: doc.rows[id].host || '', host: doc.rows[id].host || machines.get(key).name } }));
+        const kin = own.map(({ id, depth }) => ({ id, depth: Math.max(0, depth - top), row: { ...doc.rows[id], at: key, linked: doc.rows[id].host || '',
+          host: hostOf(hubOfRow(key, doc.rows[id]), doc.rows[id].host || (key ? machines.get(key).name : '')) } }));
         for (const r of kin) rows[r.id] = r.row;
         total += kin.length;
         const place = placeIn(view, sec.id, kin);
@@ -153,7 +159,7 @@ export function hosts() {
   const out = new Map();
   for (const m of machines.values()) out.set(m.name, m.connected);
   for (const [key, { doc }] of held) {
-    for (const h of list(doc && doc.hosts)) if (!(key === '' && linkedAs.has(h.name)) && !out.has(h.name)) out.set(h.name, h.reachable);
+    for (const h of list(doc && doc.hosts)) if (!linkedAs.has(key ? `${key}:${h.name}` : h.name) && !out.has(h.name)) out.set(h.name, h.reachable);
   }
   return [...out].map(([name, reachable]) => ({ name, reachable }));
 }
@@ -198,7 +204,7 @@ const marking = new Set();
 export function markSeen(id) {
   const row = rowOf(id);
   if (!row || !row.unseen || marking.has(id) || !can('sessionSeen.mark', row.at)) return;
-  const linked = row.at ? row.linked : row.host;
+  const linked = row.linked ?? row.host;
   marking.add(id);
   call(ownMethod(row.at, 'sessionSeen.mark'), { sessionId: linked ? `hub:${linked}/${id}` : id }).catch(() => {}).finally(() => marking.delete(id));
 }

@@ -3,7 +3,7 @@
 // grouped by project and searchable. Hidden sessions stay here with a badge
 // and their own tab; Delete removes a stopped one for good. An older hub's
 // sessions.recent still works, without paging or delete.
-import { bus, call, can, SPAWN_ANSWER_MS } from '../bus.js';
+import { bus, call, can, machineName, SPAWN_ANSWER_MS } from '../bus.js';
 import {
   sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, historyRow, forgetSession,
   historyAvailable, historyNext, historySearch, archiveReady,
@@ -173,7 +173,7 @@ export function mount(root, ctx, params) {
     for (const b of root.querySelectorAll('[data-tab]')) { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); }
     const groups = new Map();
     for (const r of rows()) {
-      const key = r.hub ? `${r.hub} · ${basename(r.cwd)}` : basename(r.cwd) || 'Other';
+      const key = r.hub ? `${machineName(r.hub)} · ${basename(r.cwd)}` : basename(r.cwd) || 'Other';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(r);
     }

@@ -113,6 +113,8 @@ onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
 onBus('unauthorized', () => { others.stop(); route(); });
 onBus('hello', () => others.start());
 onBus('paused', route);
+// Known only once read: with one of them there is more to show than the gate.
+onBus('other', () => { if (viewKey === 'machine' && machines.size) route(); });
 onBus('state', () => { if (!view) route(); });
 onBus('hello', () => changed());
 
@@ -215,6 +217,8 @@ document.addEventListener('visibilitychange', reloadIfUnseen);
 
 registerSW();
 route();
+// They wait for nothing here: this page's own machine may be the one that is off.
+if (bus.token) others.start();
 start().then((error) => {
   route();
   if (bus.token) others.start();

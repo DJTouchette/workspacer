@@ -35,10 +35,10 @@ const den = hub('den.tail1.ts.net', 'operator');
 const hubs = new Map([home, work, den].map((h) => [h.host, h]));
 /** What it lists: its own, and those of the hubs it is linked to. */
 const listed = (h) => [...h.fleet, ...Object.entries(h.links).flatMap(([host, l]) => (l.up && l.of.up ? l.of.fleet.map((r) => ({ ...r, host })) : []))];
-function answer(h, method, p) {
+function answer(h, method, p, linked = false) {
   const [, name, bare] = /^hub:([^/]+)\/(.+)$/.exec(method) || [];
-  if (name) { const l = h.links[name]; if (!l || !l.up || !l.of.up) throw new Error('peer is not connected'); return answer(l.of, bare, p); }
-  h.calls.push({ method, params: p });
+  if (name) { const l = h.links[name]; if (!l || !l.up || !l.of.up) throw new Error('peer is not connected'); return answer(l.of, bare, p, true); }
+  h.calls.push({ method, params: p, linked });
   switch (method) {
     case 'sessions.snapshots': return { rows: h.fleet, same: [], hashes: {} };
 
@@ -94,7 +94,7 @@ class FakeSocket {
   async opened() {
     await null;   // its handlers are set after it is made
     const h = this.hub, q = Object.fromEntries(this.url.searchParams);
-    const ok = h.up && (h === home || await proven(h, 'bus', { ...q, id: q.device }));
+    const ok = h.up && !(h.devices.held && this.url.searchParams.has('device')) && (h === home || await proven(h, 'bus', { ...q, id: q.device }));
     if (this.readyState === 3) return;
     if (!ok) { this.readyState = 3; if (this.onclose) this.onclose({ code: 1006 }); return; }
     this.readyState = 1;
@@ -109,13 +109,15 @@ class FakeSocket {
     if (f.op !== 'call' || !h.up) return;
     queueMicrotask(() => {
       if (!may(h, f.method.replace(/^hub:[^/]+\//, ''))) { this.frame({ op: 'error', id: f.id, error: 'scope may not call ' + f.method }); return; }
-      try { this.frame({ op: 'result', id: f.id, result: answer(h, f.method, f.params) }); } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); }
+      try { const result = answer(h, f.method, f.params); const say = () => this.frame({ op: 'result', id: f.id, result }); if (h.slow === f.method) setTimeout(say, 2000); else if (!h.mute) say(); } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); }
     });
   }
   close() { this.readyState = 3; }
 }
 const event = (h, type, data, from) => { for (const s of h.sockets) s.frame({ op: 'event', event: { type, data, ...(from ? { hub: from } : {}) } }); };
 function off(h) { h.up = false; for (const s of h.sockets.splice(0)) { s.readyState = 3; if (s.onclose) s.onclose({ code: 1006 }); } }
+
+const called = (h, method) => h.calls.filter((c) => c.method === method);
 
 // ── the browser ───────────────────────────────────────────────────────────
 const kept = new Map();
@@ -124,7 +126,7 @@ globalThis.indexedDB = { open() {
   const open = {}, soon = (fn) => queueMicrotask(() => fn && fn());
   open.result = { createObjectStore() {}, close() {}, transaction() {
     const tx = {}, done = (result) => { soon(() => soon(() => tx.oncomplete())); return { result }; };
-    tx.objectStore = () => ({ put: (r) => { kept.set(r.id, r); return done(); }, delete: (id) => { kept.delete(id); return done(); }, getAll: () => done([...kept.values()]) });
+    tx.objectStore = () => ({ put: (r) => { kept.set(r.id, r); return done(); }, delete: (id) => { kept.delete(id); return done(); }, get: (id) => { const asked = { result: kept.get(id) }; soon(() => { asked.onsuccess && asked.onsuccess(); soon(() => soon(() => tx.oncomplete())); }); return asked; }, getAll: () => done([...kept.values()]) });
     return tx;
   } };
   soon(() => { open.onupgradeneeded && open.onupgradeneeded(); open.onsuccess(); });
@@ -156,14 +158,22 @@ den.fleet = [row('d1', { mode: 'responding', ambientState: 'streaming', createdA
 home.links = { workpc: { up: true, of: work } };
 
 const bus = await load('bus.js'), others = await load('machines.js'), st = await load('store.js'), side = await load('sidebar.js'), outbox = await load('outbox.js');
+// A chat opened before any list has come: this hub knows nothing of it, and
+// says so after the list has told whose it is.
+home.slow = 'sessions.conversation';
+st.watchConversation('w1');
 await bus.start();
+st.watchConversation('w1');
 await others.start();
-await pass(500);
+await pass(3000);
+assert.equal(called(home, 'sessions.conversation').length, 1);
+assert.ok(called(work, 'sessions.conversation').length > 0, 'and read where it is');
+home.slow = '';
+st.watchConversation('');
 const list = (query = {}) => side.shownList(query).sections.map((s) => [s.id, s.rows.map((r) => r.id)]);
 const ids = (query) => list(query).flatMap(([, rows]) => rows).sort().join();
 const link = (h, code = 'good') => `https://${h.host}/m-next/#pair=${code}`;
 const key = (h) => [...bus.machines.values()].find((m) => m.url === 'https://' + h.host).key;
-const called = (h, method) => h.calls.filter((c) => c.method === method);
 
 assert.equal(ids(), 'h1,h2,w1,w2', 'its own and its linked machine\'s, as before');
 assert.equal(st.sessionHub.get('w1'), 'workpc');
@@ -243,6 +253,50 @@ assert.ok(work.asked.length > dialled);
 assert.equal(st.sessionHub.get('w1'), W, 'and from itself once it answers');
 assert.equal(ids(), 'd1,h1,h2,w1,w2');
 
+// ── a chat opened before its machine has told of it ───────────────────────
+{
+  st.watchConversation('d9');
+  await st.seed();
+  den.fleet.push(row('d9'));
+  await pass(30000);
+  assert.ok(called(den, 'sessions.conversation').some((c) => c.params.sessionId === 'd9'), 'read once it has');
+  den.fleet.pop();
+  st.watchConversation('');
+  await pass(30000);
+}
+
+// ── a chat, a message and a link while its machine is away ────────────────
+{
+  st.watchConversation('w1');
+  await pass(500);
+  // Its answer is lost: the message left, and nobody says what became of it.
+  work.mute = true;
+  outbox.submit('w1', 'only once');
+  await pass(50);
+  assert.equal(called(work, 'sessions.sendMessage').length, 1);
+  work.mute = false;
+  const reads = () => called(work, 'sessions.conversation').length;
+  work.devices.held = true;   // its own way is shut for a while
+  for (const s of work.sockets.splice(0)) { s.readyState = 3; s.onclose({ code: 1006 }); }
+  await pass(500);
+  assert.equal(st.sessionHub.get('w1'), 'workpc');
+  const before = reads();
+  await pass(30000);
+  assert.ok(reads() > before, 'the open chat is read through the link');
+  assert.equal(outbox.unsent('w1')[0].state, 'wait', 'the message waits for the machine that got it');
+  assert.equal(called(work, 'sessions.sendMessage').length, 1);
+  assert.equal(side.rowOf('w1').host, 'work', 'called the same either way');
+  assert.equal(ids({ host: 'work' }), 'w1,w2');
+  work.devices.held = false;
+  await pass(35000);
+  assert.equal(st.sessionHub.get('w1'), W);
+  const sent = called(work, 'sessions.sendMessage');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].params.uuid, sent[1].params.uuid, 'said again under the same id');
+  assert.equal(outbox.unsent('w1').length, 0);
+  st.watchConversation('');
+}
+
 // ── this page's own machine goes away ─────────────────────────────────────
 off(home);
 await pass(1000);
@@ -252,6 +306,31 @@ home.up = true;
 await pass(8000);
 assert.equal(st.online(st.sessions.get('h1')), true);
 assert.equal(ids(), 'd1,h1,h2,w1,w2');
+
+// ── a linked fleet is not read twice ──────────────────────────────────────
+{
+  await pass(1000);
+  home.calls.length = work.calls.length = 0;
+  await pass(120000);
+  const reads = called(work, 'sessions.snapshots');
+  assert.ok(reads.length > 0);
+  assert.ok(reads.every((c) => !c.linked), 'one heard from directly is not read through the link too');
+}
+
+// ── another page of this browser removed it, or paired it anew ────────────
+{
+  const rec = [...kept.values()].find((r) => r.url.includes('work.'));
+  kept.set(rec.id, { ...rec, device: 'newer' });
+  for (const s of work.sockets.splice(0)) { s.readyState = 3; s.onclose({ code: 1006 }); }
+  await pass(50);
+  assert.equal(kept.get(rec.id).device, 'newer', 'what another page kept stays');
+  kept.delete(rec.id);
+  bus.machines.get(W).drop();
+  await pass(50);
+  assert.ok(!kept.has(rec.id), 'and one it removed does not come back');
+  kept.set(rec.id, rec);
+  await pass(35000);
+}
 
 // ── revoked there, paired again, removed ──────────────────────────────────
 den.devices.clear();
