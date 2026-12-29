@@ -153,6 +153,8 @@ pub(in crate::ui) struct Extras {
     /// The access the user picked for a proposal, by its id, until they
     /// approve it.
     pub job_access_picks: HashMap<String, wks_native::launch::Permission>,
+    /// Likewise whether it works in a worktree of its own.
+    pub job_worktree_picks: HashMap<String, bool>,
     /// Unsent text, kept on disk.
     pub kept: crate::ui::sessions::kept_drafts::KeptDrafts,
     /// The provider setup terminal this window opened, until it ends and
@@ -518,6 +520,7 @@ impl Extras {
             queue_receipt: 0,
             job_confirm_remove: None,
             job_access_picks: HashMap::new(),
+            job_worktree_picks: HashMap::new(),
             kept: Default::default(),
             setup_terminal: None,
             opening_terminal: None,

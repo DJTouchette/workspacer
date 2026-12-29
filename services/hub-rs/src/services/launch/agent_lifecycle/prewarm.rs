@@ -178,6 +178,10 @@ impl Lifecycle {
             return skip("closing");
         }
         validate(&plan)?;
+        // The message it is for will be refused.
+        if super::worktree_taken_over(&plan).is_some() {
+            return skip("worktree-taken");
+        }
         let session = plan.session_id.clone();
         if self.record(&session).is_some_and(|r| {
             matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending

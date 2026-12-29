@@ -2269,3 +2269,68 @@ async fn a_review_starts_isolated_at_the_head_and_linked() {
     assert_eq!(reviews.links.lock().unwrap().len(), 2);
     fixture.coordinator.close().await;
 }
+
+/// A job's next run goes on in its last one's worktree, once nobody is in it.
+#[tokio::test]
+async fn a_job_reuses_its_worktree_when_its_last_session_is_over() {
+    let fixture = Fixture::new();
+    let run = async || {
+        let receipt = fixture
+            .coordinator
+            .spawn_sanitized(
+                json!({"cwd":fixture.project,"provider":"claude","label":"Tidy",
+                "jobId":"job-7","worktree":true,"requireWorktree":true,"reuseWorktree":true,
+                "trackTask":false}),
+            )
+            .await
+            .unwrap();
+        receipt["worktree"].clone()
+    };
+    let first = run().await;
+    assert_eq!(first["allocated"], true, "{first}");
+    let second = run().await;
+    assert_ne!(second["executionCwd"], first["executionCwd"]);
+    // Both sessions are over.
+    fixture.fake.plans.lock().unwrap().clear();
+    let third = run().await;
+    assert_eq!(third["reused"], true, "{third}");
+    assert_eq!(third["executionCwd"], first["executionCwd"]);
+
+    // A session a later run took the worktree from does not go on there, nor
+    // does one that would carry its conversation there.
+    let cwd = third["executionCwd"].as_str().unwrap().to_owned();
+    let launch = async |params: Value| {
+        fixture.fake.plans.lock().unwrap().clear();
+        let mut params = params;
+        params["cwd"] = json!(cwd);
+        params["provider"] = json!("claude");
+        fixture.coordinator.spawn_sanitized(params).await
+    };
+    let earlier = launch(json!({})).await.unwrap()["sessionId"].clone();
+    let git_dir = std::process::Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    let git_dir = String::from_utf8(git_dir.stdout).unwrap();
+    let file = std::path::Path::new(git_dir.trim()).join("workspacer-allocation.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["earlierSessions"] = json!([earlier]);
+    std::fs::write(&file, record.to_string()).unwrap();
+    for params in [
+        json!({"resumeSessionId":earlier}),
+        json!({"continuesFrom":earlier}),
+    ] {
+        let refused = launch(params).await.unwrap_err().to_string();
+        assert!(refused.contains("has taken its worktree"), "{refused}");
+    }
+    launch(json!({})).await.unwrap();
+
+    for params in [
+        json!({"cwd":fixture.project,"jobId":"job-7","reuseWorktree":true}),
+        json!({"cwd":fixture.project,"worktree":true,"reuseWorktree":true}),
+    ] {
+        let refused = fixture.coordinator.spawn_sanitized(params).await;
+        assert!(refused.unwrap_err().to_string().contains("reuseWorktree"));
+    }
+}

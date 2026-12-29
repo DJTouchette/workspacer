@@ -43,6 +43,7 @@ function details(j) {
   if (a.kind === 'spawn') {
     const s = a.spawn || {};
     rows.push(['Agent in', s.cwd || '']);
+    if (s.worktree === true) rows.push(['Worktree', 'In a worktree of its own, not in this folder']);
     const using = ['provider', 'model', 'effort'].map((k) => s[k]).filter(Boolean);
     if (using.length) rows.push(['Using', using.join(' · ')]);
     const mode = j.access && j.access.mode;

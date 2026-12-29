@@ -19,6 +19,8 @@ use workspacer_kernel::ProjectPath;
 pub mod artifact_cleanup;
 #[path = "worktrees/artifact_cleanup_scheduler.rs"]
 pub mod artifact_cleanup_scheduler;
+#[path = "worktrees/reuse.rs"]
+pub(crate) mod reuse;
 
 /// `branch.<name>.<this>`: made from a pull request under review.
 const FOREIGN_KEY: &str = "workspacerForeign";
@@ -280,7 +282,8 @@ impl Worktrees {
         self.create_from(params, None, report).await
     }
     /// `review`: check out this commit instead of the project's own.
-    /// `params.base` is where the branch starts ([`super::git::start`]).
+    /// `params.base` is where the branch starts ([`super::git::start`]);
+    /// `params.job` the job it is for, which may take it again ([`reuse`]).
     async fn create_from(
         &self,
         params: Value,
@@ -445,6 +448,9 @@ impl Worktrees {
             }
             drop(turn);
             let mut allocation = allocation(&destination, &root)?;
+            if let Some(job) = params[reuse::JOB].as_str() {
+                allocation[reuse::JOB] = json!(job);
+            }
             atomic_json(
                 &own.join(artifact_cleanup::WORKTREE_ALLOCATION),
                 &allocation,
@@ -520,6 +526,7 @@ impl Worktrees {
             bail!("{path} is outside the worktree folder {}", root.display());
         }
         let argument = paths::git_argument(&destination)?;
+        let kept = reuse::kept_record(&project, &destination).await;
         // Only the record of the folder that is gone; git asks for no less
         // before it takes the path again.
         if registered {
@@ -542,6 +549,9 @@ impl Worktrees {
                 .await
                 .unwrap_or_default()
         );
+        for (key, value) in kept {
+            allocation[key] = value;
+        }
         if paths::contained(&destination, &root) {
             atomic_json(&record, &allocation, true)?;
         }
@@ -735,17 +745,21 @@ async fn reserve(destination: &Path) -> Result<(PathBuf, Reservation)> {
     let (own, _) = linked(destination)
         .await?
         .ok_or_else(|| anyhow!("allocated path is not a linked worktree"))?;
+    Ok((own, hold(destination)?))
+}
+
+/// Hold the worktree at `destination` for a launch.
+fn hold(destination: &Path) -> Result<Reservation> {
     let admission = destination
         .to_str()
         .map(WorktreeAdmission::acquire)
         .transpose()?
         .flatten()
         .ok_or_else(|| anyhow!("allocated path has no admission fence"))?;
-    let reservation = Reservation {
+    Ok(Reservation {
         cwd: destination.to_owned(),
         _admission: admission,
-    };
-    Ok((own, reservation))
+    })
 }
 
 /// The record that says this hub made the worktree at `destination`.
