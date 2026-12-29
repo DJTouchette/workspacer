@@ -156,6 +156,7 @@ bundled_icons!(
     "lucide/trash-2.svg",
     "lucide/mouse-pointer-2.svg",
     "lucide/ellipsis.svg",
+    "lucide/square-dashed-mouse-pointer.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -444,6 +445,7 @@ actions!(
         RefEnter,
         RefClose,
         ModelMenuClose,
+        PickCancel,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -614,6 +616,9 @@ pub fn bind_keys(cx: &mut App) {
         // in it, ahead of the search field's own Escape.
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu > Input")),
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu")),
+        // The comment on a picked element, the same way.
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick > Input")),
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
