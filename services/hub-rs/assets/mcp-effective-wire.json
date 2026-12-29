@@ -3050,6 +3050,46 @@
           }
         }
       }
+    },
+    "pull_request_check_log": {
+      "type": "pullRequestCheckLogIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "before": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "check": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "lines": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "rerun_pull_request_check": {
+      "type": "rerunPullRequestCheckIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "check": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
     }
   }
 }

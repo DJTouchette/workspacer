@@ -7,6 +7,7 @@ use super::{
     project_git,
     remote::Kind,
 };
+use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_kernel::ProjectPath;
@@ -45,10 +46,12 @@ pub(crate) async fn fake(reply: Reply) -> (Service, Arc<Mutex<Vec<Seen>>>) {
             };
             let (status, value) = reply(&request);
             log.lock().unwrap().push(request);
-            (
-                axum::http::StatusCode::from_u16(status).unwrap(),
-                axum::Json(value),
-            )
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            // `{"raw": text}` is answered as that text, as a log is.
+            match value["raw"].as_str() {
+                Some(text) => (status, text.to_owned()).into_response(),
+                None => (status, axum::Json(value)).into_response(),
+            }
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
