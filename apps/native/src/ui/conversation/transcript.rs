@@ -1265,14 +1265,11 @@ impl Workspace {
                         "{} · {} · {}",
                         tool.category(),
                         wks_native::conversation::tool_preview::overview(&tool.name, &tool.input),
-                        if row.decision.as_ref().is_some_and(|d| d.denied()) {
-                            "Denied"
-                        } else if tool.is_error {
-                            "Failed"
-                        } else if tool.complete {
-                            "Completed"
-                        } else {
-                            "Awaiting result"
+                        match row.decision.as_ref().filter(|d| d.denied()) {
+                            Some(decision) => decision.verdict(),
+                            None if tool.is_error => "Failed".into(),
+                            None if tool.complete => "Completed".into(),
+                            None => "Awaiting result".into(),
                         }
                     ))
                     .children(lead)

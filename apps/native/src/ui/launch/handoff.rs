@@ -195,7 +195,7 @@ impl Workspace {
         sent.is_ok()
     }
 
-    /// A provider switch took: what was typed and attached for the earlier
+    /// A provider switch took: what was typed, quoted and attached for the earlier
     /// session, and not sent, is the new one's.
     pub(in crate::ui) fn carry_draft(
         &mut self,
@@ -244,6 +244,12 @@ impl Workspace {
         if let Some(files) = self.extras.attachments.remove(from) {
             let kept = self.extras.attachments.entry(to.to_string()).or_default();
             kept.extend(files);
+        }
+        if let Some(mut quotes) = self.extras.quotes.remove(from) {
+            let kept = self.extras.quotes.entry(to.to_string()).or_default();
+            kept.retain(|quote| !quotes.contains(quote));
+            quotes.append(kept);
+            *kept = quotes;
         }
         self.keep_drafts_soon(cx);
     }

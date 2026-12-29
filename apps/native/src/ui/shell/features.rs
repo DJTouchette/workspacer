@@ -1215,7 +1215,7 @@ impl Workspace {
                 let unfinished = s
                     .last_turn
                     .as_ref()
-                    .filter(|turn| turn.outcome.errored() && old.last_turn.is_none());
+                    .filter(|turn| turn.outcome.fell_short() && old.last_turn.is_none());
                 if (title == wks_native::sessions::session::WORK_COMPLETED || unfinished.is_some())
                     && (!s.parent_session_id.as_str().is_empty()
                         || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))

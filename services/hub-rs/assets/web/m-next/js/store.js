@@ -369,7 +369,8 @@ export const providerOf = (s) => (s && s.provider) || 'claude';
 /** What a session is doing, in the words the session list uses. The snapshot
  *  says what it does this moment; what else a word depends on (agents it
  *  waits on, a failed start, a finish nobody opened) only the hub's row says. */
-const REST = new Set(['Idle', 'Ended', 'Paused', 'Finished', 'Agents working', 'Background task', 'Couldn’t start']);
+const REST = new Set(['Idle', 'Ended', 'Paused', 'Finished', 'Agents working', 'Background task', 'Couldn’t start',
+  'Failed', 'Limit', 'Interrupted', 'Blocked', 'Stopped']);
 export function status(s) {
   const now = snapshotStatus(s), row = REST.has(now.label) && rowOf(s.sessionId);
   return row && REST.has(row.status) ? { ...now, label: row.status, tone: row.tone } : now;
@@ -1251,7 +1252,7 @@ const tsOf = (it) => {
   const t = raw ? Date.parse(raw) : NaN;
   return Number.isFinite(t) ? t : 0;
 };
-const OUTCOMES = new Set(['allowed', 'allowed_always', 'denied', 'answered', 'declined']);
+const OUTCOMES = new Set(['allowed', 'allowed_always', 'denied', 'answered', 'declined', 'blocked']);
 /** A `decision` item (claudemon session/conversation/decisions.rs) as the page
  *  shows it, or null for one this page cannot word. It never says who decided. */
 function decisionOf(it, at) {

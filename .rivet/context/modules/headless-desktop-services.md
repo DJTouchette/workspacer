@@ -45,6 +45,25 @@ run under the native app's `--local` mode and `workspacer serve`, and not in a
 native app attached to someone else's hub. Both read `config.yaml` each pass.
 Without a configuration directory neither starts.
 
+Keeping the computer awake (`agents.keepAwake`, off unless `true`) is
+`services/topology/keep_awake/`: every 10 seconds the engine's own rows, the
+running job commands, the scripts in the work queue and the launches being prepared decide whether to hold a
+sleep lock, let go 60 seconds after the last work. It starts with Topology, as
+it needs the jobs, and only with an engine. What it does not count, on purpose:
+a session waiting on a card, a turn with `quiet_since` over 30 minutes ago, a
+Codex turn with more than 30 minutes of rest left, a session whose row did not
+change for 4 hours (a hanging command: `quiet_since` is never set for one), a
+background task over 4 hours old (a forgotten dev server reads like a build), a
+linked machine's sessions, a mode of `unknown` (a terminal keeps it forever).
+
+On Linux the lock is `systemd-inhibit --what=sleep`, **never `idle`**: hypridle
+(Omarchy) and the desktops stop their screen lock too on an `idle` lock. Since
+systemd 257 a `block` lock also binds the user who took it, so their own
+`systemctl suspend` is refused (before 257 it is not, so the lock does little); `block-weak` would let hypridle's through too.
+logind ignores sleep locks for the lid (`LidSwitchIgnoreInhibited=yes`). The
+lock ends with the hub, however that dies: the helper is `cat` on a pipe.
+`server.keepAwakeWhileWaiting` is something else: a cloud host's traffic.
+
 When no host has registered `notifications.post`, the Rust services install a
 handler that validates the documented fields and publishes them as a
 `notifications.posted` event (`notification_event` in `services/shell/mod.rs`), the topic
