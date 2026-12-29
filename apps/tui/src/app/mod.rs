@@ -497,6 +497,7 @@ impl App {
             bus: self.bus.clone(),
             transport: self.transport,
             hub: None,
+            worktree: false,
         }
     }
 

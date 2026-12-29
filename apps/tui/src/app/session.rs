@@ -170,6 +170,7 @@ impl App {
             bus: self.bus.clone(),
             transport,
             hub: None,
+            worktree: false,
         }
     }
 
@@ -603,12 +604,14 @@ impl App {
     }
 
     /// Record a launch being asked for (see [`App::launches`]).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn remember_launch(
         &mut self,
         proposed: &str,
         cwd: &str,
         provider: &Provider,
         profile: Option<&Profile>,
+        worktree: bool,
         initial_prompt: Option<String>,
         prompt_rides: bool,
     ) {
@@ -627,6 +630,7 @@ impl App {
                     cwd: cwd.to_string(),
                     profile_idx,
                     provider_idx,
+                    worktree,
                     completions: Vec::new(),
                     initial_prompt,
                     relaunch_of: None,

@@ -171,17 +171,15 @@ pub(super) fn failed_launch_lines(
         "not confirmed" => ("Not confirmed", t.bad),
         _ => ("Not confirmed: it may still start", t.warn),
     };
-    let mut lines = vec![
-        Line::from(Span::styled(
-            crate::types::truncate(&format!("{head} in {}", launch.cwd), w),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(Span::styled(
-            crate::types::truncate(&failure.reason, w),
-            Style::default().fg(t.dim),
-        )),
-        Line::raw(""),
-    ];
+    let mut lines = vec![Line::from(Span::styled(
+        crate::types::truncate(&format!("{head} in {}", launch.cwd), w),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ))];
+    // The cause is often at its end, behind a path.
+    for line in wrap(&failure.reason, w).into_iter().take(6) {
+        lines.push(Line::from(Span::styled(line, Style::default().fg(t.dim))));
+    }
+    lines.push(Line::raw(""));
     if let Some(prompt) = failure.prompt_maybe_sent.as_deref() {
         for part in [
             "Its first message went with the launch",

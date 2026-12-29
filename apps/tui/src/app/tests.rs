@@ -2415,7 +2415,7 @@ fn starting_id(app: &App) -> String {
 async fn a_launch_is_shown_starting_and_focused_before_the_daemon_answers() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
 
     let id = starting_id(&app);
     assert_eq!(
@@ -2459,7 +2459,7 @@ async fn a_launch_is_shown_starting_and_focused_before_the_daemon_answers() {
 #[tokio::test]
 async fn a_launch_the_hub_renamed_moves_to_the_real_id() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
 
     app.apply_msg(AppMsg::Agents(vec![agent_cwd("real", "/w", "input")]));
@@ -2488,7 +2488,7 @@ async fn a_launch_the_hub_renamed_moves_to_the_real_id() {
 async fn a_refused_launch_keeps_its_row_marked() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
     app.close_chat();
 
@@ -2528,6 +2528,7 @@ async fn a_resume_is_not_shown_under_a_new_row() {
     app.spawn_agent_in(
         "/repo".into(),
         crate::profiles::Profile::default_profile(),
+        false,
         None,
         Some("s1".into()),
     );
@@ -2678,7 +2679,7 @@ fn key(app: &mut App, code: crossterm::event::KeyCode) {
 async fn confirming_a_launch_being_typed_into_keeps_the_composer() {
     for renamed in [false, true] {
         let mut app = test_app();
-        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
         let proposed = starting_id(&app);
         app.insert_mode = true;
         app.input = "hel".into();
@@ -2712,7 +2713,7 @@ async fn confirming_a_launch_being_typed_into_keeps_the_composer() {
 async fn a_renamed_launch_in_an_unfocused_split_keeps_its_tile() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
     app.tiles = vec![proposed.clone(), "s0".into()];
     app.tile_focus = 1;
@@ -2738,7 +2739,7 @@ async fn a_launch_in_flight_is_not_asked_about_and_a_message_waits_for_it() {
     let mut app = test_app();
     let (cm, mut rx) = recording_claudemon().await;
     app.claudemon = cm;
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
     assert_eq!(app.chat_mode, ChatMode::Transcript, "a stream row");
 
@@ -2786,7 +2787,7 @@ async fn an_unanswered_launch_is_taken_back_at_its_deadline() {
     let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
     app.tx = tx;
     app.launch_deadline = std::time::Duration::from_millis(100);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
 
     let failed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -2939,6 +2940,7 @@ async fn a_launch_in_flight_cannot_be_attached_to_or_inserted_into() {
     app.spawn_agent_in(
         "/w".into(),
         crate::profiles::Profile::default_profile(),
+        false,
         None,
         None,
     );
@@ -3133,7 +3135,12 @@ fn a_profile() -> crate::profiles::Profile {
 async fn a_failed_launch_keeps_its_text_where_the_user_was_typing() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
+    app.spawn_managed_agent_in(
+        Provider::Codex,
+        "/w".into(),
+        false,
+        Some("the prompt".into()),
+    );
     let proposed = starting_id(&app);
     app.insert_mode = true;
     app.input = "held".into();
@@ -3178,7 +3185,7 @@ async fn a_failed_launch_keeps_its_text_where_the_user_was_typing() {
 #[tokio::test]
 async fn a_failed_launch_clears_a_pending_chord() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let proposed = starting_id(&app);
     let leader = app.keymap.leader();
     app.pending_keys.push(leader);
@@ -3190,11 +3197,49 @@ async fn a_failed_launch_clears_a_pending_chord() {
 /// Relaunching is `S` on the row: the form opens then, prefilled and holding
 /// the text, and replaces the row only when submitted. Dismissing is `X`
 /// (twice while it holds text). "New agent" is always a blank form.
+/// The choice needs a hub, starts off, and outlives a launch that failed.
+#[tokio::test]
+async fn the_spawn_form_offers_a_worktree_where_there_is_a_hub() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    let mut app = test_app();
+    app.open_spawn();
+    app.handle_key(ctrl_t);
+    assert!(!app.spawn_form.as_ref().unwrap().worktree);
+    assert!(app.toast().unwrap().contains("hub"));
+
+    let (client, _events) = crate::bus::BusClient::connect("ws://127.0.0.1:9/bus".into(), None);
+    app.set_bus(Some(client));
+    app.profiles = vec![a_profile()];
+    app.open_spawn();
+    let cwd = app.spawn_form.as_ref().unwrap().cwd.clone();
+    app.handle_key(ctrl_t);
+    let form = app.spawn_form.as_ref().unwrap();
+    assert!(form.worktree && form.cwd == cwd);
+    app.handle_key(KeyEvent::from(KeyCode::Enter));
+    let proposed = starting_id(&app);
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed: proposed.clone(),
+        error: "not a git repository".into(),
+        timed_out: false,
+    });
+    app.relaunch(&proposed);
+    assert!(app.spawn_form.as_ref().unwrap().worktree);
+    app.spawn_form = None;
+    app.open_spawn();
+    assert!(!app.spawn_form.as_ref().unwrap().worktree);
+}
+
 #[tokio::test]
 async fn relaunch_and_dismiss_are_explicit_and_a_new_agent_is_blank() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
+    app.spawn_managed_agent_in(
+        Provider::Codex,
+        "/w".into(),
+        false,
+        Some("the prompt".into()),
+    );
     let proposed = starting_id(&app);
     refuse(&mut app, &proposed, false);
     assert!(!app.insert_mode);
@@ -3244,7 +3289,7 @@ async fn relaunch_and_dismiss_are_explicit_and_a_new_agent_is_blank() {
     assert!(app.input.is_empty() && !app.drafts.contains_key(&again));
 
     // With nothing in it, one X.
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let empty = in_flight(&app);
     refuse(&mut app, &empty, false);
     press(&mut app, 'X');
@@ -3261,7 +3306,13 @@ async fn relaunch_and_dismiss_are_explicit_and_a_new_agent_is_blank() {
 async fn a_launch_prompt_is_never_lost_or_sent_twice() {
     // Claude, refused: back in the composer.
     let mut app = test_app();
-    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    app.spawn_agent_in(
+        "/c".into(),
+        a_profile(),
+        false,
+        Some("claude prompt".into()),
+        None,
+    );
     let p = in_flight(&app);
     refuse(&mut app, &p, false);
     assert_eq!(app.input, "claude prompt");
@@ -3269,7 +3320,13 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
     // Claude, timed out, then listed under the proposed id: the chat becomes
     // the agent's, its composer holding the prompt, unsent.
     let mut app = test_app();
-    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    app.spawn_agent_in(
+        "/c".into(),
+        a_profile(),
+        false,
+        Some("claude prompt".into()),
+        None,
+    );
     let p = in_flight(&app);
     refuse(&mut app, &p, true);
     assert_eq!(app.input, "claude prompt");
@@ -3282,7 +3339,13 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
     // Timed out and never listed: after a while it reads "not confirmed",
     // the prompt still in its composer.
     let mut app = test_app();
-    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    app.spawn_agent_in(
+        "/c".into(),
+        a_profile(),
+        false,
+        Some("claude prompt".into()),
+        None,
+    );
     let p = in_flight(&app);
     refuse(&mut app, &p, true);
     let failure = app.launches.get_mut(&p).unwrap().failure.as_mut().unwrap();
@@ -3298,7 +3361,12 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
     // possibly delivered, and `p` puts it in the composer.
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s0", "/m", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode along".into()));
+    app.spawn_managed_agent_in(
+        Provider::Codex,
+        "/m".into(),
+        false,
+        Some("rode along".into()),
+    );
     let p = in_flight(&app);
     app.launches.get_mut(&p).unwrap().prompt_rides = true;
     refuse(&mut app, &p, true);
@@ -3333,7 +3401,12 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
 
     // `p` before the launch turns up: it may still have arrived.
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode along".into()));
+    app.spawn_managed_agent_in(
+        Provider::Codex,
+        "/m".into(),
+        false,
+        Some("rode along".into()),
+    );
     let p = in_flight(&app);
     app.launches.get_mut(&p).unwrap().prompt_rides = true;
     refuse(&mut app, &p, true);
@@ -3353,7 +3426,12 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
         app.toast()
     );
     // A refused bus launch delivered nothing: the prompt comes back.
-    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("refused one".into()));
+    app.spawn_managed_agent_in(
+        Provider::Codex,
+        "/m".into(),
+        false,
+        Some("refused one".into()),
+    );
     let p = in_flight(&app);
     app.launches.get_mut(&p).unwrap().prompt_rides = true;
     refuse(&mut app, &p, false);
@@ -3428,7 +3506,7 @@ async fn a_direct_managed_launch_is_confirmed_before_its_slow_first_message() {
     let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
     app.tx = tx;
     app.launch_deadline = std::time::Duration::from_millis(100);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("first".into()));
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, Some("first".into()));
     let p = in_flight(&app);
     assert!(!app.launches[&p].prompt_rides, "no bus here");
     let answered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -3466,7 +3544,7 @@ async fn a_launchs_first_message_is_sent_before_the_one_held_for_it() {
     let mut app = test_app();
     let (cm, mut rx) = spawning_claudemon(false).await;
     app.claudemon = cm;
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     app.launch_held.insert(p.clone(), "second".into());
     app.apply_msg(AppMsg::Spawned {
@@ -3493,7 +3571,7 @@ async fn a_launchs_first_message_is_sent_before_the_one_held_for_it() {
 #[tokio::test]
 async fn a_timed_out_launch_is_matched_only_by_its_own_id() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     app.insert_mode = true;
     app.input = "typed".into();
@@ -3525,7 +3603,7 @@ async fn a_timed_out_launch_is_matched_only_by_its_own_id() {
 
     // Never listed under its id: "not confirmed" once it has settled.
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     refuse(&mut app, &p, true);
     app.apply_msg(AppMsg::Agents(vec![elsewhere.clone()]));
@@ -3544,7 +3622,7 @@ async fn a_timed_out_launch_is_matched_only_by_its_own_id() {
 #[tokio::test]
 async fn a_relaunch_is_never_sent_for_a_launch_that_started() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("hi".into()));
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, Some("hi".into()));
     let p = in_flight(&app);
     refuse(&mut app, &p, true);
     press(&mut app, 'S');
@@ -3574,7 +3652,7 @@ async fn a_relaunch_is_never_sent_for_a_launch_that_started() {
 
     // A form whose launch is no longer a failed one does not submit.
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     refuse(&mut app, &p, true);
     press(&mut app, 'S');
@@ -3590,7 +3668,7 @@ async fn a_relaunch_is_never_sent_for_a_launch_that_started() {
 #[tokio::test]
 async fn a_relaunch_that_cannot_launch_keeps_the_row() {
     let mut app = test_app();
-    app.spawn_agent_in("/c".into(), a_profile(), Some("kept".into()), None);
+    app.spawn_agent_in("/c".into(), a_profile(), false, Some("kept".into()), None);
     let p = in_flight(&app);
     refuse(&mut app, &p, false);
     press(&mut app, 'S');
@@ -3611,7 +3689,7 @@ async fn a_relaunch_that_cannot_launch_keeps_the_row() {
 async fn a_renamed_launch_appends_its_text_to_the_real_ids() {
     // Its chat open: the real id's draft comes first in the composer.
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     assert_eq!(app.composer_for.as_deref(), Some(p.as_str()));
     app.input = "mine".into();
@@ -3627,7 +3705,7 @@ async fn a_renamed_launch_appends_its_text_to_the_real_ids() {
 
     // Its chat not open: the drafts are joined.
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     app.input = "mine".into();
     app.close_chat();
@@ -3649,7 +3727,7 @@ async fn a_renamed_launch_appends_its_text_to_the_real_ids() {
 #[tokio::test]
 async fn dismissing_a_launch_whose_first_message_may_have_gone_asks_twice() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode".into()));
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), false, Some("rode".into()));
     let p = in_flight(&app);
     app.launches.get_mut(&p).unwrap().prompt_rides = true;
     refuse(&mut app, &p, true);
@@ -3668,7 +3746,7 @@ async fn x_in_the_list_dismisses_a_failed_launch_and_stops_nothing() {
     let (cm, mut rx) = recording_claudemon().await;
     app.claudemon = cm;
     app.set_agents(vec![agent_cwd("live", "/repo", "input")]);
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     refuse(&mut app, &p, false);
     app.view = View::List;
@@ -3788,7 +3866,7 @@ async fn quitting_with_unsent_text_or_failed_launches_asks_first() {
     assert!(app.should_quit);
 
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), false, None);
     let p = in_flight(&app);
     refuse(&mut app, &p, false);
     ctrl(&mut app, 'c');

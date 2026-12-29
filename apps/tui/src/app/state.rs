@@ -216,6 +216,8 @@ pub struct SpawnForm {
     /// can actually launch, NOT the full vocabulary. 0 is claude whenever
     /// claude is installed (the default PTY path).
     pub provider_idx: usize,
+    /// Run it in a git worktree of its own (see [`crate::bus::Driver::worktree`]).
+    pub worktree: bool,
     /// Candidate directory names from the last `tab` completion, shown under the
     /// field when the path is ambiguous. Cleared on any edit.
     pub completions: Vec<String>,

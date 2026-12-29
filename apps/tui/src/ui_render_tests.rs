@@ -221,6 +221,7 @@ fn every_overlay_changes_what_is_drawn() {
         cwd: "/tmp/alpha".into(),
         profile_idx: 0,
         provider_idx: 0,
+        worktree: false,
         completions: Vec::new(),
         initial_prompt: None,
         relaunch_of: None,
@@ -490,6 +491,7 @@ fn overlays() -> Vec<Overlay> {
                 cwd: "/tmp/alpha".into(),
                 profile_idx: 0,
                 provider_idx: 0,
+                worktree: false,
                 completions: Vec::new(),
                 initial_prompt: None,
                 relaunch_of: None,
@@ -948,6 +950,7 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
             cwd: "/tmp/alpha".into(),
             profile_idx: 0,
             provider_idx: 0,
+            worktree: false,
             completions: Vec::new(),
             initial_prompt: Some("the prompt".into()),
             relaunch_of: Some("p".into()),
@@ -964,6 +967,18 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
 /// A failed launch's chat says what happened to it, in which directory, and
 /// (when its first message rode the request) that the message may have been
 /// delivered, above the composer that holds the rest.
+#[tokio::test]
+async fn the_spawn_form_says_whether_the_agent_gets_a_worktree() {
+    let mut app = test_app();
+    app.handle_key(crossterm::event::KeyCode::Char('c').into());
+    assert!(!joined(&mut app).contains("worktree"), "no hub to make one");
+    let (client, _events) = crate::bus::BusClient::connect("ws://127.0.0.1:9/bus".into(), None);
+    app.set_bus(Some(client));
+    assert!(joined(&mut app).contains("worktree no  works in the folder itself · ctrl-t"));
+    app.spawn_form.as_mut().unwrap().worktree = true;
+    assert!(joined(&mut app).contains("worktree yes  a branch and a folder of its own · ctrl-t"));
+}
+
 #[test]
 fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
     let mut app = test_app();
@@ -988,6 +1003,7 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
         cwd: "/w".into(),
         profile_idx: 0,
         provider_idx: 0,
+        worktree: false,
         completions: Vec::new(),
         initial_prompt: None,
         relaunch_of: None,

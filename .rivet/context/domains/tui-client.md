@@ -109,6 +109,11 @@ become upgrade-required errors; do not restore an untracked client-side `/model`
 write. New Claude launches carry the TUI's configured transport explicitly.
 Provider permission choices are launch configuration, not Workspacer tool grants.
 
+The spawn form's worktree choice is `Driver::worktree`: it sends `worktree` with
+`requireWorktree`, so the hub refuses rather than falling back to the project's
+folder, and an older hub that fell back anyway has its agent stopped
+(`Driver::got_worktree`), as the CLI does. The base is the hub's default.
+
 `federation.rs` seeds/reseeds peer fleets, accepts sparse rows, preserves richer
 fields and keeps offline tombstones. Live summaries exclude stopped backlog.
 Remote model/message/signal operations qualify to the owner. Remote answers
