@@ -1168,7 +1168,7 @@ fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) 
     );
     let mut text = format!(
         "You continue the work of an agent on {place}. Its project folder was copied to {}, on the new branch {}, with every uncommitted change. Paths in its notes below may be paths on that computer.",
-        arrived.folder.display(),
+        paths::plain_path(&arrived.folder.to_string_lossy()),
         arrived.branch,
     );
     let behind = stays_behind(stays);

@@ -17,7 +17,10 @@ use crate::{
     Handle,
     federation::Routes,
     protocol::Event,
-    services::scheduling::work_queue::project_links::{resolve, same_path},
+    services::{
+        platform::paths,
+        scheduling::work_queue::project_links::{resolve, same_path},
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -923,7 +926,7 @@ impl Driver {
         }
         self.change(id, |row| {
             row.sent_bytes = size;
-            row.folder = Some(landed.folder.display().to_string());
+            row.folder = Some(paths::plain_path(&landed.folder.to_string_lossy()));
             row.branch = Some(landed.branch);
             if landed.subfolder_missing {
                 row.notes.push("The folder the session works in is empty or ignored by git, so it did not come along. The new session starts in the top folder of the project.".into());
@@ -1020,7 +1023,7 @@ impl Driver {
                 ));
             }
             if let Some(file) = begun.notes_file {
-                let file = file.display().to_string();
+                let file = paths::plain_path(&file.to_string_lossy());
                 row.notes.push(format!(
                     "The new session may not have got its notes. They are on {} for 7 days, in {file}: tell the agent to read that file.",
                     named(&row.to)
@@ -1104,7 +1107,7 @@ impl Driver {
                     if let Some(kept) = kept {
                         notes.push(format!(
                             "The folder {} on {} was left there, because it was used meanwhile.",
-                            kept.display(),
+                            paths::plain_path(&kept.to_string_lossy()),
                             named(&row.to)
                         ));
                     }

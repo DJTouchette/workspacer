@@ -612,6 +612,10 @@ async fn a_fingerprint_sees_every_change_whatever_the_times_say() {
     let handle = std::fs::File::options().write(true).open(&file).unwrap();
     handle.set_modified(time).unwrap();
     changed("content").await;
+    // Git itself goes by the time, and on Windows by nothing else.
+    let later = time + std::time::Duration::from_secs(10);
+    handle.set_modified(later).unwrap();
+    drop(handle);
     git(root, &["add", "a.txt"]);
     changed("staged").await;
     write(root, "new", "");
