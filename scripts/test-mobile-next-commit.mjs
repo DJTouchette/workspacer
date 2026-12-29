@@ -46,6 +46,7 @@ const load = (name) => import(pathToFileURL(path.join(JS, name)).href);
 const { connect, bus } = await load('bus.js');
 const { drafts, sessionHub } = await load('store.js');
 const work = await load('work.js');
+const { remoteBar } = await load('views/commit.js');
 connect(); await settle();
 
 let folder;
@@ -87,6 +88,14 @@ check('nor is a moved branch pushed', !await work.push(w) && !of('git.push').len
 w = await reset(); replies.set('git.push', () => ({ ok: true, tracking: 'origin/fix' }));
 check('a push names its commit', await work.push(w) && JSON.stringify(of('git.push')[0]) === JSON.stringify({ cwd: '/r/web', branch: 'fix', head: 'h1' }) && /tracking origin\/fix/.test(w.said[1]), of('git.push'));
 
+// The Branch view names the branch it read; another one at the same commit is
+// not pushed from under its name.
+w = await reset();
+const bar = () => remoteBar(w, { branch: 'fix', head: 'h1' }, () => {}).html;
+check('the Branch view pushes the branch it names', /data-push/.test(bar()));
+folder.branch = 'main'; await work.read(w);
+check('and no other at the same commit', !/data-push/.test(bar()) && /Look again/.test(bar()), bar());
+
 // ── refusals and lost answers ─────────────────────────────────────────────
 w = await reset(); replies.set('git.push', () => { throw new Error('Push was rejected because the remote has changes this branch does not have.'); });
 check('a refused push says why', !await work.push(w) && w.said[0] === 'error' && /rejected/.test(w.said[1]) && of('git.push').length === 1);
@@ -110,12 +119,15 @@ check('connected again', bus.connected);
 w = await reset({ files: [{ path: 'new.js', orig_path: 'old.js', staged: 'R', unstaged: ' ' }] });
 await work.stage(w, w.st.files[0], false);
 check('a rename is unstaged by both its names', JSON.stringify(of('git.unstage').map((p) => p.path)) === '["new.js","old.js"]', of('git.unstage'));
-await work.stage(w, null, true);
+replies.set('git.unstage', ({ path: p }) => { if (p === 'old.js') throw new Error('offline'); return { ok: true }; });
+await work.stage(w, w.st.files[0], false);
+check('half of one is not called nothing', /may have been unstaged/.test(w.said[1]), w.said);
+calls.length = 0; await work.stage(w, null, true);
 check('all of it is the whole repository', of('git.stage')[0].path === '/r');
 replies.set('git.stage', () => ({ ok: true, skipped: ['x', 'y'] })); await work.stage(w, null, true);
 check('files left out are said', /everything but 2 files/.test(w.said[1]), w.said);
 w = await reset({ files: [{ path: 'c.js', staged: 'U', unstaged: 'U', conflict: 'markers' }, { path: 'a.js', staged: 'M', unstaged: ' ' }] });
-check('a conflict is no staged file, and stops a commit', work.stagedCount(w) === 1 && /1 file still has conflict markers/.test(work.conflictReason(w)));
+check('a conflict is no staged file, and stops a commit', work.stagedCount(w) === 1 && work.stageable(w) === 0 && /1 file still has conflict markers/.test(work.conflictReason(w)));
 w = await reset({ branch: null, upstream: null, ahead: 0 }); await work.commit(w, 'Loose');
 check('no branch: held to the commit alone', !work.unpublished(w) && !('branch' in of('git.commit')[0]) && of('git.commit')[0].head === 'h1');
 

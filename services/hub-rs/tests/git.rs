@@ -1101,6 +1101,11 @@ async fn a_commit_or_push_of_what_was_shown_is_refused_once_the_checkout_moved()
     }
     assert_eq!(tip(root, "HEAD").unwrap(), second);
     assert_eq!(fixture_git(origin.path(), &["for-each-ref"]), "");
+    // No commit is no commit, not a push of nothing over the branch.
+    for method in ["git.commit", "git.push"] {
+        let error = refused(method, json!({"branch":"feature/x","head":""})).await;
+        assert!(error.contains("names no commit"), "{error}");
+    }
 
     // Pushed as shown, and tracked as a push without a commit is.
     let push = json!({"cwd":cwd,"branch":"feature/x","head":second});
@@ -1120,6 +1125,13 @@ async fn a_commit_or_push_of_what_was_shown_is_refused_once_the_checkout_moved()
     let error = refused("git.push", json!({"branch":"feature/x","head":head})).await;
     assert!(error.contains("rejected"), "{error}");
     assert_eq!(tip(origin.path(), "refs/heads/feature/x").unwrap(), second);
+
+    // On a branch without a commit, an empty `head` would delete the remote's.
+    fixture_git(root, &["checkout", "--quiet", "--orphan", "fresh"]);
+    fixture_git(root, &["push", "--quiet", "origin", "main:fresh"]);
+    refused("git.push", json!({"head":""})).await;
+    assert_eq!(tip(origin.path(), "refs/heads/fresh").unwrap(), first);
+    fixture_git(root, &["checkout", "--quiet", "--force", "feature/x"]);
 
     // A detached checkout is on no branch.
     fixture_git(root, &["checkout", "--quiet", "--detach"]);

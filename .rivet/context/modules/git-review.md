@@ -95,8 +95,11 @@ Stage all names the files one by one while something is skipped: git 2.56 ignore
 gives them) and refuse when the checkout is on another one; a push then sends that
 commit (`<head>:refs/heads/<branch>`), so one made meanwhile stays out. `-u` does not
 work with a commit as the source, so the upstream is written with `git config` after.
-`/m-next` always sends them and reads the status once more first, because an older
-linked hub ignores the fields and no hub knows which files the phone listed.
+`/m-next` sends what the status gave (a detached HEAD has no `branch`, a repository
+without a commit neither) and reads the status once more first, because an older linked
+hub ignores the fields and no hub knows which files the phone listed. A file staged again
+with other contents is not noticed, there or on the desktop. An empty `head` is refused:
+as a push's source it would delete the remote branch.
 
 ## Branch review (Rust hub and native app)
 

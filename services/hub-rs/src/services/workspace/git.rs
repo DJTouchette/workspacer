@@ -1058,6 +1058,11 @@ async fn as_shown(root: &Path, branch: Option<&str>, head: Option<&str>, not: &s
         }
     }
     if let Some(expected) = head {
+        // Before the first commit HEAD reads as empty too, and a push of an
+        // empty source deletes the branch.
+        if expected.is_empty() {
+            bail!("\"head\" names no commit. {not}");
+        }
         let now = read(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
             .await?
             .unwrap_or_default();
@@ -1592,7 +1597,7 @@ pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Ve
 
 /// [`publish_args`] for one commit of the branch. `head` is what
 /// [`as_shown`] found equal to HEAD, so never an option or another ref.
-fn publish_commit_args(remote: &str, head: &str, branch: &str) -> Vec<String> {
+pub(crate) fn publish_commit_args(remote: &str, head: &str, branch: &str) -> Vec<String> {
     push_args(remote, head, branch, false)
 }
 

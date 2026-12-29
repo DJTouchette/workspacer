@@ -323,7 +323,7 @@ function showChanges(s, now, branch, base) {
     for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => {
       picked.set(s.cwd, b.dataset.view); close();
       // Committed or pulled meanwhile: what the branch changes is read again.
-      if (b.dataset.view === 'branch' && w && w.st && (w.st.head !== branch.head || JSON.stringify(w.st.files) !== was)) openChanges(s);
+      if (b.dataset.view === 'branch' && w && w.st && (w.st.head !== branch.head || w.st.branch !== branch.branch || JSON.stringify(w.st.files) !== was)) openChanges(s);
       else showChanges(s, now, branch);
     };
     for (const b of el.querySelectorAll('[data-base]')) b.onclick = async () => {
@@ -336,7 +336,7 @@ function showChanges(s, now, branch, base) {
   if (view === 'branch') {
     const commits = branch.base ? branch.base.ahead : 0;
     filesSheet({
-      top, bind, bar: w && remoteBar(w, branch.head, () => openChanges(s, null, base)), source: branch.problem || `${branch.branch ? `On ${branch.branch}` : 'No branch checked out'} · ${commits} commit${commits === 1 ? '' : 's'}`,
+      top, bind, bar: w && remoteBar(w, branch, () => openChanges(s, null, base)), source: branch.problem || `${branch.branch ? `On ${branch.branch}` : 'No branch checked out'} · ${commits} commit${commits === 1 ? '' : 's'}`,
       rows: (branch.files || []).map((f) => ({ path: f.path, file: f, status: [f.untracked ? 'new' : f.oldPath ? `renamed from ${f.oldPath}` : f.status === 'M' ? '' : WORDS[f.status] || 'changed', f.uncommitted && 'not committed'].filter(Boolean).join(' · '),
         ...(f.added == null ? {} : { added: f.added, removed: f.deleted || 0 }) })),
       note: branch.truncated ? 'Only the first files are listed.' : '',

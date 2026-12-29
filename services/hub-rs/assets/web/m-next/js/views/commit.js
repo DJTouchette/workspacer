@@ -19,7 +19,7 @@ function whereText(w) {
   if (w.error) return `Could not read the folder: ${w.error}`;
   if (!w.st) return 'Reading the folder…';
   const base = st.base && st.base.behind > 0 ? `${st.base.behind} behind ${st.base.name}` : '';
-  return [st.branch ? `On ${st.branch}` : 'No branch checked out', work.unpublished(w) && 'not published', st.ahead > 0 && `${plural(st.ahead, 'commit')} to push`,
+  return [st.branch ? `On ${st.branch}` : st.head ? 'No branch checked out' : 'Nothing committed yet', work.unpublished(w) && 'not published', st.ahead > 0 && `${plural(st.ahead, 'commit')} to push`,
     st.behind > 0 && `${st.behind} behind ${st.upstream}`, base].filter(Boolean).join(' · ');
 }
 
@@ -35,7 +35,7 @@ function rowsHtml(w, empty) {
 }
 
 function bulkHtml(w) {
-  const files = work.files(w), staged = work.stagedCount(w), rest = files.filter(work.hasUnstaged).length, ok = work.ready(w);
+  const files = work.files(w), staged = work.stagedCount(w), rest = work.stageable(w), ok = work.ready(w);
   if (!files.length) return '';
   return `<span class="muted small grow">${staged} of ${plural(files.length, 'file')} staged</span>
     <button class="btn sm" data-stage-all${ok && rest ? '' : ' disabled'}>Stage all</button><button class="btn sm" data-unstage-all${ok && staged ? '' : ' disabled'}>Unstage all</button>`;
@@ -48,6 +48,7 @@ function actionsHtml(w, listed = true) {
   const says = [];
   if (!bus.connected) says.push(['muted', 'Reconnecting…']);
   if (w.said) says.push(w.said);
+  if (!listed && w.error && bus.connected) says.push(['error', `Could not read the folder: ${w.error}`]);
   if (conflict) says.push(['warning', conflict]);
   else if (files.length && !staged) says.push(['muted', 'Stage files to commit them.']);
   if (st.ahead > 0 && st.behind > 0) says.push(['warning', 'This branch and its upstream have both moved. Rebase or merge on your computer, or ask the agent to.']);
@@ -123,18 +124,24 @@ function remote(w, t) {
  *  its server asked once. Returns the end of it. */
 function follow(w, draw) {
   w.redraw = draw; w.shown = true;
-  const unsubscribe = onChange(draw);
+  let on = bus.connected;
+  const unsubscribe = onChange(() => {
+    const back = bus.connected && !on;
+    on = bus.connected;
+    if (back && !w.busy) work.read(w); else draw();
+  });
   const timer = setInterval(() => { if (!w.busy && bus.connected && document.visibilityState === 'visible') work.read(w); }, REREAD_MS);
   work.look(w);
   return () => { if (w.redraw === draw) { w.redraw = () => {}; w.shown = false; } clearInterval(timer); unsubscribe(); };
 }
 
-/** Push and Pull for the Branch view, whose files are those of the branch at
- *  `head`. Once it is at another commit, `again` reads it anew first. */
-export function remoteBar(w, head, again) {
+/** Push and Pull for the Branch view, whose files are those of `branch` at
+ *  `head`. Once another branch or commit is checked out, `again` reads it anew
+ *  first: what is pushed is the branch the sheet names. */
+export function remoteBar(w, { branch, head }, again) {
   let stop = () => {};
-  const html = () => (w.busy || !w.st || w.st.head === head ? actionsHtml(w, false)
-    : `${w.said ? actionsHtml({ ...w, st: {} }, false) : ''}<button class="btn block" data-again>The branch has moved. Look again</button>`);
+  const html = () => (w.busy || !w.st || (w.st.head === head && (w.st.branch || null) === (branch || null)) ? actionsHtml(w, false)
+    : `${w.said ? actionsHtml({ ...w, st: {} }, false) : ''}<button class="btn block" data-again>What is checked out has moved. Look again</button>`);
   return {
     html: `<div class="chgdo" data-actions>${html()}</div>`,
     bind(el, close) {

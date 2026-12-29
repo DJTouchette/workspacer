@@ -48,6 +48,8 @@ export const mayWork = (s) => !!s && !!s.cwd && !readOnlyLookout(s) && can('git.
 export const ready = (w) => !w.busy && !w.error && !!w.st && bus.connected && !hubDown(sessions.get(w.s.sessionId) || w.s);
 export const files = (w) => (w.st && w.st.files) || [];
 export const stagedCount = (w) => files(w).filter(hasStaged).length;
+/** What Stage all would take: not a conflict nobody resolved. */
+export const stageable = (w) => files(w).filter((f) => hasUnstaged(f) && (!f.conflict || f.conflict === 'resolved')).length;
 export const unpublished = (w) => !!w.st && !!w.st.branch && !!w.st.head && !w.st.upstream;
 
 /** Why nothing can be committed yet, when a conflict is why. */
@@ -105,7 +107,8 @@ async function run(w, kind, done, fn) {
 const rows = (st) => ((st && st.files) || []).filter(hasStaged).map((f) => `${f.staged} ${f.orig_path || ''} ${f.path}`).sort().join('\n');
 /** `git.commit` and `git.push` about what `shown` says. A linked machine's
  *  older hub would not check it, and none knows which files were listed, so
- *  the folder is read once more first. */
+ *  the folder is read once more first. That sees which files are staged, not
+ *  whether one of them was staged again with other contents. */
 async function asShown(w, shown, what) {
   const now = await readStatus(w.s);
   const moved = now.branch !== shown.branch || now.head !== shown.head;
@@ -121,7 +124,10 @@ export function stage(w, f, on) {
     sent();
     const r = await call(method, { cwd: w.s.cwd, path: f ? f.path : all }, STAGE_MS);
     // A rename is two files to git: the new name, and the old one gone.
-    if (!on && f && f.orig_path && column(f.staged) === 'R') await call(method, { cwd: w.s.cwd, path: f.orig_path }, STAGE_MS);
+    if (!on && f && f.orig_path && column(f.staged) === 'R') {
+      // One is done by now, whatever becomes of the other.
+      try { await call(method, { cwd: w.s.cwd, path: f.orig_path }, STAGE_MS); } catch (e) { throw Object.assign(e, { sent: true }); }
+    }
     const left = r && Array.isArray(r.skipped) ? r.skipped.length : 0;
     if (left) w.said = ['warning', `Staged everything but ${left === 1 ? '1 file whose conflicts' : `${left} files whose conflicts`} are not resolved.`];
   });
