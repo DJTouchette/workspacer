@@ -265,12 +265,17 @@ async fn a_renamed_repository_is_searched_by_its_name_now() {
         let mut found = issue(7, "Upload stalls", "OPEN", Value::Null);
         found["repository"]["nameWithOwner"] = json!("team/new");
         let none = json!({"pageInfo": {"hasNextPage": false}, "nodes": []});
-        let mut data = json!({});
+        let (mut data, mut errors) = (json!({}), Vec::new());
         for n in 0..2 {
             if let Some(terms) = vars[format!("q{n}")].as_str() {
                 let mut part = none.clone();
                 if terms.contains("repo:team/new ") {
                     part["nodes"] = json!([found]);
+                }
+                // Neither the old name nor the other repository can be read.
+                if terms.contains("stalls") && !terms.contains("repo:team/new ") {
+                    let message = format!("timed out on {n}");
+                    errors.push(json!({"path": [format!("s{n}")], "message": message}));
                 }
                 data[format!("s{n}")] = part;
             } else if let Some(name) = vars[format!("n{n}")].as_str() {
@@ -282,13 +287,19 @@ async fn a_renamed_repository_is_searched_by_its_name_now() {
                 data[format!("r{n}")] = json!({"nameWithOwner": now, "issues": none});
             }
         }
-        (200, json!({"data": data}))
+        (200, json!({"data": data, "errors": errors}))
     }))
     .await;
     let found = desk.service.search("upload", 50).await.unwrap();
     assert_eq!(
         (keys(&found), found.problem.clone()),
         (vec!["team/lib#7"], None)
+    );
+    // What was said of the old name is dropped, of the other one it is kept.
+    let found = desk.service.search("stalls", 50).await.unwrap();
+    assert_eq!(
+        (keys(&found), found.problem.as_deref()),
+        (vec!["team/lib#7"], Some("Team/app: timed out on 0"))
     );
 }
 

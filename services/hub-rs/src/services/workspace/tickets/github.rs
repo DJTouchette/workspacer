@@ -599,15 +599,24 @@ impl TicketProvider for Github {
                 // The search knows a repository only by the name it has now.
                 if !found.renamed.is_empty() {
                     let again = self.titled(words, &found.renamed).await;
-                    titled = match (titled, again) {
-                        (Ok(mut titled), Ok(again)) => {
-                            titled.more |= again.more;
-                            titled.tickets.extend(again.tickets);
-                            titled.problems = again.problems;
-                            Ok(titled)
+                    if let Ok(titled) = &mut titled {
+                        // What the first search said of them was about names
+                        // they do not have.
+                        titled.problems.retain(|problem| {
+                            !found
+                                .renamed
+                                .iter()
+                                .any(|(project, _)| problem.starts_with(&format!("{project}: ")))
+                        });
+                        match again {
+                            Ok(again) => {
+                                titled.more |= again.more;
+                                titled.tickets.extend(again.tickets);
+                                titled.problems.extend(again.problems);
+                            }
+                            Err(error) => titled.problems.push(format!("{error:#}")),
                         }
-                        (Err(error), _) | (_, Err(error)) => Err(error),
-                    };
+                    }
                 }
                 let typed = words.to_lowercase();
                 found.tickets.retain(|ticket| {
