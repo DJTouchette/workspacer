@@ -20,6 +20,7 @@ use super::*;
 use wks_native::kernel::turn::TurnOutcome;
 use wks_native::sessions::approval::Approval;
 use wks_native::sessions::message_queue::Op as QueueOp;
+use wks_native::usage::accounts::OtherAccount;
 
 /// What sending does while a plan waits.
 const KEEP_PLANNING: &str = "Keep planning with this note";
@@ -1153,6 +1154,8 @@ impl Workspace {
             .as_ref()
             .is_some_and(|turn| turn.outcome == TurnOutcome::Limit);
         let continues = session.queue.continues_at.is_some();
+        let accounts = self.other_accounts(session, now);
+        let any_left = accounts.iter().any(|account| !account.spent);
         Some(
             card()
                 .child(
@@ -1169,15 +1172,31 @@ impl Workspace {
                         .text_color(rgb(p.muted))
                         .child(if continues {
                             "This session continues when it resets."
+                        } else if any_left {
+                            "Go on now with another of your Claude accounts, in this same conversation, or hand the work to the other provider."
                         } else if cut_short {
                             "Queued messages are held. A handoff carries this work to the other provider now."
                         } else {
                             "Messages may fail until it resets. A handoff carries this work to the other provider now."
                         }),
                 )
+                .children(
+                    accounts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, account)| self.render_other_account(ix, account, cx)),
+                )
+                // The agent starts again there, and takes these down with it.
+                .children((any_left && session.background_tasks > 0).then(|| {
+                    div()
+                        .debug_selector(|| "limit-account-ends".into())
+                        .text_color(rgb(p.muted))
+                        .child("Another account starts the agent again, which ends the commands it still runs in the background.")
+                }))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(
                             self.primary_button("limit-handoff", other, can_hand_off)
@@ -1214,6 +1233,67 @@ impl Workspace {
                         ),
                 ),
         )
+    }
+
+    /// The user's other signed-in Claude accounts `session` could go on with,
+    /// as this hub's usage report lists them. None for a linked machine's
+    /// session, whose accounts are that machine's.
+    fn other_accounts(&self, session: &Session, now: i64) -> Vec<OtherAccount> {
+        if session.provider != Provider::Claude
+            || self.selected_remote()
+            || !self
+                .view
+                .may_call(wks_native::kernel::methods::SESSIONS_END_AND_RESUME)
+        {
+            return Vec::new();
+        }
+        let report = self.view.usage.report();
+        report
+            .map(|report| report.other_claude_accounts(&session.profile_id, &session.model, now))
+            .unwrap_or_default()
+    }
+
+    /// One other account: go on with it, and how much it has left.
+    fn render_other_account(
+        &self,
+        ix: usize,
+        account: OtherAccount,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let can =
+            !account.spent && self.view.shell.connected && !self.view.shell.busy && !self.demo;
+        let OtherAccount { profile, left, .. } = account;
+        let name = match profile.name.trim() {
+            "" => profile.id.clone(),
+            name => wks_native::conversation::presentation::head(name, 40),
+        };
+        let action = Action::ContinueOnAccount {
+            profile: profile.id,
+            name: name.clone(),
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                self.button(
+                    SharedString::from(format!("limit-account-{ix}")),
+                    format!("Continue on {name}"),
+                    can,
+                )
+                .debug_selector(move || format!("limit-account-{ix}"))
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+                }),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("limit-account-left-{ix}"))
+                    .text_color(rgb(p.muted))
+                    .child(left),
+            )
     }
 
     /// The one-line note box under a Deny with note / Keep planning.

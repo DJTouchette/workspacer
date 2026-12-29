@@ -696,6 +696,11 @@ impl Session {
             self.project_cwd = project.to_owned();
         }
         if let Some(profile) = value.pointer("/settings/profileId").and_then(Value::as_str) {
+            if self.profile_id != profile {
+                let read = std::mem::take(&mut self.limits);
+                // First told its account, it has not left one.
+                self.left_limits = (!self.profile_id.is_empty()).then_some(read);
+            }
             self.profile_id = profile.to_owned();
         }
         if let Some(id) = text(&["sessionId", "session_id"]) {
@@ -906,7 +911,12 @@ impl Session {
             .find_map(|name| value.get(*name))
             .filter(|status| status.is_object())
         {
-            self.limits.merge(status);
+            let mut limits = self.limits.clone();
+            limits.merge(status);
+            if self.left_limits.as_ref() != Some(&limits) {
+                self.left_limits = None;
+                self.limits = limits;
+            }
         }
         // Which configured ACP agent ran it; a row without them keeps what
         // the last one said.
