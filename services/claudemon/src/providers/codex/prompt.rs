@@ -483,6 +483,8 @@ pub(super) async fn run_session(
     };
     // Which turn each of our messages landed in, for compact / revert / fork.
     let mut history = HistoryControls::default();
+    // What codex refused without asking, at a sandboxed access level.
+    let mut refusals = super::refusals::Refusals::default();
     // The skills its composer offers on `/` (asked again, reloading, once
     // the skill roots land, and whenever codex says they changed).
     input.ask_skills(&out_tx, false);
@@ -544,7 +546,11 @@ pub(super) async fn run_session(
                         if let Some(method) = value.get("method").and_then(Value::as_str) {
                             history.observe(method, value.get("params").unwrap_or(&Value::Null));
                         }
+                        let told = refusals.follow(&value, thread_id.as_deref(), policy.access.get());
                         let applied = store.with_generation(session_id, evidence.generation, || {
+                            if !told.before.is_empty() {
+                                apply_updates(store, conv, session_id, told.before, &mut cur_mode, &mut acc);
+                            }
                             if live_status.observe(&value, store, conv, session_id, thread_id.as_deref()) {
                                 return;
                             }
@@ -553,7 +559,10 @@ pub(super) async fn run_session(
                                 &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
                                 &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
                                 &mut pending_switch, headless,
-                            )
+                            );
+                            if !told.after.is_empty() {
+                                apply_updates(store, conv, session_id, told.after, &mut cur_mode, &mut acc);
+                            }
                         });
                         if applied.is_none() { break 'driver DriverExit::Superseded; }
                         if store.with_generation(session_id, evidence.generation, || {
@@ -783,6 +792,10 @@ pub(super) async fn run_session(
                         }],
                     );
                     note_user_send(store, session_id, &mut cur_mode);
+                    // The user's own words answer a refusal.
+                    if crate::providers::from_the_user(&text) && refusals.forget() {
+                        store.note_turn_blocked(session_id, None);
+                    }
                 })
                 .is_none()
             {
