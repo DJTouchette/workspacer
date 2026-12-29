@@ -28,9 +28,9 @@ const MEMORY_SAMPLES: u32 = 3;
 const CLEAR_SAMPLES: u32 = 6;
 /// Sessions listed.
 const HEAVIEST: usize = 5;
-/// How long the engine's last answer stands in for one that did not come: an
-/// overloaded machine answers late.
-const LOADS_KEPT: Duration = Duration::from_secs(30);
+/// How long the engine's last answer holds: an overloaded machine answers
+/// late.
+const LOADS_KEPT: Duration = Duration::from_secs(60);
 
 /// One thing the machine is short of. It holds until enough samples in a row
 /// say it is over.
@@ -98,6 +98,9 @@ impl Overload {
 }
 
 fn memory_short(sample: &Sample) -> Option<bool> {
+    if sample.memory_critical.is_some() {
+        return sample.memory_critical;
+    }
     let left = sample
         .memory_available_mb
         .zip(sample.memory_total_mb.filter(|total| *total > 0))
@@ -116,19 +119,16 @@ fn memory_short(sample: &Sample) -> Option<bool> {
 #[derive(Default)]
 pub(crate) struct Loads(Option<(Instant, Vec<Load>)>);
 impl Loads {
-    /// `None`: the engine did not answer this time.
-    pub(crate) fn set(&mut self, loads: Option<Vec<Load>>) {
-        match loads {
-            Some(loads) => self.0 = Some((Instant::now(), loads)),
-            None => self.0 = self.0.take().filter(|(at, _)| at.elapsed() < LOADS_KEPT),
-        }
+    pub(crate) fn set(&mut self, loads: Vec<Load>) {
+        self.0 = Some((Instant::now(), loads));
     }
 
     /// What all sessions use, and the heaviest of them, for `sessions`:
     /// `null` when unknown. CPU is a share of the whole machine, as the
     /// machine's own use is.
     pub(crate) fn wire(&self, cores: Option<u64>, by_memory: bool) -> (Value, Value) {
-        let Some((_, loads)) = &self.0 else {
+        let known = self.0.as_ref().filter(|(at, _)| at.elapsed() < LOADS_KEPT);
+        let Some((_, loads)) = known else {
             return (Value::Null, Value::Null);
         };
         let share = |in_use: Option<f64>| {
@@ -249,6 +249,12 @@ mod tests {
             Some(true)
         );
         assert_eq!(memory_short(&Sample::default()), None);
+        // A Mac's own word goes before its count of available memory.
+        let mac = Sample {
+            memory_critical: Some(false),
+            ..memory(1, 16_000, 0, None)
+        };
+        assert_eq!(memory_short(&mac), Some(false));
     }
 
     #[test]
@@ -267,11 +273,11 @@ mod tests {
         };
         let mut loads = Loads::default();
         assert_eq!(loads.wire(Some(8), false), (Value::Null, Value::Null));
-        loads.set(Some(vec![
+        loads.set(vec![
             load("build", Some(6.0), 2_000),
             load("model", Some(0.5), 9_000),
             load("new", None, 10),
-        ]));
+        ]);
         let (total, listed) = loads.wire(Some(8), false);
         assert_eq!(total, json!({"cpuPct": 81.3, "memoryMb": 11_010}));
         assert_eq!(
@@ -287,21 +293,18 @@ mod tests {
         };
         assert_eq!(ids(listed), ["build", "model", "new"]);
         assert_eq!(ids(loads.wire(Some(8), true).1), ["model", "build", "new"]);
-        // A late answer leaves the last one for a while; no sessions is an
-        // answer.
-        loads.set(None);
-        assert_eq!(ids(loads.wire(Some(8), false).1).len(), 3);
         assert_eq!(
             loads.wire(None, false).0,
             json!({"cpuPct": null, "memoryMb": 11_010})
         );
-        loads.set(Some(Vec::new()));
+        // No sessions is an answer.
+        loads.set(Vec::new());
         assert_eq!(
             loads.wire(Some(8), false),
             (json!({"cpuPct": 0.0, "memoryMb": 0}), json!([]))
         );
         let many = (0..9).map(|n| load(&n.to_string(), Some(1.0), n)).collect();
-        loads.set(Some(many));
+        loads.set(many);
         assert_eq!(ids(loads.wire(Some(8), false).1).len(), HEAVIEST);
     }
 }

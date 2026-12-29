@@ -71,9 +71,9 @@ const RECHECK_EVERY: Duration = Duration::from_secs(60);
 const SPAWN_SETTLE: Duration = Duration::from_secs(10);
 /// Budget for counting this host's sessions.
 const SESSIONS_BUDGET: Duration = Duration::from_secs(5);
-/// Budget for the engine's word on what each session uses. Admission waits
-/// for it, so short.
-const LOADS_BUDGET: Duration = Duration::from_secs(2);
+/// Budget for the engine's word on what each session uses: long, because an
+/// overloaded machine is when it matters, and nothing waits for it.
+const LOADS_BUDGET: Duration = Duration::from_secs(30);
 
 /// The exact owner check `jobs.*` uses (jobs.rs `Service::call`).
 pub fn is_owner(caller: &Caller) -> bool {
@@ -171,6 +171,9 @@ pub struct WorkQueue {
     engine: Option<EmbeddedClient>,
     overload: Mutex<Overload>,
     loads: Mutex<Loads>,
+    /// Held while the engine is asked, so that a slow answer is not asked for
+    /// again meanwhile.
+    asking_loads: Arc<tokio::sync::Mutex<()>>,
     /// Set once the federation manager has started (it starts after the
     /// queue is installed).
     federation: OnceLock<Routes>,
@@ -240,6 +243,7 @@ impl WorkQueue {
             engine: wiring.engine,
             overload: Mutex::default(),
             loads: Mutex::default(),
+            asking_loads: Arc::default(),
             federation: OnceLock::new(),
             peer_resources: Mutex::new(BTreeMap::new()),
             live_sessions: Mutex::new(None),
@@ -632,7 +636,17 @@ impl WorkQueue {
         }
         changed.into_iter().filter(|i| i.state == RUNNING).collect()
     }
-    /// Ask the engine what each session uses.
+    /// Ask the engine what each session uses, beside everything else.
+    fn ask_loads(self: &Arc<Self>) {
+        let Ok(asking) = self.asking_loads.clone().try_lock_owned() else {
+            return;
+        };
+        let queue = self.clone();
+        tokio::spawn(async move {
+            queue.read_loads().await;
+            drop(asking);
+        });
+    }
     async fn read_loads(&self) {
         #[derive(serde::Deserialize)]
         struct Answer {
@@ -644,13 +658,11 @@ impl WorkQueue {
             path: "/sessions/load".into(),
             payload: None,
         });
-        let answer = tokio::time::timeout(LOADS_BUDGET, read).await;
-        let loads = answer
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|answer| serde_json::from_value::<Answer>(answer).ok())
-            .map(|answer| answer.sessions);
-        self.loads.lock().unwrap().set(loads);
+        if let Ok(Ok(answer)) = tokio::time::timeout(LOADS_BUDGET, read).await
+            && let Ok(answer) = serde_json::from_value::<Answer>(answer)
+        {
+            self.loads.lock().unwrap().set(answer.sessions);
+        }
     }
     /// Read this host's sessions whole, for the live count. A hub without
     /// sessions (no engine) leaves it unknown.
@@ -818,7 +830,7 @@ impl WorkQueue {
             tokio::select! {
                 _ = sample.tick() => {
                     let queue = self.clone();
-                    self.read_loads().await;
+                    self.ask_loads();
                     let flipped = tokio::task::spawn_blocking(move || {
                         let sample = queue.monitor.sample();
                         let overload = queue.overload.lock().unwrap().note(&sample);
