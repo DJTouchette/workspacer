@@ -4,7 +4,7 @@
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Decision};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     SubagentUpdate,
@@ -170,6 +170,16 @@ pub enum AgentUpdate {
     /// Somebody stopped the turn that ends now, by any client or in the
     /// provider's own terminal.
     Interrupted,
+    /// The provider refused a tool call by itself: Claude's Auto mode, or a
+    /// deny rule. Shown in the chat. `holds`: the turn is stuck on it, in
+    /// these words, until [`Self::Unblocked`]; `None` for a subagent's call,
+    /// which its own agent answers for.
+    Blocked {
+        decision: Decision,
+        holds: Option<String>,
+    },
+    /// The agent got on after the refusal: a later tool call of its worked.
+    Unblocked,
     /// An error beside the turn (an extension's), which does not end it.
     SideError(String),
     /// A session-level error message.
@@ -627,6 +637,17 @@ fn apply_updates_current(
                     timestamp: None,
                 });
             }
+            AgentUpdate::Blocked { decision, holds } => {
+                // Below the call it refuses.
+                if !items.is_empty() {
+                    conv.push(session_id, std::mem::take(&mut items));
+                }
+                conv.keep_decision(session_id, decision.clone());
+                if let Some(holds) = holds {
+                    store.note_turn_blocked(session_id, Some(holds.clone()));
+                }
+            }
+            AgentUpdate::Unblocked => store.note_turn_blocked(session_id, None),
             AgentUpdate::Message(id) => {
                 // What this batch holds so far is of the message before it.
                 if !items.is_empty() {
