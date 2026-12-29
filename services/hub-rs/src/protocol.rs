@@ -275,6 +275,8 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Up to four provider requests of 20 seconds, one after another; an
         // answer cut short would leave the user unsure whether it was sent.
         "pr.submitReview" | "pr.merge" | "pr.markReady" => 120,
+        // A log is given a minute, after two shorter requests.
+        "pr.checkLog" | "pr.rerunCheck" => 120,
         // A commit runs the repository's hooks, which may build and test; cut
         // short, git is stopped and nothing is committed. Each is a little
         // over what git itself is given (`workspace/git.rs`).
