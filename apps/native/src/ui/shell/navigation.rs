@@ -750,23 +750,29 @@ impl Workspace {
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let viewer = self.viewer_owns_keys(window, cx);
+        let owns = self.owns_window();
         div()
             .relative()
             // Deferred, so they paint over the sidebar and content added later.
-            .when(self.owns_window(), |d| {
+            // Drawn in this order: a later one covers an earlier one.
+            .when(owns, |d| {
                 d.children(self.render_caption(window))
                     .children(self.render_usage_modal(cx))
                     .children(self.render_closing(cx))
-                    .children(self.render_status_menu(window, cx))
-                    .children(self.render_nav_menu(cx))
-                    .children(self.render_start_menu(cx))
-                    .children(self.render_session_menu(cx))
-                    .children(self.render_lookout_menu(cx))
             })
             .children(self.render_file_viewer(window, cx))
             .children(self.render_tasks_sheet(window, cx))
             .children(self.render_link_menu(cx))
+            .when(owns, |d| {
+                d.children(self.render_status_menu(window, cx))
+                    .children(self.render_nav_menu(cx))
+            })
             .children(self.render_base_menu(cx))
+            .when(owns, |d| {
+                d.children(self.render_start_menu(cx))
+                    .children(self.render_session_menu(cx))
+                    .children(self.render_lookout_menu(cx))
+            })
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
@@ -811,7 +817,7 @@ impl Workspace {
                     shell
                 } else {
                     let shell = self.chat_keys(shell, cx);
-                    if self.owns_window() {
+                    if owns {
                         self.window_keys(shell, cx)
                     } else {
                         shell

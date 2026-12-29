@@ -411,7 +411,7 @@ impl Workspace {
 
     /// Open the detail modal.
     pub(super) fn open_usage(&mut self, cx: &mut Context<Self>) {
-        if let side_chat::Role::SideChat(owner) = &self.role {
+        if let side_chat::Role::SideChat { owner, .. } = &self.role {
             let owner = owner.clone();
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |owner, cx| owner.open_usage(cx));

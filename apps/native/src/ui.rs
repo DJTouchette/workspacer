@@ -726,8 +726,8 @@ type Groups = std::cell::RefCell<(std::sync::Weak<View>, Vec<Option<std::ops::Ra
 pub struct Workspace {
     /// The window's own workspace, or a chat beside it.
     role: side_chat::Role,
-    /// The focus of each side chat in this window.
-    side_chats: Vec<gpui::FocusHandle>,
+    /// The side chats in this window.
+    side_chats: Vec<gpui::WeakEntity<Workspace>>,
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
     tools: session_tools::ToolsUi,
@@ -1199,7 +1199,10 @@ impl Workspace {
                 }
             }
         });
-        let timing_saves = timing::SaveQueue::default();
+        let timing_saves = match &role {
+            side_chat::Role::Window => timing::SaveQueue::default(),
+            side_chat::Role::SideChat { saves, .. } => saves.clone(),
+        };
         let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
         let timing_queue = timing_saves.clone();
         let timing_writer = cx.spawn(async move |this, cx| {
@@ -2181,6 +2184,8 @@ impl Workspace {
             self.load_turn_history(id.as_str(), cx);
         }
         for session in view.sessions.roster.iter() {
+            let keeps = self.turn_clocks.contains_key(session.id.as_str())
+                && self.keeps_turns_of(session.id.as_str(), &view, cx);
             if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
                 let previous_end = clock.completed.back().map(|turn| turn.ended_ms);
                 // A viewed child's rows are not the parent's turns.
@@ -2189,7 +2194,8 @@ impl Workspace {
                     && view.is_selected(session.id.as_str()))
                 .then_some(&view.conversation.transcript);
                 clock.update(session, transcript, view.shell.connected, now);
-                if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
+                if keeps
+                    && previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
                 {
                     // Written by the background writer; a failure comes
@@ -2247,7 +2253,9 @@ impl Workspace {
         // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
-        self.lift_child_clears(cx);
+        if self.owns_window() {
+            self.lift_child_clears(cx);
+        }
         self.ensure_project_icons(cx);
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);

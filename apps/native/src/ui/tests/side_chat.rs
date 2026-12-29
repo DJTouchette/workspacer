@@ -62,7 +62,7 @@ fn side(
         let shared = owner.read(cx).shared();
         let chat =
             cx.new(|cx| Workspace::new_side_chat(&owner, shared, controller, false, window, cx));
-        owner.update(cx, |owner, cx| owner.adopt_side_chat(&chat, cx));
+        owner.update(cx, |owner, _| owner.adopt_side_chat(&chat));
         for (workspace, id) in [(&owner, "a"), (&chat, "b")] {
             workspace.update(cx, |this, cx| {
                 this.update_view(Arc::new(state(id)), window, cx)
@@ -365,9 +365,13 @@ fn a_side_chat_answers_no_request_to_the_app(cx: &mut TestAppContext) {
             payload: serde_json::Value::Null,
         }];
         // A session that now waits for the user, with the window behind.
-        Arc::make_mut(&mut view.sessions.roster)[0].mode = Some("approval".into());
+        Arc::make_mut(&mut view.sessions.roster)[0].approval =
+            Some(wks_native::wire::dto::session::approval(
+                &serde_json::json!({"toolName": "Bash", "toolInput": {"command": "ls"}}),
+            ));
         Arc::new(view)
     };
+    features::POSTED_ALERTS.take();
     visual.deactivate_window();
     visual.update(|window, cx| {
         for (workspace, id) in [(&side.owner, "a"), (&side.chat, "b")] {
@@ -382,8 +386,21 @@ fn a_side_chat_answers_no_request_to_the_app(cx: &mut TestAppContext) {
     };
     assert_eq!(consumed(&mut side.owner_commands), 1);
     assert_eq!(consumed(&mut side.chat_commands), 0);
+    assert_eq!(features::POSTED_ALERTS.take().len(), 1);
     side.chat.read_with(&visual, |this, _| {
         assert!(this.extras.open_alerts.is_empty());
         assert!(this.away_timer.is_none());
     });
+}
+
+/// One of them writes down when a session's turns ended, never both: the one
+/// that shows it.
+#[gpui::test]
+fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
+    let (side, visual) = side(cx, None, false);
+    let keeps = |workspace: &Entity<Workspace>, id: &str| {
+        workspace.read_with(&visual, |this, cx| this.keeps_turns_of(id, &this.view, cx))
+    };
+    assert!(keeps(&side.owner, "a") && !keeps(&side.chat, "a"));
+    assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
 }

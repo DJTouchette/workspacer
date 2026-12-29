@@ -13,6 +13,7 @@
 //! | the menus opened from its messages        | the palette, usage, quitting, updates    |
 //! | what it read and marked seen              | alerts and the hub's requests to the app |
 //! | its docked terminal's view                | which shell belongs to which session     |
+//! | the turn times of the session it shows    | the turn times of every other session    |
 //!
 //! A side chat that needs one of those asks with [`Workspace::ask_window`].
 //! It never updates the window's workspace directly: that one may be in the
@@ -24,19 +25,24 @@ use wks_native::shell::navigation::Settings;
 pub(in crate::ui) enum Role {
     /// The window's own: the sidebar, the pages and the first chat.
     Window,
-    /// A chat beside that one, holding the workspace it belongs to.
-    SideChat(gpui::WeakEntity<Workspace>),
+    /// A chat beside that one.
+    SideChat {
+        owner: gpui::WeakEntity<Workspace>,
+        /// The window's queue of finished turns to write: one queue, so two
+        /// chats never write the same file at once.
+        saves: timing::SaveQueue,
+    },
 }
 
 /// How the window looks and what it is connected to, which every chat in it
 /// follows.
-#[derive(Clone, PartialEq)]
 pub(in crate::ui) struct Shared {
     settings: Settings,
     settings_path: Option<std::path::PathBuf>,
     project_scope: String,
     appearance: Appearance,
     palette: Option<Palette>,
+    saves: timing::SaveQueue,
 }
 
 impl Screen {
@@ -75,7 +81,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let role = Role::SideChat(window_owner.downgrade());
+        let role = Role::SideChat {
+            owner: window_owner.downgrade(),
+            saves: shared.saves.clone(),
+        };
         let mut chat = Self::build(controller, demo, role, window, cx);
         chat.follow_window(shared, cx);
         chat.focus_watch
@@ -92,15 +101,31 @@ impl Workspace {
     /// Count `chat` as one of this window's: what is typed in it is never for
     /// the first chat.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::ui) fn adopt_side_chat(&mut self, chat: &Entity<Workspace>, cx: &App) {
-        self.side_chats.push(chat.read(cx).focus.clone());
+    pub(in crate::ui) fn adopt_side_chat(&mut self, chat: &Entity<Workspace>) {
+        self.side_chats.retain(|chat| chat.upgrade().is_some());
+        self.side_chats.push(chat.downgrade());
+    }
+
+    /// Whether this workspace is the one that writes down `session`'s
+    /// finished turns: a side chat does for the session it shows, the window
+    /// for every other.
+    pub(in crate::ui) fn keeps_turns_of(&self, session: &str, view: &View, cx: &App) -> bool {
+        if !self.owns_window() {
+            return view.is_selected(session);
+        }
+        !self
+            .side_chats
+            .iter()
+            .filter_map(|chat| chat.upgrade())
+            .any(|chat| chat.read(cx).view.is_selected(session))
     }
 
     /// The keyboard is in one of this window's side chats.
     pub(in crate::ui) fn side_chat_focused(&self, window: &Window, cx: &App) -> bool {
         self.side_chats
             .iter()
-            .any(|focus| focus.contains_focused(window, cx))
+            .filter_map(|chat| chat.upgrade())
+            .any(|chat| chat.read(cx).focus.contains_focused(window, cx))
     }
 
     /// This workspace is the window's own, not a side chat.
@@ -116,6 +141,7 @@ impl Workspace {
             project_scope: self.project_scope.clone(),
             appearance: self.appearance,
             palette: self.palette_override,
+            saves: self.timing_saves.clone(),
         }
     }
 
@@ -137,6 +163,9 @@ impl Workspace {
         self.palette_override = shared.palette;
         // Text size, fonts and folding all change the height of rows.
         self.remeasure_chat();
+        // A popped-out file or terminal draws in a window of its own.
+        self.refresh_popout(cx);
+        self.refresh_terminals(cx);
         cx.notify();
     }
 
@@ -148,7 +177,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> bool {
-        let Role::SideChat(owner) = &self.role else {
+        let Role::SideChat { owner, .. } = &self.role else {
             return false;
         };
         let owner = owner.clone();
@@ -159,9 +188,11 @@ impl Workspace {
     }
 
     /// Hand a changed setting to the window's workspace, which saves it.
+    /// All of them go: this chat's others are the window's as of the last
+    /// effect, and nothing else changes them before the deferred call runs.
     /// `false` when this is that workspace.
     pub(in crate::ui) fn hand_over_settings(&self, cx: &mut Context<Self>) -> bool {
-        let Role::SideChat(owner) = &self.role else {
+        let Role::SideChat { owner, .. } = &self.role else {
             return false;
         };
         let (owner, settings) = (owner.clone(), self.settings.clone());
