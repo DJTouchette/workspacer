@@ -72,6 +72,10 @@ impl Workspace {
                     let quotes = unsent.quotes.entry(session.to_owned());
                     quotes.or_insert_with(|| kept.quotes.clone());
                 }
+                if !kept.refs.is_empty() {
+                    let picked = unsent.picked.entry(session.to_owned());
+                    picked.or_insert_with(|| kept.refs.clone());
+                }
             } else if key == disk::NEW_SESSION && self.prompt.read(cx).value().is_empty() {
                 let text = kept.text.clone();
                 self.prompt
@@ -149,6 +153,11 @@ impl Workspace {
         // Those a resume is taking to the hub go with its text, which the
         // composer let go of too.
         let out = self.extras.resume_out.as_ref();
+        for id in unsent.picked.keys() {
+            if let Some(kept) = now.get_mut(&disk::draft_key(id)) {
+                kept.refs = self.refs_in(id, &kept.text);
+            }
+        }
         for id in unsent.attachments.keys() {
             let key = match id.as_str() {
                 disk::NEW_SESSION => id.clone(),
@@ -233,6 +242,7 @@ impl Workspace {
         let mut unsent = self.unsent_mut();
         unsent.drafts.remove(session);
         unsent.quotes.remove(session);
+        unsent.picked.remove(session);
         unsent.attachments.remove(session);
         unsent
             .answers

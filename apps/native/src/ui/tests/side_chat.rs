@@ -269,6 +269,33 @@ fn a_key_a_side_chat_passes_on_never_reaches_the_first_chat(cx: &mut TestAppCont
     });
 }
 
+#[gpui::test]
+fn a_side_chat_names_sessions_in_its_own_draft(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, true);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx))
+        })
+    });
+    visual.run_until_parked();
+    // Its own session is "b": "a" is another one here.
+    visual.simulate_input("As in @alph");
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("tab");
+    side.chat.read_with(&visual, |this, cx| {
+        let draft = this.composer.read(cx).value().to_string();
+        assert_eq!(draft, "As in session \"Alpha\" ");
+        assert_eq!(this.draft_refs(cx).len(), 1);
+        assert!(this.attachment_text("b", &draft).contains("id a)"));
+    });
+    side.owner.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value().as_ref(), "");
+        assert!(!this.unsent().picked.contains_key("a"));
+    });
+}
+
 /// Ctrl+F in a side chat looks through that chat, and closing its bar leaves
 /// the words another chat marked.
 #[gpui::test]

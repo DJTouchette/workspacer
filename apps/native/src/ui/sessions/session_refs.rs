@@ -344,15 +344,19 @@ impl Workspace {
 }
 
 /// A ticket or pull request picked into a draft (the `#` menu, Send to
-/// agent), as the session's reference once the message is sent.
-pub(in crate::ui) fn attach_choice(choice: &wks_native::workspace::references::Choice) -> Attach {
+/// agent), as the session's reference once the message is sent. Another
+/// session (the `@` menu) is only named in the message.
+pub(in crate::ui) fn attach_choice(
+    choice: &wks_native::workspace::references::Choice,
+) -> Option<Attach> {
     use wks_native::workspace::references::ChoiceKind;
     let url = Some(choice.url.trim().to_owned()).filter(|u| !u.is_empty());
     let kind = match choice.kind {
         ChoiceKind::Ticket => Kind::Ticket,
         ChoiceKind::PullRequest => Kind::PullRequest,
+        ChoiceKind::Session { .. } => return None,
     };
-    Attach {
+    Some(Attach {
         kind: Some(kind),
         // A pull request's `#12` says nothing outside its repository: the
         // hub names it `owner/repo#12` from the URL.
@@ -362,7 +366,7 @@ pub(in crate::ui) fn attach_choice(choice: &wks_native::workspace::references::C
         },
         url,
         title: Some(choice.title.clone()).filter(|t| !t.trim().is_empty()),
-    }
+    })
 }
 
 /// The title bar's chip for what a session is about: its first ticket (or

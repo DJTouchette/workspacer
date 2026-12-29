@@ -59,6 +59,14 @@ pub(in crate::ui) struct RefMenu {
     pub unsearched: bool,
 }
 
+fn choice_icon(choice: &Choice) -> Icon {
+    match choice.kind {
+        ChoiceKind::PullRequest => crate::ui::workspace::pull_request::icon(),
+        ChoiceKind::Ticket => crate::ui::workspace::tickets::icon(),
+        ChoiceKind::Session { .. } => super::session_mentions::icon(),
+    }
+}
+
 impl Workspace {
     fn ref_session(&self) -> String {
         self.view
@@ -409,15 +417,15 @@ impl Workspace {
     /// Picked references for the selected session whose token is still in the
     /// draft (so deleting `#12` or `PROJ-7` from text clears its chip too).
     pub(in crate::ui) fn draft_refs(&self, cx: &App) -> Vec<Choice> {
-        let session = self.ref_session();
+        self.refs_in(&self.ref_session(), &self.composer.read(cx).value())
+    }
+
+    /// References picked for `session` that `draft` still names.
+    pub(in crate::ui) fn refs_in(&self, session: &str, draft: &str) -> Vec<Choice> {
         let unsent = self.unsent();
-        let Some(picked) = unsent.picked.get(&session) else {
-            return Vec::new();
-        };
-        let draft = self.composer.read(cx).value();
+        let picked = unsent.picked.get(session).into_iter().flatten();
         picked
-            .iter()
-            .filter(|c| references::draft_contains_ref(draft.as_ref(), &c.insert))
+            .filter(|c| references::draft_contains_ref(draft, &c.insert))
             .cloned()
             .collect()
     }
@@ -446,7 +454,7 @@ impl Workspace {
         }
     }
 
-    /// Icon chips above the composer for PRs and tickets picked into the draft.
+    /// Icon chips above the composer for what was picked into the draft.
     pub(in crate::ui) fn render_draft_refs(
         &self,
         refs: Vec<Choice>,
@@ -464,10 +472,7 @@ impl Workspace {
                 let id = choice.id();
                 let chip_selector = format!("draft-ref-{id}");
                 let remove_selector = format!("draft-ref-remove-{id}");
-                let icon = match choice.kind {
-                    ChoiceKind::PullRequest => crate::ui::workspace::pull_request::icon(),
-                    ChoiceKind::Ticket => crate::ui::workspace::tickets::icon(),
-                };
+                let icon = choice_icon(&choice);
                 let tip_text = if choice.title.is_empty() {
                     choice.label.clone()
                 } else {
@@ -500,7 +505,10 @@ impl Workspace {
                                     .build(window, cx)
                             })
                             .on_click(cx.listener(
-                                move |this, _, window, cx| match open_choice.kind {
+                                move |this, _, window, cx| match &open_choice.kind {
+                                    ChoiceKind::Session { key, .. } => {
+                                        this.command(Command::Select(key.as_str().into()), cx);
+                                    }
                                     ChoiceKind::Ticket => {
                                         this.show_ticket(open_choice.label.clone(), window, cx);
                                     }
@@ -668,10 +676,7 @@ impl Workspace {
         let p = self.palette();
         let id = choice.id();
         let selector = format!("ref-item-{id}");
-        let icon = match choice.kind {
-            ChoiceKind::PullRequest => crate::ui::workspace::pull_request::icon(),
-            ChoiceKind::Ticket => crate::ui::workspace::tickets::icon(),
-        };
+        let icon = choice_icon(&choice);
         let token = token.clone();
         div()
             .id(SharedString::from(format!("ref-item-{ix}")))

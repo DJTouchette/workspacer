@@ -735,7 +735,8 @@ impl Workspace {
 
     /// The text a send carries: the draft's review comments
     /// ([`wks_native::workspace::line_comments::message`]), its quotes
-    /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft. A
+    /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft
+    /// and a line for each session it names ([`Self::with_session_notes`]). A
     /// real image ([`Self::attachment_images`]) is only named, so the
     /// transcript shows it was attached; anything else is a path marker the
     /// agent reads the file by.
@@ -764,7 +765,7 @@ impl Workspace {
             let kind = AttachmentKind::of(name).marker();
             result.push_str(&format!("[{kind}: {path}]\n"));
         }
-        result.push_str(text);
+        result.push_str(&self.with_session_notes(id, text));
         result
     }
 }
