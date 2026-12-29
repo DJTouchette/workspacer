@@ -69,43 +69,67 @@ impl ControllerLoop {
         }
     }
 
+    /// Take on a running shell this connection did not start. Shown, it
+    /// attaches; until then only its row is kept off the session list.
+    fn adopt_shell(&mut self, agent: String, id: String) {
+        use crate::sessions::terminal::{DEFAULT_COLS, DEFAULT_ROWS, Status};
+        if id.is_empty() || crate::sessions::terminal::one_off(&agent) {
+            return;
+        }
+        self.shell_generation += 1;
+        self.forget_shell_row(&id);
+        self.shells.insert(
+            agent.clone(),
+            Shell {
+                id: Some(id.clone()),
+                cwd: String::new(),
+                wanted: false,
+                attached: false,
+                generation: self.shell_generation,
+                input: Vec::new(),
+                input_busy: false,
+                size: (DEFAULT_COLS, DEFAULT_ROWS),
+                resize_pending: false,
+                resize_busy: false,
+                last_keepalive: Instant::now(),
+                detaching: Default::default(),
+            },
+        );
+        self.set_terminal(&agent, |t| {
+            t.shell = Some(id);
+            t.status = Status::Detached;
+        });
+    }
+
     pub(crate) async fn terminal(&mut self, command: crate::sessions::terminal::Command) {
         use crate::sessions::terminal::{Command as T, Status};
         match command {
             T::Adopt(known) => {
                 for (agent, id) in known {
-                    if self.shells.contains_key(&agent)
-                        || id.is_empty()
-                        || crate::sessions::terminal::one_off(&agent)
-                    {
+                    if !self.shells.contains_key(&agent) {
+                        self.adopt_shell(agent, id);
+                    }
+                }
+            }
+            T::Track(changes) => {
+                for (agent, id) in changes {
+                    let known = self.shells.get(&agent);
+                    // One on screen here is this connection's to follow.
+                    if known.is_some_and(|shell| shell.wanted || shell.id == id) {
                         continue;
                     }
-                    self.shell_generation += 1;
-                    self.forget_shell_row(&id);
-                    self.shells.insert(
-                        agent.clone(),
-                        Shell {
-                            id: Some(id.clone()),
-                            cwd: String::new(),
-                            wanted: false,
-                            attached: false,
-                            generation: self.shell_generation,
-                            input: Vec::new(),
-                            input_busy: false,
-                            size: (
-                                crate::sessions::terminal::DEFAULT_COLS,
-                                crate::sessions::terminal::DEFAULT_ROWS,
-                            ),
-                            resize_pending: false,
-                            resize_busy: false,
-                            last_keepalive: Instant::now(),
-                            detaching: Default::default(),
-                        },
-                    );
-                    self.set_terminal(&agent, |t| {
-                        t.shell = Some(id);
-                        t.status = Status::Detached;
-                    });
+                    if let Some(old) = self.shells.remove(&agent) {
+                        if let Some(old) = old.id {
+                            self.view.sessions.terminal_feed.forget(&old);
+                            // Its row must not come up as a session's.
+                            self.retired_shells.insert(old);
+                        }
+                        self.view.sessions.terminals.remove(agent.as_str());
+                        self.dirty = true;
+                    }
+                    if let Some(id) = id {
+                        self.adopt_shell(agent, id);
+                    }
                 }
             }
             T::Open {

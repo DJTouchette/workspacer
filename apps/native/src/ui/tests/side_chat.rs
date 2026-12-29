@@ -404,3 +404,108 @@ fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
     assert!(keeps(&side.owner, "a") && !keeps(&side.chat, "a"));
     assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
 }
+
+fn with_shell(id: &str, session: &str, shell: Option<&str>) -> Arc<View> {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let mut view = state(id);
+    view.sessions.terminals.insert(
+        session.into(),
+        Terminal {
+            agent: session.into(),
+            shell: shell.map(str::to_owned),
+            status: if shell.is_some() {
+                Status::Live
+            } else {
+                Status::Exited
+            },
+            ..Default::default()
+        },
+    );
+    Arc::new(view)
+}
+
+/// The shells told to a connection since the last look.
+fn tracked(
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) -> Vec<Vec<(String, Option<String>)>> {
+    use wks_native::sessions::terminal::Command as T;
+    std::iter::from_fn(|| commands.try_recv().ok())
+        .filter_map(|command| match command {
+            Command::Terminal(T::Track(changes)) => Some(changes.into_iter().collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A shell started, restarted or ended in one chat is known to every other
+/// connection of the window, once, and an old answer never undoes it.
+#[gpui::test]
+fn every_chat_knows_the_shells_of_the_others(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    fn show(chat: &Entity<Workspace>, visual: &mut VisualTestContext, view: Arc<View>) {
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    }
+    let known = |chat: &Entity<Workspace>, visual: &VisualTestContext| {
+        chat.read_with(visual, |this, _| {
+            this.known_shells().clone().into_iter().collect::<Vec<_>>()
+        })
+    };
+    let entry = |shell: &str| ("b".to_owned(), shell.to_owned());
+    show(&side.chat, &mut visual, with_shell("b", "b", Some("s1")));
+    assert_eq!(known(&side.owner, &visual), [entry("s1")]);
+    assert_eq!(known(&side.chat, &visual), [entry("s1")]);
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        [[("b".to_owned(), Some("s1".to_owned()))]]
+    );
+    assert!(tracked(&mut side.chat_commands).is_empty());
+    // The window's connection has taken it, and says so.
+    show(&side.owner, &mut visual, with_shell("a", "b", Some("s1")));
+    // Restarted; the window's next view still has the shell before it.
+    show(&side.chat, &mut visual, with_shell("b", "b", Some("s2")));
+    show(&side.owner, &mut visual, with_shell("a", "b", Some("s1")));
+    assert_eq!(known(&side.owner, &visual), [entry("s2")]);
+    show(&side.owner, &mut visual, with_shell("a", "b", Some("s2")));
+    assert_eq!(known(&side.chat, &visual), [entry("s2")]);
+    // One the window started goes the other way.
+    show(&side.owner, &mut visual, with_shell("a", "a", Some("t1")));
+    assert_eq!(
+        tracked(&mut side.chat_commands),
+        [[("a".to_owned(), Some("t1".to_owned()))]]
+    );
+    show(&side.chat, &mut visual, with_shell("b", "b", None));
+    assert_eq!(
+        known(&side.owner, &visual),
+        [("a".to_owned(), "t1".to_owned())]
+    );
+    assert_eq!(known(&side.chat, &visual), known(&side.owner, &visual));
+}
+
+/// The folder of a session started from a side chat is recorded by the
+/// window's connection, which writes the registry for the whole window.
+#[gpui::test]
+fn the_window_records_the_folder_a_side_chat_started_in(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    let touches = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|c| {
+                use wks_native::requests::{ContextRequest, WorkspaceRequest};
+                matches!(
+                    c,
+                    Command::Request(ContextRequest::Workspace(
+                        WorkspaceRequest::TouchProject { .. }
+                    ))
+                )
+            })
+            .count()
+    };
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.touch_project("/work/b".into(), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(touches(&mut side.owner_commands), 1);
+    assert_eq!(touches(&mut side.chat_commands), 0);
+}

@@ -332,6 +332,9 @@ pub enum Command {
     },
     /// Shells remembered from an earlier run of this client on this hub.
     Adopt(BTreeMap<String, String>),
+    /// Another chat of this window started, restarted or saw end these
+    /// sessions' shells (`None`: it has none now).
+    Track(BTreeMap<String, Option<String>>),
     /// End the terminal's process and forget it (a sign-in terminal's window
     /// closed: nothing should keep running behind it).
     Close {

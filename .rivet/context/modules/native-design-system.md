@@ -64,3 +64,7 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
   A new action goes on one of the lists in `ui/tests/side_chat.rs`. An action a side chat
   passes on (`cx.propagate()`) reaches the window's handlers too, so chat actions are
   registered through `chat_action`, which skips the first chat then.
+- Which shell belongs to which session is one list per window (`ui/sessions/shells.rs`). A
+  connection that hears of a shell from another chat gets `Command::Track`, which also keeps
+  that shell's row off its session list. Its own late answer about the shell before is not news
+  (`Shells::told`).
