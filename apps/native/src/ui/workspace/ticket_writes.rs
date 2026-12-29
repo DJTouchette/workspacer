@@ -928,6 +928,11 @@ impl Workspace {
 
     /// The Tickets page with the New ticket form, from anywhere.
     pub(in crate::ui) fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.new_ticket(window, cx)
+        }) {
+            return;
+        }
         if !self.can_write_tickets() {
             return;
         }

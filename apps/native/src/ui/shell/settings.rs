@@ -411,6 +411,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.open_setting(section, title, window, cx)
+        }) {
+            return;
+        }
         self.enter_settings_section(section, cx);
         self.show_screen(Screen::Settings, window, cx);
         self.settings_search
