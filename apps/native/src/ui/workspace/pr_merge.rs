@@ -213,7 +213,8 @@ impl Workspace {
                 format!("{provider} merges it through the branch's queue.{by}")
             } else {
                 format!(
-                    "{provider} merges it by itself{how} once its required checks and reviews are in, with any commits pushed until then.{by}"
+                    "{provider} merges it by itself{how} once its required checks and reviews are in, {}.{by}",
+                    options.after_a_push()
                 )
             };
             shown = shown.child(
@@ -266,7 +267,8 @@ impl Workspace {
                     "The target branch merges through a queue, which also picks the way.".into()
                 } else {
                     format!(
-                        "Left to {provider}, it is merged once its required checks and reviews are in, with any commits pushed until then."
+                        "Left to {provider}, it is merged once its required checks and reviews are in, {}.",
+                        options.after_a_push()
                     )
                 }));
                 buttons.push(send(
