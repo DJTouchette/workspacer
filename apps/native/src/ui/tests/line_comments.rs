@@ -95,6 +95,12 @@ impl Fixture {
     }
 
     fn diff(&mut self, hunk: &str) {
+        self.diff_named(("a/", "b/"), hunk);
+    }
+
+    /// The same, its file's names after `prefixes`.
+    fn diff_named(&mut self, prefixes: (&str, &str), hunk: &str) {
+        let (a, b) = prefixes;
         self.answer(
             WorkspaceRequest::Diff {
                 cwd: CWD.into(),
@@ -104,7 +110,7 @@ impl Fixture {
                 untracked: false,
             },
             serde_json::json!({"diff": format!(
-                "diff --git a/{FILE} b/{FILE}\n--- a/{FILE}\n+++ b/{FILE}\n{hunk}")}),
+                "diff --git {a}{FILE} {b}{FILE}\n--- {a}{FILE}\n+++ {b}{FILE}\n{hunk}")}),
         );
     }
 
@@ -678,4 +684,265 @@ fn fifty_may_wait_and_a_message_has_a_size(cx: &mut TestAppContext) {
     f.keys("ctrl-enter");
     assert_eq!(f.sent(), None);
     assert!(f.notice().starts_with("Too long to send"), "{}", f.notice());
+}
+
+/// Send the comments that wait as `a`'s next message, and have it accepted
+/// as `delivered`.
+fn send(f: &mut Fixture, delivered: impl FnOnce(&mut View)) -> String {
+    f.click("review-comments-send");
+    effects(&mut f.commands);
+    f.keys("ctrl-enter");
+    let sent = f.sent().expect("it is sent");
+    f.receipt(&sent, None);
+    f.update(delivered);
+    sent
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("wks-comments-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// The hub took a message that resumed the session, and its agent never read
+/// it: the comments wait again, unless rewritten and sent since.
+#[gpui::test]
+fn a_resumed_message_that_was_never_read_gives_its_comments_back(cx: &mut TestAppContext) {
+    use wks_native::sessions::resumes::Fate;
+    for fate in [
+        Fate::Unread,
+        Fate::Unsure,
+        Fate::NotStarted,
+        Fate::NoConversation,
+    ] {
+        let mut f = Fixture::open(cx, HUNK);
+        f.comment(7, 7, "Read me");
+        f.click("review-comments-send");
+        effects(&mut f.commands);
+        f.keys("ctrl-enter");
+        let sent = f.sent().unwrap();
+        f.update(|view| {
+            let mut receipt = ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: Action::Send(sent),
+                error: None,
+                refusal: None,
+                delivered: Default::default(),
+            };
+            receipt.delivered.resumed = true;
+            view.sessions.receipt = Some(receipt);
+        });
+        assert!(f.comments()[0].sent_at.is_some());
+        let view = f
+            .workspace
+            .read_with(&f.visual, |this, _| this.view.clone());
+        let view = super::resumed_messages::settled(&view, 1, "a", fate);
+        f.update(|now| *now = view);
+        assert_eq!(f.comments()[0].sent_at, None, "{fate:?}");
+        f.workspace.read_with(&f.visual, |this, _| {
+            assert_eq!(this.draft_comments("a").len(), 1, "{fate:?}")
+        });
+    }
+}
+
+#[gpui::test]
+fn comments_follow_the_work_to_another_provider(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx, HUNK);
+    f.comment(7, 7, "Carried");
+    f.click("review-comments-send");
+    f.show(Screen::Changes);
+    f.drag(9, 9, Modifiers::default());
+    f.type_in("half");
+    f.update(|view| {
+        Arc::make_mut(&mut view.sessions.roster)[1].cwd = CWD.into();
+        view.sessions.selected = Some("b".into());
+        view.launch.handoff_receipt = Some(wks_native::launch::handoff::HandoffReceipt {
+            number: 1,
+            source: "a".into(),
+            provider: "codex".into(),
+            successor: Some("b".into()),
+            brief: None,
+            error: None,
+            switched: true,
+        });
+    });
+    f.workspace.read_with(&f.visual, |this, _| {
+        assert_eq!(this.draft_comments("b").len(), 1);
+        assert!(this.draft_comments("a").is_empty());
+        assert!(!this.review.comments.all.contains_key("a"));
+    });
+    f.show(Screen::Changes);
+    assert_eq!(f.read(), ["src/lib.rs:41 Carried"]);
+    assert!(f.shown("comment-form"), "with the one being written");
+    f.click("comment-save");
+    assert_eq!(f.read(), ["src/lib.rs:41 Carried", "src/lib.rs:43 half"]);
+}
+
+#[gpui::test]
+fn two_windows_on_one_session_add_up(cx: &mut TestAppContext) {
+    let folder = scratch("windows");
+    let settings = Some(folder.join("native.json"));
+    let mut one = Fixture::kept_in(cx, HUNK, settings.clone());
+    one.comment(7, 7, "Sent");
+    one.comment(8, 8, "Deleted");
+    let mut two = Fixture::kept_in(cx, HUNK, settings.clone());
+    send(&mut one, |_| {});
+    one.show(Screen::Changes);
+    one.click("diff-comment-mark-8");
+    one.click("comment-delete");
+    // The other finds what it knew on other lines, and adds one.
+    two.diff(
+        "@@ -40,4 +40,6 @@\n keep\n+a\n-old one\n-old two\n+new one\n+new two\n+new three\n end\n",
+    );
+    two.comment(9, 9, "Two's own");
+    assert_eq!(
+        two.read(),
+        ["src/lib.rs:42 Sent", "src/lib.rs:43 Two's own"]
+    );
+    assert!(two.comments()[0].sent_at.is_some());
+    one.comment(9, 9, "One's own");
+    let mut words: Vec<String> = one.comments().into_iter().map(|c| c.body).collect();
+    words.sort();
+    assert_eq!(words, ["One's own", "Sent", "Two's own"]);
+    let again = Fixture::kept_in(cx, HUNK, settings);
+    assert_eq!(again.comments().len(), 3);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Shift skips the press-elsewhere check: it extends the lines. What it
+/// lands on must not cost the words all the same.
+#[gpui::test]
+fn shift_click_never_drops_what_was_typed(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx, HUNK);
+    f.comment(10, 10, "Saved");
+    // The same diff was read again: the range still grows, words kept.
+    f.drag(7, 7, Modifiers::default());
+    f.type_in("Typed");
+    f.diff("@@ -40,4 +40,6 @@\n keep\n-old one\n-old two\n+new one\n+new two\n+new three\n+more\n end\n");
+    f.drag(9, 9, SHIFT);
+    f.type_in(" on");
+    f.keys("ctrl-enter");
+    assert!(f.read().contains(&"src/lib.rs:41-43 Typed on".to_owned()));
+    // Changing a saved one: a + elsewhere, a mark and a list row all ask.
+    f.click("diff-comment-mark-11");
+    f.type_in(" more");
+    let other = bounds_of(&mut f.visual, "diff-comment-mark-7").center();
+    let plus = f.plus(4);
+    let edit = format!("comment-edit-{}", f.id("Typed on"));
+    let edit = bounds_of(&mut f.visual, &edit).center();
+    for at in [plus, other, edit] {
+        f.visual.simulate_click(at, SHIFT);
+        assert!(f.shown("comment-asking"), "{at:?}");
+        f.click("comment-keep");
+    }
+    f.keys("ctrl-enter");
+    assert!(f.read().contains(&"src/lib.rs:45 Saved more".to_owned()));
+}
+
+/// A comment being changed here and deleted in another window keeps the
+/// words written here.
+#[gpui::test]
+fn words_written_here_outlive_a_delete_elsewhere(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx, HUNK);
+    f.comment(7, 7, "Old");
+    f.click("diff-comment-mark-7");
+    f.type_in(" and new");
+    f.workspace.update(&mut f.visual, |this, _| {
+        this.change_comments_for_tests(Vec::clear)
+    });
+    f.keys("ctrl-enter");
+    assert_eq!(f.read(), ["src/lib.rs:41 Old and new"]);
+}
+
+/// Git can be set to name files after `i/` and `w/`, or nothing (an older
+/// hub passes that on). Changed and Branch know the file.
+#[gpui::test]
+fn a_diff_that_names_its_file_otherwise_still_takes_comments(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx, HUNK);
+    for prefixes in [("i/", "w/"), ("", "")] {
+        f.diff_named(prefixes, HUNK);
+        f.comment(7, 7, "Here");
+        assert_eq!(f.read(), ["src/lib.rs:41 Here"]);
+        assert!(f.shown("diff-comment-mark-7"));
+        assert!(!f.comments()[0].outdated);
+        f.workspace.update(&mut f.visual, |this, _| {
+            this.change_comments_for_tests(Vec::clear)
+        });
+    }
+}
+
+#[gpui::test]
+fn a_queued_message_taken_back_gives_its_comments_back(cx: &mut TestAppContext) {
+    use wks_native::sessions::message_queue::{Entry, Op};
+    for (op, accepted) in [
+        (Op::Remove("q1".into()), true),
+        (Op::Clear, true),
+        (Op::Clear, false),
+    ] {
+        let mut f = Fixture::open(cx, HUNK);
+        f.comment(7, 7, "Queued");
+        let sent = send(&mut f, |_| {});
+        f.update(|view| {
+            Arc::make_mut(&mut view.sessions.roster)[0].queue.entries = vec![Entry {
+                id: "q1".into(),
+                text: sent,
+                created_at: None,
+            }]
+        });
+        assert!(f.comments()[0].sent_at.is_some());
+        let asked = op.clone();
+        f.workspace
+            .update(&mut f.visual, |this, cx| this.queue_op(asked, cx));
+        // The row loses it before the answer is here.
+        f.update(|view| {
+            Arc::make_mut(&mut view.sessions.roster)[0].queue.entries = vec![];
+        });
+        f.update(|view| {
+            view.sessions.receipt = Some(ActionReceipt {
+                number: 2,
+                session: "a".into(),
+                action: Action::Queue(op),
+                error: (!accepted).then(|| "no".into()),
+                refusal: None,
+                delivered: Default::default(),
+            })
+        });
+        assert_eq!(f.comments()[0].sent_at.is_none(), accepted);
+    }
+}
+
+#[gpui::test]
+fn a_removed_line_does_not_send_its_comment_to_one_that_reads_the_same(cx: &mut TestAppContext) {
+    let twice = "@@ -40,2 +40,4 @@\n+return None;\n keep\n+return None;\n end\n";
+    let mut f = Fixture::open(cx, twice);
+    f.comment(4, 4, "This one");
+    assert_eq!(f.read(), ["src/lib.rs:40 This one"]);
+    f.diff("@@ -40,2 +40,3 @@\n keep\n+return None;\n end\n");
+    assert!(f.comments()[0].outdated);
+    assert!(!f.shown("diff-comment-mark-5"));
+}
+
+#[gpui::test]
+fn a_commit_is_the_same_by_a_longer_hash(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx, HUNK);
+    f.comment(7, 7, "On a commit");
+    f.workspace.update(&mut f.visual, |this, cx| {
+        this.change_comments_for_tests(|all| {
+            all[0].view = MadeOn::Commit {
+                hash: "abc1234def".into(),
+            }
+        });
+        this.open_commit_for_tests("abc1234", cx);
+    });
+    f.answer(
+        WorkspaceRequest::CommitDiff {
+            cwd: CWD.into(),
+            hash: "abc1234".into(),
+        },
+        serde_json::json!({"diff": format!(
+            "diff --git a/{FILE} b/{FILE}\n--- a/{FILE}\n+++ b/{FILE}\n{HUNK}")}),
+    );
+    assert!(f.shown("diff-comment-mark-7"));
 }

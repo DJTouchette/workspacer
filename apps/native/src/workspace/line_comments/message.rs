@@ -173,6 +173,18 @@ fn read(text: &str) -> Option<(Vec<Sent>, &str)> {
     (!sent.is_empty() && sent.len() == count).then(|| (sent, rest.trim_start_matches(['\n', '\r'])))
 }
 
+/// Whether `sent`, out of a message, is `comment`. Its lines may have moved
+/// since, so what was quoted and written decides.
+pub fn is(sent: &Sent, comment: &LineComment) -> bool {
+    let own = write(std::slice::from_ref(comment));
+    let (own, _) = split(&own);
+    let path = format!("{}:", plain(&comment.path));
+    sent.place.starts_with(&path)
+        && own
+            .first()
+            .is_some_and(|own| own.code == sent.code && own.body == sent.body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +215,7 @@ mod tests {
             body: body.into(),
             sent_at: None,
             outdated: false,
+            repeated: false,
         }
     }
 
