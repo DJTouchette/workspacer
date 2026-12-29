@@ -4,6 +4,10 @@
 //! Files always name a path on the machine that runs the session. They are
 //! read through the connected hub (which owns those sessions), never from the
 //! client's own disk, and only `http`/`https` ever reach the system browser.
+//! A file on a linked machine keeps that machine in its path
+//! (`topology::federation::place`): what is written relative to it, or as a
+//! full path beside it, is on that machine too.
+use crate::topology::federation::{place_on, split_place, there};
 use anyhow::{Result, ensure};
 
 /// Text previews: the hub reads up to 5 MiB; the viewer keeps 1 MiB of text
@@ -53,7 +57,8 @@ pub enum FileKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileTarget {
-    /// Absolute path on the session's machine.
+    /// Absolute path on the session's machine, keyed to it when that is a
+    /// linked one.
     pub path: String,
     /// 1-based line and column, when the link carried them.
     pub line: Option<u32>,
@@ -83,9 +88,9 @@ impl FileTarget {
     /// editor's command line expects.
     pub fn location(&self) -> String {
         match (self.line, self.column) {
-            (Some(line), Some(column)) => format!("{}:{line}:{column}", self.path),
-            (Some(line), None) => format!("{}:{line}", self.path),
-            _ => self.path.clone(),
+            (Some(line), Some(column)) => format!("{}:{line}:{column}", there(&self.path)),
+            (Some(line), None) => format!("{}:{line}", there(&self.path)),
+            _ => there(&self.path).to_owned(),
         }
     }
 }
@@ -144,6 +149,9 @@ pub fn markdown(path: &str) -> bool {
 /// The folder holding `path` on the session's machine: what a previewed
 /// document's own relative links and images are written against.
 pub fn parent(path: &str) -> String {
+    if let (Some(host), path) = split_place(path) {
+        return place_on(host, &parent(path));
+    }
     let path = normalize(path);
     match path.rfind(['/', '\\']) {
         // `/a.md` → `/`, `C:\a.md` → `C:\`, `\\server\share\a.md` keeps its share.
@@ -301,6 +309,12 @@ pub fn classify(cwd: &str, raw: &str) -> Link {
         None => (raw, None),
     };
     let path = percent_decode(path);
+    // A key spelled to pass for a path: no document says which machine.
+    if let (Some(on), _) = split_place(&path)
+        && split_place(cwd).0 != Some(on)
+    {
+        return Link::Refused("This file is on another machine and was not opened.".into());
+    }
     let (path, mut line, mut column) = strip_location(&path);
     if let Some((l, c)) = fragment.and_then(fragment_location) {
         line = Some(l);
@@ -329,8 +343,8 @@ fn local(cwd: &str, path: &str, line: Option<u32>, column: Option<u32>) -> Link 
         ));
     }
     let cwd = cwd.trim();
-    if !crate::conversation::presentation::absolute(path)
-        && !crate::conversation::presentation::absolute(cwd)
+    if !crate::conversation::presentation::absolute(there(path))
+        && !crate::conversation::presentation::absolute(there(cwd))
     {
         return Link::Refused(format!(
             "“{path}” is relative and this session has no working directory to resolve it against."
@@ -501,6 +515,9 @@ fn percent_decode(s: &str) -> String {
 /// Collapse `.` and `name/..` lexically for a readable title. The hub still
 /// canonicalizes before reading, so this never widens what can be opened.
 pub fn normalize(path: &str) -> String {
+    if let (Some(host), path) = split_place(path) {
+        return place_on(host, &normalize(path));
+    }
     let windows = path.contains('\\') || path.as_bytes().get(1) == Some(&b':');
     let sep = if windows { '\\' } else { '/' };
     let (prefix, rest) = if let Some(rest) = path.strip_prefix("\\\\") {
@@ -534,7 +551,7 @@ pub fn join_within(root: &str, relative: &str) -> Option<String> {
     let relative = relative.trim();
     if root.trim().is_empty()
         || relative.is_empty()
-        || crate::conversation::presentation::absolute(relative)
+        || crate::conversation::presentation::absolute(there(relative))
         || relative.contains(['\0', '\n', '\r'])
         || relative.split(['/', '\\']).any(|part| part == "..")
     {
@@ -547,8 +564,22 @@ pub fn join_within(root: &str, relative: &str) -> Option<String> {
     within(&root, &joined).then_some(joined)
 }
 
+/// `folder` without separators at its end; a root (`/`, `C:\`) keeps its own.
+pub fn trimmed(folder: &str) -> &str {
+    let there = split_place(folder).1;
+    let kept = there.trim_end_matches(['/', '\\']);
+    match kept.is_empty() || kept.ends_with(':') {
+        true => folder,
+        false => &folder[..folder.len() - (there.len() - kept.len())],
+    }
+}
+
 /// `path` is `root` or lies beneath it (both already normalized).
 pub fn within(root: &str, path: &str) -> bool {
+    let ((on, root), (other, path)) = (split_place(root), split_place(path));
+    if on != other {
+        return false;
+    }
     let root = root.trim_end_matches(['/', '\\']);
     path == root
         || path
@@ -696,6 +727,74 @@ mod tests {
             join_within(r"C:\repo", r"src\main.rs").as_deref(),
             Some(r"C:\repo\src\main.rs")
         );
+    }
+
+    #[test]
+    fn a_folder_keeps_the_separator_that_makes_it_a_root() {
+        for root in ["/", r"C:\", "hub:studio//", r"hub:pc/C:\"] {
+            assert_eq!(trimmed(root), root);
+        }
+        assert_eq!(trimmed("/w/shop/"), "/w/shop");
+        assert_eq!(trimmed("hub:studio//w/"), "hub:studio//w");
+        assert_eq!(trimmed(r"hub:pc/C:\w\"), r"hub:pc/C:\w");
+    }
+
+    #[test]
+    fn everything_beside_a_linked_machines_file_is_on_that_machine() {
+        let path = |link: Link| match link {
+            Link::File(target) => target.path,
+            other => panic!("{other:?}"),
+        };
+        let root = "hub:studio//w/shop";
+        assert_eq!(
+            path(classify(root, "src/a.rs:3")),
+            "hub:studio//w/shop/src/a.rs"
+        );
+        assert_eq!(path(classify(root, "/etc/hosts")), "hub:studio//etc/hosts");
+        assert_eq!(path(classify(root, "file:///w/b.rs")), "hub:studio//w/b.rs");
+        assert_eq!(
+            path(classify(r"hub:pc/C:\w", r"src\..\a.rs")),
+            r"hub:pc/C:\w\a.rs"
+        );
+        assert_eq!(
+            path(tool_file("", "hub:studio//w/a.rs", None)),
+            "hub:studio//w/a.rs"
+        );
+        let DocumentLink::Other(link) = classify_in_document("hub:studio//w/docs/a.md", "../b.md")
+        else {
+            panic!("another document");
+        };
+        assert_eq!(path(link), "hub:studio//w/b.md");
+        assert_eq!(parent("hub:studio//a.md"), "hub:studio//");
+        assert_eq!(parent("hub:studio//w/a.md"), "hub:studio//w");
+        assert_eq!(
+            join_within(root, "a").as_deref(),
+            Some("hub:studio//w/shop/a")
+        );
+        assert_eq!(join_within(root, "hub:studio//etc/hosts"), None);
+        assert!(within(root, "hub:studio//w/shop/a"));
+        assert!(!within(root, "/w/shop/a") && !within("/w/shop", "hub:studio//w/shop/a"));
+        assert!(!within("/", "hub:studio//w") && !within(root, "hub:other//w/shop/a"));
+        assert_eq!(
+            describe(&classify(root, "src/a.rs:3")).as_deref(),
+            Some("/w/shop/src/a.rs:3")
+        );
+        // A chat cannot name another machine's file by writing its key.
+        assert!(matches!(
+            classify("/w", "hub:studio//etc/hosts"),
+            Link::Refused(_)
+        ));
+        assert!(matches!(
+            classify(root, "hub:pc//etc/hosts"),
+            Link::Refused(_)
+        ));
+        for key in ["hub%3Apc//etc/hosts", r"hub%3Apc/C:\w\a.png"] {
+            for cwd in ["/w", root] {
+                assert!(matches!(classify(cwd, key), Link::Refused(_)), "{key}");
+                let image = classify_in_document(&format!("{cwd}/a.md"), key);
+                assert!(matches!(image, DocumentLink::Other(Link::Refused(_))));
+            }
+        }
     }
 
     fn file(path: &str, line: Option<u32>, column: Option<u32>, kind: FileKind) -> Link {

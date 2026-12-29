@@ -271,11 +271,40 @@ request link methods). One launch does pass: `launch.spawn` whose
 `resumeSessionId` is a peer key, which continues that machine's stopped session
 there (a peer does not take our `resumePaused`, so a plain message never wakes
 it, and the link needs `dispatch`). Whether such a session is Paused comes from
-its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine's files without a
-session key (turn changes, file preview/save, card diffs, uploads, archive,
-seen marks, fork) are refused in the controller (`remote_runs_here`), and the
-UI turns off Changes/Review, editor, terminal, attachments, archive and
-handoff with the `REMOTE_ONLY_THERE` tooltip. The peer link subscribes with
+its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine without a
+session key (file save, card diffs, uploads, archive, seen marks, fork) are
+refused in the controller (`remote_runs_here`), and the UI turns off terminal,
+browser, attachments, archive, pull request and handoff with the
+`REMOTE_ONLY_THERE` tooltip.
+
+A peer's **folders and files** are keyed the same way: `federation::place`
+spells `/studio/repo` in a session on `studio` as `hub:studio//studio/repo`
+(`hub:pc/C:\repo` on Windows). `Session::folder()` is a session's keyed folder;
+`Session::cwd` stays the bare path, for showing. Review, the editor, project
+search, turn counts and chat image previews hold keyed paths, so their caches
+and comparisons never mix two machines, and the path helpers in
+`conversation/links.rs` (`normalize`, `parent`, `within`, `join_within`,
+`classify`) keep the key. `federation::there` gives the path to show or copy.
+Rules `route` enforces:
+
+- only the read-only methods in `reads_a_place` go to the peer, with the bare
+  path; any other method with a keyed path is refused, never sent here;
+- one call names one machine's files, and never a session key as well;
+- full paths in the answer (`root`, `entries[].path`, `results[].file`) are
+  keyed back (`keyed_places`), and one the peer already spelled `hub:…` is
+  removed.
+
+`remote_runs_here` also refuses a preview whose path is not on its session's
+machine, so a chat cannot open a third machine's file by writing its key. The
+UI hides everything that writes (`review_elsewhere`, `PreviewPane::elsewhere`)
+and sends no `git.fetch`: ahead/behind counts are as last fetched there. Both
+hubs check these reads, which are operator methods: this connection against
+the bare method, then the link's token on the peer. `explain_refusal` tells the
+two apart (our hub names the qualified method in its refusal, the peer the bare
+one) and says which side needs Full control. A new method that reads files
+goes in `reads_a_place`, and in `keyed_places` when its answer has full paths.
+
+The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the
 open peer conversation is polled (`remote_pace`) every 2 seconds while that
 session is busy (mid-turn, starting, or holding an approval or question card),
@@ -292,8 +321,7 @@ back, or a whole page came back, so older unseen items may be missing) is
 dropped and the window is read whole (`conversation_limit`, older pages
 included). A log rebuilt past the old cursor (a revert, a resumed
 transcript) is invisible to such a poll, so the session's turn ending (busy
-to idle) also reads the window whole. Inline chat image previews
-still resolve paths on this machine.
+to idle) also reads the window whole.
 
 
 ## Credentials, files, and verification

@@ -886,7 +886,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let session = self.selected_session()?;
-        if !self.can_ask_agent(session.cwd.as_str()) {
+        if !self.can_ask_agent(&session.folder()) {
             return None;
         }
         let needs = link.needs();

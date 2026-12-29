@@ -322,8 +322,8 @@ impl Workspace {
         let mut roster = self.view.sessions.roster.iter();
         roster
             .find(|s| s.id.as_str() == open)
-            .map(|s| s.cwd.to_string())
-            .filter(|cwd| !cwd.is_empty() && self.view.may_call(methods::PR_SEARCH))
+            .and_then(|s| s.folder_here())
+            .filter(|_| self.view.may_call(methods::PR_SEARCH))
     }
 
     fn schedule_omni_search(&mut self, cx: &mut Context<Self>) {

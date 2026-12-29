@@ -192,6 +192,8 @@ impl Workspace {
             return None;
         }
         let at = { sessions.roster.iter() }.position(|s| s.id.as_str() == selected)?;
+        // Nor of a linked machine's: what starts here starts in a folder here.
+        sessions.roster[at].folder_here()?;
         projects::session_project(
             &sessions.roster,
             at,

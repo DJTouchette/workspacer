@@ -7,8 +7,7 @@ use wks_native::{
 };
 
 impl Workspace {
-    /// The folder whose files the palette finds. None for a linked machine's
-    /// session: its files cannot be opened here.
+    /// The folder whose files the palette finds, keyed to its machine.
     pub(super) fn omni_files_cwd(&self, cx: &App) -> Option<String> {
         if !self.view.shell.connected || !self.view.may_call(methods::SEARCH_FILES) {
             return None;
@@ -18,11 +17,8 @@ impl Workspace {
             return None;
         }
         let chat = self.chat_in_use().map_or(self, |chat| chat.read(cx));
-        if chat.selected_remote() {
-            return None;
-        }
         match chat.selected_session() {
-            Some(session) => Some(session.cwd.to_string()),
+            Some(session) => (!session.cwd.as_str().is_empty()).then(|| session.folder()),
             None => self.filter_folder(),
         }
         .filter(|cwd| !cwd.is_empty())

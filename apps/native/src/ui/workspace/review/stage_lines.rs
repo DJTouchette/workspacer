@@ -90,7 +90,7 @@ impl Workspace {
         let known = self.view.may_call(methods::GIT_APPLY_LINES)
             && self.view.may_call(methods::GIT_UNDO_DISCARD)
             && self.review.lines.unsupported != Some(self.view.shell.connection);
-        if !same || !known || text.truncated || diff.binary {
+        if fed::machine_of(cwd).is_some() || !same || !known || text.truncated || diff.binary {
             return None;
         }
         // A deleted file has no lines here to put back among.
