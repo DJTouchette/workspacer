@@ -970,7 +970,7 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 14] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 15] = [
             (
                 "open-assistant",
                 &assistant,
