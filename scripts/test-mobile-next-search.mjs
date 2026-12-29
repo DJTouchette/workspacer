@@ -201,6 +201,18 @@ await lands('Finally walrus', 'a closing reply is told from the one before');
 await open('rich', 'walrus', 10);
 await waits(() => /walrus is late/.test(document.querySelector('[data-tx] .found')?.textContent || ''));
 check(await said() === '', 'a reply with a list, a link and code is found too', await said());
+await open('twice', 'cause walrus', 20);
+await lands('root cause is', 'words are found in any order');
+await open('rich', '"walrus late" cause', 10);
+await waits(() => /Opened at that turn/.test(document.getElementById('notice').textContent));
+check(true, 'words in quotes stay together');
+await open('rich', 'cause "walrus is"', 10);
+await waits(() => /root cause/.test(document.querySelector('[data-tx] .found')?.textContent || ''));
+check(await said() === '', 'and are found with others', await said());
+check(await page.evaluate(async () => {
+  const { marked } = await import('./js/search.js');
+  return JSON.stringify([marked('Webhook retry, web', 'retry web webhook'), marked('a b', 'zz'), marked('PR 12 and 123', '#12')]);
+}) === JSON.stringify([[['Webhook', true], [' ', false], ['retry', true], [', ', false], ['web', true]], [['a b', false]], [['PR ', false], ['12', true], [' and 123', false]]]), 'each word is marked on its own');
 await open('rich', 'walrus', 2);
 await waits(() => /folded or cut short/.test(document.getElementById('notice').textContent));
 check(true, 'a remark that is folded away is said to be, not taken for another');

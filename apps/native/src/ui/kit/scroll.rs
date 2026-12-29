@@ -41,7 +41,7 @@ impl Workspace {
     pub(in crate::ui) fn scroll_anchor(&self) -> ListOffset {
         let offset = self.list.logical_scroll_top();
         if self.list.item_count() > 0 && offset.item_ix >= self.list.item_count() {
-            let top = self.header_bounds.size.height + px(16.);
+            let top = self.chat_top();
             let bottom = if self.view.sessions.selected.is_some() {
                 self.dock_height() + px(12.)
             } else {

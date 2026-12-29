@@ -326,3 +326,14 @@ above the point are skipped whole. A wrapped line whose rows are not in reading
 order (right-to-left text) still takes the old way. The rule for which character a point selects is
 unchanged. Native tests: `apps/native/src/ui/tests/text_selection.rs`, with the
 test counter `caret_chars_placed()`.
+
+`text/marks.rs` adds the `TextMarks` global: while it is set, `Inline::paint`
+paints a background behind every place its callback names, in every text view on
+screen (the chat's find bar sets it). It can also collect where the marks were
+painted, so the find bar can bring one inside a tall message into view.
+
+`BlockHeights::above` gives the room the blocks before one take, to scroll to a
+block that was never drawn.
+
+`InputState::select_all_text` selects the whole field from code, so a field
+that is opened again can be typed over.

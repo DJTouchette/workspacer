@@ -83,6 +83,8 @@ pub struct MergeOptions {
     pub schedule_problem: Option<String>,
     /// The provider merges it by itself: how, and who asked for it.
     pub scheduled: Option<(Option<Method>, String)>,
+    /// A push takes back a merge left to the provider.
+    pub push_cancels: bool,
     /// The target branch merges through a queue.
     pub queue: bool,
     pub can_mark_ready: bool,
@@ -123,10 +125,20 @@ impl MergeOptions {
                     text(scheduled, "by", 200),
                 )
             }),
+            push_cancels: value["pushCancels"] == true,
             queue: value["queue"] == true,
             can_mark_ready: value["canMarkReady"] == true,
             problem: said("problem"),
         })
+    }
+
+    /// What becomes of a merge left to the provider when somebody pushes.
+    pub fn after_a_push(&self) -> &'static str {
+        if self.push_cancels {
+            "unless somebody pushes first"
+        } else {
+            "with any commits pushed until then"
+        }
     }
 
     /// Something here is for this user to do, or to know.

@@ -97,6 +97,13 @@ pub(in crate::ui) struct ChatLines {
     pub sent: bool,
 }
 
+impl ChatLines {
+    /// The reader was taken somewhere else than the unseen line.
+    pub(super) fn leave_place(&mut self) {
+        self.land = false;
+    }
+}
+
 impl Workspace {
     /// Bring the lines up to date with what is on screen, tell the hub what was
     /// looked at, and go to the unseen line when the chat has just been opened
@@ -287,7 +294,7 @@ impl Workspace {
 
     /// Ask for something the reader did not: one that cannot be sent is tried
     /// again at the next change, and shows no notice.
-    fn ask_quietly(&self, command: Command) -> bool {
+    pub(super) fn ask_quietly(&self, command: Command) -> bool {
         self.controller.command(command).is_ok()
     }
 
