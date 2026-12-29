@@ -6,10 +6,17 @@
 //! shows its diff, choosing a commit shows its patch, and choosing any file in
 //! the tree opens it in the editor. Every read and write runs on the hub
 //! (`git.*`, `fs.*`), and paths are joined under the repository root the hub
-//! reports, never outside it.
+//! reports, never outside it. Lines of a diff take comments for the session's
+//! agent (`comments.rs`).
 mod branch;
+mod comment_cards;
+mod comment_form;
+mod comment_list;
+mod comments;
 mod create_pr;
+mod gutter;
 pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
+pub(in crate::ui) use comments::counted;
 #[cfg(test)]
 pub(in crate::ui) use create_pr::{LOOKUP_EVERY, PrOffer};
 
@@ -25,9 +32,11 @@ use wks_native::{
     requests::WorkspaceRequest,
     workspace::asks,
     workspace::git::{AgainstDefault, Conflict, DiffText, GitStatus},
+    workspace::line_comments::View as MadeOn,
     workspace::requests::GitAction,
 };
 
+pub(in crate::ui) const COMMENT_ICON: &str = "lucide/message-square.svg";
 const EXPLORER_WIDTH: f32 = 300.;
 /// One diff line's height (shared with the chat's turn diffs).
 pub(in crate::ui) const ROW_HEIGHT: f32 = 20.;
@@ -60,6 +69,8 @@ pub(in crate::ui) struct ReviewUi {
     pub pr: create_pr::PrUi,
     /// The Branch view: its base, files and where Changes opens.
     pub branch: branch::BranchUi,
+    /// Comments on diff lines.
+    pub comments: comments::CommentsUi,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -602,6 +613,7 @@ impl Workspace {
             changes: changes.clone(),
         });
         self.sync_pr_proposal(cx);
+        self.check_changed_comments();
         let keep = self
             .review
             .selected
@@ -691,8 +703,10 @@ impl Workspace {
                         "review-panel",
                         if panel_open {
                             "Hide files"
-                        } else {
+                        } else if self.comments_here().is_empty() {
                             "Show files"
+                        } else {
+                            "Show files and comments"
                         },
                         if panel_open {
                             IconName::PanelRightClose
@@ -776,7 +790,8 @@ impl Workspace {
                     .gap_3()
                     .child(diff)
                     .when(panel_open, |d| {
-                        d.child(self.render_review_files(&changes, &root, window, cx))
+                        let files = self.render_review_files(&changes, &root, window, cx);
+                        d.child(self.with_comments(files, cx))
                     })
                     .into_any_element()
             }
@@ -1035,14 +1050,17 @@ impl Workspace {
     }
 
     /// The diff rows under `panel`, or the state that stands in for them.
+    #[allow(clippy::too_many_arguments)]
     fn diff_body(
-        &self,
+        &mut self,
         panel: Div,
         state: Option<&DiffSlot>,
         parsed: Option<ParsedDiff>,
         open_hint: &'static str,
         // The file on disk that lines picked here open.
         open: Option<String>,
+        // What comments on it are made on, and its one file.
+        made_on: Option<(MadeOn, Option<&str>)>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -1086,7 +1104,17 @@ impl Workspace {
             diff: parsed.clone(),
             path: None,
             open,
+            comments: made_on.as_ref().map(|(made_on, _)| made_on.clone()),
         };
+        let marks = match &made_on {
+            Some((made_on, file)) => {
+                let answer = state.status().filter(|s| !s.loading).map(|s| s.number);
+                self.mark_comments(&parsed, made_on, *file, answer)
+            }
+            None => Arc::default(),
+        };
+        let lit = self.lit_rows(&parsed);
+        let touched = self.comment_gutter(&from, cx);
         let picked = self.picked_rows(&from.diff);
         let workspace = cx.entity().downgrade();
         panel
@@ -1098,8 +1126,12 @@ impl Workspace {
                         range
                             .map(|ix| {
                                 let colors = highlights.get(ix).map_or(&[][..], Vec::as_slice);
-                                let row = diff_row(&rows.rows[ix], colors, ix, p);
-                                let picked = picked.as_ref().is_some_and(|r| r.contains(&ix));
+                                let line = &rows.rows[ix];
+                                let mark = marks.at(ix);
+                                let row = diff_row(line, colors, ix, p);
+                                let row = gutter::gutter(row, line, ix, mark, &touched, p);
+                                let picked = picked.as_ref().is_some_and(|r| r.contains(&ix))
+                                    || lit.on(ix, line, mark);
                                 diff_pick::pickable(row, &from, ix, picked, &workspace, p)
                             })
                             .collect::<Vec<_>>()
@@ -1305,6 +1337,12 @@ impl Workspace {
             parsed,
             "Open the file to see all of it.",
             open_target,
+            Some((
+                MadeOn::Changed {
+                    staged: staged_view,
+                },
+                Some(&selected),
+            )),
             cx,
         )
     }
@@ -1370,6 +1408,7 @@ impl Workspace {
             parsed,
             "The rest of this commit is not shown.",
             None,
+            Some((MadeOn::Commit { hash }, None)),
             cx,
         )
     }

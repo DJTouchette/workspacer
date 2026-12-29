@@ -732,6 +732,7 @@ impl Workspace {
             diff: patch.diff.clone(),
             path: Some(path.to_owned()),
             open,
+            comments: None,
         };
         let picked = self.picked_rows(&from.diff);
         let workspace = cx.entity().downgrade();

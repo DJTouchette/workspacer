@@ -1144,6 +1144,7 @@ impl Workspace {
             && let SessionsRequest::ForgetSession { session } = status.request
         {
             self.forget_kept_drafts(session);
+            self.forget_review_comments(session);
         }
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
