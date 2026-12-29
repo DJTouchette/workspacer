@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::{events, methods, CodexAccess};
 
+use crate::alerts::{alert, plain, Alerts, Presence, Ring};
 use crate::claudemon::{Claudemon, PtyChunk};
 use crate::composer::Composer;
 use crate::config::Config;
@@ -83,6 +84,11 @@ pub struct App {
     /// Transport for Claude sessions we spawn. Never consulted for a session
     /// that already exists — `transport_for` reads that off the wire.
     pub transport: crate::config::Transport,
+    /// How the user hears that a session needs them, failed or finished.
+    pub alerts: Alerts,
+    pub presence: Presence,
+    /// What the terminal is still to be asked for. The event loop takes it.
+    pub rings: Vec<Ring>,
     pub theme: Theme,
     /// Resolved keybindings; `input.rs` dispatches every key through this.
     pub keymap: Keymap,
@@ -382,6 +388,9 @@ impl App {
             theme: config.theme,
             keymap: config.keymap,
             transport: config.transport,
+            alerts: config.alerts,
+            presence: Presence::default(),
+            rings: Vec::new(),
             help: false,
             spawn_form: None,
             palette: None,

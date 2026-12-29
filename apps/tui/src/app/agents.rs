@@ -120,7 +120,8 @@ impl App {
 
         // `all_agents` is the live source of truth (lifecycle, by-id lookups);
         // `agents` is the text-filtered view the sidebar/selection use.
-        self.all_agents = list;
+        let before = std::mem::replace(&mut self.all_agents, list);
+        self.alert_changes(&before);
         self.apply_filter();
 
         // Drop warm terminals (and no-PTY marks) for sessions that have gone
@@ -183,6 +184,50 @@ impl App {
                 self.question_flow = None;
             }
         }
+    }
+
+    /// Say what the sessions that were in the list already have come to since
+    /// `before`, unless the user is looking at them.
+    fn alert_changes(&mut self, before: &[Agent]) {
+        if self.alerts == Alerts::Off {
+            return;
+        }
+        let here = self.presence.here();
+        let was: HashMap<_, _> = before.iter().map(|a| (&a.session_id, a)).collect();
+        let news: Vec<String> = self
+            .all_agents
+            .iter()
+            .filter_map(|new| {
+                let alert = alert(was.get(&new.session_id)?, new, &self.all_agents)?;
+                let sid = new.session_id.as_str();
+                if self.is_shell_session(sid) || (here && self.on_screen(sid)) {
+                    return None;
+                }
+                let name = self.agent_name(new);
+                Some(plain(&match alert.about {
+                    Some(about) => format!("{}: {name} · {about}", alert.title),
+                    None => format!("{}: {name}", alert.title),
+                }))
+            })
+            .collect();
+        let Some((first, more)) = news.split_first() else {
+            return;
+        };
+        let text = match more.len() {
+            0 => first.clone(),
+            more => format!("{first} (+{more} more)"),
+        };
+        self.rings.push(Ring {
+            // The header says it to somebody who is here.
+            notify: (self.alerts == Alerts::Desktop && !here).then(|| text.clone()),
+        });
+        self.set_toast(text);
+    }
+
+    /// Whether this session's chat or terminal is in the content pane.
+    fn on_screen(&self, sid: &str) -> bool {
+        self.chat_session_id().as_deref() == Some(sid)
+            || (self.open_agent_id().is_some() && self.tiles.iter().any(|tile| tile == sid))
     }
 
     /// Rebuild the filtered `agents` view from `all_agents`, preserving the

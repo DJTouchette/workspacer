@@ -521,6 +521,52 @@ async fn a_held_site_marks_its_local_row_until_it_is_answered() {
 }
 
 #[tokio::test]
+async fn the_session_on_screen_rings_only_while_the_user_is_away() {
+    let mut app = test_app();
+    let turn_ends = |app: &mut App| {
+        for mode in ["responding", "input"] {
+            app.set_agents(vec![
+                agent_cwd("s1", "/repo", mode),
+                agent_cwd("s2", "/api", "input"),
+            ]);
+        }
+        std::mem::take(&mut app.rings).len()
+    };
+    assert_eq!(turn_ends(&mut app), 1);
+    app.focus_agent("s1".into());
+    app.presence.focus(true);
+    assert_eq!(turn_ends(&mut app), 0, "the user watched it end");
+    app.presence.focus(false);
+    assert_eq!(turn_ends(&mut app), 1);
+    app.presence.focus(true);
+    app.focus_agent("s2".into());
+    assert_eq!(turn_ends(&mut app), 1, "another chat is open");
+    app.toast = None;
+    app.alerts = Alerts::Off;
+    assert_eq!(turn_ends(&mut app), 0);
+    assert_eq!(app.toast(), None);
+}
+
+/// The hub's own row, whose keys are read by hand.
+#[tokio::test]
+async fn a_hub_row_says_its_work_went_on_with_its_subagents() {
+    let mut app = test_app();
+    let mut tell = |ambient: &str, status: &str| {
+        app.apply_bus_event(crate::bus::BusEvent {
+            topic: "sessions.snapshot".into(),
+            data: serde_json::json!({"sessionId": "s1", "cwd": "/repo", "mode": ambient,
+                "subagents": [{"id": "a", "status": status}]}),
+            hub: None,
+        });
+        std::mem::take(&mut app.rings).len()
+    };
+    tell("responding", "running");
+    assert_eq!(tell("input", "running"), 0);
+    tell("responding", "completed");
+    assert_eq!(tell("input", "completed"), 1);
+}
+
+#[tokio::test]
 async fn stamped_sparse_rows_join_the_fleet_and_unstamped_ones_are_local() {
     let mut app = test_app();
     // A sparse row from a headless-brain peer IS a live session — it must join

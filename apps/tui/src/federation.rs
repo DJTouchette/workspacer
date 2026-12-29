@@ -31,7 +31,7 @@ use workspacer_kernel::methods;
 use crate::app::AppMsg;
 use crate::bus::BusClient;
 use crate::types::{
-    lenient, Agent, CacheSplit, HostName, Pending, ProjectPath, Provider, Question,
+    lenient, Agent, CacheSplit, Child, HostName, Pending, ProjectPath, Provider, Question,
     RequestedSelection, SessionId, SessionMode, SessionStatus, Transport, Usage,
 };
 
@@ -186,6 +186,10 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
     // The Lookout mark is the launch's: a state-only row omits it.
     next.lookout = next.lookout || prev.lookout;
     next.parent = next.parent.or_else(|| prev.parent.clone());
+    next.subagents = next.subagents.or_else(|| prev.subagents.clone());
+    next.background_task_list = next
+        .background_task_list
+        .or_else(|| prev.background_task_list.clone());
     next
 }
 
@@ -314,6 +318,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         .and_then(Value::as_u64)
         .filter(|w| *w > 0);
 
+    let children = |key: &str| row.get(key).and_then(|v| Vec::<Child>::deserialize(v).ok());
+
     let mode_of = |v: &Value| v.as_str().filter(|m| !m.is_empty()).map(String::from);
 
     Some(Agent {
@@ -352,6 +358,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         quiet_since: field("quietSince", "quiet_since").and_then(Value::as_i64),
         site: site(row),
         last_turn: field("lastTurn", "last_turn").and_then(workspacer_kernel::turn::TurnEnd::read),
+        subagents: children("subagents"),
+        background_task_list: children("background_task_list"),
         hub: Some(HostName::from(hub)),
         hub_offline: false,
         // The harness spells the label `name`; the real snapshot says `label`.

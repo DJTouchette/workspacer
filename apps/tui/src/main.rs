@@ -7,6 +7,7 @@
 //! **claudemon** daemon's REST + SSE API instead and needs nothing else
 //! running.
 
+mod alerts;
 mod app;
 mod bus;
 mod claudemon;
@@ -41,8 +42,9 @@ use std::io::{self, Stdout};
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, EventStream, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -254,20 +256,27 @@ async fn run(
     // The list and the rest are read once it is connected (`on_connected`).
     app.set_bus(bus);
 
-    event_loop::run(terminal, &mut app, EventStream::new(), queues).await
+    let around = alerts::Around::read();
+    let ring = |ring: alerts::Ring| {
+        let _ = execute!(io::stdout(), ring.within(around));
+    };
+    event_loop::run(terminal, &mut app, EventStream::new(), queues, ring).await
 }
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
 
 /// Have a paste arrive as one event instead of as typed keys, and Shift+Enter
-/// told apart from Enter. A terminal that knows neither ignores both; on an
-/// old Windows console they are errors, and it goes without.
+/// told apart from Enter, and hear whether the terminal has the focus. A
+/// terminal ignores what it does not know; on an old Windows console they are
+/// errors, and it goes without.
 fn input_modes(on: bool) {
     let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
     if on {
         let _ = execute!(io::stdout(), EnableBracketedPaste);
         let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(flags));
+        let _ = execute!(io::stdout(), EnableFocusChange);
     } else {
+        let _ = execute!(io::stdout(), DisableFocusChange);
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         let _ = execute!(io::stdout(), DisableBracketedPaste);
     }
