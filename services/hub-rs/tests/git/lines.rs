@@ -320,6 +320,9 @@ async fn a_file_that_cannot_be_kept_is_not_discarded() {
     let root = directory.path();
     write(root, "a.txt", "one\n");
     commit(root);
+    // The commit's name depends on the time, so its object may be in the folder
+    // that has to be missing below. In a pack it is in none.
+    fixture_git(root, &["repack", "-a", "-d", "--quiet"]);
     for (name, bytes) in [("a.txt", "one\nmine\n"), ("new.txt", "mine too\n")] {
         write(root, name, bytes);
         // A file where git needs a folder for the copy.
