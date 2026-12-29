@@ -190,6 +190,10 @@ async fn run_ping_claude(
         "--verbose",
         "--model",
         model,
+        // A ping must not delete the user's old transcripts, as any start of
+        // the CLI does (see `super::init::keep_transcripts`).
+        "--settings",
+        r#"{"cleanupPeriodDays":36500}"#,
     ]);
     // Pin the session id so the hooks Claude Code fires arrive under the id the
     // daemon marked as a heartbeat — `ingest` drops them, keeping the warm out

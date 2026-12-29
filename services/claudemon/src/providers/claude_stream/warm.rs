@@ -708,6 +708,7 @@ echo $$ >> "{d}/graceful"
             env: HashMap::new(),
             yolo: false,
             facade: Facade::default(),
+            outside: None,
         }
     }
 

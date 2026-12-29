@@ -41,6 +41,11 @@
       "server": "claudemon-api"
     },
     {
+      "method": "POST",
+      "pattern": "/history/known",
+      "server": "claudemon-api"
+    },
+    {
       "method": "GET",
       "pattern": "/hooks/stream",
       "server": "claudemon-api"

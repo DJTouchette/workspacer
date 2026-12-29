@@ -14,6 +14,7 @@ pub mod inventory;
 pub mod kept_drafts;
 pub mod lookout;
 pub mod message_queue;
+pub mod outside;
 pub mod peer_controller;
 pub mod provider_status;
 pub mod question_card;

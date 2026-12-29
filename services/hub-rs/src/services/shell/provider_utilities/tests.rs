@@ -315,6 +315,15 @@ async fn readiness_never_executes_unrecognized_script_launchers() {
     );
     assert!(!marker.exists());
 }
+/// The check starts the whole CLI, which deletes old transcripts unless told
+/// not to.
+#[test]
+fn the_claude_check_keeps_old_transcripts() {
+    let args = completion::CLAUDE_PING;
+    let at = args.iter().rposition(|arg| *arg == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(args[at + 1]).unwrap();
+    assert_eq!(settings["cleanupPeriodDays"], 36_500);
+}
 /// A Codex the pinned check does not cover is asked only whether it is signed
 /// in: no request, and no claim that it answered one.
 #[cfg(unix)]

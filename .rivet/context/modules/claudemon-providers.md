@@ -917,6 +917,55 @@ launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.
 
+**Conversations from outside Workspacer.** `sessions.outside {query?, cursor?,
+limit?}` lists what plain `claude`/`codex` left in the transcript folders of
+every account the hub knows (hub `src/services/sessions/outside.rs`: heads only, cached
+by mtime+len, 5,000 newest). It leaves out print/exec/SDK runs, subagents, and
+every id Workspacer has: launch records, `POST /history/known` (rows, live
+sessions, Codex threads behind them). `launch.continueOutside {provider, id}`
+continues one, always as a fork, never as a resume: `--resume <id>` and
+`thread/resume` append to the original, and the original must keep its bytes and
+mtime. The spawn payload's `outside: {session, transcript}` makes the engine
+refuse anything but a fork of that file (`daemon/outside.rs`), and a Codex
+without `thread/fork` is refused with "Update Codex". Codex gives a fork the
+access its source ran with, unknown here, so a copy from outside always states its
+own level, `ask` included (`providers/codex/adapter.rs`). Claude writes a fork's
+transcript only with the first message, so a copy closed before that has
+nothing to resume: the launch record keeps `metadata.forkedFrom.outside`, each
+resume repeats it, and the engine copies the original again while the copy is
+unwritten. A continued original is listed again once its copy is deleted unused
+or once it changes after the copy was made. Codex's `archived_sessions` are left
+out (`thread/fork` cannot find them). Both methods answer only this hub's own
+callers with full access: no peer, triage or view scope.
+
+*Claude Code deletes transcripts at start.* Every start of the CLI (2.1.x, also
+`--print` and a control-only probe) removes transcripts older than
+`cleanupPeriodDays` (30 unless set) under its config root, whoever wrote them, so
+even `--fork-session` of an old conversation deleted the original. Only the last
+`--settings` counts; they are not merged. So every launch carrying `outside` (the
+fork, each redo, later resumes, pre-warms, a terminal resume) goes through
+`outside::keep_originals`, which merges `cleanupPeriodDays: 36500` into its one
+`--settings` (`init::keep_transcripts`: inline JSON stays inline, a file becomes
+a new file in `claude-settings/`), and is refused (409) when it cannot. Managed
+settings override `--settings`, so a policy file whose period the original is
+about to pass (a day of margin) refuses the fork. A terminal resume is asked by
+`outside`, not by the program's name; its settings always go in a file, and a
+launcher that cannot hand them on (a shell, `cmd.exe` with an awkward path) is
+refused. Limits: an ORDINARY Claude session, here or in a terminal, still cleans up
+by the user's own setting and so may delete an old original later; overriding
+that would override retention people chose. A policy from MDM or the
+server is not seen. Workspacer's own background runs (`/oneshot`, the usage
+probe, keep-warm, the provider check) carry the setting too: naming a new session can start one.
+Opt-in check with the real CLI (no login or network needed):
+`cargo test real_claude_keeps_an_old_original -- --ignored` in claudemon.
+
+A copy counts as written only by its transcript on disk or a history copy to put
+back (`outside::copy_state`, which first waits for `last_agent_gone`), never by
+the engine's message count. One that went on (a tool call, a finished turn, a
+transcript once copied) but has neither any more is refused, not started over. A copy whose
+start failed (`note_failed_start` covers these forks only) is made again by the
+next message; an ordinary fork is not, as it would start without its history.
+
 Ask a fork (claudemon `POST /sessions/:id/ask-fork {question}`, hub
 `lookout.askFork`, tool `ask_fork`; `providers/claude_stream/ask.rs`): a
 one-shot, read-only fork of a RUNNING Claude stream session. The live driver

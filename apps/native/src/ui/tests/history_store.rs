@@ -184,7 +184,9 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     visual.run_until_parked();
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None })] if query == "zeta"),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None }),
+            ContextRequest::Sessions(SessionsRequest::Outside { query: terminal, cursor: None })]
+            if query == "zeta" && terminal == "zeta"),
         "{sent:?}"
     );
     assert!(ids(&workspace, &visual).is_empty(), "no local match");

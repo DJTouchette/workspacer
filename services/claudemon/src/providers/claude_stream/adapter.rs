@@ -48,6 +48,7 @@ pub(crate) fn spawn_config(
         env: payload.env.clone(),
         yolo: payload.yolo,
         facade,
+        outside: payload.outside.clone(),
     }
 }
 

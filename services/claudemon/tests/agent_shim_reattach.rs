@@ -73,6 +73,7 @@ fn config(sid: &str, dir: &Path, bin: &Path) -> SpawnConfig {
         env: HashMap::new(),
         yolo: false,
         facade: Facade::default(),
+        outside: None,
     }
 }
 

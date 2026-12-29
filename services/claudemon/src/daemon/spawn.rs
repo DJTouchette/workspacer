@@ -88,6 +88,10 @@ pub struct SpawnPayload {
     /// sign-in terminal sets it — a person signing in, not an agent to watch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plain: bool,
+    /// As [`SpawnManagedPayload::outside`]: a terminal resumes such a copy,
+    /// but cannot make one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<super::outside::Source>,
 }
 
 /// The value of a `--model` flag in a spawn's argv, in either spelling
@@ -237,13 +241,43 @@ pub async fn handle(
     let effective_context_window =
         context_window_for_spawn(payload.context_window, prior_context_window);
     set_context_window_in_argv(&mut payload.argv, input_provider, effective_context_window);
-    if !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
+    // Told by the caller, whatever the launcher is called.
+    if let Some(outside) = &payload.outside {
+        crate::session::transcript::allow_spawn_env(&payload.env);
+        let cwd = &payload.cwd;
+        let state =
+            super::outside::copy_state(&store, &db, &Provider::Claude, cwd, outside, &session_id);
+        use super::outside::CopyState;
+        let problem = match state.await {
+            CopyState::Written => super::outside::keep_originals_in_terminal(
+                &mut payload.argv,
+                cwd,
+                &session_id,
+                super::outside::settings_dir().as_deref(),
+            )
+            .err(),
+            CopyState::Lost => Some(super::outside::LOST.to_owned()),
+            CopyState::Unwritten => Some(
+                "nothing has been said in this copy yet, so a terminal has nothing to resume; \
+                 send it a message in the chat first"
+                    .to_owned(),
+            ),
+        };
+        if let Some(problem) = problem {
+            return (StatusCode::CONFLICT, problem).into_response();
+        }
+    }
+    let claude =
+        !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
+    if claude || payload.outside.is_some() {
         if let Some(source) = resume_from_argv(&payload.argv) {
             // A PTY resume never drives a pre-warmed stream CLI: one held
             // for this session must not run beside it.
             store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
         }
+    }
+    if claude {
         attach_launch_hooks(&mut payload).await;
     }
     match store.engines.start_pty(
@@ -748,6 +782,11 @@ pub struct SpawnManagedPayload {
     /// Resolved by `handle_managed` for a fork; never on the wire.
     #[serde(skip)]
     pub fork_plan: Option<ForkPlan>,
+    /// The conversation from outside Workspacer this session continues in a
+    /// copy of its own, sent on its first launch (a `fork` of it) and on
+    /// every resume (see [`super::outside`]).
+    #[serde(default)]
+    pub outside: Option<super::outside::Source>,
     /// Extra argv appended verbatim, for EVERY harness that takes profiles —
     /// Claude's `--settings`, `codex -p <preset>`, and any hand-written
     /// `extraArgs` a profile carries.
@@ -874,7 +913,7 @@ async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
 }
 
 /// The session a Claude PTY argv resumes: `--resume <id>` or `--resume=<id>`.
-fn resume_from_argv(argv: &[String]) -> Option<String> {
+pub(super) fn resume_from_argv(argv: &[String]) -> Option<String> {
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg == "--resume" || arg == "-r" {
@@ -947,6 +986,13 @@ pub async fn handle_managed(
         .clone()
         .or_else(|| payload.resume.clone().filter(|_| !payload.fork))
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // Before anything reads a transcript under the profile's own root.
+    crate::session::transcript::allow_spawn_env(&payload.env);
+    if let Err(problem) =
+        super::outside::copy_again_if_unwritten(&store, &db, &mut payload, &session_id).await
+    {
+        return (StatusCode::CONFLICT, problem).into_response();
+    }
     // A session whose start failed before anything of it was written has no
     // conversation to rejoin: sent to again, it starts anew, still itself.
     if !payload.fork
@@ -959,7 +1005,12 @@ pub async fn handle_managed(
     }
     // A resume or fork reads the source's provider transcript. If the provider
     // has since deleted it, put the history copy back first.
-    if let Some(source) = payload.resume.as_deref() {
+    // Never for an original from outside: its file is not ours to write.
+    if let Some(source) = payload
+        .resume
+        .as_deref()
+        .filter(|_| !(payload.fork && payload.outside.is_some()))
+    {
         restore_history_transcript(&db, source).await;
     }
     if payload.fork {
@@ -969,6 +1020,20 @@ pub async fn handle_managed(
         match resolve_fork(&store, &conv, &payload).await {
             Ok(plan) => payload.fork_plan = Some(plan),
             Err((status, problem)) => return (status, problem).into_response(),
+        }
+    }
+    if let Some(outside) = payload
+        .outside
+        .as_ref()
+        .filter(|_| payload.provider == Provider::Claude)
+    {
+        let original = payload
+            .fork
+            .then(|| std::path::Path::new(&outside.transcript));
+        if let Err(problem) =
+            super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, original)
+        {
+            return (StatusCode::CONFLICT, problem).into_response();
         }
     }
     // A caller-pinned id (or a resume id) becomes a filesystem sink downstream:
@@ -994,9 +1059,6 @@ pub async fn handle_managed(
         // The hub always sends the launcher it resolved; a caller that omits
         // it gets the same rule the hub would have used.
         .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
-    // Same as the PTY path: a profile config dir relocates the transcript root.
-    crate::session::transcript::allow_spawn_env(&payload.env);
-
     let registry = store.engines.clone();
     let pinned = match db.execution_lease(&session_id) {
         Ok(pinned) => pinned,
@@ -1135,9 +1197,24 @@ pub async fn handle_prewarm(
     {
         return skip("live");
     }
-    // Nothing to resume: its next launch starts anew.
+    // Nothing to resume: its next launch starts anew (or copies again).
+    crate::session::transcript::allow_spawn_env(&payload.env);
     if store.start_failed(&resume) {
         return skip("never-started");
+    }
+    if let Some(outside) = payload.outside.clone() {
+        let provider = &payload.provider;
+        use super::outside::CopyState;
+        match super::outside::copy_state(&store, &db, provider, &payload.cwd, &outside, &resume)
+            .await
+        {
+            CopyState::Written => {}
+            CopyState::Unwritten => return skip("never-started"),
+            CopyState::Lost => return skip("transcript-missing"),
+        }
+        if super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, None).is_err() {
+            return skip("settings");
+        }
     }
     crate::agent_shim::last_agent_gone(&resume).await;
     let bin = payload
@@ -1293,6 +1370,9 @@ async fn resolve_fork(
         return Err(bad(StatusCode::BAD_REQUEST, "invalid source session id"));
     }
     let before = payload.fork_before.as_deref().filter(|b| !b.is_empty());
+    if let Some(outside) = &payload.outside {
+        return super::outside::fork_plan(&payload.provider, source, outside).await;
+    }
     let plan = crate::providers::adapter::managed_adapter(&payload.provider)
         .and_then(|adapter| adapter.fork_plan(store, conv, payload, source, before));
     match plan {
@@ -1341,6 +1421,13 @@ pub(crate) async fn claude_fork_plan(
         Some(path) => Some(path),
         None => crate::session::claude_subagents::discover_parent(&state).await,
     };
+    // A copy from outside shows its history before it has any of its own.
+    if path.is_none() && !live.is_empty() && !state.conversation_recorded() {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            "nothing has been said in that session yet; send it a message, then fork it",
+        ));
+    }
     if let Some(before) = before {
         let path = path.as_deref().ok_or_else(|| {
             bad(

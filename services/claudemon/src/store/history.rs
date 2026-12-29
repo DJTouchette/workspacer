@@ -440,6 +440,24 @@ impl Db {
         Ok((rows, next))
     }
 
+    /// Every id History knows a conversation by: each row's own, and the
+    /// provider's where its transcript is named otherwise.
+    pub fn history_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut rows = guard.prepare("SELECT id, transcript_path FROM sessions")?;
+        let mut ids = std::collections::HashSet::new();
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            ids.insert(row.get(0)?);
+            let path: Option<String> = row.get(1)?;
+            ids.extend(
+                path.as_deref()
+                    .and_then(|path| Path::new(path).file_stem()?.to_str().map(str::to_owned)),
+            );
+        }
+        Ok(ids)
+    }
+
     /// One session's history row, if it has one.
     pub fn history_row(&self, id: &str) -> Result<Option<HistoryRow>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
@@ -822,6 +840,34 @@ pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
     }
     let original = PathBuf::from(row.transcript_path.as_deref()?);
     original.is_file().then_some((original, row))
+}
+
+/// Whether the history of `id` shows the agent answered in it: a tool call, a
+/// finished turn, or a transcript once copied. Blocking.
+pub fn went_on(db: &Db, id: &str) -> bool {
+    let finished = || -> Result<bool> {
+        let guard = db.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT COALESCE(json_extract(last_turn, '$.outcome') = 'finished', 0)
+                     FROM sessions WHERE id = ?1";
+        let found = guard.query_row(sql, [id], |row| row.get(0)).optional()?;
+        Ok(found.unwrap_or(false))
+    };
+    matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
+        || finished().unwrap_or(false)
+}
+
+/// Whether [`restore_before_resume`] has a copy to put back for `id`. Blocking.
+pub fn can_restore(db: &Db, id: &str) -> bool {
+    let Ok(Some(row)) = db.history_row(id) else {
+        return false;
+    };
+    row.copy.is_some_and(|record| {
+        inside_copies(db, Path::new(&record.copy))
+            && restore_target_allowed(
+                row.provider.as_deref().unwrap_or("claude"),
+                Path::new(&record.original),
+            )
+    })
 }
 
 /// Before a resume: when the provider's transcript is gone and a copy exists,

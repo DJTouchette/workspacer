@@ -438,6 +438,7 @@ mod tests {
                 mcp_url: Some("http://127.0.0.1:1/mcp?t=x".into()),
                 instructions: Some("You are the fleet manager.".into()),
             },
+            outside: None,
         }
     }
 

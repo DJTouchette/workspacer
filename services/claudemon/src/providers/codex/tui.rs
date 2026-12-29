@@ -273,9 +273,7 @@ pub(super) fn handle_message_inner(
                     store,
                     conv,
                     session_id,
-                    vec![AgentUpdate::Error(format!(
-                        "codex thread/start failed: {err}"
-                    ))],
+                    vec![AgentUpdate::Error(thread_failed(err))],
                     cur_mode,
                     acc,
                 );
@@ -434,6 +432,37 @@ pub(crate) fn thread_id_of(v: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Why the session has no thread, in the chat. An app-server that does not
+/// know `thread/fork` names it in its refusal; the source is never resumed
+/// in its place, which would write to it.
+fn thread_failed(err: &Value) -> String {
+    let said = err.to_string();
+    if said.contains("thread/fork") {
+        return "This version of Codex cannot continue a copy of a conversation. \
+                Update Codex, then try again. The original was not changed."
+            .into();
+    }
+    format!("codex thread/start failed: {said}")
+}
+
+/// What gives a fork its thread, the id-101 answer or `thread/started`,
+/// refused when it names the source itself: a turn there would write to the
+/// conversation being copied.
+pub(super) fn refuse_source(value: Value, source: &str) -> Value {
+    let named = if value["method"] == "thread/started" {
+        thread_id_of(value.get("params"))
+    } else if value["id"] == 101 {
+        thread_id_of(value.get("result"))
+    } else {
+        None
+    };
+    if named.as_deref() == Some(source) {
+        return serde_json::json!({ "jsonrpc": "2.0", "id": 101,
+            "error": { "message": "thread/fork answered with the original" } });
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +484,25 @@ mod tests {
             Some("c")
         );
         assert!(thread_id_of(Some(&json!({ "other": 1 }))).is_none());
+    }
+
+    #[test]
+    fn a_fork_codex_cannot_make_says_so() {
+        let old =
+            json!({ "code": -32600, "message": "Invalid request: unknown variant `thread/fork`" });
+        assert!(thread_failed(&old).contains("Update Codex"));
+        assert!(thread_failed(&json!({ "message": "boom" })).contains("thread/start failed"));
+        // An answer naming the source is a refusal, never its new home.
+        let same = json!({ "id": 101, "result": { "thread": { "id": "src" } } });
+        assert!(refuse_source(same.clone(), "src")["error"].is_object());
+        assert_eq!(refuse_source(same.clone(), "other"), same);
+        for params in [
+            json!({ "thread": { "id": "src" } }),
+            json!({ "threadId": "src" }),
+        ] {
+            let started = json!({ "method": "thread/started", "params": params });
+            assert!(refuse_source(started.clone(), "src")["error"].is_object());
+            assert_eq!(refuse_source(started.clone(), "other"), started);
+        }
     }
 }

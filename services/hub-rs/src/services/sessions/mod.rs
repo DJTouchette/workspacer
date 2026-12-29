@@ -4,7 +4,8 @@
 //! Owns the **Session** read side (**Snapshots**, the roster), **live
 //! controls** (interrupt, permission mode, model), **Pending-request**
 //! decisions, the **Message queue**, terminals, live conversation streams,
-//! uploads and image previews, discovery of resumable sessions, the
+//! uploads and image previews, discovery of resumable sessions and of
+//! **Outside conversations** (`outside`: `sessions.outside`), the
 //! external-daemon bridge, and the shared **open / seen / archive / kept**
 //! sets. `service` is the session service itself (the `sessions.*` calls
 //! against the engine).
@@ -26,6 +27,7 @@ pub(crate) mod link_updates;
 pub mod live_controls;
 pub mod live_streams;
 pub mod message_queue;
+pub(crate) mod outside;
 pub(crate) mod peer_lookout;
 pub mod roster;
 pub mod row;
@@ -170,6 +172,9 @@ pub(crate) async fn install(
         }
         if let Some(home) = host.home_dir.clone() {
             discovery::install(registrar, home);
+        }
+        if let Some(outside) = services.outside.clone() {
+            outside::install(registrar, outside);
         }
     }
     if let Some(terminals) = services.terminals.clone() {

@@ -46,6 +46,8 @@ pub(in crate::ui) struct RecentUi {
     pub search_task: Option<gpui::Task<()>>,
     /// The row whose "Delete…" was pressed: it asks to confirm first.
     pub confirm_delete: Option<String>,
+    /// Conversations started in a terminal, and the one being continued.
+    pub outside: super::outside::OutsideUi,
     _watch: gpui::Subscription,
 }
 
@@ -60,6 +62,7 @@ impl RecentUi {
                     this.extras.recent.cursor = 0;
                     this.extras.recent.scroll.set_offset(gpui::Point::default());
                     this.schedule_history_search(cx);
+                    this.schedule_outside_search(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary: false } => this.open_recent_cursor(window, cx),
@@ -75,9 +78,19 @@ impl RecentUi {
             reveal: Default::default(),
             search_task: None,
             confirm_delete: None,
+            outside: Default::default(),
             _watch,
         }
     }
+}
+
+/// Which list the page shows.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::ui) enum HistoryFilter {
+    All,
+    Hidden,
+    /// Conversations started in a terminal (`ui::sessions::outside`).
+    Terminal,
 }
 
 /// What the page shows right now.
@@ -322,6 +335,7 @@ impl Workspace {
         self.extras.recent.cursor = 0;
         self.extras.recent.scroll.set_offset(gpui::Point::default());
         self.load_projects(cx);
+        self.enter_outside(cx);
         self.extras
             .recent
             .query
@@ -360,8 +374,24 @@ impl Workspace {
         true
     }
 
+    pub(in crate::ui) fn pick_history(&mut self, filter: HistoryFilter, cx: &mut Context<Self>) {
+        self.extras.show_archived = filter == HistoryFilter::Hidden;
+        self.extras.recent.outside.shown = filter == HistoryFilter::Terminal;
+        self.extras.recent.cursor = 0;
+        cx.notify();
+    }
+
+    /// Rows the keyboard cursor walks.
+    fn recent_len(&self, cx: &App) -> usize {
+        if self.showing_outside() {
+            self.outside_rows(cx)
+        } else {
+            self.recent_page(cx).rows.len()
+        }
+    }
+
     pub(in crate::ui) fn move_recent_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
-        let len = self.recent_page(cx).rows.len();
+        let len = self.recent_len(cx);
         if len == 0 {
             return;
         }
@@ -372,7 +402,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn recent_cursor_edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        let len = self.recent_page(cx).rows.len();
+        let len = self.recent_len(cx);
         let ui = &mut self.extras.recent;
         ui.cursor = if last { len.saturating_sub(1) } else { 0 };
         ui.reveal.set(true);
@@ -385,6 +415,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.showing_outside() {
+            return self.continue_outside_cursor(cx);
+        }
         let page = self.recent_page(cx);
         let Some(&(g, e)) = page.rows.get(
             self.extras
@@ -434,6 +467,13 @@ impl Workspace {
         let known = self.known_projects();
         let now = wks_native::conversation::timing::now_ms();
         let mut items: Vec<AnyElement> = Vec::new();
+        let mut filters = vec![
+            (HistoryFilter::All, "All sessions".to_owned()),
+            (HistoryFilter::Hidden, "Hidden".to_owned()),
+        ];
+        if self.outside_available() {
+            filters.push((HistoryFilter::Terminal, "From a terminal".to_owned()));
+        }
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -444,6 +484,9 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(220.))
                     .debug_selector(|| "history-search".into())
+                    // The page may stay (a conversation is being continued):
+                    // Enter must not go on to type into the field.
+                    .on_action(|_: &gpui_component::input::Enter, _, _| {})
                     // Arrow keys move through the rows while the field keeps
                     // focus, like the project picker.
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -472,20 +515,25 @@ impl Workspace {
             )
             .child(self.segmented(
                 "history-filter",
-                vec![
-                    (false, "All sessions".to_owned()),
-                    (true, "Hidden".to_owned()),
-                ],
-                self.extras.show_archived,
-                |this, archived, _, cx| {
-                    this.extras.show_archived = archived;
-                    this.extras.recent.cursor = 0;
-                    cx.notify();
+                filters,
+                match (self.showing_outside(), self.extras.show_archived) {
+                    (true, _) => HistoryFilter::Terminal,
+                    (_, true) => HistoryFilter::Hidden,
+                    _ => HistoryFilter::All,
                 },
+                |this, filter, _, cx| this.pick_history(filter, cx),
                 cx,
             ));
         items.push(toolbar.into_any_element());
+        if self.showing_outside() {
+            items.extend(self.render_outside(cx));
+            return items;
+        }
         items.push(self.render_recent_summary(&page, cx).into_any_element());
+        items.extend(
+            self.render_outside_hint(cx)
+                .map(IntoElement::into_any_element),
+        );
         items.push(self.feature_message("recent").into_any_element());
         items.push(self.feature_message("session-forget").into_any_element());
         if page.groups.is_empty() && !loading {
@@ -716,7 +764,6 @@ impl Workspace {
     /// Nothing to list: a search that found nothing, an empty Hidden
     /// filter, or a hub with no sessions yet. Says which, and the way out.
     fn render_recent_empty(&self, page: &RecentPage, cx: &mut Context<Self>) -> Div {
-        let p = self.palette();
         let (icon, title, body) = match (page.searching, self.extras.show_archived) {
             (true, _) => (
                 IconName::Search,
@@ -734,8 +781,30 @@ impl Workspace {
                 "Sessions you start show up here, ended ones included.",
             ),
         };
-        div()
+        self.history_empty(icon, title, body)
             .debug_selector(|| "history-empty".into())
+            .when(!page.searching && self.extras.show_archived, |d| {
+                d.child(
+                    div().pt_2().child(
+                        self.button("history-show-all", "Show all sessions", true)
+                            .debug_selector(|| "history-show-all".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_history(HistoryFilter::All, cx)
+                            })),
+                    ),
+                )
+            })
+    }
+
+    /// An empty list: what is missing, and how it fills.
+    pub(super) fn history_empty(
+        &self,
+        icon: IconName,
+        title: &'static str,
+        body: &'static str,
+    ) -> Div {
+        let p = self.palette();
+        div()
             .py_10()
             .flex()
             .flex_col()
@@ -771,19 +840,6 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child(body),
             )
-            .when(!page.searching && self.extras.show_archived, |d| {
-                d.child(
-                    div().pt_2().child(
-                        self.button("history-show-all", "Show all sessions", true)
-                            .debug_selector(|| "history-show-all".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.extras.show_archived = false;
-                                this.extras.recent.cursor = 0;
-                                cx.notify();
-                            })),
-                    ),
-                )
-            })
     }
 
     fn render_recent_group(
@@ -1127,7 +1183,7 @@ impl Workspace {
 
     /// A row's text action: no fill until hovered, so a list of rows never
     /// repeats a column of buttons. Muted, or error-toned when destructive.
-    fn row_action(
+    pub(super) fn row_action(
         &self,
         id: &'static str,
         label: impl Into<SharedString>,

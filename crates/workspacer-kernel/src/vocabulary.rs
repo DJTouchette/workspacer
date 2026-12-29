@@ -76,6 +76,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::JOBS_RUN,
     methods::JOBS_UPSERT,
     methods::LAUNCH_FORK,
+    methods::LAUNCH_CONTINUE_OUTSIDE,
     methods::LAUNCH_HANDOFF_AGENT_BRIEF,
     methods::LAUNCH_HANDOFF_BRIEF,
     methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
@@ -206,6 +207,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAYOUT_PRESETS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
     methods::SESSIONS_FOR_DIRECTORY,
+    methods::SESSIONS_OUTSIDE,
     methods::SESSIONS_SET_EFFORT,
     methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
@@ -507,6 +509,8 @@ pub mod methods {
     pub const JOBS_UPSERT: &str = "jobs.upsert";
     /// `launch.fork`
     pub const LAUNCH_FORK: &str = "launch.fork";
+    /// `launch.continueOutside`
+    pub const LAUNCH_CONTINUE_OUTSIDE: &str = "launch.continueOutside";
     /// `launch.handoffAgentBrief`
     pub const LAUNCH_HANDOFF_AGENT_BRIEF: &str = "launch.handoffAgentBrief";
     /// `launch.handoffBrief`
@@ -767,6 +771,8 @@ pub mod methods {
     pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
     /// `sessions.forDirectory`
     pub const SESSIONS_FOR_DIRECTORY: &str = "sessions.forDirectory";
+    /// `sessions.outside`
+    pub const SESSIONS_OUTSIDE: &str = "sessions.outside";
     /// `sessions.setEffort`
     pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
     /// `sessions.setFastMode`
