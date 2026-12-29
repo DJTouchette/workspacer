@@ -70,6 +70,13 @@ impl Boards {
         Ok(format!("http://{address}/{path}/"))
     }
 
+    /// The key of the owner's own pages, when `url` has it: whoever holds it
+    /// can keep, rename and delete boards.
+    pub(crate) fn key_in(&self, url: &str) -> Option<String> {
+        let key = self.store.server().key;
+        url.contains(&key).then_some(key)
+    }
+
     pub(crate) fn close(&self) {
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();

@@ -63,6 +63,7 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
         bail!("Invalid analytics time range");
     }
     let (where_, params) = filter(provider, since.as_deref(), "");
+    let (unpriced, of_model, of_session) = (unpriced(""), unpriced("smu."), unpriced("sh."));
     if method == "analytics.recent" {
         let limit = input["limit"]
             .as_f64()
@@ -70,9 +71,9 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
             .unwrap_or(100);
         let mut params = params;
         params.push(limit.into());
-        return Ok(query(db,&format!("SELECT session_id AS sessionId,cwd,agent_name AS agentName,provider,model,git_branch AS gitBranch,started_at AS startedAt,ended_at AS endedAt,duration_ms AS durationMs,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,peak_context AS peakContext,tool_calls AS toolCalls,message_count AS messageCount,subagent_count AS subagentCount,workflow_runs AS workflowRuns,workflow_failed AS workflowFailed,status FROM session_history {where_} ORDER BY (CASE WHEN started_at='' THEN updated_at ELSE started_at END) DESC LIMIT ?"),params)?.into());
+        return Ok(query(db,&format!("SELECT session_id AS sessionId,cwd,agent_name AS agentName,provider,model,git_branch AS gitBranch,started_at AS startedAt,ended_at AS endedAt,duration_ms AS durationMs,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,{unpriced} AS unpricedTokens,peak_context AS peakContext,tool_calls AS toolCalls,message_count AS messageCount,subagent_count AS subagentCount,workflow_runs AS workflowRuns,workflow_failed AS workflowFailed,status FROM session_history {where_} ORDER BY (CASE WHEN started_at='' THEN updated_at ELSE started_at END) DESC LIMIT ?"),params)?.into());
     }
-    let totals=query(db,&format!("SELECT COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,COALESCE(SUM(tool_calls),0) AS toolCalls,COALESCE(SUM(duration_ms),0) AS durationMs,COALESCE(SUM(workflow_runs),0) AS workflowRuns,COALESCE(SUM(CASE WHEN COALESCE(cost_usd,0)=0 AND COALESCE(input_tokens,0)=0 AND COALESCE(output_tokens,0)=0 THEN 1 ELSE 0 END),0) AS unrecordedSessions FROM session_history {where_}"),params.clone())?.remove(0);
+    let totals=query(db,&format!("SELECT COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,COALESCE(SUM({unpriced}),0) AS unpricedTokens,COALESCE(SUM(tool_calls),0) AS toolCalls,COALESCE(SUM(duration_ms),0) AS durationMs,COALESCE(SUM(workflow_runs),0) AS workflowRuns,COALESCE(SUM(CASE WHEN COALESCE(cost_usd,0)=0 AND COALESCE(input_tokens,0)=0 AND COALESCE(output_tokens,0)=0 THEN 1 ELSE 0 END),0) AS unrecordedSessions FROM session_history {where_}"),params.clone())?.remove(0);
     let day_limit = since
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -92,7 +93,7 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
     let mut days = query(
         db,
         &format!(
-            "SELECT substr(started_at,1,10) AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM session_history {and} started_at!='' GROUP BY key ORDER BY key DESC LIMIT ?"
+            "SELECT substr(started_at,1,10) AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens,COALESCE(SUM({unpriced}),0) AS unpricedTokens FROM session_history {and} started_at!='' GROUP BY key ORDER BY key DESC LIMIT ?"
         ),
         day_params,
     )?;
@@ -100,7 +101,7 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
     let projects = query(
         db,
         &format!(
-            "SELECT cwd AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM session_history {where_} GROUP BY cwd ORDER BY costUSD DESC LIMIT 12"
+            "SELECT cwd AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens,COALESCE(SUM({unpriced}),0) AS unpricedTokens FROM session_history {where_} GROUP BY cwd ORDER BY costUSD DESC,tokens DESC LIMIT 12"
         ),
         params,
     )?;
@@ -114,7 +115,7 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
     let models = query(
         db,
         &format!(
-            "SELECT CASE WHEN model='' THEN '(unknown)' ELSE model END AS key,COUNT(DISTINCT session_id) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(tokens),0) AS tokens FROM (SELECT smu.session_id,smu.model,smu.cost_usd,smu.input_tokens+smu.output_tokens AS tokens FROM session_model_usage smu JOIN session_history sh ON sh.session_id=smu.session_id {aliased} UNION ALL SELECT sh.session_id,sh.model,sh.cost_usd,sh.input_tokens+sh.output_tokens AS tokens FROM session_history sh {and} NOT EXISTS(SELECT 1 FROM session_model_usage smu WHERE smu.session_id=sh.session_id)) GROUP BY key ORDER BY costUSD DESC LIMIT 12"
+            "SELECT CASE WHEN model='' THEN '(unknown)' ELSE model END AS key,COUNT(DISTINCT session_id) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(tokens),0) AS tokens,COALESCE(SUM(unpriced),0) AS unpricedTokens FROM (SELECT smu.session_id,smu.model,smu.cost_usd,{of_model} AS unpriced,smu.input_tokens+smu.output_tokens AS tokens FROM session_model_usage smu JOIN session_history sh ON sh.session_id=smu.session_id {aliased} UNION ALL SELECT sh.session_id,sh.model,sh.cost_usd,{of_session} AS unpriced,sh.input_tokens+sh.output_tokens AS tokens FROM session_history sh {and} NOT EXISTS(SELECT 1 FROM session_model_usage smu WHERE smu.session_id=sh.session_id)) GROUP BY key ORDER BY costUSD DESC,tokens DESC LIMIT 12"
         ),
         model_params,
     )?;
@@ -122,13 +123,89 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
     let providers = query(
         db,
         &format!(
-            "SELECT CASE WHEN provider='' THEN 'claude' ELSE provider END AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM session_history {time} GROUP BY key ORDER BY costUSD DESC"
+            "SELECT CASE WHEN provider='' THEN 'claude' ELSE provider END AS key,COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens+output_tokens),0) AS tokens,COALESCE(SUM({unpriced}),0) AS unpricedTokens FROM session_history {time} GROUP BY key ORDER BY costUSD DESC,tokens DESC"
         ),
         params,
     )?;
     Ok(
         json!({"totals":totals,"byDay":days,"byProject":projects,"byModel":models,"byProvider":providers}),
     )
+}
+/// The tokens a row's cost leaves out, for a store that has no count of its
+/// own: rows written before the count, or imported, left tokens without a
+/// price at a cost of nothing.
+fn unpriced(alias: &str) -> String {
+    format!(
+        "COALESCE({alias}unpriced_tokens,CASE WHEN COALESCE({alias}cost_usd,0)=0 THEN {alias}input_tokens+{alias}output_tokens ELSE 0 END)"
+    )
+}
+/// Add the count of tokens with no known price where it is missing, and take
+/// back the rate that was once guessed for them. That is for the providers
+/// whose cost is our own estimate; the others report theirs.
+pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()> {
+    for table in ["session_history", "session_model_usage"] {
+        if !query(db, &format!("PRAGMA table_info({table})"), vec![])?
+            .iter()
+            .any(|r| r["name"] == "unpriced_tokens")
+        {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN unpriced_tokens INTEGER"
+            ))?;
+        }
+    }
+    const GUESSED: &str = "FROM session_model_usage WHERE model=?1 AND cost_usd>0 AND unpriced_tokens IS NULL AND session_id IN (SELECT session_id FROM session_history WHERE provider IN ('','claude','codex','copilot'))";
+    for row in query(
+        db,
+        "SELECT DISTINCT model FROM session_model_usage WHERE cost_usd>0 AND unpriced_tokens IS NULL",
+        vec![],
+    )? {
+        let model = text(&row["model"]);
+        if priced(model) {
+            continue;
+        }
+        db.execute(
+            &format!("UPDATE session_history SET unpriced_tokens=COALESCE(unpriced_tokens,0)+guess.tokens,cost_usd=MAX(0,cost_usd-guess.cost) FROM (SELECT session_id AS id,input_tokens+output_tokens AS tokens,cost_usd AS cost {GUESSED}) AS guess WHERE session_id=guess.id"),
+            [model],
+        )?;
+        db.execute(
+            &format!("UPDATE session_model_usage SET unpriced_tokens=input_tokens+output_tokens,cost_usd=0 WHERE rowid IN (SELECT rowid {GUESSED})"),
+            [model],
+        )?;
+    }
+    // The same for estimates recorded before usage was split by model.
+    const UNSPLIT: &str = "provider IN ('codex','copilot') AND cost_usd>0 AND unpriced_tokens IS NULL AND NOT EXISTS(SELECT 1 FROM session_model_usage smu WHERE smu.session_id=session_history.session_id)";
+    for row in query(
+        db,
+        &format!("SELECT DISTINCT model FROM session_history WHERE model!='' AND {UNSPLIT}"),
+        vec![],
+    )? {
+        let model = text(&row["model"]);
+        if !priced(model) {
+            db.execute(
+                &format!("UPDATE session_history SET unpriced_tokens=input_tokens+output_tokens,cost_usd=0 WHERE model=?1 AND {UNSPLIT}"),
+                [model],
+            )?;
+        }
+    }
+    Ok(())
+}
+/// The models of session `id` that have tokens without a price.
+pub fn unpriced_models(db: &Connection, id: &str) -> Result<Vec<String>> {
+    let sql = "SELECT model FROM session_model_usage WHERE session_id=? AND unpriced_tokens>0";
+    let rows = query(db, sql, vec![id.to_string().into()])?;
+    Ok(rows.iter().map(|row| text(&row["model"]).into()).collect())
+}
+/// Session `id`'s recorded usage by model.
+pub fn models(db: &Connection, id: &str) -> Result<serde_json::Map<String, Value>> {
+    let sql = format!(
+        "SELECT model,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,{} AS unpricedTokens FROM session_model_usage WHERE session_id=?",
+        unpriced("")
+    );
+    let rows = query(db, &sql, vec![id.to_string().into()])?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (text(&row["model"]).to_owned(), row))
+        .collect())
 }
 /// session_history's columns and the record keys they are written from.
 const FIELDS: &[(&str, &str)] = &[
@@ -144,6 +221,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("input_tokens", "inputTokens"),
     ("output_tokens", "outputTokens"),
     ("cost_usd", "costUSD"),
+    ("unpriced_tokens", "unpricedTokens"),
     ("peak_context", "peakContext"),
     ("tool_calls", "toolCalls"),
     ("message_count", "messageCount"),
@@ -192,6 +270,8 @@ pub fn record(db: &Connection, row: &Value) -> Result<()> {
             .as_i64()
             .map(Sql::Integer)
             .unwrap_or_else(|| Sql::Real(n.as_f64().unwrap_or(0.))),
+        // Not counted yet: see `unpriced`.
+        Value::Null if *key == "unpricedTokens" => Sql::Null,
         _ => Sql::Text(String::new()),
     });
     db.execute(&format!("INSERT INTO session_history({columns}) VALUES({binds}) ON CONFLICT(session_id) DO UPDATE SET {updates}"),params_from_iter(values))?;

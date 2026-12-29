@@ -1,6 +1,7 @@
 //! App shell: appearance, client-local settings, updates, diagnostics,
 //! single-instance ownership, the data directory, performance sampling and
 //! UI requests from outside the window.
+pub mod acp_agents;
 pub mod appearance;
 pub mod boards;
 pub mod data_dir;

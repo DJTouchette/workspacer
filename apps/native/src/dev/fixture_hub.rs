@@ -883,6 +883,7 @@ impl Fixture {
                 json!({"ok": true, "emoji": params["emoji"]})
             }
             methods::USAGE_REPORT | methods::USAGE_REFRESH => usage_report(),
+            methods::ANALYTICS_SUMMARY => usage_history(&params["since"]),
             methods::SESSIONS_SEND_MESSAGE => {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
@@ -1000,6 +1001,7 @@ impl Fixture {
             ("gitServers", "gitlab"),
             ("gitServers", "gitea"),
             ("sessions", "idleShutdownMinutes"),
+            ("acp", "agents"),
             ("browser", "record"),
             ("browser", "keepRecordingsDays"),
             ("browser", "path"),
@@ -1347,6 +1349,9 @@ impl Fixture {
             } else {
                 snapshot
             };
+            if i == 0 && self.options.rich {
+                snapshot["usage"] = json!({"costUSD":4.12,"pricedCostUSD":4.12,"unpricedTokens":0});
+            }
             if i == 0 && self.options.plan_and_limit {
                 let reset = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1633,6 +1638,44 @@ fn usage_report() -> Value {
                 "seven_day":window(55.,2*86_400,"ahead",48.)}}
         ]}
     ]})
+}
+
+/// Past usage shaped like `analytics.summary`: a session most days since
+/// `since`, and Codex tokens on a model without a known price.
+fn usage_history(since: &Value) -> Value {
+    let today = chrono::Utc::now().date_naive();
+    let from = since
+        .as_str()
+        .and_then(|s| s.get(..10)?.parse::<chrono::NaiveDate>().ok())
+        .unwrap_or(today);
+    let days: Vec<Value> = from
+        .iter_days()
+        .take_while(|day| *day <= today)
+        .enumerate()
+        .filter(|(ix, _)| ix % 7 != 3)
+        .map(|(ix, day)| {
+            let unpriced = if ix % 5 == 1 { 2_400_000 } else { 0 };
+            json!({"key":day.to_string(),"sessions":1 + ix % 4,"costUSD":1.5 + (ix * 7 % 11) as f64,
+                "tokens":3_000_000 + unpriced,"unpricedTokens":unpriced})
+        })
+        .collect();
+    let sum = |key: &str| days.iter().filter_map(|d| d[key].as_f64()).sum::<f64>();
+    let (cost, tokens, unpriced) = (sum("costUSD"), sum("tokens"), sum("unpricedTokens"));
+    let row = |key: &str, cost: f64, tokens: f64, unpriced: f64| json!({"key":key,"sessions":4,"costUSD":cost,"tokens":tokens as u64,"unpricedTokens":unpriced as u64});
+    let priced = tokens - unpriced;
+    json!({
+        "totals":{"sessions":sum("sessions") as u64,"costUSD":cost,"inputTokens":tokens as u64,
+            "outputTokens":0,"unpricedTokens":unpriced as u64,"unrecordedSessions":1},
+        "byDay":days,
+        "byProject":[
+            row("/work/shop-api", cost * 0.7, priced * 0.6 + unpriced, unpriced),
+            row("/work/shop-web", cost * 0.25, priced * 0.3, 0.)],
+        "byModel":[
+            row("claude-opus-5-6", cost * 0.8, priced * 0.5, 0.),
+            row("claude-sonnet-5-6", cost * 0.2, priced * 0.5, 0.),
+            row("gpt-5.6", 0., unpriced, unpriced)],
+        "byProvider":[row("claude", cost, priced, 0.), row("codex", 0., unpriced, unpriced)]
+    })
 }
 
 /// A claudemon-shaped conversation read: the newest `limit` items (those

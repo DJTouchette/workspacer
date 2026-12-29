@@ -272,6 +272,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "launch.spawn" => 360,
         // The agent ends, then that launch runs.
         "sessions.endAndResume" => 390,
+        // A tested ACP agent has 45 seconds to start; the engine's command
+        // has 75 (`command_timeout`).
+        "launch.models" => 80,
         // Inventory, preparation and the engine starting a CLI.
         "launch.prewarm" => 90,
         "launch.handoffAgentBrief" => 180,
@@ -280,6 +283,8 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Up to four provider requests of 20 seconds, one after another; an
         // answer cut short would leave the user unsure whether it was sent.
         "pr.submitReview" | "pr.merge" | "pr.markReady" => 120,
+        // A log is given a minute, after two shorter requests.
+        "pr.checkLog" | "pr.rerunCheck" => 120,
         // A commit runs the repository's hooks, which may build and test; cut
         // short, git is stopped and nothing is committed. Each is a little
         // over what git itself is given (`workspace/git.rs`).
