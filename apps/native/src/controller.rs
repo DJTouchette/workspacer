@@ -1551,6 +1551,19 @@ impl ControllerLoop {
                     {
                         self.terminal_signal(shell.as_str(), topic == events::PTY_EXIT)
                             .await;
+                    } else {
+                        let named = crate::wire::dto::session::named_session(&data);
+                        let shown =
+                            topic
+                                .strip_prefix(events::BROWSER_FRAME_PREFIX)
+                                .or_else(|| {
+                                    (named.as_ref().filter(|_| topic == events::BROWSER_CHANGED))
+                                        .map(|session| session.as_str())
+                                });
+                        let theirs = crate::topology::federation::host_of;
+                        if shown.is_some_and(|session| theirs(session) == Some(host)) {
+                            self.browser_event(&topic, &mut data);
+                        }
                     }
                     return;
                 }

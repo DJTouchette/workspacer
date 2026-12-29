@@ -63,7 +63,41 @@ fn owned<P, F, Fut>(
     F: Fn(Arc<Browsers>, Caller, P) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Value>> + Send + 'static,
 {
-    checked(registrar, method, service, owner, handler);
+    checked(
+        registrar,
+        method,
+        service,
+        |caller, _, method| owner(caller, method),
+        handler,
+    );
+}
+
+/// The same for what a linked hub may do too, when the owner lets it.
+#[track_caller]
+fn shown<P, F, Fut>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    service: &Arc<Browsers>,
+    handler: F,
+) where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Browsers>, Caller, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    checked(registrar, method, service, viewer, handler);
+}
+
+/// The owner, or a linked hub they let show their agents' browsers. Their own
+/// browser is theirs alone.
+fn viewer(caller: &Caller, params: &Value, method: &str) -> Result<()> {
+    if !caller.shows_browsers {
+        return owner(caller, method);
+    }
+    let session = params["sessionId"].as_str().unwrap_or_default().trim();
+    if !crate::auth::linkable_browser(session) {
+        bail!("{method}: only an agent's browser is shown to a linked machine");
+    }
+    Ok(())
 }
 
 /// The same with another check of who may call.
@@ -72,7 +106,7 @@ fn checked<P, F, Fut>(
     registrar: &mut Registrar,
     method: &'static str,
     service: &Arc<Browsers>,
-    check: fn(&Caller, &str) -> Result<()>,
+    check: fn(&Caller, &Value, &str) -> Result<()>,
     handler: F,
 ) where
     P: DeserializeOwned + Send + 'static,
@@ -81,7 +115,7 @@ fn checked<P, F, Fut>(
 {
     let service = service.clone();
     registrar.handler(method, move |caller, params: Value| {
-        let call = check(&caller, method).and_then(|()| {
+        let call = check(&caller, &params, method).and_then(|()| {
             let params = parse::<P>(params)
                 // It may be input to a password field, so say no more.
                 .map_err(|_| anyhow!("{method}: a parameter is missing or of the wrong kind"))?;
@@ -94,7 +128,7 @@ fn checked<P, F, Fut>(
 /// Who answers whether a site may be opened: the user in person, or a paired
 /// device they let do it. Never an agent, nor the hub's own services, which
 /// act for agents.
-fn site_decider(caller: &Caller, method: &str) -> Result<()> {
+fn site_decider(caller: &Caller, _: &Value, method: &str) -> Result<()> {
     let device = crate::auth::may_decide_sites(method, caller.decider.as_deref())
         && caller.scope == "operator"
         && !caller.federated
@@ -225,25 +259,25 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Browsers>) {
         service,
         |s, _, _: Nothing| async move { Ok(s.list()) },
     );
-    owned(
+    shown(
         registrar,
         methods::BROWSER_NAVIGATE,
         service,
         |s, _, p: Navigate| async move { s.navigate(p).await },
     );
-    owned(
+    shown(
         registrar,
         methods::BROWSER_WATCH,
         service,
         |s, caller, p: Watch| async move { s.watch(caller.connection_id, &p) },
     );
-    owned(
+    shown(
         registrar,
         methods::BROWSER_UNWATCH,
         service,
         |s, caller, p: Target| async move { Ok(s.unwatch(caller.connection_id, &p.session_id)) },
     );
-    owned(
+    shown(
         registrar,
         methods::BROWSER_INPUT,
         service,

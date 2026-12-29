@@ -29,6 +29,7 @@ mod snapshot;
 mod world;
 
 pub use service::{Browsers, Tuning};
+pub(crate) use world::YOU;
 
 use crate::{
     Handle, Options, Registrar,
