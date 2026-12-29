@@ -216,6 +216,7 @@
       "model": "haiku"
     },
     "worktreeRoot": "",
+    "keepAwake": false,
     "artifactCleanup": {
       "enabled": true,
       "minAgeHours": 1

@@ -978,6 +978,7 @@ impl Fixture {
         for (section, key) in [
             ("agents", "fleetFullAccess"),
             ("agents", "sharedMemory"),
+            ("agents", "keepAwake"),
             ("ui", "simpleChat"),
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),

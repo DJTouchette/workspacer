@@ -1232,6 +1232,28 @@ impl Workspace {
             )
     }
 
+    /// Settings' "Keep the computer awake while agents work":
+    /// `agents.keepAwake`.
+    pub(in crate::ui) fn render_keep_awake(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "keep-awake-switch".into())
+                    .child(self.hub_switch(
+                        "settings-keep-awake",
+                        |s| s.keep_awake,
+                        "/agents/keepAwake",
+                        "Keep the computer awake while agents work",
+                        cx,
+                    )),
+            )
+            .children(self.hub_note(&["/agents/keepAwake"], None))
+    }
+
     /// Settings' "Suggest the next prompt": `sessions.promptSuggestions`, with
     /// how the ones shown here fared.
     pub(in crate::ui) fn render_prompt_suggestions(&self, cx: &mut Context<Self>) -> Div {
