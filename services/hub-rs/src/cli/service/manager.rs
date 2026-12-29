@@ -221,8 +221,26 @@ WantedBy=default.target
         data.join("logs/service.log")
     }
     /// Write the definition and have the service start at every login. It is
-    /// not started now.
+    /// not started now. A failure leaves the definition as it was: the file is
+    /// the opt-in, and the app would go by one that does not work.
     pub fn install(&self, definition: &Definition) -> Result<()> {
+        let before = std::fs::read(&self.file).ok();
+        let written = self.write(definition);
+        if written.is_err() {
+            let _ = match before {
+                Some(before) => crate::services::platform::atomic_bytes(&self.file, &before, false),
+                None => std::fs::remove_file(&self.file).map_err(Into::into),
+            };
+            self.reload();
+        }
+        written
+    }
+    fn reload(&self) {
+        if self.kind == Kind::Systemd {
+            let _ = capture(&mut systemctl(&["daemon-reload"]));
+        }
+    }
+    fn write(&self, definition: &Definition) -> Result<()> {
         let text = self.render(definition)?;
         let folder = self.file.parent().expect("a file in a folder");
         std::fs::create_dir_all(folder)
@@ -239,6 +257,8 @@ WantedBy=default.target
                 std::fs::create_dir_all(definition.data.join("logs"))?;
                 // It reads the file when it loads the job.
                 let _ = capture(&mut launchctl(&["bootout", &job()]));
+                // It may have been turned off, in Login Items for one.
+                let _ = capture(&mut launchctl(&["enable", &job()]));
                 crate::services::platform::atomic_bytes(&self.file, text.as_bytes(), false)
             }
         }
@@ -270,16 +290,16 @@ WantedBy=default.target
             Kind::Launchd => capture(&mut launchctl(&["bootout", &job()])).map(drop),
         }
     }
-    /// Take it away. It is stopped already.
+    /// Take it away. It is stopped already. The file goes even where the
+    /// service manager cannot be reached: the app goes by it.
     pub fn remove(&self) -> Result<()> {
-        if self.kind == Kind::Systemd {
-            run(&mut systemctl(&["disable", UNIT]))?;
+        if self.kind == Kind::Systemd && run(&mut systemctl(&["disable", UNIT])).is_err() {
+            let link = self.file.with_file_name("default.target.wants").join(UNIT);
+            let _ = std::fs::remove_file(link);
         }
         std::fs::remove_file(&self.file)
             .with_context(|| format!("cannot delete {}", self.file.display()))?;
-        if self.kind == Kind::Systemd {
-            run(&mut systemctl(&["daemon-reload"]))?;
-        }
+        self.reload();
         Ok(())
     }
     pub fn state(&self) -> Result<State> {

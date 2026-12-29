@@ -239,7 +239,13 @@ pub(super) async fn command(
         }
         ServiceCommand::Remove { force } => {
             let data = data(&manager)?;
-            end(&manager, &data, *force).await?;
+            if let Err(error) = end(&manager, &data, *force).await {
+                // With no hub left there is nothing to keep it for, whatever
+                // the service manager says.
+                if Recorded::read(&data.join("config")).is_some() {
+                    return Err(error);
+                }
+            }
             manager.remove()?;
             say(
                 args,
@@ -318,10 +324,14 @@ async fn install(
     if let Some(hub) = &running {
         background::stop_keeping_agents(&config, hub).await?;
     }
-    manager.install(&Definition {
+    let installed = manager.install(&Definition {
         program: &program,
         data: &data,
-    })?;
+    });
+    if installed.is_err() && running.is_some() {
+        let _ = manager.start();
+    }
+    installed?;
     if running.is_none() && app_has_the_hub().await {
         if args.json {
             super::print_json(out, &json!({"ok":true,"reopenApp":true}))?;

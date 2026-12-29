@@ -76,16 +76,21 @@ a restart that is interrupted still brings it back. A plain
 
 - systemd ends a user's services when they log out of their last session.
   `loginctl enable-linger` keeps them.
-- Variables set only in the desktop session, such as `SSH_AUTH_SOCK`, reach the
-  service only if they were given to the service manager
-  (`systemctl --user import-environment`). Many desktops do that at login.
+- At login systemd may start the service before the desktop has given it the
+  variables of the session, such as `SSH_AUTH_SOCK` and `WAYLAND_DISPLAY`. Agents
+  then have no ssh agent and cannot open windows. `workspacer service restart` picks
+  them up and keeps the agents that run. If the desktop never gives them to systemd,
+  run `systemctl --user import-environment SSH_AUTH_SOCK WAYLAND_DISPLAY DISPLAY`
+  first. A fixed `SSH_AUTH_SOCK` can be set for good with
+  `systemctl --user edit workspacer-hub`.
 - `systemctl --user edit workspacer-hub` adds settings that a later `install`
   keeps.
 - The service starts the program it was set up with. After moving or renaming it, an
   AppImage of another version for one, run `workspacer service install` from the new
   one.
 - Run `workspacer service remove` before going back to a release without this command:
-  that release does not know the service has its data open.
+  that release does not know the service has its data open. Settings → About refuses
+  to roll back to one until then.
 - Run `workspacer service remove` before uninstalling. The archive's uninstaller does
   it; a package manager runs as root and cannot.
 
