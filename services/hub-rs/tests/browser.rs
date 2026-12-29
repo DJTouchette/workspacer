@@ -1399,7 +1399,9 @@ async fn the_user_watches_and_drives() {
 /// again, is bounded, and never has what a password field holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_user_picks_an_element() {
-    let Some(world) = World::new().await else {
+    // It watches once, and titles are read only while someone does.
+    let long = |options: &mut Options| options.browser.lease = Duration::from_secs(120);
+    let Some(world) = World::with(long).await else {
         return;
     };
     let pick = |x: f64, y: f64, picture: bool| {
