@@ -611,7 +611,7 @@ fn a_turn_that_did_not_finish_never_landed() {
             assert!(!event.detail.contains("half an answer"));
             assert!(!event.detail.contains("abc123"));
             // Short as it was, it is sent.
-            assert!(Preferences::default().wants(&event));
+            assert!(Preferences::default().wants(&event, chrono::Utc::now()));
         }
     }
     assert!(ended("stopped", "", "idle").is_none());
@@ -634,7 +634,7 @@ fn going_on_after_a_limit_is_said_once() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, Kind::Resumed);
     assert_eq!(events[0].title, "api goes on");
-    assert!(Preferences::default().wants(&events[0]));
+    assert!(Preferences::default().wants(&events[0], chrono::Utc::now()));
     assert!(
         watcher
             .snapshot(&row("thinking", json!(950_000)), 950_200)
@@ -764,19 +764,19 @@ fn invisible_characters_cannot_split_a_credential_name() {
 fn payloads_stay_under_the_cap_dropping_the_preview_first() {
     let mut big = event(Kind::Needs);
     big.detail = "d".repeat(4000);
-    let bytes = delivery::payload(&big, true, "id");
+    let bytes = delivery::payload(&big, &Preferences::default(), "id");
     assert!(bytes.len() <= delivery::MAX_PAYLOAD);
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["body"], "safe body", "the preview went first");
     assert_eq!(value["title"], "repo");
     big.title = "t".repeat(5000);
     big.body = "é".repeat(3000);
-    let bytes = delivery::payload(&big, true, "id");
+    let bytes = delivery::payload(&big, &Preferences::default(), "id");
     assert!(bytes.len() <= delivery::MAX_PAYLOAD, "{}", bytes.len());
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(value["title"].as_str().unwrap().ends_with('…'));
     assert_eq!(value["sessionId"], "worker");
-    let small = delivery::payload(&event(Kind::Needs), true, "id");
+    let small = delivery::payload(&event(Kind::Needs), &Preferences::default(), "id");
     let value: Value = serde_json::from_slice(&small).unwrap();
     assert_eq!(value["body"], "safe body — private words");
 }
@@ -994,4 +994,90 @@ async fn a_ticket_change_reaches_only_devices_that_may_decide_it() {
     quiet["prefs"] = json!({"tickets": false});
     manager.subscribe(caller(), quiet).await.unwrap();
     assert_eq!(manager.broadcast(event).await.unwrap()["devices"], 0);
+}
+#[test]
+fn quiet_hours_follow_the_phones_clock() {
+    let quiet = |from, to, tz: &str, offset_min| Quiet {
+        from,
+        to,
+        tz: tz.into(),
+        offset_min,
+    };
+    let at = |text: &str| text.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    // 22:00 to 07:00 in New York: 03:00 to 12:00 UTC in winter, an hour
+    // earlier in summer.
+    let night = quiet(22 * 60, 7 * 60, "America/New_York", -300);
+    for (when, covered) in [
+        ("2026-01-10T02:59:59Z", false),
+        ("2026-01-10T03:00:00Z", true),
+        ("2026-01-10T11:59:59Z", true),
+        ("2026-01-10T12:00:00Z", false),
+        ("2026-07-10T02:00:00Z", true),
+        ("2026-07-10T11:00:00Z", false),
+    ] {
+        assert_eq!(night.covers(at(when)), covered, "{when}");
+    }
+    // Within one day, in a zone only the phone knows.
+    let lunch = quiet(12 * 60, 13 * 60, "Mars/Base", 330);
+    assert!(lunch.covers(at("2026-01-10T06:30:00Z")));
+    assert!(!lunch.covers(at("2026-01-10T07:30:00Z")));
+    // The same times: never.
+    assert!(!quiet(0, 0, "UTC", 0).covers(at("2026-01-10T00:00:00Z")));
+}
+#[tokio::test]
+async fn a_phone_mutes_a_session_and_its_sound_and_keeps_quiet_hours() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let manager = Manager::open(
+        root.path().into(),
+        Arc::new(|_| true),
+        Arc::new(|_| false),
+        fake.clone(),
+        quick(),
+    )
+    .unwrap();
+    let sent = || std::mem::take(&mut *fake.sent.lock().unwrap());
+    let session = event(Kind::Needs).session;
+    let mut phone = row("https://push.example/one");
+    phone["device"] = "phone-0001".into();
+    phone["prefs"] = json!({"sound": false, "muted": ["other"]});
+    manager.subscribe(caller(), phone.clone()).await.unwrap();
+    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    assert_eq!(sent()[0].1["silent"], true);
+
+    phone["prefs"] = json!({"sound": true, "muted": ["other", session]});
+    manager.subscribe(caller(), phone.clone()).await.unwrap();
+    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    assert!(sent().is_empty(), "muted");
+    // `/m` takes the subscription over without a word about either.
+    let mut older = row("https://push.example/two");
+    older["device"] = "phone-0001".into();
+    older["prefs"] = json!({"needs": true});
+    manager.subscribe(caller(), older).await.unwrap();
+    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    assert!(sent().is_empty(), "still muted");
+    manager.broadcast(event(Kind::Test)).await.unwrap();
+    assert!(sent()[0].1.get("silent").is_none());
+
+    phone["prefs"] = json!({"muted": [],
+        "quiet": {"from": 0, "to": 1440, "tz": "UTC", "offsetMin": 0}});
+    manager.subscribe(caller(), phone.clone()).await.unwrap();
+    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    assert!(sent().is_empty(), "quiet hours");
+    manager.broadcast(event(Kind::Test)).await.unwrap();
+    assert_eq!(sent().len(), 1, "a test is sent in quiet hours");
+    phone["prefs"] = json!({"quiet": {"from": 0, "to": 0}});
+    manager.subscribe(caller(), phone).await.unwrap();
+    manager.broadcast(event(Kind::Needs)).await.unwrap();
+    assert_eq!(sent().len(), 1);
+}
+#[test]
+fn muted_sessions_are_bounded_and_the_oldest_go_first() {
+    let muted = (0..MUTED + 5).map(|n| n.to_string()).collect();
+    let prefs = Preferences {
+        muted: Some(muted),
+        ..Default::default()
+    };
+    let kept = prefs.over(None).muted.unwrap();
+    assert_eq!((kept.len(), kept[0].as_str()), (MUTED, "5"));
 }
