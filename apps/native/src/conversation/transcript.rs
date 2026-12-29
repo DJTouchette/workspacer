@@ -10,6 +10,10 @@ use super::reactions::{Reaction, ReactionList, Reactor};
 pub const MAX_ROWS: usize = 2_000;
 pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ROW_BYTES: usize = 64 * 1024;
+/// The budget of a transcript read back to a message far up it (see
+/// [`Transcript::widen`]).
+pub const WIDE_ROWS: usize = 10_000;
+pub const WIDE_TRANSCRIPT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Item {
@@ -54,6 +58,10 @@ pub struct Item {
     /// with no live log. Never on the wire.
     #[serde(skip)]
     pub origin: Option<(u64, u64)>,
+    /// The sequence the item was first pushed at, whether or not its log is
+    /// live: what a match of `sessions.find` names it by. Never on the wire.
+    #[serde(skip)]
+    pub place: Option<u64>,
     #[serde(default, rename = "async")]
     pub is_async: bool,
     /// A driver notice on an `assistant_text` item: the daemon speaking, not
@@ -283,16 +291,16 @@ impl ConversationSnapshot {
                 .collect()
         });
         // Each item's identity, by position, in the live log's epoch.
-        let ids: Option<(u64, Vec<u64>)> = value.get("epoch").and_then(Value::as_u64).zip(
-            value
-                .get("item_ids")
-                .and_then(Value::as_array)
-                .map(|ids| ids.iter().filter_map(Value::as_u64).collect::<Vec<_>>()),
-        );
+        let epoch = value.get("epoch").and_then(Value::as_u64);
+        let ids: Option<Vec<u64>> = value
+            .get("item_ids")
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_u64).collect());
         let mut snapshot: Self = serde_json::from_value(value)?;
-        if let Some((epoch, ids)) = ids.filter(|(_, ids)| ids.len() == snapshot.items.len()) {
+        if let Some(ids) = ids.filter(|ids| ids.len() == snapshot.items.len()) {
             for (item, id) in snapshot.items.iter_mut().zip(ids) {
-                item.origin = Some((epoch, id));
+                item.origin = epoch.map(|epoch| (epoch, id));
+                item.place = Some(id);
             }
         }
         for index in cut.iter().flatten() {
@@ -330,12 +338,13 @@ impl Delta {
     /// first pushed in this delta has the engine's identity for it (see
     /// [`Item::origin`]); a fragment folds into a row that keeps its own.
     fn stamp_origins(&mut self) {
-        let Some(epoch) = self.epoch else { return };
         let Some(before) = self.seq.checked_sub(self.items.len() as u64) else {
             return;
         };
         for (n, item) in self.items.iter_mut().enumerate() {
-            item.origin = Some((epoch, before + 1 + n as u64));
+            let seq = before + 1 + n as u64;
+            item.origin = self.epoch.map(|epoch| (epoch, seq));
+            item.place = Some(seq);
         }
     }
 }
@@ -363,6 +372,8 @@ pub struct Row {
     /// [`Item::origin`]): what a reseed keeps the row's key by, however
     /// the items folded into it were coalesced in between.
     pub origin: Option<(u64, u64)>,
+    /// Where that item is in the conversation (see [`Item::place`]).
+    pub place: Option<u64>,
     /// What was decided on this call, or, on a `Decision` row, on a request
     /// no call in the transcript names.
     pub decision: Option<Box<crate::conversation::decision::Decision>>,
@@ -494,7 +505,7 @@ pub struct Transcript {
     /// The daemon retains older items than this window; page back for them.
     pub has_older: bool,
     /// The client's row/byte budget dropped rows from the front.
-    trimmed: bool,
+    pub(crate) trimmed: bool,
     /// The items the rows were folded from, and the daemon's sequence for the
     /// first of them: held only while older pages can still be fetched, so one
     /// lands by folding it together with these (see [`Self::prepend_page`]).
@@ -504,6 +515,8 @@ pub struct Transcript {
     pub revision: u64,
     next_key: u64,
     history: bool,
+    /// Read back past the usual budget (see [`Self::widen`]).
+    wide: bool,
     /// The engine said, of the last whole read, that the session never
     /// wrote a transcript (`never_written`): a Claude session stopped before
     /// its first message, with nothing to `--resume`. An empty read alone
@@ -513,6 +526,27 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Hold more than a conversation being read at its end does, to reach a
+    /// message someone looked for.
+    pub fn widen(&mut self) {
+        self.wide = true;
+    }
+
+    /// Whether the rows held go back to the item at `place`.
+    pub fn reaches(&self, place: u64) -> bool {
+        let first = self.rows.iter().find_map(|row| row.place);
+        first.is_some_and(|first| first <= place) || (!self.has_older && !self.trimmed)
+    }
+
+    /// The row that shows the item at `place`: its own, or the one it was
+    /// folded into, which began before it.
+    pub fn row_at(&self, place: u64) -> Option<usize> {
+        let rows = self.rows.iter().enumerate();
+        rows.filter_map(|(ix, row)| Some((row.place.filter(|at| *at <= place)?, ix)))
+            .max()
+            .map(|(_, ix)| ix)
+    }
+
     /// Take the conversation's reactions as they now are, whole.
     pub fn set_reactions(&mut self, reactions: ReactionList) -> Fold {
         if reactions == self.reactions {
@@ -845,6 +879,7 @@ impl Transcript {
     fn push(&mut self, item: Item, streaming: bool) {
         let cut = item.cut;
         let origin = item.origin;
+        let place = item.place;
         let timestamp_ms = item
             .timestamp
             .as_deref()
@@ -1080,6 +1115,7 @@ impl Transcript {
                 item_id,
                 uuid,
                 origin,
+                place,
                 decision,
                 reactions: self.reactions.on(&message_id),
                 message_id,
@@ -1095,7 +1131,12 @@ impl Transcript {
         if self.history {
             return;
         }
-        while self.rows.len() > MAX_ROWS || self.bytes > MAX_TRANSCRIPT_BYTES {
+        let (rows, bytes) = if self.wide {
+            (WIDE_ROWS, WIDE_TRANSCRIPT_BYTES)
+        } else {
+            (MAX_ROWS, MAX_TRANSCRIPT_BYTES)
+        };
+        while self.rows.len() > rows || self.bytes > bytes {
             self.bytes -= self
                 .rows
                 .pop_front()

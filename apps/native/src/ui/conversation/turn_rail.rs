@@ -387,7 +387,7 @@ impl Workspace {
     }
 
     /// Put a row's top under the title and read on from there.
-    fn jump_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(super) fn jump_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
         self.smooth_scroll.stop();
         self.pause_follow();
         self.list.scroll_to(ListOffset {

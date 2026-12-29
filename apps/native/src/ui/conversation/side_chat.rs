@@ -221,6 +221,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        self.sync_marks(cx);
         let content = match self.screen {
             Screen::Changes => self.render_review(window, cx).into_any_element(),
             Screen::Conversation => {

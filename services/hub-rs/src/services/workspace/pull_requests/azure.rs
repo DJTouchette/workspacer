@@ -7,13 +7,15 @@
 //! evaluations) and the statuses pipelines and other services post on a
 //! commit. Reviews are the reviewers' current votes; they carry no text.
 use super::{
-    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
-    ReviewVerdict, Sent,
+    GitProvider, Head, HeadRef, Listed, MergeOrder, NewPullRequest, NewReview, PrQuery,
+    ReviewTarget, ReviewVerdict, Sent,
+    check_log::Log,
     credentials::Credentials,
     http,
     model::{
-        Check, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading, Review, State,
-        Thread, Threads, Verdict,
+        Check, CheckState, Checks, Comment, Decision, MergeMethod, MergeOptions, MergeState,
+        Mergeable, Outcome, PullRequest, Reading, Review, Scheduled, State, Thread, Threads,
+        Verdict,
     },
     remote::{Kind, PrRef, Repo, encode},
 };
@@ -28,6 +30,11 @@ pub(crate) const TITLE_LIMIT: usize = 400;
 pub(crate) const DESCRIPTION_LIMIT: usize = 4000;
 /// Inbox rows whose CI is read (two requests each); the rest show none.
 const INBOX_CHECKS: usize = 40;
+/// How often, and how long apart, a merge is looked at while Azure DevOps
+/// still makes it.
+const MERGE_LOOKS: usize = 6;
+const MERGE_LOOK_AFTER: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 1_500 });
 
 pub(crate) struct Azure {
     client: reqwest::Client,
@@ -77,25 +84,33 @@ impl Azure {
         }
     }
 
+    /// How the target branch's policies judge the pull request.
+    async fn policies(&self, pr: &PrRef, node: &Value) -> Result<Vec<Value>> {
+        let project = node["repository"]["project"]["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Azure DevOps did not say which project it is in"))?;
+        let artifact = format!("vstfs:///CodeReview/CodeReviewId/{project}/{}", pr.number);
+        let query = [
+            ("api-version", "7.1-preview.1"),
+            ("artifactId", artifact.as_str()),
+        ];
+        self.list(&pr.repo, "policy/evaluations", &query).await
+    }
+
     /// CI on the pull request's last commit, from whichever of the two
     /// places can be read.
     async fn checks(&self, pr: &PrRef, node: &Value) -> Option<Checks> {
+        let policies = self.policies(pr, node).await.ok();
+        self.checks_with(pr, node, policies).await
+    }
+
+    async fn checks_with(
+        &self,
+        pr: &PrRef,
+        node: &Value,
+        policies: Option<Vec<Value>>,
+    ) -> Option<Checks> {
         let commit = node["lastMergeSourceCommit"]["commitId"].as_str()?;
-        let artifact = node["repository"]["project"]["id"]
-            .as_str()
-            .map(|project| format!("vstfs:///CodeReview/CodeReviewId/{project}/{}", pr.number));
-        let policies = async {
-            self.list(
-                &pr.repo,
-                "policy/evaluations",
-                &[
-                    ("api-version", "7.1-preview.1"),
-                    ("artifactId", artifact.as_deref()?),
-                ],
-            )
-            .await
-            .ok()
-        };
         let path = format!(
             "git/repositories/{}/commits/{}/statuses",
             encode(&pr.repo.name),
@@ -110,8 +125,7 @@ impl Azure {
                 ("top", "1000"),
             ],
         );
-        let (policies, statuses) = tokio::join!(policies, statuses);
-        let statuses = statuses.ok();
+        let statuses = statuses.await.ok();
         if policies.is_none() && statuses.is_none() {
             return None;
         }
@@ -137,6 +151,69 @@ impl Azure {
             }
         }
         Some(Checks::new(commit.to_owned(), found, false))
+    }
+
+    async fn change(&self, pr: &PrRef, body: Value) -> Result<Value> {
+        let path = format!("/pullrequests/{}", pr.number);
+        self.send(&pr.repo, reqwest::Method::PATCH, &path, &[], Some(body))
+            .await
+    }
+
+    /// The build `id`, when it is a failed one of `commit`, and its address.
+    /// A pull request's build is of the merge it would make; the commit it
+    /// was started for is told beside that.
+    async fn failed_build(&self, repo: &Repo, id: &str, commit: &str) -> Result<String> {
+        let url = format!("{}/_apis/build/builds/{}", self.project(repo), encode(id));
+        let build = self.build(repo, &url).await?;
+        // In a repository of Azure DevOps itself, only what the build was
+        // started with has it, as JSON in a string.
+        let started = build["parameters"].as_str().unwrap_or_default();
+        let started: Value = serde_json::from_str(started).unwrap_or_default();
+        let of = started["system.pullRequest.sourceCommitId"]
+            .as_str()
+            .or(build["triggerInfo"]["pr.sourceSha"].as_str())
+            .or(build["sourceVersion"].as_str());
+        if !of.is_some_and(|of| of.eq_ignore_ascii_case(commit)) || build["result"] != "failed" {
+            bail!("that check's build is not a failed one of this commit");
+        }
+        Ok(url)
+    }
+
+    /// The commit the source branch is at. The pull request itself names the
+    /// one of its last trial merge, which comes some time after a push.
+    async fn tip(&self, repo: &Repo, node: &Value) -> Result<String> {
+        let source = match &node["forkSource"]["repository"]["id"] {
+            Value::Null => &node["repository"]["id"],
+            fork => fork,
+        };
+        let (Some(source), Some(name)) = (source.as_str(), node["sourceRefName"].as_str()) else {
+            bail!("Azure DevOps did not say which branch it comes from");
+        };
+        let url = format!(
+            "{}/_apis/git/repositories/{}/refs",
+            self.organization(repo),
+            encode(source)
+        );
+        let filter = name.strip_prefix("refs/").unwrap_or(name);
+        let refs = http::json(&self.credentials, Kind::AzureDevops, &repo.host, || {
+            self.client
+                .get(&url)
+                .query(&[("api-version", API_VERSION), ("filter", filter)])
+        })
+        .await?;
+        // The filter is what a name starts with.
+        let mut refs = refs["value"].as_array().into_iter().flatten();
+        refs.find(|found| found["name"] == name)
+            .and_then(|found| found["objectId"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("Azure DevOps did not say where its branch is"))
+    }
+
+    async fn build(&self, repo: &Repo, url: &str) -> Result<Value> {
+        http::json(&self.credentials, Kind::AzureDevops, &repo.host, || {
+            self.client.get(url).query(&[("api-version", API_VERSION)])
+        })
+        .await
     }
 
     fn organization(&self, repo: &Repo) -> String {
@@ -601,6 +678,258 @@ impl GitProvider for Azure {
         .await?;
         Ok(())
     }
+
+    async fn merge_options(&self, pr: &PrRef) -> Result<Option<MergeOptions>> {
+        let node = self.node(pr).await?;
+        let policies = self.policies(pr, &node).await;
+        let checks = self
+            .checks_with(pr, &node, policies.as_ref().ok().cloned())
+            .await;
+        merge_options(&node, policies.ok().as_deref(), checks.as_ref())
+            .map(Some)
+            .ok_or_else(|| anyhow!("Azure DevOps did not say how it can be merged"))
+    }
+
+    async fn merge(
+        &self,
+        pr: &PrRef,
+        options: &MergeOptions,
+        order: &MergeOrder<'_>,
+    ) -> Result<()> {
+        // What was chosen for it on Azure DevOps stays, as deleting the
+        // branch. Never a way past the policies.
+        let mut completion = match serde_json::from_str(&options.id) {
+            Ok(Value::Object(chosen)) => Value::Object(chosen),
+            _ => json!({}),
+        };
+        completion["mergeStrategy"] = json!(match order.method {
+            MergeMethod::Merge => "noFastForward",
+            MergeMethod::Squash => "squash",
+            MergeMethod::Rebase => "rebase",
+        });
+        completion["bypassPolicy"] = json!(false);
+        if order.later {
+            let me = self.me(&pr.repo).await?;
+            let node = self
+                .change(
+                    pr,
+                    json!({"autoCompleteSetBy": {"id": me}, "completionOptions": completion}),
+                )
+                .await?;
+            if node["autoCompleteSetBy"]["id"].as_str().is_none() && node["status"] != "completed" {
+                return Err(http::unanswered("Azure DevOps did not confirm it"));
+            }
+            // Left to it, Azure DevOps does not look at the commit. One
+            // pushed just before is not what the user agreed to.
+            let node = self.node(pr).await.map_err(|error| {
+                http::doubtful(format!("the commit it was left with is unknown: {error}"))
+            })?;
+            if node["status"] != "active" {
+                return Ok(());
+            }
+            let head = self.tip(&pr.repo, &node).await.map_err(|error| {
+                http::doubtful(format!("the commit it was left with is unknown: {error}"))
+            })?;
+            if !head.eq_ignore_ascii_case(order.commit) {
+                self.cancel_merge(pr, options).await.map_err(|error| {
+                    http::doubtful(format!(
+                        "it was pushed to meanwhile, and not taken back: {error}"
+                    ))
+                })?;
+                bail!("it was pushed to meanwhile");
+            }
+            return Ok(());
+        }
+        // Refused when a push came first.
+        let mut node = self
+            .change(
+                pr,
+                json!({
+                    "status": "completed",
+                    "lastMergeSourceCommit": {"commitId": order.commit},
+                    "completionOptions": completion,
+                }),
+            )
+            .await?;
+        // The answer is that it began, not that it is done.
+        for look in 0..=MERGE_LOOKS {
+            if node["status"] == "completed" {
+                return Ok(());
+            }
+            let failed = matches!(
+                node["mergeStatus"].as_str(),
+                Some("conflicts" | "rejectedByPolicy" | "failure")
+            );
+            if failed && look > 0 {
+                let why = match node["mergeFailureMessage"].as_str() {
+                    Some(why) if !why.trim().is_empty() => why,
+                    _ => "a policy of the target branch, or a conflict",
+                };
+                bail!("Azure DevOps did not merge it: {why}");
+            }
+            if look < MERGE_LOOKS {
+                tokio::time::sleep(MERGE_LOOK_AFTER).await;
+                if let Ok(now) = self.node(pr).await {
+                    node = now;
+                }
+            }
+        }
+        Err(http::unanswered("Azure DevOps is still merging it"))
+    }
+
+    async fn cancel_merge(&self, pr: &PrRef, _options: &MergeOptions) -> Result<()> {
+        // Nobody's id is how it is taken back.
+        let nobody = "00000000-0000-0000-0000-000000000000";
+        self.change(pr, json!({"autoCompleteSetBy": {"id": nobody}}))
+            .await?;
+        Ok(())
+    }
+
+    async fn mark_ready(&self, pr: &PrRef, _options: &MergeOptions) -> Result<()> {
+        let node = self.change(pr, json!({"isDraft": false})).await?;
+        if node["isDraft"] != false {
+            return Err(http::unanswered("Azure DevOps did not confirm the change"));
+        }
+        Ok(())
+    }
+
+    /// A check is a whole build here: its log is the one of the first step
+    /// that failed.
+    async fn check_log(&self, pr: &PrRef, id: &str, commit: &str, keep: usize) -> Result<Log> {
+        let url = self.failed_build(&pr.repo, id, commit).await?;
+        let timeline = self.build(&pr.repo, &format!("{url}/timeline")).await?;
+        let (step, log) = failed_step(&timeline)
+            .ok_or_else(|| anyhow!("Azure DevOps has no log of a step that failed in it"))?;
+        let url = format!("{url}/logs/{log}");
+        let request = || {
+            self.client
+                .get(&url)
+                .query(&[("api-version", API_VERSION)])
+                .header("Accept", "text/plain")
+        };
+        let (credentials, host) = (&self.credentials, &pr.repo.host);
+        let tail = http::tail(credentials, Kind::AzureDevops, host, request, keep).await?;
+        Ok(Log {
+            tail,
+            step: Some(step),
+            ended: None,
+        })
+    }
+
+    /// The jobs of the build that failed, in the same build.
+    async fn rerun_check(&self, pr: &PrRef, id: &str, commit: &str) -> Result<()> {
+        let url = self.failed_build(&pr.repo, id, commit).await?;
+        http::json(&self.credentials, Kind::AzureDevops, &pr.repo.host, || {
+            self.client
+                .patch(&url)
+                .query(&[("api-version", API_VERSION), ("retry", "true")])
+                .json(&json!({}))
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+/// The first step that failed and its log. Jobs and stages fail with their
+/// steps; one that failed by itself (no agent, a timeout) has a log as well.
+fn failed_step(timeline: &Value) -> Option<(String, u64)> {
+    let records = || timeline["records"].as_array().into_iter().flatten();
+    ["Task", "Job"].iter().find_map(|kind| {
+        records()
+            .filter(|r| r["type"] == *kind && r["result"] == "failed")
+            .filter_map(|r| Some((r, r["log"]["id"].as_u64()?)))
+            .min_by_key(|(r, _)| text(r, "startTime"))
+            .map(|(r, log)| (text(r, "name"), log))
+    })
+}
+
+/// What can be done with the pull request `node`. Azure DevOps does not say
+/// what the user may do, only refuses it.
+fn merge_options(
+    node: &Value,
+    policies: Option<&[Value]>,
+    checks: Option<&Checks>,
+) -> Option<MergeOptions> {
+    const STRATEGY: &str = "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab";
+    let strategy = |policy: &Value| {
+        policy["configuration"]["type"]["id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(STRATEGY))
+    };
+    let in_force: Vec<&Value> = policies
+        .unwrap_or_default()
+        .iter()
+        .filter(|policy| {
+            let configuration = &policy["configuration"];
+            configuration["isEnabled"] != false
+                && configuration["isDeleted"] != true
+                && configuration["isBlocking"] == true
+                && policy["status"] != "notApplicable"
+        })
+        .collect();
+    let blocked = in_force
+        .iter()
+        .any(|policy| !strategy(policy) && policy["status"] != "approved");
+    let state = match (node["status"].as_str()?, node["mergeStatus"].as_str()) {
+        ("completed" | "abandoned", _) => MergeState::Ended,
+        _ if node["isDraft"] == true => MergeState::Draft,
+        (_, Some("conflicts")) => MergeState::Conflicts,
+        _ if blocked => MergeState::Blocked,
+        (_, Some("succeeded")) => match checks.map(|checks| checks.state) {
+            None | Some(CheckState::Passing | CheckState::None) => MergeState::Ready,
+            Some(_) => MergeState::Checks,
+        },
+        (_, Some("rejectedByPolicy" | "failure")) => MergeState::Blocked,
+        _ => MergeState::Unknown,
+    };
+    let method = |name: Option<&str>| match name {
+        Some("noFastForward") => Some(MergeMethod::Merge),
+        Some("squash") => Some(MergeMethod::Squash),
+        Some("rebase") => Some(MergeMethod::Rebase),
+        _ => None,
+    };
+    let chosen = &node["completionOptions"];
+    let usual = method(chosen["mergeStrategy"].as_str());
+    let mut methods: Vec<MergeMethod> = [
+        ("allowNoFastForward", MergeMethod::Merge),
+        ("allowSquash", MergeMethod::Squash),
+        ("allowRebase", MergeMethod::Rebase),
+    ]
+    .into_iter()
+    .filter(|(allowed, method)| {
+        in_force.iter().filter(|p| strategy(p)).all(|policy| {
+            let settings = &policy["configuration"]["settings"];
+            // What the policy was before it had a choice for each.
+            settings[*allowed] == true
+                || (settings["useSquashMerge"] == true && *method == MergeMethod::Squash)
+        })
+    })
+    .map(|(_, method)| method)
+    .collect();
+    methods.sort_by_key(|method| Some(*method) != usual);
+    let by = &node["autoCompleteSetBy"];
+    let scheduled = (state != MergeState::Ended && by["id"].is_string()).then(|| Scheduled {
+        method: usual,
+        by: text(by, "displayName"),
+    });
+    let schedule_problem = (state == MergeState::Checks)
+        .then_some("Azure DevOps only waits for required policies, and all of these are met.");
+    Some(MergeOptions {
+        id: chosen.to_string(),
+        head: node["lastMergeSourceCommit"]["commitId"]
+            .as_str()?
+            .to_owned(),
+        target: branch(node["targetRefName"].as_str()?),
+        state,
+        merged: node["status"] == "completed",
+        can_schedule: state == MergeState::Blocked && scheduled.is_none() && !methods.is_empty(),
+        methods,
+        schedule_problem: schedule_problem.map(str::to_owned),
+        scheduled,
+        push_cancels: false,
+        queue: false,
+        can_mark_ready: state == MergeState::Draft,
+    })
 }
 
 fn text(node: &Value, key: &str) -> String {
@@ -757,7 +1086,8 @@ fn policy_check(policy: &Value, head: &str, builds: &str) -> Option<(Check, Outc
         url: context["buildId"]
             .as_u64()
             .map(|id| format!("{builds}{id}")),
-        id: None,
+        id: context["buildId"].as_u64().map(|id| id.to_string()),
+        run: policy["completedDate"].as_str().map(str::to_owned),
     };
     Some((check, outcome))
 }
@@ -776,7 +1106,12 @@ fn commit_status(status: &Value) -> Option<(Check, Outcome)> {
             .unwrap_or("Status")
             .to_owned(),
         url: status["targetUrl"].as_str().map(str::to_owned),
-        id: None,
+        id: status["targetUrl"]
+            .as_str()
+            .filter(|url| url.contains("/_build/"))
+            .and_then(build_id)
+            .filter(|id| !id.is_empty() && id.len() < 20 && id.bytes().all(|b| b.is_ascii_digit())),
+        run: status["id"].as_u64().map(|id| id.to_string()),
     };
     Some((check, outcome))
 }

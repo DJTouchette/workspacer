@@ -33,6 +33,7 @@ mod connection;
 mod controls;
 mod create_pr;
 mod decisions;
+mod find;
 mod finished_turns;
 mod first_tidy;
 mod fresh_branch;
