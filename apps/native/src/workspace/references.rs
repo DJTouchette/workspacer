@@ -118,9 +118,15 @@ impl PrMatches {
 pub enum ChoiceKind {
     PullRequest,
     Ticket,
+    /// Another session (the `@` menu): the app's key for it, and the line the
+    /// agent is sent about it.
+    Session {
+        key: String,
+        note: String,
+    },
 }
 
-/// One row of the `#` menu.
+/// One row of the `#` menu, or a session picked in the `@` menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub kind: ChoiceKind,
@@ -162,9 +168,25 @@ impl Choice {
         }
     }
 
+    pub fn session(offer: &super::session_mentions::Offer) -> Self {
+        Self {
+            kind: ChoiceKind::Session {
+                key: offer.key.clone(),
+                note: offer.note.clone(),
+            },
+            label: "Session".into(),
+            title: offer.title.clone(),
+            status: String::new(),
+            finished: !offer.running,
+            insert: offer.insert.clone(),
+            url: String::new(),
+        }
+    }
+
     /// A stable id for the row's element and test selector.
     pub fn id(&self) -> String {
-        match self.kind {
+        match &self.kind {
+            ChoiceKind::Session { key, .. } => format!("session-{key}"),
             ChoiceKind::PullRequest => format!("pr-{}", self.label.trim_start_matches('#')),
             ChoiceKind::Ticket => format!("ticket-{}", self.label),
         }

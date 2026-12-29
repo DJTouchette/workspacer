@@ -212,3 +212,14 @@ provisioned facade authority and still excludes revoked/plugin/federated callers
 label; it does not grant authenticated-host-only administration or let a session
 bearer self-promote. Keep inbound session authentication and outbound delegation
 checks separate when diagnosing connected-but-refused tools.
+
+## Which sessions an agent can read
+
+The app's `@` menu offers sessions by these rules (`apps/native/src/workspace/session_mentions.rs`):
+
+- A session's own credential may call `get_conversation` with `hub: <peer>`, one hop.
+  What a linked hub is itself linked to is not known here.
+- A stopped session reads back only for Claude and Codex: the other adapters keep no
+  `replay_transcript`, so their conversation goes with the live log.
+- Pi gets no facade and the hub starts no OpenCode. An ACP agent gets the tools only when
+  it says it takes HTTP MCP servers; the engine logs that and no row reports it.

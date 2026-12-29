@@ -651,3 +651,232 @@ fn files_never_take_a_commands_place(cx: &mut TestAppContext) {
     let page = workspace.read_with(&visual, |this, _| this.screen);
     assert!(page == Screen::Jobs, "the Jobs page opens");
 }
+
+/// Session "a" in `/repo` with the fleet around it, `mode` for each.
+fn fleet(provider: Provider, others: &[(&str, &str, &str)]) -> View {
+    let mut view = state("a");
+    let roster = Arc::make_mut(&mut view.sessions.roster);
+    roster.truncate(1);
+    roster[0].cwd = "/repo".into();
+    roster[0].provider = provider;
+    for (at, (id, label, mode)) in others.iter().enumerate() {
+        let mut session = Session {
+            id: (*id).into(),
+            label: (*label).into(),
+            cwd: "/work/shop".into(),
+            mode: Some((*mode).into()),
+            ..Default::default()
+        };
+        session.telemetry.last_activity_ms = Some(100 - at as i64);
+        roster.push(session);
+    }
+    view
+}
+
+fn sessions_shown(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<String> {
+    use crate::ui::sessions::file_mentions::Row;
+    workspace.read_with(visual, |this, cx| {
+        let rows = this.mention_menu(cx).map(|menu| menu.rows);
+        rows.into_iter()
+            .flatten()
+            .filter_map(|row| match row {
+                Row::Session(offer) => Some(offer.key),
+                Row::File(_) => None,
+            })
+            .collect()
+    })
+}
+
+/// The text of the one message sent.
+fn message(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> String {
+    effects(commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Act {
+                action: Action::Send(text),
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .expect("a message is sent")
+}
+
+/// A session picked from the menu reads as its title in the draft; its agent
+/// also gets where that session is, and nothing of what was said there.
+#[gpui::test]
+fn a_session_is_named_and_its_agent_told_where_it_is(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let view = fleet(
+        Provider::Claude,
+        &[
+            ("done", "Login tests", "stopped"),
+            ("run", "Fix the login page", "input"),
+            ("bill", "Billing", "input"),
+        ],
+    );
+    show(&workspace, &mut visual, view);
+    visual.simulate_input("Do as in @login");
+    // There before any file, and the file group says it is looking.
+    refresh(&mut visual);
+    assert_eq!(sessions_shown(&workspace, &visual), ["run", "done"]);
+    assert!(visual.debug_bounds("mention-menu-searching").is_some());
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "Do as in @login", "not yet");
+    answer(&workspace, &mut visual, 20, "login", &[]);
+    assert!(visual.debug_bounds("mention-menu-empty").is_none());
+    visual.simulate_keystrokes("enter");
+    refresh(&mut visual);
+    assert_eq!(
+        draft(&workspace, &visual),
+        "Do as in session \"Fix the login page\" "
+    );
+    assert!(!open(&workspace, &visual));
+    assert!(visual.debug_bounds("draft-ref-session-run").is_some());
+
+    effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
+    let text = message(&mut commands);
+    let note = "[Session: \"Fix the login page\" (Claude, in /work/shop, on this hub, id run). To read its conversation, call the get_conversation tool with sessionId \"run\".]";
+    assert_eq!(
+        text,
+        format!("Do as in session \"Fix the login page\" \n\n{note}")
+    );
+
+    // In the conversation the line is a chip with the title.
+    workspace.update_in(&mut visual, |this, window, cx| {
+        let mut view = (*this.view).clone();
+        let row = wks_native::conversation::transcript::Row {
+            role: "You".into(),
+            text: text.clone(),
+            ..Default::default()
+        };
+        view.conversation.transcript.rows.push_back(Arc::new(row));
+        this.update_view(Arc::new(view), window, cx);
+    });
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("message-sessions").is_some());
+
+    // Taken out of the text, it is not told of either.
+    workspace.update(&mut visual, |this, _| {
+        assert_eq!(this.attachment_text("a", "Never mind"), "Never mind");
+    });
+    // The chip's button takes it out of the draft.
+    click(&mut visual, "draft-ref-remove-session-run");
+    assert_eq!(draft(&workspace, &visual), "Do as in");
+}
+
+/// Files come first, sessions stay in view below them, and the arrows reach
+/// both.
+#[gpui::test]
+fn files_come_before_sessions(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let others = [("s1", "Login one", "input"), ("s2", "Login two", "input")];
+    let view = fleet(Provider::Claude, &others);
+    show(&workspace, &mut visual, view);
+    let paths: Vec<String> = (0..20).map(|n| format!("login{n:02}.rs")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    visual.simulate_input("@login");
+    answer(&workspace, &mut visual, 20, "login", &paths);
+    let list = visual.debug_bounds("mention-menu-list").unwrap();
+    let file = visual.debug_bounds("mention-item-login00.rs").unwrap();
+    let last = visual.debug_bounds("mention-session-s2").unwrap();
+    assert!(file.top() < last.top());
+    assert!(last.bottom() <= list.bottom(), "no scrolling to it");
+    visual.simulate_keystrokes("up");
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "session \"Login two\" ");
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@login");
+    answer(&workspace, &mut visual, 21, "login", &paths);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "@login00.rs ");
+}
+
+/// Enter takes a session only when its title has what was typed in one piece,
+/// over a file that only has the letters.
+#[gpui::test]
+fn enter_takes_a_session_that_was_spelled(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let view = fleet(Provider::Claude, &[("s1", "Ask Dana again", "input")]);
+    show(&workspace, &mut visual, view);
+    visual.simulate_input("@dana");
+    answer(&workspace, &mut visual, 20, "dana", &["src/data_name.rs"]);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "session \"Ask Dana again\" ");
+
+    // Words apart: shown, and left to Tab or the arrows.
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@\"again ask");
+    answer(&workspace, &mut visual, 21, "again ask", &[]);
+    assert_eq!(sessions_shown(&workspace, &visual), ["s1"]);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "@\"again ask\n");
+
+    // Nothing typed: Enter keeps its own job. Picked with an arrow, it is
+    // taken, even before the files are there.
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@");
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "@\n");
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@ask");
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("enter");
+    assert_eq!(draft(&workspace, &visual), "session \"Ask Dana again\" ");
+}
+
+/// Where the agent has no hub tools there is nothing to offer; where files
+/// cannot be listed, sessions still are.
+#[gpui::test]
+fn sessions_follow_what_the_agent_can_read(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    let others = [
+        ("s1", "Login", "input"),
+        ("hub:studio/s2", "Login there", "input"),
+        ("hub:away/s3", "Login away", "input"),
+    ];
+    show(&workspace, &mut visual, fleet(Provider::Pi, &others));
+    visual.simulate_input("@log");
+    assert!(sessions_shown(&workspace, &visual).is_empty());
+
+    let mut view = fleet(Provider::Codex, &others);
+    for (host, connected) in [("studio", true), ("away", false)] {
+        let link = wks_native::topology::federation::Link {
+            connected,
+            ..Default::default()
+        };
+        view.topology.peers.links.insert(host.into(), link);
+    }
+    view.shell.methods = Some(Arc::new(vec!["sessions.list".into()]));
+    show(&workspace, &mut visual, view.clone());
+    visual.simulate_input("@log");
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("mention-menu-unavailable").is_some());
+    assert_eq!(
+        sessions_shown(&workspace, &visual),
+        ["s1", "hub:studio/s2"],
+        "not the one on a machine that is away"
+    );
+    click(&mut visual, "mention-session-hub:studio/s2");
+    assert_eq!(draft(&workspace, &visual), "session \"Login there\" ");
+    effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
+    let text = message(&mut commands);
+    assert!(text.contains("on hub studio, id s2)"), "{text}");
+    assert!(
+        text.contains("sessionId \"s2\" and hub \"studio\"."),
+        "{text}"
+    );
+
+    // Its own agent sees only what is there with it.
+    view.sessions.selected = Some("hub:studio/s2".into());
+    show(&workspace, &mut visual, view);
+    visual.simulate_input("@");
+    assert!(sessions_shown(&workspace, &visual).is_empty());
+}

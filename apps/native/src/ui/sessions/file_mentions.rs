@@ -1,6 +1,7 @@
 //! The composer's `@` menu: typing `@` (then some of a name) lists files of
 //! the session's folder, and picking one writes the mention its agent reads
-//! (see [`file_mentions::mention`]) in place of what was typed.
+//! (see [`file_mentions::mention`]) in place of what was typed. Below them it
+//! lists other sessions that agent could read (`session_mentions.rs`).
 //!
 //! The hub finds and ranks them (`search.files`) a moment after typing
 //! stops, on the machine the session runs on. The menu shares its keys with
@@ -12,7 +13,11 @@ use wks_native::{
     kernel::methods,
     requests::WorkspaceRequest,
     topology::federation::host_of,
-    workspace::file_mentions::{self, MENU_ROWS, Token},
+    workspace::{
+        file_mentions::{self, MENU_ROWS, Token},
+        references::Choice,
+        session_mentions::{FILES_BESIDE, MENU_SESSIONS, Offer},
+    },
 };
 
 /// How long typing must pause before the hub is asked: short, as it answers
@@ -57,6 +62,8 @@ pub(in crate::ui) struct MentionsUi {
 pub(in crate::ui) enum Row {
     /// By its path from the session's folder.
     File(String),
+    /// Another session.
+    Session(Offer),
 }
 
 impl Row {
@@ -64,6 +71,15 @@ impl Row {
     fn inserts(&self, provider: &wks_native::kernel::Provider) -> String {
         match self {
             Self::File(path) => file_mentions::mention(provider, path),
+            Self::Session(offer) => offer.insert.clone(),
+        }
+    }
+
+    /// The same thing, whatever a session is called or doing by now.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Session(one), Self::Session(other)) => one.key == other.key,
+            _ => self == other,
         }
     }
 
@@ -76,6 +92,7 @@ impl Row {
                 file_mentions::meant(query, path)
                     && (path != query || self.inserts(provider).ends_with('"'))
             }
+            Self::Session(offer) => offer.meant(query),
         }
     }
 }
@@ -83,8 +100,11 @@ impl Row {
 /// What the open menu shows.
 pub(in crate::ui) struct MentionMenu {
     token: Token,
+    /// The files, then the sessions.
     pub rows: Vec<Row>,
-    /// `rows` answer this very query. Until they do, the last ones stay on
+    /// How many of `rows` are files.
+    files: usize,
+    /// The files answer this very query. Until they do, the last ones stay on
     /// screen but cannot be picked.
     pub settled: bool,
     /// Nothing asked for this query, and nothing is waiting to (the cursor
@@ -94,6 +114,55 @@ pub(in crate::ui) struct MentionMenu {
     failure: Option<String>,
     /// Why files cannot be looked for here.
     unavailable: Option<&'static str>,
+}
+
+impl MentionMenu {
+    fn sessions(&self) -> bool {
+        self.rows.len() > self.files
+    }
+
+    /// Whether the list says something of the files instead of showing any:
+    /// always when they could not be looked for, but not merely that none
+    /// match while sessions do.
+    fn notes_files(&self) -> bool {
+        self.unavailable.is_some()
+            || self.failure.is_some()
+            || self.files == 0 && !(self.settled && self.sessions())
+    }
+
+    /// The line row `ix` is on: with sessions, each group has a heading.
+    fn line(&self, ix: usize) -> usize {
+        if !self.sessions() {
+            return ix + usize::from(self.notes_files());
+        }
+        let above = match self.files + usize::from(self.notes_files()) {
+            0 => 0,
+            files => files + 1,
+        };
+        if ix < self.files {
+            1 + ix
+        } else {
+            above + 1 + ix - self.files
+        }
+    }
+
+    fn pickable(&self, ix: usize) -> bool {
+        self.settled || ix >= self.files
+    }
+
+    /// The row marked while none is picked with the arrows: the first, or the
+    /// first session that is meant when that file is not. None before the
+    /// files are there.
+    fn first(&self, provider: &wks_native::kernel::Provider) -> Option<usize> {
+        let meant = |row: &Row| row.meant(&self.token.query, provider);
+        let first = self.rows.first().filter(|_| self.settled)?;
+        let session = || (self.files..self.rows.len()).find(|ix| meant(&self.rows[*ix]));
+        Some(if meant(first) {
+            0
+        } else {
+            session().unwrap_or(0)
+        })
+    }
 }
 
 impl Workspace {
@@ -154,19 +223,31 @@ impl Workspace {
 
     /// The open menu, if any.
     pub(in crate::ui) fn mention_menu(&self, cx: &App) -> Option<MentionMenu> {
-        let token = self.mention_token(cx)?;
+        let mut menu = self.file_menu(self.mention_token(cx)?);
+        let sessions = self.session_offers(&menu.token.query);
+        if !sessions.is_empty() {
+            menu.rows.truncate(FILES_BESIDE);
+        }
+        menu.files = menu.rows.len();
+        menu.rows.extend(sessions.into_iter().map(Row::Session));
+        Some(menu)
+    }
+
+    /// The menu with files alone.
+    fn file_menu(&self, token: Token) -> MentionMenu {
         let source = match self.mention_source() {
             Ok(source) => source,
             Err(reason) => {
-                return Some(MentionMenu {
+                return MentionMenu {
                     token,
                     rows: Vec::new(),
+                    files: 0,
                     settled: true,
                     unsearched: false,
                     truncated: false,
                     failure: None,
                     unavailable: Some(reason),
-                });
+                };
             }
         };
         let slot = &self.view.workspace.file_mentions;
@@ -183,10 +264,11 @@ impl Workspace {
             .value
             .as_deref()
             .filter(|_| same_folder && slot.failure().is_none());
-        Some(MentionMenu {
+        MentionMenu {
             rows: found
                 .map(|f| f.paths.iter().cloned().map(Row::File).collect())
                 .unwrap_or_default(),
+            files: 0,
             truncated: found.is_some_and(|f| f.truncated),
             settled: current && !slot.is_loading(),
             unsearched: !current
@@ -199,7 +281,7 @@ impl Workspace {
             failure,
             unavailable: None,
             token,
-        })
+        }
     }
 
     /// The composer's text changed: ask for the new token once typing pauses
@@ -279,7 +361,14 @@ impl Workspace {
         if *session != self.mention_session() || *query != menu.token.query {
             return None;
         }
-        menu.rows.iter().position(|row| row == picked)
+        let at = menu.rows.iter().position(|row| row.same(picked));
+        at.filter(|ix| menu.pickable(*ix))
+    }
+
+    /// The marked row: picked with the arrows, else [`MentionMenu::first`].
+    fn mention_marked(&self, menu: &MentionMenu) -> Option<usize> {
+        let provider = &self.selected_session()?.provider;
+        self.mention_picked(menu).or_else(|| menu.first(provider))
     }
 
     /// The open menu with rows to pick, unless an IME composes or the draft
@@ -287,7 +376,8 @@ impl Workspace {
     fn mention_for_keys(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<MentionMenu> {
         let menu = self
             .mention_menu(cx)
-            .filter(|m| m.settled && !m.rows.is_empty() && !self.composer_held())?;
+            .filter(|m| (m.settled || m.sessions()) && !m.rows.is_empty())
+            .filter(|_| !self.composer_held())?;
         (!self.ref_composing(window, cx)).then_some(menu)
     }
 
@@ -296,8 +386,14 @@ impl Workspace {
             cx.propagate();
             return;
         };
-        let current = self.mention_picked(&menu).unwrap_or(0) as isize;
-        let next = (current + step).rem_euclid(menu.rows.len() as isize) as usize;
+        // Files that answer something else are passed over.
+        let from = if menu.settled { 0 } else { menu.files };
+        let count = (menu.rows.len() - from) as isize;
+        let next = match self.mention_marked(&menu) {
+            Some(marked) => (marked as isize - from as isize + step).rem_euclid(count),
+            None => step.min(0).rem_euclid(count),
+        };
+        let next = from + next as usize;
         self.mentions.highlight = Some((
             self.mention_session(),
             menu.token.query.clone(),
@@ -306,7 +402,7 @@ impl Workspace {
         // Scroll just enough to show the row.
         let height = self.mentions.list_height;
         if height > gpui::Pixels::ZERO {
-            let top = px(next as f32 * ROW_HEIGHT);
+            let top = px(menu.line(next) as f32 * ROW_HEIGHT);
             let view = -self.mentions.scroll.offset().y;
             let view = view.min(top).max(top + px(ROW_HEIGHT) - height);
             self.mentions
@@ -342,24 +438,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.mention_for_keys(window, cx) else {
+        let menu = self.mention_for_keys(window, cx);
+        let Some((menu, marked)) = menu.and_then(|menu| {
+            let marked = self.mention_marked(&menu)?;
+            Some((menu, marked))
+        }) else {
             if self.mention_menu(cx).is_none() || self.ref_composing(window, cx) {
                 cx.propagate();
             }
             return;
         };
-        let row = menu.rows[self.mention_picked(&menu).unwrap_or(0)].clone();
+        let row = menu.rows[marked].clone();
         self.insert_mention(&menu.token, &row, window, cx);
     }
 
     /// The row Enter puts in the draft: one picked with the arrows, or the
-    /// first when what was typed is part of its path, so that `ask @dana` is
-    /// sent as it is. None before the rows answer the very text typed: Enter
-    /// never waits.
+    /// marked one when what was typed is part of its path or title, so that
+    /// `ask @dana` is sent as it is. None before the rows answer the very
+    /// text typed: Enter never waits.
     fn mention_enter_row(&self, menu: &MentionMenu) -> Option<Row> {
         let provider = &self.selected_session()?.provider;
         let picked = self.mention_picked(menu);
-        let row = menu.rows.get(picked.unwrap_or(0))?;
+        let row = &menu.rows[self.mention_marked(menu)?];
         (picked.is_some() || row.meant(&menu.token.query, provider)).then(|| row.clone())
     }
 
@@ -440,6 +540,9 @@ impl Workspace {
                 self.composer.read(cx).value().to_string(),
             ));
         }
+        if let Row::Session(offer) = row {
+            self.add_draft_ref(Choice::session(offer));
+        }
         self.mentions.highlight = None;
         self.mentions.pending = None;
         self.composer.read(cx).focus_handle(cx).focus(window);
@@ -458,7 +561,7 @@ impl Workspace {
             self.schedule_mention_search(cx);
         }
         let p = self.palette();
-        let highlight = self.mention_picked(&menu).unwrap_or(0);
+        let highlight = self.mention_marked(&menu);
         let owner = Some((self.mention_session(), menu.token.query.clone()));
         if self.mentions.scrolled_for != owner {
             self.mentions.scroll.set_offset(gpui::Point::default());
@@ -484,7 +587,7 @@ impl Workspace {
                 format!("Couldn't list files: {error}"),
                 "mention-menu-failure",
             ))
-        } else if !menu.rows.is_empty() {
+        } else if !menu.notes_files() {
             None
         } else if !menu.settled {
             Some(note("Looking for files…".into(), "mention-menu-searching"))
@@ -505,7 +608,16 @@ impl Workspace {
                 "mention-menu-truncated",
             )
         });
-        let lines = menu.rows.len() + usize::from(state.is_some());
+        let lines = menu
+            .rows
+            .len()
+            .checked_sub(1)
+            .map_or(1, |last| menu.line(last) + 1);
+        // Both groups at once, where there is room.
+        let most = match menu.sessions() {
+            true => FILES_BESIDE + MENU_SESSIONS + 2,
+            false => MENU_ROWS,
+        };
         let frame = if cut.is_some() {
             px(ROW_HEIGHT)
         } else {
@@ -513,19 +625,28 @@ impl Workspace {
         };
         let (room, least) = self.composer_menu_room(px(ROW_HEIGHT), window);
         let list_height = (room - frame)
-            .min(px(MENU_ROWS as f32 * ROW_HEIGHT))
+            .min(px(most as f32 * ROW_HEIGHT))
             .max(least)
             .min(px(lines as f32 * ROW_HEIGHT));
         self.mentions.list_height = list_height;
-        let rows: Vec<_> = menu
+        let mut rows: Vec<_> = menu
             .rows
             .iter()
             .enumerate()
             .map(|(ix, row)| {
-                let selected = menu.settled && ix == highlight;
-                self.render_mention_row(ix, &menu, row.clone(), selected, cx)
+                self.render_mention_row(ix, &menu, row.clone(), highlight == Some(ix), cx)
             })
             .collect();
+        let sessions = rows.split_off(menu.files);
+        let heading = |text: &'static str, shown: bool| {
+            shown.then(|| {
+                note(text.into(), "mention-menu-heading")
+                    .text_size(px(scale::CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+        };
+        let headed = !sessions.is_empty();
+        let files = headed && (state.is_some() || !rows.is_empty());
         div()
             .debug_selector(|| "mention-menu".into())
             .relative()
@@ -551,8 +672,11 @@ impl Workspace {
                     .h(list_height)
                     .flex()
                     .flex_col()
+                    .children(heading("Files", files))
                     .children(state)
-                    .children(rows),
+                    .children(rows)
+                    .children(heading("Sessions", headed))
+                    .children(sessions),
             )
             .children(cut)
     }
@@ -566,16 +690,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let p = self.palette();
+        let icon = |icon: IconName| {
+            Icon::new(icon)
+                .size(px(icon_size::SM))
+                .text_color(rgb(p.muted))
+                .flex_shrink_0()
+                .into_any_element()
+        };
         let (selector, icon, name, detail) = match &offer {
             Row::File(path) => {
                 let (folder, name) = file_mentions::split(path);
                 (
                     format!("mention-item-{path}"),
-                    IconName::File,
+                    icon(IconName::File),
                     name.to_owned(),
                     folder.to_owned(),
                 )
             }
+            Row::Session(offer) => (
+                format!("mention-session-{}", offer.key),
+                chrome::provider_glyph(&offer.provider, icon_size::SM, p),
+                offer.title.clone(),
+                self.session_offer_detail(offer),
+            ),
         };
         let row = div()
             .id(("mention-item", ix))
@@ -590,12 +727,7 @@ impl Workspace {
             .gap_2()
             .min_w_0()
             .text_size(px(scale::META))
-            .child(
-                Icon::new(icon)
-                    .size(px(icon_size::SM))
-                    .text_color(rgb(p.muted))
-                    .flex_shrink_0(),
-            )
+            .child(icon)
             .child(
                 div()
                     .min_w_0()
@@ -612,7 +744,7 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child(detail),
             );
-        if !menu.settled {
+        if !menu.pickable(ix) {
             return row;
         }
         let token = menu.token.clone();

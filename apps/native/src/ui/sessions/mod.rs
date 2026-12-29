@@ -21,6 +21,7 @@ pub(super) mod message_queue;
 pub(super) mod questions;
 pub(super) mod references;
 pub(super) mod sent;
+pub(super) mod session_mentions;
 pub(super) mod session_menu;
 pub(super) mod session_refs;
 pub(super) mod session_tools;

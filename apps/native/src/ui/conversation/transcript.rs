@@ -781,6 +781,7 @@ impl Workspace {
             return vec![async_questions::render_reply(&replies, p).into_any_element()];
         }
         let mut parts = Vec::new();
+        let (text, sessions) = wks_native::workspace::session_mentions::split_notes(text);
         let (text, files) = content::attachments(text);
         let cwd = self.chat_cwd();
         let (shown, named): (Vec<_>, Vec<_>) = files
@@ -811,6 +812,9 @@ impl Workspace {
         let (quotes, own) = wks_native::conversation::quotes::split(&text);
         if !quotes.is_empty() {
             parts.push(super::quotes::sent_quotes(&quotes, p).into_any_element());
+        }
+        if !sessions.is_empty() {
+            parts.push(self.sent_sessions(key, &sessions).into_any_element());
         }
         if own.trim().is_empty() && !parts.is_empty() {
             return parts;

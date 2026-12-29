@@ -13,6 +13,7 @@ pub mod projects;
 pub mod pull_requests;
 pub mod references;
 pub mod requests;
+pub mod session_mentions;
 pub mod state;
 pub mod ticket_proposals;
 pub mod ticket_writes;
