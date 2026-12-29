@@ -93,6 +93,8 @@ impl Drafts {
             let name = match source {
                 AttachmentSource::File(path) => path.file_name().unwrap().to_string_lossy().into(),
                 AttachmentSource::Image { name, .. } => name.clone(),
+                #[cfg(windows)]
+                AttachmentSource::WindowsClipboard => unreachable!("no test pastes"),
             };
             let done = answer(&name);
             self.number += 1;
