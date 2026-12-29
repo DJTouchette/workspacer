@@ -733,6 +733,14 @@
       "allowMarkers": {
         "kind": "inert",
         "reason": "boolean that skips the hub's own check of the staged text for conflict markers; it reaches no process and git's own refusal of unmerged files stands"
+      },
+      "branch": {
+        "kind": "inert",
+        "reason": "the branch the caller was shown; it is only compared with the checked-out one, and a difference refuses the call"
+      },
+      "head": {
+        "kind": "inert",
+        "reason": "the commit the caller was shown; it is only compared with HEAD, and a difference refuses the call"
       }
     },
     "git.push": {
@@ -743,6 +751,14 @@
       "path": {
         "kind": "inert",
         "reason": "The common Rust git dispatcher reads this optional field, but this method does not consult the value or pass it to git. Its repository remains selected only by canonical cwd."
+      },
+      "branch": {
+        "kind": "inert",
+        "reason": "the branch the caller was shown; it is only compared with the checked-out one, and a difference refuses the call"
+      },
+      "head": {
+        "kind": "inert",
+        "reason": "the commit the caller was shown; it is only compared with HEAD, and a difference refuses the call, so what git push is given as its source is always the repository's own HEAD"
       }
     },
     "git.pull": {
