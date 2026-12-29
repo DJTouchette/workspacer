@@ -1232,6 +1232,14 @@
       "url": {
         "kind": "url",
         "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      },
+      "comments.path": {
+        "kind": "path",
+        "reason": "a relative path inside the pull request, checked by line_comments::check and sent to the provider as JSON data; the hub never opens it, and it reaches no argv or URL"
+      },
+      "comments.oldPath": {
+        "kind": "path",
+        "reason": "a relative path inside the pull request, checked by line_comments::check and sent to the provider as JSON data; the hub never opens it, and it reaches no argv or URL"
       }
     },
     "pr.inbox": {
