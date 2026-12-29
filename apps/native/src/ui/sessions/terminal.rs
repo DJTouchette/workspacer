@@ -24,8 +24,8 @@ pub(in crate::ui) struct TerminalUi {
     pub agent: Option<wks_native::kernel::SessionId>,
     /// While the panel shows a saved command: the session it shows it under.
     pub run_for: Option<wks_native::kernel::SessionId>,
-    /// The project's commands are listed beside the live rail.
-    pub menu: bool,
+    /// The session whose project's commands are listed beside the live rail.
+    pub menu: Option<String>,
     /// The live rail's button for that list, as last painted.
     pub menu_button: Option<gpui::Bounds<Pixels>>,
     /// A terminal asked for on a launch shown ahead of its receipt: started
@@ -706,6 +706,11 @@ impl Workspace {
         if self.raise_terminal_popout(&key, cx) {
             return;
         }
+        // One terminal draws in one place.
+        let docked = self.terminal.agent.as_ref().map(|key| key.as_str());
+        if self.terminal.open && docked == Some(key.as_str()) {
+            self.terminal.open = false;
+        }
         let title = self.run_title(&run);
         self.open_terminal_window(key, title, window, cx);
     }
@@ -908,6 +913,11 @@ impl Workspace {
         self.settle_setup_terminal(cx);
         self.adopt_shells(cx);
         self.drain_terminals(cx);
+        if self.terminal.menu.as_deref()
+            != self.view.sessions.selected.as_ref().map(|id| id.as_str())
+        {
+            self.terminal.menu = None;
+        }
         // A saved command stays for another session in the folder it runs in.
         if self.terminal.run_for.is_some()
             && self.terminal.run_for != self.view.sessions.selected
@@ -1254,13 +1264,17 @@ impl Workspace {
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
                 .child(if run.is_some() {
-                    "This command’s terminal has ended."
+                    if state.is_some() {
+                        "This command’s terminal has ended."
+                    } else {
+                        "Starting…"
+                    }
                 } else if state.as_ref().is_some_and(|t| t.status == Status::Exited) {
                     "The shell exited. Start a new one in this session’s folder."
                 } else {
                     "This session has no terminal yet. Start a shell in its folder on the hub’s machine."
                 })
-                .child(
+                .when(run.is_none() || state.is_some(), |d| d.child(
                     self.primary_button(
                         "terminal-start",
                         if run.is_some() {
@@ -1283,7 +1297,7 @@ impl Workspace {
                                 }
                             }))
                         }),
-                )
+                ))
                 .into_any_element(),
         };
         Some(
@@ -1614,6 +1628,12 @@ impl Workspace {
                 let _ = self
                     .controller
                     .command(Command::Terminal(term::Command::Close { agent }));
+            } else if !self.terminal.open
+                || self.terminal.agent.as_ref().map(|key| key.as_str()) != Some(agent.as_str())
+            {
+                let _ = self
+                    .controller
+                    .command(Command::Terminal(term::Command::Hide { agent }));
             }
         }
     }

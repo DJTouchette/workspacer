@@ -1603,6 +1603,7 @@ impl ControllerLoop {
                     self.launch_progress(&data);
                 } else if topic == events::CONFIG_CHANGED {
                     self.read_hub_settings();
+                    self.view.shell.config_changes += 1;
                     // Which Chromium runs is in there.
                     if self.view.browser.available == Some(false) {
                         self.list_browsers();

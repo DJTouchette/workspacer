@@ -2485,6 +2485,12 @@ impl Workspace {
                 self.refresh_project_inspection(cx);
             }
         }
+        // So are changes made elsewhere: another client, or another window.
+        let changes = self.view.shell.config_changes;
+        if self.projects.config_changes != changes && !self.view.loading("projects") {
+            self.projects.config_changes = changes;
+            self.load_projects(cx);
+        }
         self.apply_ui_requests(window, cx);
         self.hold_viewer_focus(window, cx);
         self.sync_prewarm();

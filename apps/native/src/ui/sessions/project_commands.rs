@@ -74,9 +74,11 @@ impl Workspace {
             return Vec::new();
         };
         { self.view.sessions.terminals.iter() }
-            .filter(|(key, terminal)| terminal.running() || Some(*key) == shown)
-            .filter_map(|(key, _)| SavedRun::of(key.as_str()))
-            .filter(|run| same_dir(&run.cwd, &cwd))
+            .filter_map(|(key, terminal)| {
+                let run = SavedRun::of(key.as_str())?;
+                let here = terminal.running() && same_dir(&run.cwd, &cwd);
+                (here || Some(key) == shown).then_some(run)
+            })
             .collect()
     }
 
@@ -88,7 +90,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal.menu = false;
+        self.terminal.menu = None;
         if self.refuse_remote(cx) {
             return;
         }
@@ -128,6 +130,7 @@ impl Workspace {
         // What waited for a launch's receipt was that session's own shell.
         self.terminal.deferred = None;
         self.screen = Screen::Conversation;
+        self.new_session = false;
         self.focus_docked_terminal(window, cx);
         cx.notify();
     }
@@ -139,7 +142,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal.menu = false;
+        self.terminal.menu = None;
         let asked = project.clone();
         if self.ask_window(window, cx, move |this, window, cx| {
             this.edit_project_commands(asked, window, cx)
@@ -240,7 +243,7 @@ impl Workspace {
                     .menu_button
                     .is_some_and(|button| button.contains(&event.position))
                 {
-                    this.terminal.menu = false;
+                    this.terminal.menu = None;
                     cx.notify();
                 }
             }))

@@ -90,7 +90,10 @@ fn the_live_rail_runs_a_command_in_the_sessions_worktree(cx: &mut TestAppContext
     assert!(visual.debug_bounds("rail-commands").is_some());
     // Its button closes it again, as a press elsewhere does.
     click(&mut visual, "rail-live-commands");
-    workspace.read_with(&visual, |this, _| assert!(!this.terminal.menu));
+    workspace.read_with(&visual, |this, _| assert!(this.terminal.menu.is_none()));
+    click(&mut visual, "rail-live-commands");
+    visual.simulate_keystrokes("escape");
+    workspace.read_with(&visual, |this, _| assert!(this.terminal.menu.is_none()));
     click(&mut visual, "rail-live-commands");
     effects(&mut commands);
     click(&mut visual, "rail-command-0");
@@ -106,7 +109,7 @@ fn the_live_rail_runs_a_command_in_the_sessions_worktree(cx: &mut TestAppContext
         })
     };
     assert_eq!(shown(&visual), (true, run.key()));
-    workspace.read_with(&visual, |this, _| assert!(!this.terminal.menu));
+    workspace.read_with(&visual, |this, _| assert!(this.terminal.menu.is_none()));
 
     // Another session in the same folder keeps it on screen.
     show(&workspace, &mut visual, view("b", folders, &[&run]));
@@ -243,4 +246,89 @@ fn commands_are_offered_only_where_they_run(cx: &mut TestAppContext) {
     lost.shell.connected = false;
     show(&workspace, &mut visual, lost);
     assert_eq!(offered(&visual, "a"), None);
+}
+
+/// Enter opens the chat that was typed, not a command that shares its words.
+#[gpui::test]
+fn the_palette_puts_a_session_before_a_command(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut both = view("a", ["/work/app", "/work/app"], &[]);
+    Arc::make_mut(&mut both.sessions.roster)[1].label = "Fix failing tests".into();
+    show(&workspace, &mut visual, both);
+    effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-k");
+    visual.simulate_input("test");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let sent = effects(&mut commands);
+    assert!({ sent.iter() }.any(|c| matches!(c, Command::Select(id) if id == "b")));
+    assert_eq!(terminal(sent).len(), 0);
+}
+
+/// Run from over the New session form, the command is seen: the form had
+/// covered the chat its terminal docks under.
+#[gpui::test]
+fn a_command_run_from_the_new_session_form_is_shown(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    show(
+        &workspace,
+        &mut visual,
+        view("a", ["/work/app", "/work/app"], &[]),
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_new_session(window, cx);
+            assert!(this.new_session);
+            this.run_in_chat(&dev("/work/app"), window, cx);
+            assert!(!this.new_session && this.terminal.open);
+        })
+    });
+}
+
+/// One terminal draws in one place: its window takes it from the panel.
+#[gpui::test]
+fn a_command_opened_in_a_window_leaves_the_panel(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let run = dev("/work/app");
+    show(
+        &workspace,
+        &mut visual,
+        view("a", ["/work/app", "/work/app"], &[&run]),
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_run(&run, window, cx);
+            assert!(this.terminal.open);
+            this.run_project_command(run.clone(), window, cx);
+            assert!(!this.terminal.open);
+        })
+    });
+}
+
+/// Commands saved by another window or client are offered here too.
+#[gpui::test]
+fn a_config_change_reads_the_projects_again(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let folders = ["/work/app", "/work/app"];
+    show(&workspace, &mut visual, view("a", folders, &[]));
+    let reads = |commands: Vec<Command>| {
+        let read = |c: &&Command| {
+            matches!(
+                c,
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::Projects))
+            )
+        };
+        commands.iter().filter(read).count()
+    };
+    effects(&mut commands);
+    for expected in [1, 0] {
+        let mut changed = view("a", folders, &[]);
+        changed.shell.config_changes = 1;
+        show(&workspace, &mut visual, changed);
+        assert_eq!(reads(effects(&mut commands)), expected);
+    }
 }

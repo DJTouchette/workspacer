@@ -150,7 +150,8 @@ impl Workspace {
         let commands = self
             .session_commands(session.id.as_str())
             .filter(|commands| !commands.list.is_empty());
-        let picking = commands.clone().filter(|_| self.terminal.menu);
+        let picking = { commands.clone() }
+            .filter(|_| self.terminal.menu.as_deref() == Some(session.id.as_str()));
         let listed = listed.filter(|_| picking.is_none());
         // Context stays out: the title's gauge has it.
         let figures = steps.is_some()
@@ -245,7 +246,10 @@ impl Workspace {
                             },
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.terminal.menu = !this.terminal.menu;
+                            let open = this.terminal.menu.take().is_some();
+                            this.terminal.menu = { this.view.sessions.selected.as_ref() }
+                                .filter(|_| !open)
+                                .map(ToString::to_string);
                             cx.notify();
                         })),
                 )

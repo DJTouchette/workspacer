@@ -62,6 +62,8 @@ pub(in crate::ui) struct ProjectUi {
     /// built from (by pointer): views ask for it per publish and per row.
     known: std::cell::RefCell<Option<(KnownKey, Arc<Vec<KnownProject>>)>>,
     pub registry_revision: u64,
+    /// The hub's config changes this registry was read after.
+    pub config_changes: u64,
     pub read_receipt: u64,
     pub registry_error: Option<String>,
     pub save_receipt: u64,

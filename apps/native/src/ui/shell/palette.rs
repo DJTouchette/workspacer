@@ -46,8 +46,10 @@ enum OmniSection {
 impl OmniSection {
     const ALL: [Self; 10] = [
         Self::Actions,
-        Self::Commands,
         Self::Sessions,
+        // After the sessions: Enter on the first row must open the chat whose
+        // title was typed, not run a command that shares a word with it.
+        Self::Commands,
         Self::Messages,
         Self::Tickets,
         Self::PullRequests,
@@ -260,6 +262,7 @@ impl Workspace {
         self.review.branch.menu = None;
         self.session_menu = None;
         self.lookout.menu = None;
+        self.terminal.menu = None;
         self.close_split_menu();
         self.omni.open = true;
         self.omni.settings = self.setting_hits(cx);

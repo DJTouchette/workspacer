@@ -578,6 +578,7 @@ impl Workspace {
     fn close_sidebar_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let menu = self.session_menu.take().is_some()
             || self.lookout.menu.take().is_some()
+            || self.terminal.menu.take().is_some()
             || self.close_split_menu();
         if menu {
             cx.notify();
