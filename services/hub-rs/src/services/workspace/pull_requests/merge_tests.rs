@@ -373,12 +373,15 @@ async fn pr_get_says_what_can_be_done() {
                 json!({"errors": [{"message": "Field 'rules' doesn't exist"}]}),
             );
         }
-        (200, repository(node(json!({}))))
+        assert!(query_text(request).contains("requiresLinearHistory"));
+        let linear = json!({"refUpdateRule": {"requiresLinearHistory": true}});
+        (200, repository(node(json!({"baseRef": linear}))))
     }))
     .await;
     let pr = service.parse(GITHUB, None).unwrap();
     let options = service.merge_options(&pr).await.unwrap().unwrap();
     assert_eq!(options.state, MergeState::Ready);
+    assert_eq!(options.methods, [MergeMethod::Squash]);
 
     // An older server does not know the fields: the rest is still there.
     let (service, _) = fake(Arc::new(|request| {

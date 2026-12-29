@@ -230,10 +230,11 @@ fn a_note_goes_with_the_next_look(cx: &mut TestAppContext) {
     assert_eq!(order.target, "main");
     let answer = Ok(json!({"status": "scheduled"}));
     settle(&workspace, &mut visual, 1, &order, answer);
-    read(&workspace, &mut visual, 11, HEAD, blocked.clone());
+    // Every request of the app takes a number, so there are gaps.
+    read(&workspace, &mut visual, 13, HEAD, blocked.clone());
     assert!(visual.debug_bounds("pr-merge-note").is_some());
     // Somebody took it back on GitHub.
-    read(&workspace, &mut visual, 12, HEAD, blocked);
+    read(&workspace, &mut visual, 20, HEAD, blocked);
     assert!(visual.debug_bounds("pr-merge-note").is_none());
 }
 

@@ -26,6 +26,9 @@ struct Card {
     /// How many times the pull request had been read when an answer came: a
     /// later read knows better than what is on screen.
     outdated: Option<u64>,
+    /// The number of the read that followed the answer. Numbers count every
+    /// request of the app, so the next one is not one more.
+    followed: Option<u64>,
 }
 
 #[derive(Default)]
@@ -127,7 +130,7 @@ impl Workspace {
         };
         // Read again since the read that followed the answer: what the note
         // says may no longer be so.
-        let old = card.outdated.is_some_and(|then| reads.number > then + 1);
+        let old = card.followed.is_some_and(|read| reads.number > read);
         if let Some((tone, note)) = card.note.as_ref().filter(|_| card.unsure || !old) {
             shown = shown.child(
                 chrome::notice_line(note.clone(), *tone, p)
@@ -146,7 +149,7 @@ impl Workspace {
                                 let card = this.merges.cards.entry(link.url.clone()).or_default();
                                 card.unsure = false;
                                 card.note = None;
-                                card.outdated = Some(reads);
+                                (card.outdated, card.followed) = (Some(reads), None);
                                 this.read_pull_request(&link, cx);
                                 cx.notify();
                             }))
@@ -402,7 +405,7 @@ impl Workspace {
         let url = pr.url.clone();
         let card = self.merges.cards.entry(url.clone()).or_default();
         card.asked = None;
-        card.outdated = None;
+        (card.outdated, card.followed) = (None, None);
         let Some(order) = Order::new(pr, action, commit, target) else {
             card.note = Some((
                 chrome::Tone::Error,
@@ -432,6 +435,13 @@ impl Workspace {
 
     /// Take in what became of what this window sent.
     pub(in crate::ui) fn sync_merge(&mut self, next: &View, cx: &mut Context<Self>) {
+        let reads = &next.workspace.pr_details;
+        if let Some(WorkspaceRequest::PrDetails(pr)) = &reads.request
+            && let Some(card) = self.merges.cards.get_mut(&pr.url)
+            && card.outdated.is_some_and(|then| reads.number > then)
+        {
+            card.followed.get_or_insert(reads.number);
+        }
         let slot = &next.workspace.pr_merge;
         let Some((url, _)) = self.merges.sent.take_if(|(_, id)| {
             !slot.loading
@@ -446,7 +456,7 @@ impl Workspace {
             (None, None) => Ok(Outcome::Uncertain(String::new())),
         };
         let card = self.merges.cards.entry(url.clone()).or_default();
-        card.outdated = Some(next.workspace.pr_details.number);
+        (card.outdated, card.followed) = (Some(next.workspace.pr_details.number), None);
         card.note = Some(match outcome {
             Ok(Outcome::Merged) => (chrome::Tone::Success, "Merged.".into()),
             Ok(Outcome::Scheduled) => (

@@ -42,10 +42,15 @@ const MERGE_REPOSITORY: &str = "mergeCommitAllowed squashMergeAllowed rebaseMerg
 const MERGE_FIELDS: &str = "id state isDraft headRefOid baseRefName mergeStateStatus viewerCanUpdate \
      viewerCanEnableAutoMerge isMergeQueueEnabled isInMergeQueue \
      autoMergeRequest{mergeMethod enabledBy{login}}";
-/// Which methods the target branch takes. Read apart from the rest: a GitHub
-/// Enterprise server from before branches had rulesets does not know them.
-const MERGE_RULES: &str = "baseRef{refUpdateRule{requiresLinearHistory} \
-     rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}";
+/// Which methods the target branch takes. A GitHub Enterprise server from
+/// before branches had rulesets does not know the first, so it is asked again
+/// with less.
+const MERGE_RULES: [&str; 3] = [
+    "baseRef{refUpdateRule{requiresLinearHistory} \
+     rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}",
+    "baseRef{refUpdateRule{requiresLinearHistory}}",
+    "",
+];
 /// Pages of 100 pull requests read for each inbox list.
 const INBOX_PAGES: usize = 3;
 /// Pages of 100 checks read before giving up on seeing them all.
@@ -568,14 +573,18 @@ impl GitProvider for GitHub {
                 "query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{{MERGE_REPOSITORY} pullRequest(number:$number){{{fields}}}}}}}"
             )
         };
-        let full = query(&format!("{MERGE_FIELDS} {MERGE_RULES}"));
-        let mut reply = self.ask(&pr.repo.host, &full, variables.clone()).await?;
-        let data = if reply["data"]["repository"]["pullRequest"].is_null() {
-            self.query(&pr.repo.host, &query(MERGE_FIELDS), variables)
-                .await?
-        } else {
-            reply["data"].take()
-        };
+        let mut data = Value::Null;
+        for rules in MERGE_RULES {
+            let query = query(&format!("{MERGE_FIELDS} {rules}"));
+            let mut reply = self.ask(&pr.repo.host, &query, variables.clone()).await?;
+            data = reply["data"].take();
+            if !data["repository"]["pullRequest"].is_null() {
+                break;
+            }
+            if let (true, Some(error)) = (rules.is_empty(), errors(&reply).first()) {
+                bail!("{}", message(error));
+            }
+        }
         let repository = &data["repository"];
         merge_options(repository, &repository["pullRequest"])
             .map(Some)
