@@ -28,6 +28,22 @@ pub(in crate::ui) enum Screen {
     Tickets,
 }
 
+/// A listener for an action both kinds of workspace have. The window's shell
+/// is around its side chats', so an action a side chat passed on comes by here
+/// too: that is not one for the first chat.
+fn chat_action<A: gpui::Action>(
+    cx: &mut Context<Workspace>,
+    act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, action: &A, window, cx| {
+        if this.side_chat_focused(window, cx) {
+            cx.propagate();
+        } else {
+            act(this, action, window, cx);
+        }
+    })
+}
+
 impl Workspace {
     /// Whether `provider`'s CLI is installed on the hub's host, as last read;
     /// `None` when unknown.
@@ -108,6 +124,10 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if self.hand_over_settings(cx) {
+            cx.notify();
+            return;
+        }
         self.settings_error = match &self.settings_path {
             Some(path) => self
                 .settings
@@ -367,6 +387,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !screen.of_session()
+            && self.ask_window(window, cx, move |this, window, cx| {
+                this.show_screen(screen, window, cx)
+            })
+        {
+            return;
+        }
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
@@ -614,6 +641,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = path.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.new_agent_in_project(asked, window, cx)
+        }) {
+            return;
+        }
         if self.demo || self.spawn_pending || self.view.launch.creating {
             return;
         }
@@ -717,21 +750,29 @@ impl Workspace {
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let viewer = self.viewer_owns_keys(window, cx);
+        let owns = self.owns_window();
         div()
             .relative()
             // Deferred, so they paint over the sidebar and content added later.
-            .children(self.render_caption(window))
-            .children(self.render_usage_modal(cx))
-            .children(self.render_closing(cx))
+            // Drawn in this order: a later one covers an earlier one.
+            .when(owns, |d| {
+                d.children(self.render_caption(window))
+                    .children(self.render_usage_modal(cx))
+                    .children(self.render_closing(cx))
+            })
             .children(self.render_file_viewer(window, cx))
             .children(self.render_tasks_sheet(window, cx))
             .children(self.render_link_menu(cx))
-            .children(self.render_status_menu(window, cx))
-            .children(self.render_nav_menu(cx))
+            .when(owns, |d| {
+                d.children(self.render_status_menu(window, cx))
+                    .children(self.render_nav_menu(cx))
+            })
             .children(self.render_base_menu(cx))
-            .children(self.render_start_menu(cx))
-            .children(self.render_session_menu(cx))
-            .children(self.render_lookout_menu(cx))
+            .when(owns, |d| {
+                d.children(self.render_start_menu(cx))
+                    .children(self.render_session_menu(cx))
+                    .children(self.render_lookout_menu(cx))
+            })
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
@@ -775,27 +816,80 @@ impl Workspace {
                 if viewer {
                     shell
                 } else {
-                    self.workspace_actions(shell, cx)
+                    let shell = self.chat_keys(shell, cx);
+                    if owns {
+                        self.window_keys(shell, cx)
+                    } else {
+                        shell
+                    }
                 }
             })
     }
 
-    fn workspace_actions(&self, shell: Div, cx: &mut Context<Self>) -> Div {
+    /// What a chat does with the keyboard inside it, side chat or not. Any
+    /// other action goes on to the window's workspace, whose shell is around
+    /// a side chat's: see `every_action_belongs_to_a_chat_or_to_the_window`.
+    pub(in crate::ui) fn chat_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
         shell
-            .on_action(cx.listener(Self::send))
-            .on_action(cx.listener(Self::send_now))
-            .on_action(cx.listener(Self::queue_message))
-            .on_action(cx.listener(Self::slash_up))
-            .on_action(cx.listener(Self::slash_down))
-            .on_action(cx.listener(Self::slash_accept))
-            .on_action(cx.listener(Self::slash_enter))
-            .on_action(cx.listener(Self::slash_close))
-            .on_action(cx.listener(Self::ref_up))
-            .on_action(cx.listener(Self::ref_down))
-            .on_action(cx.listener(Self::ref_accept))
-            .on_action(cx.listener(Self::ref_enter))
-            .on_action(cx.listener(Self::ref_close))
-            .on_action(cx.listener(Self::composer_enter))
+            .on_action(chat_action(cx, Self::send))
+            .on_action(chat_action(cx, Self::send_now))
+            .on_action(chat_action(cx, Self::queue_message))
+            .on_action(chat_action(cx, Self::slash_up))
+            .on_action(chat_action(cx, Self::slash_down))
+            .on_action(chat_action(cx, Self::slash_accept))
+            .on_action(chat_action(cx, Self::slash_enter))
+            .on_action(chat_action(cx, Self::slash_close))
+            .on_action(chat_action(cx, Self::ref_up))
+            .on_action(chat_action(cx, Self::ref_down))
+            .on_action(chat_action(cx, Self::ref_accept))
+            .on_action(chat_action(cx, Self::ref_enter))
+            .on_action(chat_action(cx, Self::ref_close))
+            .on_action(chat_action(cx, Self::composer_enter))
+            .on_action(chat_action(cx, |this, _: &NormalMode, window, cx| {
+                this.normal_mode(window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &ShowChanges, window, cx| {
+                this.open_feature(Screen::Changes, window, cx)
+            }))
+            .on_action(chat_action(
+                cx,
+                |this, _: &ShowSessionDetails, window, cx| {
+                    this.open_feature(Screen::Session, window, cx)
+                },
+            ))
+            .on_action(chat_action(cx, |this, _: &ShowModel, window, cx| {
+                this.open_feature(Screen::Model, window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &ShowConversation, window, cx| {
+                this.show_screen(Screen::Conversation, window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &AllowPending, window, cx| {
+                this.answer_by_key(true, window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &DenyPending, window, cx| {
+                this.answer_by_key(false, window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FocusComposer, window, cx| {
+                this.focus_editor(window, cx)
+            }))
+            .on_action(chat_action(cx, Self::quote_selected))
+            .on_action(chat_action(cx, |this, _: &PageUp, window, cx| {
+                this.page(-1., window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &PageDown, window, cx| {
+                this.page(1., window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &OpenEditor, window, cx| {
+                this.open_selected_editor(window, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {
+                this.toggle_terminal(window, cx)
+            }))
+    }
+
+    /// What only the window's own workspace does.
+    fn window_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
+        shell
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 let next = wks_native::shell::navigation::step_interface_scale(
                     this.settings.interface_scale,
@@ -840,7 +934,6 @@ impl Workspace {
                     this.save_settings(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &NormalMode, window, cx| this.normal_mode(window, cx)))
             .on_action(cx.listener(|this, _: &ShowProjects, window, cx| {
                 this.show_screen(Screen::Projects, window, cx)
             }))
@@ -850,20 +943,11 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
                 this.open_feature(Screen::Recent, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
-                this.open_feature(Screen::Changes, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &ShowDesignSystem, window, cx| {
                 this.show_screen(Screen::DesignSystem, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowSetup, window, cx| {
                 this.open_feature(Screen::Setup, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowSessionDetails, window, cx| {
-                this.open_feature(Screen::Session, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowModel, window, cx| {
-                this.open_feature(Screen::Model, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowJobs, window, cx| {
                 this.open_feature(Screen::Jobs, window, cx)
@@ -876,9 +960,6 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowTickets, window, cx| {
                 this.open_feature(Screen::Tickets, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowConversation, window, cx| {
-                this.show_screen(Screen::Conversation, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CreateSession, window, cx| {
                 // On Projects, `n` starts a session in the highlighted
@@ -899,16 +980,6 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &NextWaiting, window, cx| this.next_waiting(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AllowPending, window, cx| {
-                this.answer_by_key(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DenyPending, window, cx| {
-                this.answer_by_key(false, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &FocusComposer, window, cx| this.focus_editor(window, cx)),
-            )
-            .on_action(cx.listener(Self::quote_selected))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 if this.screen == Screen::Settings && !this.new_session {
                     this.settings_search
@@ -934,19 +1005,7 @@ impl Workspace {
             )
             .on_action(cx.listener(|this, _: &FirstItem, _, cx| this.edge(false, cx)))
             .on_action(cx.listener(|this, _: &LastItem, _, cx| this.edge(true, cx)))
-            .on_action(cx.listener(|this, _: &PageUp, window, cx| this.page(-1., window, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page(1., window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.command(Command::Refresh, cx)))
-            .on_action(
-                cx.listener(|this, _: &OpenEditor, window, cx| {
-                    this.open_selected_editor(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                    this.toggle_terminal(window, cx)
-                }),
-            )
             .on_action(
                 cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
             )

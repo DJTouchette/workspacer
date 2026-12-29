@@ -33,6 +33,10 @@ With shims each agent runs under its own `wks-shim` process
 The engine is a client of the shim over a Unix socket (Windows: loopback TCP
 with a token). The engine can exit and a new engine reconnects.
 
+A service manager that ends a service's whole cgroup or process group ends the
+shims with it. The units `workspacer service` writes say `KillMode=process` and
+`AbandonProcessGroup` for that reason ([the hub as a service](workspacer-serve-cli.md#the-hub-as-a-service)).
+
 ## Turning it on
 
 Shims are on by default wherever `wks-shim` sits beside the running executable
