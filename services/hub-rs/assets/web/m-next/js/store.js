@@ -944,6 +944,11 @@ export async function searchHistory(query) {
     if (rows) { historySearch = { query: q, rows }; changed(); }
   } catch { /* the page's own search still applies */ }
 }
+/** The history row of `id`, whichever page it is on; null when there is none. */
+export async function historyRow(id) {
+  const held = [...recents, ...(historySearch ? historySearch.rows : [])].find((r) => r && r.sessionId === id);
+  return held || (historyRows(await call('sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
+}
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
 export async function forgetSession(id) {
