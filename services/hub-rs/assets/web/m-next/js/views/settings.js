@@ -14,6 +14,7 @@ import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import { simpleChat, simpleShared, setSimpleChat } from '../simple.js';
 import * as push from '../push.js';
+import { clearOutbox } from '../outbox.js';
 import * as tickets from '../tickets.js';
 
 export function mount(root, ctx) {
@@ -238,7 +239,7 @@ export function mount(root, ctx) {
       if (await ask({ title: 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
         const err = await signOut();
         if (err) notice('Still signed in: ' + err, 'error');
-        else { drafts.clear(); await push.stopPush(); location.replace(location.pathname); return; }
+        else { drafts.clear(); clearOutbox(); await push.stopPush(); location.replace(location.pathname); return; }
       }
     }
     update();
