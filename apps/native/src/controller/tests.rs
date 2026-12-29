@@ -3648,6 +3648,13 @@ mod federation_tests {
         ctl.terminal(open()).await;
         ctl.terminal(track("s4", &["s1", "s2", "s3"])).await;
         assert_eq!(ctl.shells["b"].id, None);
+        // The connection went before it was: nothing starts any more.
+        ctl.view.shell.connected = false;
+        ctl.terminals_disconnected();
+        ctl.terminal(track("s4", &["s1", "s2", "s3"])).await;
+        assert_eq!(ctl.shells["b"].id.as_deref(), Some("s4"));
+        assert!(ctl.shells["b"].wanted);
+        ctl.view.shell.connected = true;
         // The window kept the other's.
         ctl.shells.get_mut("b").unwrap().id = Some("mine".into());
         ctl.terminal(track("s4", &["mine"])).await;

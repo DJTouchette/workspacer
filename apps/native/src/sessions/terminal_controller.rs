@@ -112,13 +112,16 @@ impl ControllerLoop {
         };
         let superseded = match &shell.id {
             Some(old) => *old != id && self.view.sessions.ended_shells.contains(old),
-            // Not while one is starting here.
-            None => self
-                .view
-                .sessions
-                .terminals
-                .get(agent.as_str())
-                .is_some_and(|t| matches!(t.status, Status::Exited | Status::Failed)),
+            // Not while one is starting here (a lost connection starts none).
+            None => {
+                !self.view.shell.connected
+                    || self
+                        .view
+                        .sessions
+                        .terminals
+                        .get(agent.as_str())
+                        .is_some_and(|t| matches!(t.status, Status::Exited | Status::Failed))
+            }
         };
         if !superseded {
             return;
@@ -165,7 +168,11 @@ impl ControllerLoop {
             }
             T::Track { shells, ended } => {
                 let known = std::sync::Arc::make_mut(&mut self.view.sessions.ended_shells);
-                known.extend(ended.iter().cloned());
+                let over: Vec<_> = ended.difference(known).cloned().collect();
+                known.extend(over.iter().cloned());
+                for id in over {
+                    self.forget_shell_row(&id);
+                }
                 let hidden: Vec<_> = self
                     .shells
                     .iter()
@@ -178,6 +185,11 @@ impl ControllerLoop {
                     self.view.sessions.terminal_feed.forget(&id);
                     self.view.sessions.terminals.remove(agent.as_str());
                     self.dirty = true;
+                    if shells.contains_key(&agent) {
+                        // It may be the one of two started at once that the
+                        // window did not keep: nobody could reach it.
+                        self.kill_shell(id);
+                    }
                 }
                 for (agent, id) in shells {
                     if !self.view.sessions.ended_shells.contains(&id) {
