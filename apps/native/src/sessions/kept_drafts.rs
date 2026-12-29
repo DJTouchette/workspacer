@@ -141,9 +141,9 @@ pub fn save(path: &Path, before: &Drafts, now: &Drafts, at: i64) -> anyhow::Resu
 }
 
 /// Replace `path` whole with a file only this user can read.
-fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
-    let dir = path.parent().context("no folder for the drafts")?;
+    let dir = path.parent().context("no folder to keep it in")?;
     let mut create = std::fs::DirBuilder::new();
     create.recursive(true);
     let mut open = std::fs::OpenOptions::new();

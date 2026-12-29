@@ -25,6 +25,9 @@ same `lucide-react` 0.564 icon nodes.
 `paperclip.svg` (a ticket's attachments) come from the official Lucide
 repository's `icons/` directory.
 
+`message-square.svg` (comments on diff lines) comes from `lucide-react` 0.460's
+icon nodes.
+
 `hourglass.svg` (the chat's usage-limit card, where a provider's "you've hit
 your limit" reply renders) comes from the official Lucide repository's `icons/`
 directory.

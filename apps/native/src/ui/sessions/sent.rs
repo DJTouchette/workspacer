@@ -4,7 +4,10 @@
 //! sent and what was typed.
 use super::*;
 use crate::ui::sessions::attachments::DraftAttachments;
-use wks_native::workspace::references::{Choice, draft_contains_ref};
+use wks_native::workspace::{
+    line_comments::LineComment,
+    references::{Choice, draft_contains_ref},
+};
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct SentDraft {
@@ -17,8 +20,9 @@ pub(in crate::ui) struct SentDraft {
     /// added after it ([`Self::edited`]); `None` once the draft was cleared,
     /// cut into or replaced.
     shown: Option<String>,
-    /// The attachments, quotes and references it carried.
+    /// The attachments, review comments, quotes and references it carried.
     pub attachments: DraftAttachments,
+    pub comments: Vec<LineComment>,
     pub quotes: Vec<String>,
     pub refs: Vec<Choice>,
 }
@@ -34,11 +38,12 @@ impl SentDraft {
         }
     }
 
-    /// It carried nothing to give back: no words, attachments, quotes or
-    /// references.
+    /// It carried nothing to give back: no words, attachments, comments,
+    /// quotes or references.
     pub(in crate::ui) fn is_empty(&self) -> bool {
         self.draft.is_empty()
             && self.attachments.is_empty()
+            && self.comments.is_empty()
             && self.quotes.is_empty()
             && self.refs.is_empty()
     }
@@ -90,6 +95,7 @@ impl Workspace {
                 .get(session)
                 .cloned()
                 .unwrap_or_default(),
+            comments: self.draft_comments(session),
             quotes: carried(&self.extras.quotes).unwrap_or_default(),
             refs: self.refs.picked.get(session).cloned().unwrap_or_default(),
             ..SentDraft::new(draft, message)
@@ -155,6 +161,7 @@ impl Workspace {
         if let Some(files) = self.extras.attachments.get_mut(session) {
             files.retain(|item| !sent.attachments.contains(item));
         }
+        self.comments_sent(session, &sent.comments);
         if let Some(quotes) = self.extras.quotes.get_mut(session) {
             quotes.retain(|quote| !sent.quotes.contains(quote));
         }
@@ -208,6 +215,7 @@ impl Workspace {
             &sent.attachments,
             |a, b| a == b,
         );
+        self.comments_back(session, &sent.comments);
         put_back(&mut self.extras.quotes, session, &sent.quotes, eq);
         put_back(&mut self.refs.picked, session, &sent.refs, |a, b| {
             a.id() == b.id()

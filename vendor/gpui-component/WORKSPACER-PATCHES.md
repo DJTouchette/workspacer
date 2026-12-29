@@ -121,6 +121,9 @@ Native interaction polish also patches:
   document to its source and opens search in one key press; dispatching the
   `Search` action could not, because the source input is not in the
   rendered dispatch tree until the next frame. Search behavior is unchanged.
+- `src/input/lsp/mod.rs`: `InputState::is_context_menu_open` is public. A
+  floating editor closes on a press beside it, and the field's own menu
+  hangs over its edge.
 
 - Selection under the glyphs (`text/inline.rs`): upstream `Inline::paint`
   painted the text and then the selection quads on top, so any opaque
