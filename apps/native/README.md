@@ -1174,7 +1174,8 @@ be expanded, and attachment controls share the composer action row.
   **Stage lines**, **Discard lines** or **Unstage lines** (`git.applyLines`).
   They discard at once. Every discard leaves a line above the diff with
   **Undo** (`git.undoDiscard`), the last one first; it says so when the hub kept
-  nothing. The hub refuses a diff that is no longer the file's, and the page
+  nothing (a file over 64 MB). One that cannot be undone has another file's last
+  discard beside it, and **Dismiss** lets go of one line only. The hub refuses a diff that is no longer the file's, and the page
   reads it again. Hidden for a diff that was sent cut short, and on a hub
   without these methods. Every write re-reads the
   status and a landed commit clears the box. When

@@ -660,6 +660,15 @@ async fn root(cwd: &Path) -> Result<PathBuf> {
     }
     Ok(root)
 }
+/// One at a time in a work tree: a file being discarded is out of its place for
+/// a moment, and must not be read as deleted then. Work trees share a fixed
+/// number of locks, so nothing is kept for each one ever seen.
+async fn exclusive(root: &Path) -> tokio::sync::MutexGuard<'static, ()> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(root);
+    LOCKS[hash as usize % LOCKS.len()].lock().await
+}
 /// `path` relative to `root`, contained in it. The folders on the way are
 /// resolved, but a link in the last place is itself what git tracks: a
 /// command on it must never reach the file it points to.
@@ -1171,9 +1180,11 @@ async fn commit_diff(params: CommitDiff) -> Result<Value> {
 /// `git.discard`: one file's unstaged changes, never a folder or the whole
 /// tree: a tracked file returns to what the index holds (staged work is
 /// kept), and an untracked file is deleted. Nothing else is touched. The
-/// answer's `undo` is for `git.undoDiscard`; a file too large to keep has none.
+/// answer's `undo` is for `git.undoDiscard`; only a file too large to keep has
+/// none. One that cannot be kept for any other reason is not discarded.
 async fn discard(params: FileTarget) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
+    let _alone = exclusive(&root).await;
     let path = params.path.as_deref().unwrap_or("");
     if path.is_empty() {
         bail!("discard requires a file path");
@@ -1190,9 +1201,19 @@ async fn discard(params: FileTarget) -> Result<Value> {
     // very file that went, whoever wrote to it last. Dropped early (an error,
     // a call given up) it goes back.
     let aside = undo::Aside::take(&file)?;
-    let before = match &aside {
-        Some(aside) => undo::State::read(aside.path()),
-        None => Ok(undo::State::Absent),
+    let kept = match &aside {
+        Some(aside) if undo::too_large(aside.path()) => Ok(None),
+        Some(aside) => undo::keep(&root, aside.path()).await.map(Some),
+        None => Ok(Some(undo::Before::Absent)),
+    };
+    let before = match kept {
+        Ok(before) => before,
+        Err(error) => {
+            if let Some(aside) = aside {
+                aside.put_back()?;
+            }
+            bail!("{target} was not discarded, because it could not be kept for an undo: {error}");
+        }
     };
     let mut output = String::new();
     if change != '?' {
@@ -1207,8 +1228,17 @@ async fn discard(params: FileTarget) -> Result<Value> {
             }
         }
     }
-    let undo = match (before, undo::State::read(&file)) {
-        (Ok(before), Ok(after)) => undo::remember(&root, &target, before, &after).await.ok(),
+    let undo = match before {
+        Some(before) if !undo::too_large(&file) => match undo::State::read(&file) {
+            Ok(after) => Some(undo::remember(&root, &target, before, &after)),
+            Err(error) => {
+                // Says where the discarded file is when its place is taken.
+                if let Some(aside) = aside {
+                    aside.put_back()?;
+                }
+                return Err(error);
+            }
+        },
         _ => None,
     };
     if let Some(aside) = aside {
@@ -1268,6 +1298,7 @@ async fn stage(params: FileTarget, add: bool) -> Result<Value> {
     if !add {
         return act(&root, argv).await;
     }
+    let _alone = exclusive(&root).await;
     let mut skipped = conflicts::open(&root).await?;
     skipped.retain(|path| *path != target);
     if skipped.is_empty() {

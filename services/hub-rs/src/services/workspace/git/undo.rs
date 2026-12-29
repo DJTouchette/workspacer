@@ -5,7 +5,7 @@
 //! nothing here can delete it. What to put back where stays in this process:
 //! the `undo` a client holds is only a name for it, and cannot be made to
 //! write anything else or anywhere else. It ends with the process.
-use super::{args, operand, repository, run_bytes};
+use super::{args, exclusive, operand, repository, run_bytes};
 use crate::runtime::params::lenient;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
@@ -221,6 +221,51 @@ pub(super) fn replace(file: &Path, expected: &Print, new: &State) -> Result<bool
     Ok(true)
 }
 
+/// Folders made for a file. Unless they are to stay, the empty ones go again
+/// when dropped.
+#[derive(Default)]
+struct Folders(Vec<PathBuf>);
+
+impl Folders {
+    fn stay(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        for folder in self.0.iter().rev() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+/// Make the folders `path` needs in `root`, one by one: never through a link,
+/// which could lead out of the repository.
+fn folders_for(root: &Path, path: &str) -> Result<Folders> {
+    let mut made = Folders::default();
+    let mut folder = root.to_owned();
+    for part in Path::new(path)
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        let std::path::Component::Normal(name) = part else {
+            bail!("path is outside the selected repository");
+        };
+        folder.push(name);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => made.0.push(folder.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => bail!("{} cannot be made: {e}", folder.display()),
+        }
+        if !std::fs::symlink_metadata(&folder)?.is_dir() {
+            bail!("{} is not a folder any more.", folder.display());
+        }
+    }
+    Ok(made)
+}
+
 /// How to put back what a discard threw away.
 #[derive(Clone)]
 struct Kept {
@@ -231,8 +276,9 @@ struct Kept {
     after: Print,
 }
 
+/// What a discarded file was, its bytes in the repository's object store.
 #[derive(Clone)]
-enum Before {
+pub(super) enum Before {
     Absent,
     /// The blob that holds its bytes.
     File(String, Permissions),
@@ -241,20 +287,28 @@ enum Before {
 
 static DISCARDS: LazyLock<Mutex<VecDeque<Kept>>> = LazyLock::new(Default::default);
 
-/// Keep `before`, which a discard turns into `after`, and name it.
-pub(super) async fn remember(
-    root: &Path,
-    path: &str,
-    before: State,
-    after: &State,
-) -> Result<String> {
-    let before = match before {
+/// Whether `path` is a file that is discarded without an undo.
+pub(super) fn too_large(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > LARGEST)
+}
+
+/// Keep what `file` holds.
+pub(super) async fn keep(root: &Path, file: &Path) -> Result<Before> {
+    store(root, State::read(file)?).await
+}
+
+pub(super) async fn store(root: &Path, state: State) -> Result<Before> {
+    Ok(match state {
         State::Absent => Before::Absent,
         State::Link(to) => Before::Link(to),
         State::File { bytes, permissions } => {
             Before::File(hash(root, &["-w", "--stdin"], &bytes).await?, permissions)
         }
-    };
+    })
+}
+
+/// Name `before`, which a discard turns into `after`, for `git.undoDiscard`.
+pub(super) fn remember(root: &Path, path: &str, before: Before, after: &State) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut discards = DISCARDS.lock().unwrap();
     if discards.len() >= KEPT {
@@ -267,7 +321,7 @@ pub(super) async fn remember(
         before,
         after: after.print(),
     });
-    Ok(id)
+    id
 }
 
 /// `git hash-object` with `options`, of `bytes`.
@@ -298,6 +352,7 @@ pub(super) struct UndoDiscard {
 /// only if nothing has touched it since.
 pub(super) async fn undo_discard(params: UndoDiscard) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
+    let _alone = exclusive(&root).await;
     let path = params.path.as_deref().unwrap_or("");
     if path.is_empty() {
         bail!("undo requires a file path");
@@ -323,9 +378,17 @@ pub(super) async fn undo_discard(params: UndoDiscard) -> Result<Value> {
             permissions,
         },
     };
-    if !replace(&root.join(&target), &kept.after, &before)? {
+    let file = root.join(&target);
+    // Its folder may have gone since. That is no change to a file that was
+    // gone too, and one to a file that was not.
+    let folders = match kept.after {
+        Print::Absent => folders_for(&root, &target)?,
+        _ => Folders::default(),
+    };
+    if !file.parent().is_some_and(Path::is_dir) || !replace(&file, &kept.after, &before)? {
         bail!("{target} changed since the discard, so it was left as it is.");
     }
+    folders.stay();
     DISCARDS.lock().unwrap().retain(|kept| kept.id != id);
     Ok(json!({"ok":true}))
 }
@@ -365,6 +428,28 @@ mod tests {
         assert_eq!(text(&State::read(&file).unwrap()), b"new");
         // Nothing of the way there is left beside it.
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn folders_are_made_in_the_repository_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let (root, outside) = (folder.path().join("repo"), folder.path().join("outside"));
+        std::fs::create_dir_all(root.join("here")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        // Not wanted after all: only what was made goes.
+        drop(folders_for(&root, "here/a/b/x.txt").unwrap());
+        assert!(root.join("here").is_dir() && !root.join("here/a").exists());
+        folders_for(&root, "here/a/b/x.txt").unwrap().stay();
+        assert!(root.join("here/a/b").is_dir());
+        assert!(folders_for(&root, "../outside/a/x.txt").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            assert!(folders_for(&root, "link/a/x.txt").is_err());
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert!(folders_for(&root, "file/x.txt").is_err());
     }
 
     #[test]

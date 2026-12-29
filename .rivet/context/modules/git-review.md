@@ -150,12 +150,17 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
 - What was thrown away is a blob in the object store. What an `undo` stands for
   is only in the hub's memory (the last 200): a restart ends it, and a client
   cannot forge one. The whole-file `git.discard` answers `undo` too, but none for
-  a file over 64 MB, so ask first there.
+  a file over 64 MB, so ask first there. A copy that fails for another reason
+  stops the discard. An undo makes missing folders again, never through a link.
+- Discards, undos, line changes and staging take turns per work tree
+  (`exclusive`): a file being discarded is out of its place for a moment, and
+  another call read that as a deletion.
 - Native: `review/stage_lines.rs`. `line_edits` offers this only while the rows
   on screen are those of the diff slot's own text, which goes back unchanged. A
   hunk's lines are read from that text (`diff::changes_under`), because the rows
   stop at `MAX_ROWS`. Discards are kept as a stack: two in one file only undo in
-  that order. They are not in `extras.notice`, which the next read clears.
+  that order. One that cannot be undone leaves room for another file's last one.
+  They are not in `extras.notice`, which the next read clears.
 - A path from a caller is a pattern to git unless it goes through `literal`:
   `git clean -- 'a[1].txt'` deleted `a1.txt` as well.
 

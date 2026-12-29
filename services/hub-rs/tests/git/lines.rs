@@ -261,6 +261,130 @@ async fn whole_file_discards_can_be_undone_and_take_one_file() {
     );
 }
 
+/// Two discards of one file at once, and staging everything meanwhile: none
+/// may see the file while another has it out of its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discards_at_the_same_time_take_turns() {
+    if isolated("lines::discards_at_the_same_time_take_turns") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    write(root, "a.txt", "one\n");
+    write(root, "b.txt", "one\n");
+    commit(root);
+    for round in 0..12 {
+        let mine = format!("one\nmine {round}\n");
+        write(root, "a.txt", &mine);
+        let text = diff(root, "a.txt", json!({})).await;
+        let lines = json!({"cwd":root,"path":"a.txt","action":"discard","diff":text,
+            "lines":rows(&text, &["*"])});
+        let whole = json!({"cwd":root,"path":"a.txt"});
+        let calls = [
+            ("git.discard", whole.clone()),
+            ("git.discard", whole.clone()),
+            ("git.applyLines", lines),
+            ("git.discard", whole),
+        ]
+        .map(|(method, params)| tokio::spawn(call(method, params)));
+        let mut undos = Vec::new();
+        for done in calls {
+            // The others find nothing left to discard.
+            if let Ok(done) = done.await.unwrap() {
+                undos.push(done["undo"].clone());
+            }
+        }
+        assert_eq!(undos.len(), 1, "round {round}");
+        assert_eq!(read(root, "a.txt"), b"one\n");
+        undo(root, "a.txt", &undos[0]).await.unwrap();
+        assert_eq!(read(root, "a.txt"), mine.as_bytes());
+
+        write(root, "b.txt", &mine);
+        let discard = tokio::spawn(call("git.discard", json!({"cwd":root,"path":"a.txt"})));
+        let stage = tokio::spawn(call("git.stage", json!({"cwd":root})));
+        let _ = discard.await.unwrap();
+        stage.await.unwrap().unwrap();
+        let status = fixture_git(root, &["status", "--porcelain"]);
+        assert!(!status.contains('D') && !status.contains('?'), "{status}");
+        fixture_git(root, &["reset", "--quiet", "--hard"]);
+    }
+}
+
+/// What cannot be kept is not thrown away.
+#[tokio::test]
+async fn a_file_that_cannot_be_kept_is_not_discarded() {
+    if isolated("lines::a_file_that_cannot_be_kept_is_not_discarded") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    write(root, "a.txt", "one\n");
+    commit(root);
+    for (name, bytes) in [("a.txt", "one\nmine\n"), ("new.txt", "mine too\n")] {
+        write(root, name, bytes);
+        // A file where git needs a folder for the copy.
+        let blob = fixture_git(root, &["hash-object", name]);
+        let taken = root.join(".git/objects").join(&blob[..2]);
+        assert!(!taken.exists());
+        std::fs::write(&taken, "").unwrap();
+        let target = json!({"cwd":root,"path":name});
+        let error = call("git.discard", target.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("was not discarded"), "{error}");
+        assert_eq!(read(root, name), bytes.as_bytes());
+        assert!(pick(root, name, "discard", &["*"]).await.is_err());
+        assert_eq!(read(root, name), bytes.as_bytes());
+        std::fs::remove_file(&taken).unwrap();
+        let done = call("git.discard", target).await.unwrap();
+        assert!(done["undo"].is_string());
+    }
+    // Nothing is left beside them.
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+
+    // Too large to keep: discarded, and said by leaving `undo` out.
+    let large = std::fs::File::create(root.join("large.bin")).unwrap();
+    large.set_len(64 * 1024 * 1024 + 1).unwrap();
+    let done = call("git.discard", json!({"cwd":root,"path":"large.bin"}))
+        .await
+        .unwrap();
+    assert!(done.get("undo").is_none() && !root.join("large.bin").exists());
+}
+
+#[tokio::test]
+async fn an_undo_makes_the_folders_again() {
+    if isolated("lines::an_undo_makes_the_folders_again") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let name = "new/deep/a.txt";
+    std::fs::create_dir_all(root.join("new/deep")).unwrap();
+    write(root, name, "mine\n");
+    let target = json!({"cwd":root,"path":name});
+    let done = call("git.discard", target).await.unwrap();
+    std::fs::remove_dir_all(root.join("new")).unwrap();
+
+    // Something else has the folder's name: a link out of the repository.
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("new")).unwrap();
+        assert!(undo(root, name, &done["undo"]).await.is_err());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        std::fs::remove_file(root.join("new")).unwrap();
+    }
+    undo(root, name, &done["undo"]).await.unwrap();
+    assert_eq!(read(root, name), b"mine\n");
+
+    // What the discard left there went with its folder: that is a change.
+    fixture_git(root, &["add", "-A"]);
+    write(root, name, "more\n");
+    let done = pick(root, name, "discard", &["*"]).await.unwrap();
+    std::fs::remove_dir_all(root.join("new")).unwrap();
+    let error = undo(root, name, &done["undo"]).await.unwrap_err();
+    assert!(error.contains("left as it is"), "{error}");
+    assert!(!root.join("new").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn modes_and_links_are_kept() {

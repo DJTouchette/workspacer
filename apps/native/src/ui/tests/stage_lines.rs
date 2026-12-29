@@ -293,6 +293,63 @@ fn discards_are_taken_back_last_one_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_discard_that_cannot_be_undone_hides_no_other(cx: &mut TestAppContext) {
+    let mut f = Fixture::open(cx);
+    let discarded = |f: &mut Fixture, path: &str, undo: Option<&str>| {
+        f.settle(
+            WorkspaceRequest::Git(GitAction::Discard {
+                cwd: CWD.into(),
+                path: path.into(),
+            }),
+            Ok(serde_json::json!({"ok": true, "undo": undo})),
+        );
+        f.sent();
+    };
+    let press_undo = |f: &mut Fixture, button: &str| {
+        f.press(button);
+        match f.write() {
+            GitAction::UndoDiscard { path, undo, .. } => (path, undo),
+            other => panic!("{other:?}"),
+        }
+    };
+    discarded(&mut f, "a.txt", Some("a1"));
+    discarded(&mut f, "b.txt", Some("b1"));
+    assert!(!f.shown("review-discarded-older"), "one at a time");
+    discarded(&mut f, "b.txt", Some("b2"));
+
+    // The last one is refused: b.txt's older one would be too, a.txt's not.
+    let (path, undo) = press_undo(&mut f, "review-discard-undo");
+    assert_eq!((path.as_str(), undo.as_str()), ("b.txt", "b2"));
+    f.settle(
+        WorkspaceRequest::Git(GitAction::UndoDiscard {
+            cwd: CWD.into(),
+            path,
+            undo,
+        }),
+        Err("b.txt changed since the discard, so it was left as it is."),
+    );
+    f.sent();
+    assert_eq!(press_undo(&mut f, "review-discard-undo").1, "b2");
+    assert_eq!(press_undo(&mut f, "review-discard-undo-older").1, "a1");
+
+    // Nothing was kept of this one, on top of both.
+    discarded(&mut f, "huge.bin", None);
+    assert!(!f.shown("review-discard-undo"));
+    assert_eq!(press_undo(&mut f, "review-discard-undo-older").1, "a1");
+
+    // Dismiss lets go of its own card and no other.
+    f.press("review-discard-dismiss");
+    assert_eq!(press_undo(&mut f, "review-discard-undo").1, "b2");
+    f.press("review-discard-dismiss");
+    assert_eq!(press_undo(&mut f, "review-discard-undo").1, "b1");
+    assert!(!f.shown("review-discarded-older"));
+    f.press("review-discard-dismiss");
+    assert_eq!(press_undo(&mut f, "review-discard-undo").1, "a1");
+    f.press("review-discard-dismiss");
+    assert!(!f.shown("review-discarded"));
+}
+
+#[gpui::test]
 fn a_whole_files_discard_still_asks_and_can_be_undone(cx: &mut TestAppContext) {
     let mut f = Fixture::open(cx);
     f.press("review-discard");

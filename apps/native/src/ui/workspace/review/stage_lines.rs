@@ -39,12 +39,23 @@ struct Discarded {
     /// None: the hub kept nothing.
     undo: Option<String>,
     lines: Option<usize>,
+    /// The hub would not take it back when it was asked to.
+    refused: bool,
+    /// Which one it is, for Dismiss.
+    number: u64,
+}
+
+impl Discarded {
+    fn stuck(&self) -> bool {
+        self.refused || self.undo.is_none()
+    }
 }
 
 /// What this page remembers of changes to lines and of discards.
 #[derive(Default)]
 pub(in crate::ui) struct LinesUi {
     discarded: Vec<Discarded>,
+    numbered: u64,
     /// The connection whose hub turned out too old for this.
     unsupported: Option<u64>,
 }
@@ -221,9 +232,13 @@ impl Workspace {
             ) => self.keep_discarded(cwd, path, Some(lines.len())),
             (GitAction::Discard { cwd, path }, None) => self.keep_discarded(cwd, path, None),
             (GitAction::UndoDiscard { undo, .. }, error) => {
+                let discarded = &mut self.review.lines.discarded;
                 // Taken back, or gone for good.
                 if error.is_none_or(|e| e.contains("can no longer be undone")) {
-                    (self.review.lines.discarded).retain(|d| d.undo.as_ref() != Some(undo));
+                    discarded.retain(|d| d.undo.as_ref() != Some(undo));
+                }
+                for one in discarded.iter_mut() {
+                    one.refused |= one.undo.as_ref() == Some(undo);
                 }
             }
             _ => {}
@@ -232,11 +247,14 @@ impl Workspace {
 
     fn keep_discarded(&mut self, cwd: &str, path: &str, lines: Option<usize>) {
         let done = &self.view.workspace.git_action.value;
+        self.review.lines.numbered += 1;
         let discarded = Discarded {
             place: (self.project_scope.clone(), cwd.to_owned()),
             path: path.to_owned(),
             undo: done.as_deref().and_then(|done| done.undo.clone()),
             lines,
+            refused: false,
+            number: self.review.lines.numbered,
         };
         let kept = &mut self.review.lines.discarded;
         if kept.len() >= KEPT {
@@ -247,57 +265,86 @@ impl Workspace {
 
     /// The last discard in the folder under review, with its Undo. Taking it
     /// back offers the one before it: two in one file only undo in that order.
-    pub(super) fn render_discarded(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let p = self.palette();
-        let (cwd, _) = self.review_paths()?;
-        let place = (self.project_scope.clone(), cwd.clone());
-        let last = (self.review.lines.discarded.iter().rev()).find(|d| d.place == place)?;
-        let mut text = match last.lines {
-            Some(1) => format!("Discarded 1 line in {}.", last.path),
-            Some(n) => format!("Discarded {n} lines in {}.", last.path),
-            None => format!("Discarded changes to {}.", last.path),
+    /// One that cannot be taken back leaves room for another file's that can.
+    pub(super) fn render_discarded(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some((cwd, _)) = self.review_paths() else {
+            return Vec::new();
         };
-        if last.undo.is_none() {
+        let place = (self.project_scope.clone(), cwd);
+        // Each file's last one, the newest first.
+        let mut files: Vec<&Discarded> = Vec::new();
+        for one in self.review.lines.discarded.iter().rev() {
+            if one.place == place && files.iter().all(|seen| seen.path != one.path) {
+                files.push(one);
+            }
+        }
+        let Some((last, others)) = files.split_first() else {
+            return Vec::new();
+        };
+        let other = others.iter().find(|one| last.stuck() && !one.stuck());
+        std::iter::once(self.discarded_card(last, "", cx))
+            .chain(other.map(|one| self.discarded_card(one, "-older", cx)))
+            .collect()
+    }
+
+    /// `which` tells two cards' buttons apart.
+    fn discarded_card(
+        &self,
+        discarded: &Discarded,
+        which: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let mut text = match discarded.lines {
+            Some(1) => format!("Discarded 1 line in {}.", discarded.path),
+            Some(n) => format!("Discarded {n} lines in {}.", discarded.path),
+            None => format!("Discarded changes to {}.", discarded.path),
+        };
+        if discarded.undo.is_none() {
             text += " This can’t be undone.";
         }
         let enabled = self.can_change_lines();
-        let undo = last.undo.clone().map(|undo| GitAction::UndoDiscard {
-            cwd,
-            path: last.path.clone(),
+        let undo = discarded.undo.clone().map(|undo| GitAction::UndoDiscard {
+            cwd: discarded.place.1.clone(),
+            path: discarded.path.clone(),
             undo,
         });
-        Some(
-            chrome::card(p)
-                .debug_selector(|| "review-discarded".into())
-                .px_3()
-                .py_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(chrome::notice_line(
-                    text,
-                    chrome::Tone::Info,
-                    p,
-                )))
-                .when_some(undo, |d, undo| {
-                    d.child(
-                        self.quiet_button("review-discard-undo", "Undo", IconName::Undo, enabled)
-                            .debug_selector(|| "review-discard-undo".into())
-                            .when(enabled, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
+        let number = discarded.number;
+        let undo_id = format!("review-discard-undo{which}");
+        let dismiss_id = format!("review-discard-dismiss{which}");
+        chrome::card(p)
+            .debug_selector(move || format!("review-discarded{which}"))
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(chrome::notice_line(text, chrome::Tone::Info, p)),
+            )
+            .when_some(undo, |d, undo| {
+                d.child(
+                    self.quiet_button(undo_id.clone(), "Undo", IconName::Undo, enabled)
+                        .debug_selector(move || undo_id)
+                        .when(enabled, |d| {
+                            d.on_click(
+                                cx.listener(move |this, _, _, cx| {
                                     this.git_action(undo.clone(), cx)
-                                }))
-                            }),
-                    )
-                })
-                .child(
-                    self.quiet_button("review-discard-dismiss", "Dismiss", IconName::Close, true)
-                        .debug_selector(|| "review-discard-dismiss".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.review.lines.discarded.retain(|d| d.place != place);
-                            cx.notify();
-                        })),
-                ),
-        )
+                                }),
+                            )
+                        }),
+                )
+            })
+            .child(
+                self.quiet_button(dismiss_id.clone(), "Dismiss", IconName::Close, true)
+                    .debug_selector(move || dismiss_id)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        (this.review.lines.discarded).retain(|d| d.number != number);
+                        cx.notify();
+                    })),
+            )
     }
 }

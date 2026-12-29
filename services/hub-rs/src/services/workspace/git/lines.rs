@@ -9,7 +9,8 @@
 //! from a patch that holds the whole file, so a change made to the index in
 //! the meantime is refused under git's own lock.
 use super::{
-    PATCH_LIMIT, args, diff_args, is_link, literal, operand, patch_end, repository, run, run_bytes,
+    PATCH_LIMIT, args, diff_args, exclusive, is_link, literal, operand, patch_end, repository, run,
+    run_bytes,
     undo::{self, State},
     unstaged,
 };
@@ -66,6 +67,7 @@ pub(super) async fn apply(params: ApplyLines) -> Result<Value> {
         bail!("Pick at least one added or removed line.");
     }
     let (_, root) = repository(&params.cwd).await?;
+    let _alone = exclusive(&root).await;
     let path = params.path.as_deref().unwrap_or("");
     if path.is_empty() {
         bail!("applying lines requires a file path");
@@ -189,7 +191,8 @@ pub(super) async fn apply(params: ApplyLines) -> Result<Value> {
             };
             let expected = before.print();
             // Kept before anything is written: no undo, no discard.
-            let undo = undo::remember(&root, &target, before, &after).await?;
+            let before = undo::store(&root, before).await?;
+            let undo = undo::remember(&root, &target, before, &after);
             if !undo::replace(&file, &expected, &after)? {
                 bail!(CHANGED);
             }
