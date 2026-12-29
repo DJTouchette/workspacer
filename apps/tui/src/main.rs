@@ -42,9 +42,7 @@ use std::io::{self, Stdout};
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use crossterm::event::{
-    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
-    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange, EventStream,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -265,19 +263,17 @@ async fn run(
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
 
-/// Have a paste arrive as one event instead of as typed keys, and Shift+Enter
-/// told apart from Enter, and hear whether the terminal has the focus. A
-/// terminal ignores what it does not know; on an old Windows console they are
-/// errors, and it goes without.
+/// Have a paste arrive as one event instead of as typed keys, and hear whether
+/// the terminal has the focus. A terminal ignores what it does not know; on an
+/// old Windows console it is an error, and that goes without. The kitty keyboard flags stay off: with them Ctrl+[ is no
+/// longer Esc, Super chords arrive as their letter, and Ctrl+letter on another
+/// layout is not the control key a program expects.
 fn input_modes(on: bool) {
-    let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
     if on {
         let _ = execute!(io::stdout(), EnableBracketedPaste);
-        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(flags));
         let _ = execute!(io::stdout(), EnableFocusChange);
     } else {
         let _ = execute!(io::stdout(), DisableFocusChange);
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         let _ = execute!(io::stdout(), DisableBracketedPaste);
     }
 }
