@@ -512,6 +512,10 @@ and `interruptUnanswered` (`FULL_REST`).
   the end of the turn the limit cut short, as the hub's `lifts` does: a window
   that reset since still says what stopped it. Without a reading it shows the
   provider's words and lets the hub say whether the reset is known.
+- `sessions.search` names a match by its time and words, not its `seq`, so
+  `views/match.js` pages back until that time is held and looks for the words
+  from the user message before it. Folded work is not in the page: such a match
+  opens at the turn. The search covers this hub only, not linked machines.
 - No push names a hang. The ten-minute "still in flight" checkpoint is the one
   that leads to the silence card.
 - Every screen mounts into an element of its own (`main.js` `place`): the chat

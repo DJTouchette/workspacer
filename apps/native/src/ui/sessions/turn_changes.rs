@@ -585,15 +585,14 @@ impl Workspace {
                 .child(chrome::notice_line(text, tone, p))
         };
         let mut panel = changes_card::body(p).debug_selector(|| "turn-changes-panel".into());
-        if turn.head_moved {
-            panel = panel.child(
-                line(
-                    "HEAD moved during this turn (a commit or a checkout). This shows how the files changed, not the commits."
-                        .into(),
-                    chrome::Tone::Warning,
-                )
-                .debug_selector(|| "turn-changes-head-moved".into()),
-            );
+        if let Some((note, warns)) = turn.head_note() {
+            let tone = if warns {
+                chrome::Tone::Warning
+            } else {
+                chrome::Tone::Info
+            };
+            panel =
+                panel.child(line(note, tone).debug_selector(|| "turn-changes-head-moved".into()));
         }
         if let Some(shared) = self.shared_with(&turn.shared_with) {
             panel = panel.child(
