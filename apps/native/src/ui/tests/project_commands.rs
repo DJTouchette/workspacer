@@ -336,3 +336,29 @@ fn a_config_change_reads_the_projects_again(cx: &mut TestAppContext) {
         assert_eq!(reads(effects(&mut commands)), expected);
     }
 }
+
+/// Another session in the same folder keeps the command on screen; one on a
+/// linked machine, whose folder only has the same path, does not.
+#[gpui::test]
+fn a_docked_command_is_not_shown_under_a_linked_session(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1800.), px(1000.)));
+    let run = dev("/work/app");
+    let folders = ["/work/app"; 2];
+    show(&workspace, &mut visual, view("a", folders, &[&run]));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.run_in_chat(&run, window, cx));
+    });
+    let docked = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            this.terminal.agent.as_ref().map(ToString::to_string)
+        })
+    };
+    show(&workspace, &mut visual, view("b", folders, &[&run]));
+    assert_eq!(docked(&visual), Some(run.key()));
+    let linked = "hub:studio/b";
+    let mut there = view(linked, folders, &[&run]);
+    Arc::make_mut(&mut there.sessions.roster)[1].id = linked.into();
+    show(&workspace, &mut visual, there);
+    assert_eq!(docked(&visual).as_deref(), Some(linked));
+}

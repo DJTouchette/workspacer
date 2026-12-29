@@ -287,7 +287,14 @@ impl Core {
             // Marked under the lock the reader drains its backlog under, so
             // what is told in place of this event comes after every older one.
             let mut marks = peer.desynced.lock().unwrap();
-            if peer.events.try_send(shared.clone()).is_err() {
+            // A link carries everything of this hub, so a noisy terminal shown
+            // over it leaves half the room to the sessions. What follows a gap
+            // is of no use: it is told to start over once the rest is out.
+            let crowds = peer.identity.federated
+                && event.topic.starts_with("pty.bytes.")
+                && (peer.events.capacity() <= peer.events.max_capacity() / 2
+                    || marks.contains(&event.topic));
+            if crowds || peer.events.try_send(shared.clone()).is_err() {
                 let repaired = event.topic.starts_with("pty.bytes.")
                     || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation."));
                 if repaired && (marks.len() < 64 || marks.contains(&event.topic)) {
@@ -1012,9 +1019,12 @@ impl Core {
             }))
         } else if let Some((peer, method)) = qualified {
             let routes = self.federation.clone();
-            Some(Arc::new(move |_, params| {
+            Some(Arc::new(move |caller: Caller, params| {
                 let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
-                Box::pin(async move { routes.forward(&peer, &method, params).await })
+                Box::pin(async move {
+                    let viewer = caller.connection_id;
+                    routes.forward_for(viewer, &peer, &method, params).await
+                })
             }))
         } else {
             self.registrar.get(&frame.method).cloned()

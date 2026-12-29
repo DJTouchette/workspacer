@@ -129,6 +129,26 @@ the supplied hub routing field; preserve that provenance on follow-up actions.
 The hello method surface is not a complete live provider inventory. Do not infer
 that an advertised/allowed method necessarily has a healthy registered provider.
 
+## Terminals over a link
+
+A link carries no terminal output until a connection here attaches to one
+(`src/federation/terminals.rs`). `Routes::forward_for` intercepts
+`sessions.attachTerminal`, `terminalKeepalive` and `detachTerminal`: to the peer
+the whole link is one viewer, so viewers here are counted here, each with the
+lease it would have there. The link's topics are `FORWARD_TOPICS` plus
+`pty.bytes.<id>` of what is shown; they are changed before the attach is sent,
+because the peer replays the screen as it attaches.
+
+Output arrives here as `pty.bytes.hub:<peer>/<id>`, never as `pty.bytes.<id>`: a
+peer cannot write into a terminal of this hub by using its id. Only shown
+terminals are passed on (`pty.exit` and `pty.desync` too). Plugins and other
+hubs may not subscribe to that topic (`Identity::may_consume`): consent is for
+this machine, and federation is one hop. A link's queue at the peer takes
+terminal output only while it is less than half full, so noise ends in
+`pty.desync` and a fresh attach, not in lost session events. A new link starts
+with no viewers; clients attach again on `hub.peer.connected` (not on its
+`resync`), or when a keepalive answers `ok: false`.
+
 ## What a link carries
 
 `Peer::link_url` asks the peer for `z=deflate` and `rows=parts`
@@ -266,15 +286,14 @@ Every hub call passes `federation::route` in `HubClient::call`: a call whose
 `sessionId`/`parentSessionId`/`resumeSessionId`/`sessionIds`/`ownerId` names a
 peer key goes to `hub:<peer>/<method>` with the bare id, and the reply's ids are
 keyed back. It refuses mixing machines in one call, a key on an already
-qualified method, and any non-`sessions.*` method (plus terminal and pull
+qualified method, and any non-`sessions.*` method (plus pull
 request link methods). One launch does pass: `launch.spawn` whose
 `resumeSessionId` is a peer key, which continues that machine's stopped session
 there (a peer does not take our `resumePaused`, so a plain message never wakes
 it, and the link needs `dispatch`). Whether such a session is Paused comes from
 its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine without a
 session key (file save, card diffs, uploads, archive, seen marks, fork) are
-refused in the controller (`remote_runs_here`), and the UI turns off terminal,
-browser, attachments, archive, pull request and handoff with the
+refused in the controller (`remote_runs_here`), and the UI turns off browser, attachments, archive, pull request and handoff with the
 `REMOTE_ONLY_THERE` tooltip.
 
 A peer's **folders and files** are keyed the same way: `federation::place`
@@ -303,6 +322,12 @@ the bare method, then the link's token on the peer. `explain_refusal` tells the
 two apart (our hub names the qualified method in its refusal, the peer the bare
 one) and says which side needs Full control. A new method that reads files
 goes in `reads_a_place`, and in `keyed_places` when its answer has full paths.
+
+A linked session's **terminal** is a shell there: `terminals.create` is the
+one call with a keyed `cwd` that is no read, its answer's id is keyed, and
+input, resize and keepalive follow that key. The default shell is read from the
+peer's own config. A shell is refused when its folder and its session are not
+on the same machine, so none ever starts here for a session there.
 
 The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the
