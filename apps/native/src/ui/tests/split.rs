@@ -196,6 +196,7 @@ fn chats_open_side_by_side(cx: &mut TestAppContext) {
     let window = f.window.clone();
     let side = f.chat("b");
     window.read_with(&f.visual, |this, _| assert_eq!(this.chat_room, Some(a)));
+    side.read_with(&f.visual, |this, _| assert_eq!(this.chat_room, Some(b)));
     // Each lays itself out in its own place.
     let drawn = bounds_of(&mut f.visual, "side-chat");
     assert_eq!(drawn, b);
@@ -217,6 +218,13 @@ fn chats_open_side_by_side(cx: &mut TestAppContext) {
     assert_eq!(f.split().unwrap().chats, ["a", "c", "b"]);
     assert_eq!(f.place("c").left(), f.place("a").right());
     assert_eq!(f.place("b").left(), f.place("c").right());
+    // Each fits its parts to its own column, not to the window.
+    let c = f.chat("c");
+    f.visual.update(|win, cx| {
+        for chat in [&window, &side, &c] {
+            assert!(chat.read(cx).chat_fit(win).0);
+        }
+    });
     f.open("d");
     assert_eq!(f.split().unwrap().chats.len(), 3);
     window.read_with(&f.visual, |this, _| {
@@ -226,6 +234,31 @@ fn chats_open_side_by_side(cx: &mut TestAppContext) {
     f.open("b");
     assert_eq!(f.split().unwrap().active(), Some("b"));
     assert_eq!(f.sides().len(), 2);
+}
+
+/// Where the app draws the window's buttons, only the chat under them makes
+/// way: every other one is closed in its own corner.
+#[gpui::test]
+fn chats_close_in_their_corners_beside_the_windows_buttons(cx: &mut TestAppContext) {
+    let _caption = CaptionPreview::new();
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    f.open("c");
+    f.close("b");
+    assert_eq!(f.split().unwrap().chats, ["a", "c"]);
+    f.close("a");
+    assert!(f.split().is_none());
+    // The last one, under the buttons.
+    f.show("c");
+    f.open("b");
+    let place = f.place("b");
+    let at = gpui::point(
+        place.right() - px(chrome::CAPTION_WIDTH + 22.),
+        place.top() + px(26.),
+    );
+    f.visual.simulate_click(at, gpui::Modifiers::default());
+    f.settle();
+    assert!(f.split().is_none());
 }
 
 #[gpui::test]

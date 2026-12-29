@@ -900,6 +900,10 @@ impl Workspace {
             let Some(bounds) = self.split.slots.get(&side.session).filter(|_| wanted) else {
                 continue;
             };
+            // It fits its parts to this from the first time it is drawn there:
+            // a view that moves or changes size is drawn anew.
+            side.chat
+                .update(cx, |chat, _| chat.chat_room = Some(*bounds));
             let session = side.session.clone();
             let style = gpui::StyleRefinement::default().size_full();
             drawn.push(
