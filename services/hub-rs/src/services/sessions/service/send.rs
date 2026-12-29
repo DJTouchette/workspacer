@@ -296,8 +296,9 @@ impl Sessions {
     }
 
     /// End a paused session: nothing runs, so its mark is all there is to
-    /// change. False when `id` is not one.
-    pub(super) async fn end_paused(&self, id: &str) -> anyhow::Result<bool> {
+    /// change; with `processes`, and what it left running. False when `id`
+    /// is not one.
+    pub(super) async fn end_paused(&self, id: &str, processes: bool) -> anyhow::Result<bool> {
         let Some(open) = self.roster.open.clone().filter(|open| open.paused(id)) else {
             return Ok(false);
         };
@@ -307,6 +308,14 @@ impl Sessions {
         let row = self.request("GET", format!("/sessions/{id}"), None).await?;
         if !crate::services::sessions::roster::ended(&row) {
             return Ok(false);
+        }
+        if processes {
+            // Only those: the engine keeps the session as it does without
+            // `processes`. Under the lock above, so no
+            // agent of a resume is among them.
+            let only = json!({"signal":"SIGTERM","processes":true,"only_processes":true});
+            self.request("POST", format!("/sessions/{id}/signal"), Some(only))
+                .await?;
         }
         open.end(id)?;
         // Nor is it started again once its usage limit resets.

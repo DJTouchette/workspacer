@@ -255,7 +255,7 @@ These are the ones you are likely to need first:
 - `sessions.conversation`: what was said, `{ sessionId, sinceSeq, limit }`. `limit` keeps the newest items. While the reply's `window_first_seq` is greater than its `first_seq`, there are older ones.
 - `sessions.sendMessage`: `{ sessionId, text }`.
 - `sessions.approve`: `{ sessionId, decision: "yes" | "no", requestId }`, and `sessions.answer` for questions. Always send the `requestId` you saw, so your decision cannot land on a newer request.
-- `sessions.signal`: `{ sessionId, signal }`. `SIGINT` stops the turn, `SIGTERM` ends the session.
+- `sessions.signal`: `{ sessionId, signal, processes }`. `SIGINT` stops the turn, `SIGTERM` ends the session. `processes: true` with `SIGTERM` also ends the builds and servers it leaves running; ask the user first.
 - `launch.spawn`: start an agent, `{ provider, cwd, message, label }`. Returns its `sessionId`.
 - `notifications.post`: `{ title, body, sessionId }`. The native app shows a notice in its window, and a system notification when the window is in the background; clicking it opens that session. `silent: true` keeps it in the window. The text also goes to the hub's log.
 - `fs.read`, `fs.write`, `fs.watch`, `search.files`, `search.project`: files and search on the hub's machine.

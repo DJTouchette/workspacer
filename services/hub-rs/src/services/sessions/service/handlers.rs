@@ -1400,8 +1400,7 @@ impl Sessions {
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
         let processes = params.processes == Some(true);
-        let paused = signal == "SIGTERM" && self.end_paused(id).await?;
-        if paused && !processes {
+        if signal == "SIGTERM" && self.end_paused(id, processes).await? {
             return Ok(json!({"ok":true}));
         }
         // Whoever waits for this session is told who ended it.
@@ -1420,12 +1419,8 @@ impl Sessions {
         }
         let reply = self
             .request("POST", format!("{root}/signal"), Some(payload))
-            .await;
-        match reply {
-            // It had ended already, and left nothing running either.
-            Err(_) if paused => Ok(json!({"ok":true})),
-            reply => Ok(signal_result(&reply?)),
-        }
+            .await?;
+        Ok(signal_result(&reply))
     }
 
     /// Whether the credential `token_id` names is one agents act with: a

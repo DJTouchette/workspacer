@@ -26,6 +26,10 @@ pub(super) struct SignalPayload {
     /// ended before and left something running can be told to end as well.
     #[serde(default)]
     pub(super) processes: bool,
+    /// With `processes`: nothing but that. For a session that has no agent
+    /// (the hub paused it): it is not signalled, nor marked as ended.
+    #[serde(default)]
+    pub(super) only_processes: bool,
 }
 
 pub(super) async fn post_signal(
@@ -41,12 +45,24 @@ pub(super) async fn post_signal(
     if !(payload.processes && ends) {
         return signal_session(store, db, id, payload).await;
     }
+    // A CLI warmed up for this session is nobody's work yet. It is discarded
+    // now, or continuing the session would take on one that is listed below.
+    store.warm.discard(Some(&id), None);
     // Named before the agent ends: after that, nothing says whose a process
     // it leaves behind is.
     let session = id.clone();
     let leftovers =
         tokio::task::spawn_blocking(move || crate::session_load::Leftovers::of(&session)).await;
     let signal = payload.signal;
+    if payload.only_processes {
+        return match leftovers {
+            Ok(leftovers) => {
+                tokio::spawn(leftovers.end());
+                Json(json!({ "ok": true, "signal": signal })).into_response()
+            }
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    }
     let response = signal_session(store, db, id, payload).await;
     let gone = matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE);
     match leftovers {
@@ -814,6 +830,12 @@ mod tests {
         assert!(build.try_wait().unwrap().is_none());
         let (status, _) = signal(json!({ "signal": "SIGTERM", "processes": true })).await;
         assert_eq!(status, StatusCode::OK);
+        let nothing = json!({ "signal": "SIGTERM", "processes": true, "only_processes": true });
+        let request_nothing = post_json("/sessions/left-nothing/signal", nothing);
+        assert_eq!(
+            request(test_state(), request_nothing).await.0,
+            StatusCode::OK
+        );
         let mut ended = false;
         for _ in 0..200 {
             ended = build.try_wait().unwrap().is_some();

@@ -186,7 +186,9 @@ mod tests {
         let session = format!("end-{}", agent.id());
         super::super::note_agent(&session, agent.id());
         // The build is the agent's child that has one itself.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let build = loop {
+            assert!(Instant::now() < deadline, "no build started");
             let table = table::read();
             let build = table.iter().find(|p| {
                 p.parent == agent.id() && table.iter().any(|child| child.parent == p.pid)
