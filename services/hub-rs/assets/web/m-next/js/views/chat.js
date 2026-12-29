@@ -1,9 +1,9 @@
 // Chat: native's conversation in a phone. A title island at the top (tap it
 // for the session menu), the transcript ending in whatever needs you (question
 // / approval), and a dock with the paused + cache-cold note and the composer.
-import { bus, can, call, isOperator, offlineLabel, awayText, reconnectNow } from '../bus.js';
+import { bus, can, call, isOperator, offlineLabel, awayText, reconnectNow, linkFor, machineKey, machineName, ownMethod } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
+  sessions, status, isLive, isWorking, isPaused, canResume, hubDown, online, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, siteAsk, needsYou, drafts, loadOlder, earlierOf, restingLeft,
 } from '../store.js';
@@ -86,7 +86,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
   // With a few blocks above it, so arriving does not itself load more.
   const reveal = (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } };
-  const match = mountMatch({ at: Number(params.get('at')) || 0, q: params.get('q') || '', scroll, tx, pin, elementOf, reveal, loadOlder: () => loadOlder(sessionId), again: () => renderTranscript() });
+  const match = mountMatch({ at: Number(params.get('at')) || 0, q: params.get('q') || '', scroll, tx, pin, elementOf, reveal, loadOlder: () => loadOlder(sessionId), connected: () => linkFor(sessions.get(sessionId)).connected, again: () => renderTranscript() });
   // Capturing: before the pill moves the reader itself.
   dock.addEventListener('click', (e) => { if (e.target.closest('.turnnav')) match.stop(); }, true);
   // It opens there once: Back to this chat, or a reload, is not another search.
@@ -252,7 +252,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
 
   // ── attachments ────────────────────────────────────────────────────────
   async function attachFiles(files) {
-    if (!can('files.upload')) { notice('Attaching needs a token that can upload files', 'warning'); return; }
+    if (!can('files.upload', sessions.get(sessionId))) { notice('Attaching needs a token that can upload files', 'warning'); return; }
     for (const file of files) {
       if (!file || !/^image\//.test(file.type || '')) continue;
       const entry = { id: 'a' + (++attachSeq), name: file.name || 'photo', path: '', thumb: '', uploading: true };
@@ -277,8 +277,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const s = sessions.get(sessionId);
     sheet(`<div class="sh"><h3>Add to message</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
       <div class="group menu">
-        <button class="mi" data-photo${can('files.upload') ? '' : ' disabled'}>${ic('image')}Photo or screenshot</button>
-        <button class="mi" data-lib${can('library.list') ? '' : ' disabled'}>${ic('book-open')}Saved prompt</button>
+        <button class="mi" data-photo${can('files.upload', sessions.get(sessionId)) ? '' : ' disabled'}>${ic('image')}Photo or screenshot</button>
+        <button class="mi" data-lib${can('library.list', sessions.get(sessionId)) ? '' : ' disabled'}>${ic('book-open')}Saved prompt</button>
       </div>`, {
       label: 'Add to message',
       bind(el, close) {
@@ -286,7 +286,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
         el.querySelector('[data-lib]').onclick = async () => {
           close();
           try {
-            const prompts = ((await call('library.list', { cwd: s && s.cwd })) || []).filter((i) => !i.kind || i.kind === 'prompt').slice(0, 30);
+            const prompts = ((await call(ownMethod(s, 'library.list'), { cwd: s && s.cwd })) || []).filter((i) => !i.kind || i.kind === 'prompt').slice(0, 30);
             const chosen = await pick('Saved prompts', prompts.map((p) => ({ value: p.body || p.title || '', label: p.title || p.id })));
             // Under what is already written, never over it.
             if (chosen) setDraft((input.value.trim() ? input.value.trimEnd() + '\n\n' : '') + chosen);
@@ -399,7 +399,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   /** Follow what has been seen of the chat, and keep the hub's mark of it. */
   function readOn(rows, s) {
     const now = Date.now(), was = front;
-    if (!bus.connected || !convOf(sessionId).loaded) { connected = connected && bus.connected; return; }
+    const up = linkFor(s).connected;
+    if (!up || !convOf(sessionId).loaded) { connected = connected && up; return; }
     if (!connected) { connected = true; since = Math.max(since, now - BLIP_MS); }
     front = document.visibilityState === 'visible';
     if (front && !was) since = now;
@@ -476,7 +477,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     }) : [];
     const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
       reactions: byMessage(st.reactions), picking,
-      canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
+      canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react', s) });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
       return saidTimes(turns, p.text) <= p.had && Date.now() - p.at < 120000;
@@ -595,7 +596,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       return `<div class="note" data-readonly>${ic('info', 's16 muted')}<div><div class="nt">Read-only here</div><div class="nb">${esc(readOnlyLine(s))}${waits ? ' ' + esc(waits) : ''}</div></div></div>`;
     }
     if (hubDown(s)) {
-      return `<div class="note">${ic('wifi-off', 's16 muted')}<div><div class="nt">${esc(hubOf(s))} is offline</div><div class="nb">Last seen ${esc(ago(Date.now() - (offlineHubs.get(hubOf(s)) || Date.now())))}. This session is read-only until its hub reconnects.</div></div></div>`;
+      return `<div class="note">${ic('wifi-off', 's16 muted')}<div><div class="nt">${esc(machineName(hubOf(s)))} is offline</div><div class="nb">Last seen ${esc(ago(Date.now() - (offlineHubs.get(hubOf(s)) || Date.now())))}. This session is read-only until its hub reconnects.</div></div></div>`;
     }
     if (isBlocked(s)) return '';
     const notes = [];
@@ -613,7 +614,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       const when = ago(Date.now() - cold.expiresAt);
       const head = cold.estimated ? `Cache likely expired ${when} (estimate)` : `Cache expired ${when}`;
       const cost = cold.coldCostUSD != null ? ` (≈${fmtUSD(cold.coldCostUSD)}${cold.warmCostUSD != null ? `, vs ${fmtUSD(cold.warmCostUSD)} warm` : ''})` : '';
-      const fresh = ['claude', 'codex'].includes(providerOf(s)) && !s.isWakeTarget && can('launch.spawn');
+      const fresh = ['claude', 'codex'].includes(providerOf(s)) && !s.isWakeTarget && can('launch.spawn', s);
       notes.push(`<div class="ns cold" data-cold>${ic('snowflake', 's16')}<div class="grow"><div class="nt">${esc(head)}</div>` +
         `<div class="nb">Your next message re-sends ~${esc(fmtTokens(cold.contextTokens))} tokens${esc(cost)}.</div>` +
         (fresh ? `<div class="na"><button class="btn sm" data-fresh>${ic('sparkles', 's14')}Start fresh from a summary</button></div>` : '') +
@@ -733,7 +734,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const plan = planOf(a), card = cardId(s);
     const desc = !plan && typeof input.description === 'string' ? input.description : '';
     const details = open.has('approval');
-    const allowed = can('sessions.approve'), off = allowed ? '' : ' disabled';
+    const allowed = can('sessions.approve', s), off = allowed ? '' : ' disabled';
     // The providers that hand the agent a note (native features.rs).
     const notes = allowed && ['claude', 'codex'].includes(providerOf(s));
     if (note && note.key !== askKey(s)) note = null;
@@ -758,7 +759,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   const maySite = () => sites.mayDecide && !hubOf(sessions.get(sessionId));
   function siteHtml(s) {
     const ask = siteAsk(s), may = maySite();
-    const where = hubOf(s) ? `Answer on ${esc(hubOf(s))}, the computer it runs on.`
+    const where = hubOf(s) ? `Answer on ${esc(machineName(hubOf(s)))}, the computer it runs on.`
       : `Answer on your computer. ${isOperator() ? 'To answer on this phone too, allow it there: Settings → Remote → Paired devices.'
         : 'A phone can only be allowed to answer when it is paired with Full control.'}`;
     return `<div class="ask" data-card="${esc(ask.id)}" data-site-ask role="region" aria-label="Allow a site?">
@@ -778,7 +779,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const picks = q.picks.get(qi) || new Set();
     const n = questions.length;
     const done = questions.filter((_, i) => answeredQ(q, i)).length;
-    const can_ = can('sessions.answer');
+    const can_ = can('sessions.answer', s);
     const opts = (question.options || []).map((o, oi) => `<button class="opt${picks.has(oi) ? ' on' : ''}"${can_ ? '' : ' disabled'} data-q="${qi}" data-opt="${oi}" aria-pressed="${picks.has(oi)}">
         <span class="num">${oi + 1}</span><span><span class="ot">${esc(o.label)}</span>${o.description ? `<span class="od">${esc(o.description)}</span>` : ''}</span></button>`).join('');
     return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs your input">
@@ -806,12 +807,12 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const btn = !last ? `<button class="btn sm primary" data-qnext${answeredQ(q, qi) ? '' : ' disabled'}>Next ${ic('arrow-right', 's14')}</button>`
       : `<button class="btn sm primary" data-qsend${left ? ' disabled' : ''}>${n > 1 ? 'Send answers' : 'Send answer'}</button>`;
     return `${qi > 0 ? `<button class="ibtn sm" data-qprev aria-label="Previous question">${ic('chevron-left', 's16')}</button>` : ''}${pager}<span class="grow">${esc(hint)}</span>` +
-      `${can('sessions.signal') ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
+      `${can('sessions.signal', s) ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
   }
   function renderDockFooter() {
     const s = sessions.get(sessionId);
     const f = root.querySelector('[data-qfooter]');
-    if (s && f && s.pendingQuestions) f.innerHTML = footerHtml(s, qs(s), can('sessions.answer'));
+    if (s && f && s.pendingQuestions) f.innerHTML = footerHtml(s, qs(s), can('sessions.answer', s));
   }
 
   let lastCards = '', lastAsk = '';
@@ -849,7 +850,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       : `${hasText && live && (working || isBlocked(s)) && !readOnly && canQueue(s) ? `<button class="btn sm later" data-later${sending ? ' disabled' : ''}>Queue</button>` : ''}<button class="send${hasText && !sending && !readOnly ? '' : ' off'}" data-send aria-label="${resumable ? 'Resume and send' : 'Send'}"${hasText && !sending && !readOnly ? '' : ' disabled'}>${sending ? spinner() : ic('arrow-up', 's18')}</button>`);
     // status line
     let line = '';
-    if (!bus.connected) line = `<span class="t-warning">${offlineLabel()}</span>`;
+    if (machineKey(s) && !online(s)) line = `<span class="t-warning">${esc(machineName(s.hub))} is not answering</span>`;
+    else if (!machineKey(s) && !bus.connected) line = `<span class="t-warning">${offlineLabel()}</span>`;
     else if (siteAsk(s) && live && !isBlocked(s) && !hubDown(s)) line = '<span>A site is waiting to be allowed…</span>';
     else if (working) {
       // The turn started at the last message you sent, when the transcript

@@ -1,8 +1,7 @@
 // Open a pull request for the branch in a session's folder (native
 // review/create_pr.rs): a title and description from its commits, or written
 // by a model, the base, and whether it is a draft.
-import { bus } from '../bus.js';
-import { sessions, seeded, drafts, hubDown, readOnlyLookout } from '../store.js';
+import { sessions, seeded, drafts, online, readOnlyLookout } from '../store.js';
 import { esc, ic, errText, spinner } from '../util.js';
 import { notice, setHtml, sheetOpen } from '../ui.js';
 import * as pulls from '../pulls.js';
@@ -80,7 +79,7 @@ export function mount(root, ctx, params) {
 
   function draw() {
     const s = session(), d = st.draft;
-    const ready = !!s && bus.connected && !hubDown(s) && !st.busy;
+    const ready = !!s && online(s) && !st.busy;
     const problem = d && d.problem;
     $('[data-from]').textContent = d && d.branch ? `From ${d.branch}${d.ahead ? `, ${d.ahead} commit${d.ahead === 1 ? '' : 's'}` : ''}${d.repo ? `, on ${d.repo}` : ''}.` : '';
     const empty = (head, text) => `<div class="empty">${ic('git-pull-request', 's20 muted')}<b>${esc(head)}</b><p>${esc(text)}</p></div>`;
@@ -89,7 +88,7 @@ export function mount(root, ctx, params) {
         : st.found ? `${empty(`${pulls.short(st.found)} is already open for this branch`, st.found.title || '')}<button class="btn block primary" data-open>Show it</button>`
           : st.error ? `${empty('Could not read the branch', st.error)}<button class="btn block" data-again>Try again</button>`
             : problem ? `${empty('Nothing to open yet', problem)}<button class="btn block" data-again>Look again</button>`
-              : !d ? empty(bus.connected ? 'Reading the branch…' : 'Offline', bus.connected ? '' : 'It is read once the hub answers.') : '');
+              : !d ? empty(online(s) ? 'Reading the branch…' : 'Offline', online(s) ? '' : 'It is read once the hub answers.') : '');
     $('[data-form]').hidden = !d || !!problem || !!st.found || !!st.error || !s;
     for (const el of [title, body, base, $('[data-draft]')]) el.disabled = st.busy === 'create';
     setHtml($('[data-write]'), st.busy === 'write' ? `${spinner()}Writing…` : `${ic('sparkles', 's16')}Write with AI`);
@@ -100,7 +99,7 @@ export function mount(root, ctx, params) {
     $('[data-draft] .toggle').classList.toggle('on', st.isDraft);
     const left = Number(d && d.uncommitted) || 0;
     setHtml($('[data-left]'), left ? `<div class="small t-warning says">${left === 1 ? '1 uncommitted file' : `${left} uncommitted files`} will not be included.</div><button class="btn block" data-commit-first>Commit first</button>` : '');
-    setHtml($('[data-note]'), st.note ? `<div class="small t-${st.note[0]} says" role="${st.note[0] === 'error' ? 'alert' : 'status'}">${esc(st.note[1])}</div>${st.lost && !st.loading && bus.connected ? '<button class="btn block" data-again>Look again</button>' : ''}` : '');
+    setHtml($('[data-note]'), st.note ? `<div class="small t-${st.note[0]} says" role="${st.note[0] === 'error' ? 'alert' : 'status'}">${esc(st.note[1])}</div>${st.lost && !st.loading && online(s) ? '<button class="btn block" data-again>Look again</button>' : ''}` : '');
     setHtml($('[data-create]'), st.busy === 'create' ? `${spinner()}Opening…` : st.isDraft ? 'Open as a draft' : 'Open pull request');
     $('[data-create]').disabled = !ready || st.loading;
   }
@@ -145,10 +144,10 @@ export function mount(root, ctx, params) {
       }
       if (st.gone) { notice('No answer came, so the pull request may have been opened. Look at the branch before you open another.', 'warning'); return; }
       // Until somebody has looked, that is all there is to say.
-      st.lost = true; st.tried = bus.connected;
+      st.lost = true; st.tried = online(s);
       st.note = ['warning', 'No answer came, so it may have been opened. Looking for it once the hub answers.'];
       draw();
-      if (bus.connected) read();
+      if (online(s)) read();
     }
   }
 
@@ -169,9 +168,9 @@ export function mount(root, ctx, params) {
   };
   function update() {
     const s = session();
-    if (st.lost && bus.connected && !st.busy && !st.loading && !st.tried) { st.tried = true; read(); return; }
-    if (!bus.connected) st.tried = false;
-    if (s && !st.asked && bus.connected && pulls.mayOpen(s) && !readOnlyLookout(s)) read(); else draw();
+    if (st.lost && online(s) && !st.busy && !st.loading && !st.tried) { st.tried = true; read(); return; }
+    if (!online(s)) st.tried = false;
+    if (s && !st.asked && online(s) && pulls.mayOpen(s) && !readOnlyLookout(s)) read(); else draw();
   }
   update();
   return { update, destroy() { st.gone = true; } };

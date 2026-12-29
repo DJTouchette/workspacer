@@ -1,7 +1,6 @@
 // Opening a chat at a message a search found. The hub names it by its time and
 // words, not its place, so earlier pages are read until the message its turn
 // began with is held, and the words are looked for in that turn.
-import { bus } from '../bus.js';
 import { notice } from '../ui.js';
 import { countWords, findText, saysAll, wordsIn } from '../search.js';
 
@@ -13,8 +12,8 @@ const wordsOf = (t) => (t.command ? `/${t.command.name} ${t.command.args}\n${t.c
 
 /** `at` (ms, 0 unknown) and `q`: the match. `reveal(mark)`: draw from that
  *  message on; `elementOf(mark)`: its element; `loadOlder()`: false when there
- *  is no page to ask for; `again()`: call `update` again. */
-export function mountMatch({ at, q, scroll, tx, pin, reveal, elementOf, loadOlder, again }) {
+ *  is no page to ask for; `connected()`: whether its machine is; `again()`: call `update` again. */
+export function mountMatch({ at, q, scroll, tx, pin, reveal, elementOf, loadOlder, connected, again }) {
   const words = wordsIn(q), since = Date.now();
   let seeking = words.length > 0, landed = false, pages = 0;
   let timer = 0;
@@ -93,7 +92,7 @@ export function mountMatch({ at, q, scroll, tx, pin, reveal, elementOf, loadOlde
       if (hit) { land(hit); return; }
       if (i < 0 && st.hasOlder) {
         if (error) { giveUp('Could not read back to that message: ' + error); return; }
-        if (!bus.connected || (st.error && !(st.at > since)) || st.error === 'offline') { wait(); return; }
+        if (!connected() || (st.error && !(st.at > since)) || st.error === 'offline') { wait(); return; }
         if (pages < MAX_PAGES) {
           if (!pages++) notice('Finding the message…');
           if (loadOlder()) return;

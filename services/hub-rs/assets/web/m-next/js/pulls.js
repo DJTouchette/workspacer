@@ -14,7 +14,7 @@ import { errText } from './util.js';
 const READ_MS = 60000, WRITE_MS = 60000, LOG_MS = 125000, DRAFT_MS = 95000, CREATE_MS = 425000;
 
 export const mayRead = () => can('pr.get') && can('pr.threads');
-export const mayOpen = (s) => !!s && !!s.cwd && can('pr.create') && can('pr.draft') && can('pr.forBranch');
+export const mayOpen = (s) => !!s && !!s.cwd && ['create', 'draft', 'forBranch'].every((what) => can('pr.' + what, s));
 
 // ── one, in words ───────────────────────────────────────────────────────
 const PROVIDER = { github: 'GitHub', 'azure-devops': 'Azure DevOps', gitlab: 'GitLab', gitea: 'Gitea' };

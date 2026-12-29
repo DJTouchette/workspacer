@@ -2,7 +2,7 @@
 // limit, an interrupt it did not answer, or minutes of silence (native
 // ui/conversation `render_limit_card` and `render_deaf_card`). The hub's
 // notification about a limit opens the chat, so what can be done is here.
-import { bus, can, call, SEND_ANSWER_MS } from '../bus.js';
+import { linkFor, can, call, SEND_ANSWER_MS } from '../bus.js';
 import { sessions, qualify, isLive, isPaused, isWorking, isBlocked, readOnlyLookout, hubDown, providerOf, changed, seed } from '../store.js';
 import { exhausted, saidReset } from '../usage.js';
 import { esc, ic, errText, plainError, providerName, resetsIn, whenNext } from '../util.js';
@@ -21,7 +21,7 @@ const button = (does, label, tone, on) => `<button class="btn sm ${tone}" data-s
 /** The card for `s`, or ''. `now` in ms. */
 export function stuckHtml(s, now = Date.now()) {
   if (readOnlyLookout(s) || hubDown(s) || isBlocked(s)) return '';
-  const id = s.sessionId, doing = busy.get(id), idle = bus.connected && !doing;
+  const id = s.sessionId, doing = busy.get(id), idle = linkFor(s).connected && !doing;
   if (doing === 'end') return card('warning', 'Ending the agent', 'It starts again on the same conversation in a moment.', '');
   if (isLive(s) && isWorking(s)) {
     const deaf = !!s.interruptUnanswered;
@@ -29,7 +29,7 @@ export function stuckHtml(s, now = Date.now()) {
     const mark = `${id}@${deaf ? 'deaf' : 'quiet'}${deaf ? s.interruptUnanswered : s.quietSince}`;
     if (hidden.has(mark)) return '';
     const minutes = Math.floor((now - s.quietSince) / 60000);
-    const may = RESUMABLE.includes(providerOf(s)) && can('sessions.endAndResume');
+    const may = RESUMABLE.includes(providerOf(s)) && can('sessions.endAndResume', s);
     return card('warning', deaf ? 'The agent has not answered the interrupt'
       : minutes < 1 ? 'No activity' : `No activity for ${minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`}`,
     (deaf ? 'It may still stop by itself.' : 'It may be stuck, or the model is slow.') +
@@ -55,7 +55,7 @@ export function stuckHtml(s, now = Date.now()) {
   const said = turn && !window ? String(turn.reason || '').trim().slice(0, 300) : '';
   const queued = (s.queuedMessages || []).length;
   // With no reset known the hub has no time to carry on at.
-  const may = turn && goesOn && (continues || (spent && spent.resets)) && can('sessions.continueAtReset');
+  const may = turn && goesOn && (continues || (spent && spent.resets)) && can('sessions.continueAtReset', s);
   const body = continues ? (continues > now ? `This session continues when it resets, ${whenNext(continues)}.` : 'This session continues in a moment.')
     : [said, over ? 'Send a message to go on.' : !turn ? 'Messages may fail until it resets.' : queued ? 'Queued messages are held.' : ''].filter(Boolean).join(' ') || 'Messages may fail until it resets.';
   return card('warning', title, body, !may ? '' : continues ? button('stay', 'Don’t continue', '', idle)

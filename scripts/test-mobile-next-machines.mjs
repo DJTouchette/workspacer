@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+// /m-next with several machines (assets/web/m-next/js/machines.js) against
+// scripted hubs over fake sockets, each on an address of its own:
+//   - pairing sends a public key and the code, never a cookie, and keeps a key
+//     no script can read; each connection answers a fresh challenge
+//   - the sessions of all are in one list, each named by its machine
+//   - one reached two ways is there once: from its own machine, or through the
+//     link while that machine does not answer
+//   - each call goes to the machine whose session it is, under its own access
+//   - one machine off, or one that dropped the phone, leaves the others alone
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { mock } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sidebarOf } from './mobile-next-sidebar.mjs';
+import { SCOPES } from './mobile-next-scopes.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const JS = path.join(ROOT, 'services/hub-rs/assets/web/m-next/js');
+const realTimeout = globalThis.setTimeout;
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_700_000_000_000 });
+const { subtle } = globalThis.crypto;
+const bytes = (text) => Buffer.from(text, 'base64url');
+
+// ── the scripted hubs ─────────────────────────────────────────────────────
+const NOW = Date.now();
+const row = (id, over = {}) => ({ sessionId: id, cwd: '/w/' + id, label: 'Agent ' + id, provider: 'claude', transport: 'stream', status: 'active',
+  mode: 'input', ambientState: 'idle', sparse: true, lastActivity: NOW - 60000, subagents: [], settings: { permissionMode: 'default' }, ...over });
+function hub(host, scope, over = {}) {
+  return { host, scope, up: true, fleet: [], links: {}, calls: [], asked: [], devices: new Map(), challenges: new Set(), sockets: [], seq: 0, version: 1, view: 'status', triage: {}, sendsOnce: true, ...over };
+}
+const home = hub('home.tail1.ts.net', 'operator');
+const work = hub('work.tail1.ts.net', 'triage');
+const den = hub('den.tail1.ts.net', 'operator');
+const hubs = new Map([home, work, den].map((h) => [h.host, h]));
+/** What it lists: its own, and those of the hubs it is linked to. */
+const listed = (h) => [...h.fleet, ...Object.entries(h.links).flatMap(([host, l]) => (l.up && l.of.up ? l.of.fleet.map((r) => ({ ...r, host })) : []))];
+function answer(h, method, p) {
+  const [, name, bare] = /^hub:([^/]+)\/(.+)$/.exec(method) || [];
+  if (name) { const l = h.links[name]; if (!l || !l.up || !l.of.up) throw new Error('peer is not connected'); return answer(l.of, bare, p); }
+  h.calls.push({ method, params: p });
+  switch (method) {
+    case 'sessions.snapshots': return { rows: h.fleet, same: [], hashes: {} };
+
+    case 'sessions.transcript': return { items: [], hasMore: false };
+    case 'federation.peers': return Object.entries(h.links).map(([n, l]) => ({ name: n, connected: l.up && l.of.up, lastSeen: '' }));
+    case 'sidebar.get': return { ...sidebarOf(listed(h), { version: h.version, view: h.view, triage: h.triage, hosts: Object.entries(h.links).map(([n, l]) => ({ name: n, reachable: l.up })) }) };
+    case 'sessionArchive.get': return { version: 1, archived: {} };
+    case 'sessionOpen.get': return { version: 1, open: {}, ended: {} };
+    case 'nodes.list': return [];
+    case 'usage.report': return { providers: [] };
+    default: return {};
+  }
+}
+const may = (h, method) => SCOPES[h.scope].some((m) => m === '*' || m === method || (m.endsWith('.*') && method.startsWith(m.slice(0, -1))));
+async function proven(h, purpose, { id, challenge, proof }) {
+  if (!h.devices.has(id) || !h.challenges.delete(challenge)) return false;
+  const text = ['workspacer-device-v1', purpose, 'https://' + home.host, h.host, id, challenge].join('\n');
+  return subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, h.devices.get(id), bytes(proof), new TextEncoder().encode(text));
+}
+globalThis.fetch = async (address, init = {}) => {
+  const url = new URL(address, 'https://' + home.host), h = hubs.get(url.host);
+  if (h === home) return Response.json({ paired: true });
+  if (!h || !h.up) throw new TypeError('Failed to fetch');
+  h.asked.push({ path: url.pathname, ...init });
+  assert.equal(init.credentials, 'omit', 'no cookie goes to another machine');
+  assert.equal(init.headers, undefined, 'a request a browser may send without asking first');
+  if (url.pathname === '/auth/device' && init.method === 'POST') {
+    const { code, key } = JSON.parse(init.body);
+    if (code !== 'good') return new Response('that code was used or has expired', { status: 401 });
+    const id = 'dev' + (++h.seq);
+    h.devices.set(id, await subtle.importKey('raw', bytes(key), { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']));
+    return Response.json({ id, scope: h.scope, expires: '' });
+  }
+  if (url.pathname === '/auth/device') {
+    if (!h.devices.has(url.searchParams.get('id'))) return new Response('not paired', { status: 401 });
+    const challenge = 'c' + (++h.seq);
+    h.challenges.add(challenge);
+    return Response.json({ challenge, scope: h.scope });
+  }
+  const body = JSON.parse(init.body);
+  if (!await proven(h, 'forget', body)) return new Response('no', { status: 401 });
+  h.devices.delete(body.id);
+  return Response.json({ paired: false });
+};
+class FakeSocket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  constructor(address) {
+    this.readyState = 0;
+    this.url = new URL(address);
+    this.hub = hubs.get(this.url.host);
+    this.opened();
+  }
+  async opened() {
+    await null;   // its handlers are set after it is made
+    const h = this.hub, q = Object.fromEntries(this.url.searchParams);
+    const ok = h.up && (h === home || await proven(h, 'bus', { ...q, id: q.device }));
+    if (this.readyState === 3) return;
+    if (!ok) { this.readyState = 3; if (this.onclose) this.onclose({ code: 1006 }); return; }
+    this.readyState = 1;
+    h.sockets.push(this);
+    if (this.onopen) this.onopen();
+    this.frame({ op: 'hello', scope: h.scope, methods: SCOPES[h.scope], sendsOnce: h.sendsOnce });
+  }
+  frame(f) { if (this.readyState === 1 && this.onmessage) this.onmessage({ data: JSON.stringify(f) }); }
+  send(text) {
+    const f = JSON.parse(text), h = this.hub;
+    if (f.op === 'subscribe') this.frame({ op: 'subscribed', topics: f.topics });
+    if (f.op !== 'call' || !h.up) return;
+    queueMicrotask(() => {
+      if (!may(h, f.method.replace(/^hub:[^/]+\//, ''))) { this.frame({ op: 'error', id: f.id, error: 'scope may not call ' + f.method }); return; }
+      try { this.frame({ op: 'result', id: f.id, result: answer(h, f.method, f.params) }); } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); }
+    });
+  }
+  close() { this.readyState = 3; }
+}
+const event = (h, type, data, from) => { for (const s of h.sockets) s.frame({ op: 'event', event: { type, data, ...(from ? { hub: from } : {}) } }); };
+function off(h) { h.up = false; for (const s of h.sockets.splice(0)) { s.readyState = 3; if (s.onclose) s.onclose({ code: 1006 }); } }
+
+// ── the browser ───────────────────────────────────────────────────────────
+const kept = new Map();
+/** As much of IndexedDB as one store of records needs. */
+globalThis.indexedDB = { open() {
+  const open = {}, soon = (fn) => queueMicrotask(() => fn && fn());
+  open.result = { createObjectStore() {}, close() {}, transaction() {
+    const tx = {}, done = (result) => { soon(() => soon(() => tx.oncomplete())); return { result }; };
+    tx.objectStore = () => ({ put: (r) => { kept.set(r.id, r); return done(); }, delete: (id) => { kept.delete(id); return done(); }, getAll: () => done([...kept.values()]) });
+    return tx;
+  } };
+  soon(() => { open.onupgradeneeded && open.onupgradeneeded(); open.onsuccess(); });
+  return open;
+} };
+const store = new Map([['hubToken', 'session']]);
+const target = () => ({ addEventListener() {}, removeEventListener() {} });
+globalThis.WebSocket = FakeSocket;
+globalThis.location = { search: '', protocol: 'https:', host: home.host, hostname: home.host, origin: 'https://' + home.host };
+globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => null, createElement: () => ({}) });
+globalThis.window = Object.assign(target(), { isSecureContext: true });
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
+/** Let `ms` pass, with what comes of it. Signing is real, so it takes real
+ *  time, a little of which goes by at each step. */
+async function pass(ms = 0) {
+  for (let left = ms; ; left -= 250) {
+    mock.timers.tick(Math.min(250, Math.max(0, left)));
+    for (let i = 0; i < 3; i++) await new Promise((r) => realTimeout(r, 0));
+    if (left <= 250) break;
+  }
+  for (let i = 0; i < 8; i++) { mock.timers.tick(1); await new Promise((r) => realTimeout(r, 1)); }
+}
+const load = (file) => import(pathToFileURL(path.join(JS, file)));
+
+home.fleet = [row('h1', { lastActivity: NOW - 5000 }), row('h2', { mode: 'responding', ambientState: 'streaming', createdAt: NOW - 9000 })];
+work.fleet = [row('w1', { lastActivity: NOW - 1000 }), row('w2', { lastActivity: NOW - 9000, pendingApproval: { id: 'a', toolName: 'Bash', input: {} } })];
+den.fleet = [row('d1', { mode: 'responding', ambientState: 'streaming', createdAt: NOW - 1000 })];
+home.links = { workpc: { up: true, of: work } };
+
+const bus = await load('bus.js'), others = await load('machines.js'), st = await load('store.js'), side = await load('sidebar.js'), outbox = await load('outbox.js');
+await bus.start();
+await others.start();
+await pass(500);
+const list = (query = {}) => side.shownList(query).sections.map((s) => [s.id, s.rows.map((r) => r.id)]);
+const ids = (query) => list(query).flatMap(([, rows]) => rows).sort().join();
+const link = (h, code = 'good') => `https://${h.host}/m-next/#pair=${code}`;
+const key = (h) => [...bus.machines.values()].find((m) => m.url === 'https://' + h.host).key;
+const called = (h, method) => h.calls.filter((c) => c.method === method);
+
+assert.equal(ids(), 'h1,h2,w1,w2', 'its own and its linked machine\'s, as before');
+assert.equal(st.sessionHub.get('w1'), 'workpc');
+
+// ── pairing ───────────────────────────────────────────────────────────────
+assert.match(await others.add('nonsense'), /whole pairing link/);
+assert.match(await others.add(link(home)), /page comes from/);
+assert.match(await others.add(`https://${work.host}/m-next/`), /no pairing code/);
+assert.match(await others.add(link(work).replace('https', 'http')), /not HTTPS/);
+assert.match(await others.add(link(work, 'used')), /used or has expired/);
+assert.equal(kept.size, 0, 'nothing is kept of a pairing that failed');
+assert.equal(await others.add(link(den)), '');
+await pass(500);
+assert.equal(ids(), 'd1,h1,h2,w1,w2', 'a machine no other hub knows is in the same list');
+assert.equal(side.rowOf('d1').host, 'den', 'and named');
+const [record] = kept.values();
+assert.equal(record.key.extractable, false, 'no script can read the key');
+await assert.rejects(subtle.exportKey('pkcs8', record.key));
+assert.ok(!JSON.stringify([...store]).includes(record.device), 'nothing of it in localStorage');
+const [first] = den.sockets;
+assert.ok(first.url.searchParams.get('proof') && !first.url.searchParams.has('token'));
+
+// ── one session, two ways ─────────────────────────────────────────────────
+assert.equal(await others.add(link(work)), '');
+await pass(500);
+const W = key(work), D = key(den);
+assert.equal(ids(), 'd1,h1,h2,w1,w2', 'reached both ways, there once');
+assert.equal(st.sessionHub.get('w1'), W, 'from its own machine');
+assert.deepEqual(list(), [['needsYou', ['w2']], ['working', ['d1', 'h2']], ['inactive', ['w1', 'h1']]], 'sections together, newest first across machines');
+assert.deepEqual(side.hosts().map((h) => h.name), ['den', 'work'], 'known by its link too, one machine to choose');
+assert.equal(ids({ host: 'work' }), 'w1,w2');
+assert.equal(ids({ host: 'local' }), 'h1,h2');
+// The link's copy of a change does not replace the nearer one.
+event(home, 'sessions.snapshot', row('w1', { label: 'from the link', sparse: false }), 'workpc');
+assert.equal(st.sessions.get('w1').label, 'Agent w1');
+event(work, 'sessions.snapshot', row('w1', { label: 'from itself', sparse: false }));
+await pass(100);
+assert.equal(st.sessions.get('w1').label, 'from itself');
+assert.equal(st.sessions.get('w1').hub, W);
+
+// ── calls go where the session is, under the access given there ───────────
+work.calls.length = home.calls.length = den.calls.length = 0;
+await bus.call(st.qualify('w1', 'sessions.sendMessage'), { sessionId: 'w1' });
+assert.equal(called(work, 'sessions.sendMessage').length, 1);
+await bus.call(st.qualify('d1', 'sessions.sendMessage'), { sessionId: 'd1' });
+assert.equal(called(den, 'sessions.sendMessage').length, 1);
+assert.equal(called(home, 'sessions.sendMessage').length, 0);
+assert.ok(bus.can('launch.spawn', st.sessions.get('d1')) && bus.isOperator(st.sessions.get('d1')));
+assert.ok(!bus.can('launch.spawn', st.sessions.get('w1')) && !bus.isOperator(st.sessions.get('w1')), 'Triage there, whatever it is here');
+assert.ok(bus.can('launch.spawn', st.sessions.get('h1')));
+assert.ok(outbox.repeatable({ s: 'd1', hub: D, tried: Date.now(), once: true }), 'its own machine tells a message by its id');
+assert.ok(!outbox.repeatable({ s: 'w1', hub: '', tried: Date.now(), once: true }), 'only the one that took it the first time');
+assert.ok(!outbox.repeatable({ s: 'w1', hub: 'workpc', at: Date.now() }), 'nothing is said twice over a link');
+await st.setArchived('d1', true);
+assert.equal(called(den, 'sessionArchive.set').length, 1);
+assert.equal(called(home, 'sessionArchive.set').length, 0);
+await pass(3500);
+
+// ── its own machine goes away: the link takes over, and back ──────────────
+work.calls.length = 0;
+off(den);
+await pass(500);
+assert.equal(st.online(st.sessions.get('d1')), false);
+assert.equal(st.online(st.sessions.get('h1')) && st.online(st.sessions.get('w1')), true, 'one that is off does not stop the others');
+assert.equal(ids(), 'd1,h1,h2,w1,w2', 'its sessions stay, read-only');
+den.up = true;
+await pass(3000);
+assert.equal(st.online(st.sessions.get('d1')), true, 'and it is dialled again by itself');
+for (const s of work.sockets.splice(0)) { s.readyState = 3; s.onclose({ code: 1006 }); }
+const dialled = work.asked.length;
+await pass(100);
+assert.equal(st.sessionHub.get('w1'), 'workpc', 'through the link meanwhile');
+assert.equal(st.online(st.sessions.get('w1')), true);
+assert.equal(ids(), 'd1,h1,h2,w1,w2');
+await pass(3000);
+assert.ok(work.asked.length > dialled);
+assert.equal(st.sessionHub.get('w1'), W, 'and from itself once it answers');
+assert.equal(ids(), 'd1,h1,h2,w1,w2');
+
+// ── this page's own machine goes away ─────────────────────────────────────
+off(home);
+await pass(1000);
+assert.equal(st.online(st.sessions.get('w1')) && st.online(st.sessions.get('d1')), true, 'the others work without it');
+assert.equal(st.online(st.sessions.get('h1')), false);
+home.up = true;
+await pass(8000);
+assert.equal(st.online(st.sessions.get('h1')), true);
+assert.equal(ids(), 'd1,h1,h2,w1,w2');
+
+// ── revoked there, paired again, removed ──────────────────────────────────
+den.devices.clear();
+for (const s of den.sockets.splice(0)) { s.readyState = 3; s.onclose({ code: 1006 }); }
+await pass(5000);
+assert.equal(bus.machines.get(D).unpaired, true);
+const quiet = den.asked.length;
+await pass(60000);
+assert.equal(den.asked.length, quiet, 'one that dropped the phone is not asked again');
+assert.equal(await others.add(link(den)), '');
+await pass(500);
+assert.equal(key(den), D, 'paired again, it keeps its place');
+assert.equal(bus.machines.size, 2);
+assert.equal(st.online(st.sessions.get('d1')), true);
+assert.equal(await others.remove(D), '');
+await pass(500);
+assert.equal(den.devices.size, 0, 'it is told to forget the phone');
+assert.equal(ids(), 'h1,h2,w1,w2');
+assert.equal(kept.size, 1);
+
+// ── the views of the machines differ ──────────────────────────────────────
+home.view = 'triage'; home.triage = { pinned: { h1: { at: 1 } } }; home.version = 9;
+event(home, 'sidebar.changed', { version: 9, base: 8 });
+await pass(500);
+assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', ['h2']], ['idle', ['w1']]]);
+
+// ── signed out here: the others are let go ────────────────────────────────
+others.stop();
+await pass(100);
+assert.equal(bus.machines.get(W).connected, false);
+const after = work.asked.length;
+await pass(60000);
+assert.equal(work.asked.length, after);
+console.log('test-mobile-next-machines: ok');
+process.exit(0);

@@ -2,8 +2,8 @@
 // sessions/checkpoints.rs): every change on disk counts, a shell command's and
 // a committed one included. Only Full control may read these; any other
 // pairing keeps the estimate from the tools a turn used (transcript.js).
-import { bus, can, call } from './bus.js';
-import { qualify, isWorking, isBlocked, hubDown } from './store.js';
+import { linkFor, can, call } from './bus.js';
+import { qualify, isWorking, isBlocked, online } from './store.js';
 
 /** Slack for the engine's clock against the transcript's, for a recorded turn
  *  that names no place in the conversation. */
@@ -59,7 +59,7 @@ export function followTurns(sessionId, redraw) {
   const it = {
     turns: null,
     sync(s) {
-      const now = bus.connected && bus.scope.methods.length > 0 && can('sessions.checkpoints') && can('sessions.turnDiff') && !!s && !hubDown(s);
+      const now = !!s && online(s) && linkFor(s).scope.methods.length > 0 && can('sessions.checkpoints', s) && can('sessions.turnDiff', s);
       const working = !!s && (isWorking(s) || isBlocked(s));
       if (now && !ready) read();
       else if (now && busy && !working) { read(); clearTimeout(timer); timer = setTimeout(read, REREAD_MS); }

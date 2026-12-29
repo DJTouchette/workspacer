@@ -9,7 +9,7 @@
 // A message keeps its id (`messageUuid`) for as long as its text. A hub that
 // says `sendsOnce` delivers an id once, so one whose answer was lost is sent
 // again; any other hub might say it twice, so the person decides.
-import { bus, on, can } from './bus.js';
+import { on, can, linkFor, machineKey } from './bus.js';
 import { sessions, hubOf, hubDown, isBlocked, siteAsk, isLive, turnsOf, upToDate, changed, onChange } from './store.js';
 import { send } from './actions.js';
 import { notice } from './ui.js';
@@ -74,10 +74,11 @@ export const isBusy = (id) => busy.has(id);
 
 /** Why nothing goes out to `s` now: 'offline' | 'hub' | 'asks' | 'scope', or ''. */
 export function heldBy(s) {
-  if (!bus.connected || !upToDate()) return 'offline';
+  const hub = hubOf(s), key = machineKey(hub);
+  if (key ? !linkFor(hub).connected : !linkFor('').connected || !upToDate()) return key ? 'hub' : 'offline';
   if (hubDown(s)) return 'hub';
   if (!upToDate(hubOf(s))) return 'offline';
-  if (!can('sessions.sendMessage')) return 'scope';
+  if (!can('sessions.sendMessage', hub)) return 'scope';
   return isLive(s) && (isBlocked(s) || siteAsk(s)) ? 'asks' : '';
 }
 
@@ -87,8 +88,9 @@ function justSent(s) {
   const held = heldBy(s);
   return { now: !held || held === 'asks', over: held === 'asks' };
 }
-/** Can the hub still tell `e` by its id? */
-export const repeatable = (e) => bus.sendsOnce && !e.hub && (!e.tried || (e.once && Date.now() - e.tried < REMEMBERED_MS));
+/** Can the hub still tell `e` by its id? One it runs on itself, and the same as
+ *  took it the first time: a session's machine may be reached another way now. */
+export const repeatable = (e) => linkFor(e.hub).sendsOnce && machineKey(e.hub) === (e.hub || '') && (!e.tried || hubOf(sessions.get(e.s)) === (e.hub || '')) && (!e.tried || (e.once && Date.now() - e.tried < REMEMBERED_MS));
 export const isStale = (e, now = Date.now()) => e.state === 'wait' && !e.now && now - e.at > STALE_MS;
 
 /** Keep `text` for session `id` and send it. False when there is no room. */
@@ -138,7 +140,7 @@ function next(id) {
 }
 const running = new Set();
 export function flush() {
-  if (!entries.length || !bus.connected) return;
+  if (!entries.length) return;
   for (const id of new Set(entries.map((e) => e.s))) if (!running.has(id)) run(id);
 }
 async function run(id) {
@@ -150,13 +152,15 @@ async function run(id) {
 }
 /** Send one. False when the rest has to wait. */
 async function attempt(e) {
+  // Not tried yet: it goes to whichever machine tells of its session now.
+  if (!e.tried) e = { ...e, hub: hubOf(sessions.get(e.s)) || '' };
   const repeats = repeatable(e);
   if (e.tried && !repeats) { patch(e.id, { state: 'unsure', now: false }); changed(e.s); return true; }
   const s = sessions.get(e.s), first = !e.tried;
   const had = saidTimes(turnsOf(s), e.text) + (pendingSends.get(e.s) || []).filter((p) => p.text === e.text).length;
   const steers = !!s && isLive(s) && s.mode === 'responding';
   // Written before it leaves: a page closed on the way knows it was tried.
-  patch(e.id, { tried: e.tried || Date.now(), once: first ? repeats : e.once });
+  patch(e.id, { hub: e.hub || '', tried: e.tried || Date.now(), once: first ? repeats : e.once });
   busy.add(e.id);
   changed(e.s);
   let r;
@@ -181,7 +185,7 @@ async function attempt(e) {
   patch(e.id, { now: false, ...(r.lost && first ? { tried: 0 } : {}), ...(r.why ? { why: r.why } : {}) });
   changed(e.s);
   if (r.final) { patch(e.id, { state: 'unsure' }); return true; }
-  if (!r.lost && bus.connected) {
+  if (!r.lost && linkFor(s).connected) {
     const t = tries.get(e.id) || { n: 0, since: Date.now() };
     t.n++;
     tries.set(e.id, t);
@@ -199,5 +203,7 @@ function notNow() { if (entries.some((e) => e.now)) change(() => { entries = ent
 notNow();
 on('state', (up) => { if (!up) notNow(); });
 on('hello', flush);
+on('other', (m) => { if (!m.connected) notNow(); });
+on('other-open', flush);
 onChange(flush);
 window.addEventListener('storage', (e) => { if (e.key === KEY || e.key === null) { read(); changed(); } });

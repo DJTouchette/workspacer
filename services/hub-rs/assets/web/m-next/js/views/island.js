@@ -3,10 +3,10 @@
 // effort and access pickers, "Continue with…" / "Start fresh from a
 // summary" (native handoff.rs), Changes and a file's diff.
 import { loadTickets } from '../tickets.js';
-import { call, can, isOperator, bus } from '../bus.js';
+import { call, can, isOperator, linkFor, machineName } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, siteAsk, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, online, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
@@ -56,7 +56,7 @@ const prRead = new Map();   // session id -> when its pull request was last aske
  *  session's row then says what it found. Only Full control may ask. */
 function readPr(s) {
   const pr = s.pullRequest;
-  if (!pr || !pr.url || !bus.connected || hubDown(s) || !can('pr.get') || Date.now() - (prRead.get(s.sessionId) || 0) < 60000) return;
+  if (!pr || !pr.url || !online(s) || !can('pr.get', s) || Date.now() - (prRead.get(s.sessionId) || 0) < 60000) return;
   prRead.set(s.sessionId, Date.now());
   call(qualify(s.sessionId, 'pr.get'), { url: pr.url }, 30000).catch(() => { /* the row keeps what was known */ });
 }
@@ -73,7 +73,7 @@ export function openMenu(s, { go }) {
     const c = context(cur);
     // A linked machine's assistant is only read here: no controls.
     const ro = readOnlyLookout(cur);
-    const live = isLive(cur), working = isWorking(cur), op = isOperator() && !hubDown(cur) && !ro;
+    const live = isLive(cur), working = isWorking(cur), op = isOperator(cur) && !hubDown(cur) && !ro;
     const turns = turnsOf(cur);
     const userTurns = turns.filter((t) => t.role === 'user').length;
     const first = turns.find((t) => t.timestamp);
@@ -82,7 +82,7 @@ export function openMenu(s, { go }) {
     const model = modelName(modelOf(cur)) || 'Provider default';
     const provider = providerOf(cur);
     const other = provider === 'codex' ? 'claude' : 'codex';
-    const handoffOk = !ro && ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn') && !!cur.cwd;
+    const handoffOk = !ro && ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn', cur) && !!cur.cwd;
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">
@@ -91,7 +91,7 @@ export function openMenu(s, { go }) {
       <div class="ctx">
         <div class="cl muted"><span>Context · ${esc(model)}</span><span class="r">${c ? `<b>${Math.round(c.pct)}%</b>${c.tokens && c.window ? ` · ${esc(fmtTokens(c.tokens))} / ${esc(fmtTokens(c.window))}` : ''}` : 'unknown'}</span></div>
         <div class="ctxbar">${c ? `<i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i>` : ''}</div>
-        <div class="path muted">${ic('folder', 's12')}<span class="mono">${esc(cur.cwd || '—')}</span>${cur.hub ? `<span class="faint">·</span>${ic('server', 's12')}${esc(cur.hub)}` : ''}</div>
+        <div class="path muted">${ic('folder', 's12')}<span class="mono">${esc(cur.cwd || '—')}</span>${cur.hub ? `<span class="faint">·</span>${ic('server', 's12')}${esc(machineName(cur.hub))}` : ''}</div>
       </div>
       <div class="stats"><div><div class="k">Cost</div><div class="v">${cost.usd != null ? esc(fmtUSD(cost.usd)) + (cost.unpriced ? ' + unpriced' : '') : cost.unpriced ? 'Unpriced' : '—'}</div></div>
         <div><div class="k">Turns</div><div class="v">${userTurns || '—'}</div></div>
@@ -100,7 +100,7 @@ export function openMenu(s, { go }) {
         <button data-tasks${tasks.length ? '' : ' disabled'}>${ic('square-terminal', 's18')}${runningTasks(cur) ? `${runningTasks(cur)} running` : `${tasks.length} task${tasks.length === 1 ? '' : 's'}`}</button>
         <button data-children${kids.length ? '' : ' disabled'}>${ic('bot', 's18')}${kids.length} child${kids.length === 1 ? '' : 'ren'}</button>
         <button data-changes>${ic('file-diff', 's18')}Changes</button>
-        ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
+        ${working && !ro && can('sessions.signal', cur) ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
       ${prRows(cur) && `<div class="group menu">${prRows(cur)}</div>`}
       <div class="group menu">
@@ -110,8 +110,8 @@ export function openMenu(s, { go }) {
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
-        ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
-        ${live && !ro && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
+        ${can('sessionArchive.set', cur) ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
+        ${live && !ro && can('sessions.signal', cur) && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
       ${menuGroups(id, FROM_LIST)}
     </div>`;
@@ -149,7 +149,7 @@ export function openMenu(s, { go }) {
       const now = providerOf(cur) === 'codex' ? act.accessWire('codex', accessOf(cur)) : accessOf(cur);
       const v = await pick('Access', modes.map((m) => ({
         value: m.id, label: m.label, detail: m.detail, on: now === m.id,
-        disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
+        disabled: act.fullAccess(m.id) && !linkFor(cur).scope.fullAccess,
       })));
       if (v) act.setAccess(id, v);
       return;
@@ -176,7 +176,7 @@ export async function openModelPicker(s) {
   // A linked machine's Lookout: its hub refuses a model switch from here.
   if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return; }
   // A stopped session keeps the choice for when it is resumed.
-  if (!(isLive(s) || canResume(s)) || !isOperator() || !act.canSwitch()) {
+  if (!(isLive(s) || canResume(s)) || !isOperator(s) || !act.canSwitch(s)) {
     notice(isLive(s) || canResume(s) ? 'This token cannot switch models' : 'This session cannot be resumed', 'warning');
     return;
   }
@@ -297,10 +297,10 @@ export async function openChanges(s, estimate, base, tab) {
   const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
   if (estimate) {
     filesSheet({ source: 'Estimated from the tools this turn used', rows: [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })),
-      open: can('git.diff') ? (row) => openDiff(s, row.path) : null });
+      open: can('git.diff', s) ? (row) => openDiff(s, row.path) : null });
     return;
   }
-  if (!can('git.status') || !s.cwd) {
+  if (!can('git.status', s) || !s.cwd) {
     filesSheet({ source: 'Reading changes from this phone needs Full control', rows: [], empty: 'Pair it again with Full control, or look on your computer.' });
     return;
   }
@@ -308,7 +308,7 @@ export async function openChanges(s, estimate, base, tab) {
   const [now, branch] = await Promise.all([
     readStatus(s).then((st) => ({ st }), (e) => ({ error: errText(e) })),
     // An older hub cannot compare branches: then there is only the one view.
-    can('git.branchChanges') && can('git.branchDiff')
+    can('git.branchChanges', s) && can('git.branchDiff', s)
       ? call(qualify(s.sessionId, 'git.branchChanges'), { cwd: s.cwd, ...(base ? { base } : {}) }, 30000).catch(() => null) : null,
   ]);
   if (mayWork(s)) { const w = workOf(s); if (now.st) w.st = now.st; w.error = now.error || ''; if (!w.busy) { w.said = null; w.markers = false; } }
@@ -361,7 +361,7 @@ function showChanges(s, now, branch, base) {
     top, bind, source: now.error ? 'Could not read the folder: ' + now.error : st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder',
     rows: files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f })),
     empty,
-    open: can('git.diff') ? (row) => openDiff(s, row.path, row.file, again) : null,
+    open: can('git.diff', s) ? (row) => openDiff(s, row.path, row.file, again) : null,
   });
 }
 async function openBranchDiff(s, commit, file, back) {
@@ -374,11 +374,11 @@ async function openBranchDiff(s, commit, file, back) {
 
 /** A file's uncommitted changes. `file` is its git.status row when known. */
 export async function openDiff(s, path, file, back) {
-  if (!can('git.diff')) { notice('Viewing a diff needs Full control', 'warning'); return; }
+  if (!can('git.diff', s)) { notice('Viewing a diff needs Full control', 'warning'); return; }
   const up = waiting(`<h3 class="mono small">${esc(path)}</h3>`, 'Loading the diff…', 'tall');
   try {
     // Without git.status, only what is not staged can be asked for.
-    const row = file || (can('git.status') ? statusRow(s, await readStatus(s), path) : { unstaged: 'M' });
+    const row = file || (can('git.status', s) ? statusRow(s, await readStatus(s), path) : { unstaged: 'M' });
     const parts = !row ? [] : isNew(row) ? [{ untracked: true }]
       : [column(row.staged) && { staged: true, ...(row.orig_path ? { oldPath: row.orig_path } : {}) }, column(row.unstaged) && {}].filter(Boolean);
     let cut = false;
@@ -409,7 +409,7 @@ export async function openHandoff(s, { fresh, go }) {
     // Only Codex has levels below asking: another agent asks in their place,
     // and they are offered to go on from one of them only.
     const most = target === 'codex' ? RANK[sourceMode] : Math.max(RANK[sourceMode], 0);
-    return modes.filter((m) => RANK[m.id] <= most && (!act.sandboxed(m.id) || act.sandboxed(sourceMode)) && (!act.fullAccess(m.id) || bus.scope.fullAccess));
+    return modes.filter((m) => RANK[m.id] <= most && (!act.sandboxed(m.id) || act.sandboxed(sourceMode)) && (!act.fullAccess(m.id) || linkFor(s).scope.fullAccess));
   };
   const carry = (target) => {
     const ok = accessFor(target).map((m) => m.id);

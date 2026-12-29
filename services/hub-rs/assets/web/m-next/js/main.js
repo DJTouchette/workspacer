@@ -5,10 +5,12 @@
 //   #/                    Sessions        #/new[?cwd=]   New agent
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
+//   #/machines            Other machines this phone is paired with
 //   #/tickets[/<id>]      Ticket changes agents propose
 //   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
-import { bus, start, on as onBus } from './bus.js';
-import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, hubDown } from './store.js';
+import { bus, start, on as onBus, machines } from './bus.js';
+import * as others from './machines.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps, nav } from './ui.js';
@@ -24,6 +26,7 @@ import * as pullView from './views/pull.js';
 import * as newPullView from './views/newpull.js';
 import * as settingsView from './views/settings.js';
 import * as briefsView from './views/briefs.js';
+import * as machinesView from './views/machines.js';
 import { tokenGate, machineGate } from './views/gate.js';
 
 applyTheme();
@@ -56,7 +59,7 @@ nav.go = ctx.go;
 
 function route() {
   closeOverlay();
-  if (bus.machinePaused) { destroy(); viewKey = 'machine'; machineGate(app); return; }
+  if (bus.machinePaused && !machines.size) { destroy(); viewKey = 'machine'; machineGate(app); return; }
   if (!bus.token) { destroy(); viewKey = 'gate'; tokenGate(app); return; }
   const { parts, params, key } = parse();
   if (key === viewKey && view) return;
@@ -76,6 +79,7 @@ function route() {
   else if (head === 'tickets') view = ticketsView.mount(place, ctx, id || '');
   else if (head === 'pr') view = (id === 'new' ? newPullView : pullView).mount(place, ctx, params);
   else if (head === 'settings') view = settingsView.mount(place, ctx);
+  else if (head === 'machines') view = machinesView.mount(place, ctx);
   else if (head === 'briefs') view = briefsView.mount(place, ctx);
   else view = sessionsView.mount(place, ctx);
 }
@@ -101,11 +105,13 @@ onChange((ids) => { if (view && view.update) view.update(ids); });
 function settled(id) {
   if (!bus.connected || !seeded) return false;
   const s = sessions.get(id);
-  if (!s) return !peers.length;
-  return !hubDown(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
+  if (!s) return !peers.length && !machines.size;
+  return online(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
 onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
-onBus('unauthorized', route);
+// The others are used through this page: not without its own machine's say.
+onBus('unauthorized', () => { others.stop(); route(); });
+onBus('hello', () => others.start());
 onBus('paused', route);
 onBus('state', () => { if (!view) route(); });
 onBus('hello', () => changed());
@@ -211,6 +217,7 @@ registerSW();
 route();
 start().then((error) => {
   route();
+  if (bus.token) others.start();
   if (error) document.querySelector('[data-error]')?.replaceChildren(error);
 });
 onBus('open', openPending);

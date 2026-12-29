@@ -10,6 +10,10 @@
 //   'unauthorized' this browser is not (or no longer) paired
 //   'paused'       a machine stop was requested; reconnect is paused
 //   'waking'       a sleep-on-idle host is (probably) cold-starting
+//
+// That is the machine that served this page. Others the phone is paired with
+// have a connection of their own (machines.js) and are reached from here too:
+// `call('hub:@<id>/<method>')`, `can(method, session)`, `linkFor(session)`.
 import { errText } from './util.js';
 
 const listeners = new Map();
@@ -18,7 +22,7 @@ export function on(type, fn) {
   listeners.get(type).add(fn);
   return () => listeners.get(type).delete(fn);
 }
-function emit(type, arg) {
+export function emit(type, arg) {
   for (const fn of listeners.get(type) || []) {
     try { fn(arg); } catch (e) { console.error('[bus]', type, e); }
   }
@@ -29,7 +33,7 @@ const busURL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.h
 // What the hub may send smaller (server/wire.rs; an older hub ignores both and
 // sends plain text): row events in the shape the fleet list has, and larger
 // frames deflated, where this browser can inflate them.
-const canInflate = (() => { try { return !!new DecompressionStream('deflate-raw'); } catch { return false; } })();
+export const canInflate = (() => { try { return !!new DecompressionStream('deflate-raw'); } catch { return false; } })();
 const dialURL = `${busURL}?rows=fleet${canInflate ? '&z=deflate' : ''}`;
 
 // ── pairing ───────────────────────────────────────────────────────────────
@@ -186,21 +190,42 @@ export const bus = {
 /** The disconnected state, in words. */
 export const offlineLabel = () => (bus.waking ? 'Waking remote host…' : bus.away ? 'Not answering' : 'Reconnecting…');
 /** Why nothing answers, once that has lasted a while (`bus.away`); '' before. */
-export function awayText() {
+export function awayText(name = 'Your computer') {
   if (bus.connected || !bus.away) return '';
   if (navigator.onLine === false) return 'This phone is offline.';
   const at = lastHeard && new Date(lastHeard);
   const time = at && at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const day = at && at.toDateString() !== new Date().toDateString() ? at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' : '';
-  return `${at ? `Your computer hasn’t answered since ${day}${time}.` : 'Your computer isn’t answering.'} It may be asleep, or Workspacer may be closed.`;
+  return `${at ? `${name} hasn’t answered since ${day}${time}.` : `${name} isn’t answering.`} It may be asleep, or Workspacer may be closed.`;
 }
 
 /** May this token call `method`? Permissive before hello (older hubs send no
  *  method list); the bus enforces the real boundary either way. */
-export const can = (method) =>
-  !bus.scope.methods.length ||
-  bus.scope.methods.some((p) => p === '*' || p === method || (p.endsWith('.*') && method.startsWith(p.slice(0, -1))));
-export const isOperator = () => !bus.scope.name || bus.scope.name === 'operator';
+export const can = (method, at) => {
+  const { methods } = linkFor(at).scope;
+  return !methods.length || methods.some((p) => p === '*' || p === method || (p.endsWith('.*') && method.startsWith(p.slice(0, -1))));
+};
+export const isOperator = (at) => ['', 'operator'].includes(linkFor(at).scope.name);
+
+// ── other machines this phone is paired with (machines.js) ────────────────
+// To the rest of the page such a machine is a linked one whose name is a key,
+// "@<id>", and what is linked to it is "@<id>:<name>". `at`, here and in
+// `can`: a session, or that name; anything else is this page's own machine.
+/** key -> its connection: {key, name, connected, scope, sendsOnce, opens, call}. */
+export const machines = new Map();
+const NOBODY = { connected: false, scope: { name: 'none', methods: ['-'], fullAccess: false }, sendsOnce: false, opens: 0, call: () => Promise.reject(new Error('offline')) };
+const KEY = /^(@[0-9a-f]{8})(?::(.+))?$/;
+/** The key of the machine that answers for `at`, '' for this page's own. */
+export const machineKey = (at) => (KEY.exec(typeof at === 'string' ? at : (at && at.hub) || '') || [])[1] || '';
+export const linkFor = (at) => { const key = machineKey(at); return key ? machines.get(key) || NOBODY : bus; };
+/** `method` as asked of the machine that answers for `at` itself. */
+export const ownMethod = (at, method) => { const key = machineKey(at); return key ? `hub:${key}/${method}` : method; };
+/** What people call the machine a session's `hub` names. */
+export function machineName(hub) {
+  const [, key, linked] = KEY.exec(hub || '') || [];
+  return !key ? hub || '' : linked || (machines.get(key) || {}).name || 'another machine';
+}
+const AWAY = /^hub:(@[0-9a-f]{8})(?::([^/]+))?\/(.+)$/;
 
 // ── machine power (a node that was asked to stop) ────────────────────────
 const machinePauseKey = 'wks.machine.paused:' + busURL;
@@ -259,6 +284,8 @@ export const SEND_ANSWER_MS = 425000;
 export const SPAWN_ANSWER_MS = 365000;
 
 export function call(method, params, timeoutMs) {
+  const [, key, linked, bare] = AWAY.exec(method) || [];
+  if (key) return (machines.get(key) || NOBODY).call(linked ? `hub:${linked}/${bare}` : bare, params, timeoutMs);
   return new Promise((resolve, reject) => {
     if (bus.machinePaused || !isOpen(ws)) return reject(new Error('offline'));
     const sock = ws, sentAt = Date.now(), key = sock.first && readKey(method, params || {});
@@ -517,7 +544,7 @@ function arrived(sock, data) {
     } finally { waiting--; }
   });
 }
-const inflate = (bytes) =>
+export const inflate = (bytes) =>
   new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
 function received(text) {
   // Any frame proves the socket: the spare handshakes are not needed.

@@ -1,8 +1,8 @@
 // Messages that wait for a session's turn to end (native
 // sessions/message_queue.rs). The hub holds and sends them, the same queue on
 // every screen; the row says what is in it and this asks for changes.
-import { bus, can, call } from '../bus.js';
-import { qualify, readOnlyLookout, hubDown, isWorking, isLive, isPaused } from '../store.js';
+import { can, call } from '../bus.js';
+import { qualify, readOnlyLookout, online, isWorking, isLive, isPaused } from '../store.js';
 import { esc, ic, errText, oneLine } from '../util.js';
 import { notice, ask } from '../ui.js';
 import { askText } from './transcript.js';
@@ -16,7 +16,7 @@ const of = (s) => ({
 export function queueHtml(s) {
   const { entries, paused, error, unsure, atReset } = of(s), n = entries.length;
   if (readOnlyLookout(s) || (!n && !unsure)) return '';
-  const may = (m) => bus.connected && !hubDown(s) && can('sessions.queue' + m);
+  const may = (m) => online(s) && can('sessions.queue' + m, s);
   const button = (act, id, icon, label) => `<button class="ibtn sm" data-queue="${act}" data-id="${esc(id)}" aria-label="${label}">${ic(icon, 's16')}</button>`;
   // One held message has its two buttons in the heading.
   const each = !(paused && n === 1);
@@ -41,7 +41,7 @@ export async function queueClick(button, s) {
   try { await call(qualify(id, 'sessions.queue' + method), { sessionId: id, ...params }, 60000); }
   catch (e) { button.disabled = false; notice(`Could not ${what}: ${errText(e)}`, 'error'); }
 }
-export const canQueue = (s) => bus.connected && !hubDown(s) && !readOnlyLookout(s) && can('sessions.queueAdd');
+export const canQueue = (s) => online(s) && !readOnlyLookout(s) && can('sessions.queueAdd', s);
 /** Leave `text` for when the turn ends. Resolves true when the hub has it. */
 export async function enqueue(id, text) {
   try { await call(qualify(id, 'sessions.queueAdd'), { sessionId: id, text }); return true; }

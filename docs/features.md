@@ -108,6 +108,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Feature | What it does | State |
 |---|---|---|
 | Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs, stage, commit, push and pull, and open pull requests, read their checks and comments, and reply. No terminal, and nothing is discarded or restored from it | Working |
+| Several machines on the phone | Pair the phone page with each machine's hub: one list, the machine's name on each session, and one that is off does not stop the others. No link between the hubs is needed. Needs HTTPS. Projects, jobs, tickets, history and starting sessions stay with the machine the page comes from | Working (not yet checked on a real phone) |
 | Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. On the new page (`/m-next`), also sound, quiet hours and muting a session, for that phone only. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
 | Sharing | Off by default. Settings → Remote shares the hub over Tailscale HTTPS. See [remote-sharing-security.md](remote-sharing-security.md) | Working |
 | Pairing | A link or QR code that works once, within ten minutes. Each device is listed and can be revoked | Working |
