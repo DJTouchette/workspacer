@@ -64,9 +64,9 @@ function route() {
   const place = document.createElement('div');
   app.replaceChildren(place);
   if (head === 's' && id && sub === 'a' && agent) view = childView.mount(place, ctx, id, agent);
-  else if (head === 's' && id) view = chatView.mount(place, ctx, id);
+  else if (head === 's' && id) view = chatView.mount(place, ctx, id, params);
   else if (head === 'new') view = newView.mount(place, ctx, params);
-  else if (head === 'history') view = historyView.mount(place, ctx);
+  else if (head === 'history') view = historyView.mount(place, ctx, params);
   else if (head === 'projects') view = projectsView.mount(place, ctx);
   else if (head === 'jobs') view = jobsView.mount(place, ctx);
   else if (head === 'tickets') view = ticketsView.mount(place, ctx, id || '');

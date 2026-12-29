@@ -188,6 +188,8 @@ pub(in crate::ui) struct Extras {
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
+    /// This install's hub runs as a service, not in this process.
+    pub hub_service: bool,
     /// No address was given: what to offer while no hub answers here.
     pub start_local: Option<super::start_local::StartLocal>,
     /// The data folder and whether an import is already recorded there, when
@@ -199,6 +201,11 @@ pub(in crate::ui) struct Extras {
     pub electron_import_error: String,
     pub keep_running: std::rc::Rc<std::cell::Cell<bool>>,
     pub upload_receipt: u64,
+    /// Attachments not yet at the hub, by session; the first is on its way
+    /// once `upload_out`.
+    pub uploads:
+        std::collections::VecDeque<(String, wks_native::sessions::attachments::AttachmentSource)>,
+    pub upload_out: bool,
     pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
@@ -542,12 +549,15 @@ impl Extras {
             confirm_end: None,
             resume: None,
             local_paths: false,
+            hub_service: false,
             start_local: None,
             electron_import: None,
             electron_import_requested: false,
             electron_import_error: String::new(),
             keep_running: Default::default(),
             upload_receipt: 0,
+            uploads: Default::default(),
+            upload_out: false,
             attachments: HashMap::new(),
             attachment_sizes: HashMap::new(),
             slash_cursor: None,
@@ -830,6 +840,9 @@ impl Workspace {
         self.settings.keep_running = keep_running.get();
         self.extras.keep_running = keep_running;
     }
+    pub fn configure_hub_service(&mut self, service: bool) {
+        self.extras.hub_service = service;
+    }
     /// Offer Settings → About's "Import from the Electron app" for the data
     /// folder this install owns.
     pub fn configure_electron_import(&mut self, offer: Option<(std::path::PathBuf, bool)>) {
@@ -896,6 +909,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !screen.of_session()
+            && self.ask_window(window, cx, move |this, window, cx| {
+                this.open_feature(screen, window, cx)
+            })
+        {
+            return;
+        }
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
@@ -1024,12 +1044,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.sync_file_viewer(next, window, cx);
-        self.sync_archive(next, cx);
+        if self.owns_window() {
+            self.sync_archive(next, cx);
+        }
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         self.sync_assistant_name(next, window, cx);
         self.close_settled_alerts(next);
-        if self.settings.notifications
+        if self.owns_window()
+            && self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected
             && !window.is_window_active()
@@ -1490,6 +1513,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = session.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.resume_session(&asked, window, cx)
+        }) {
+            return;
+        }
         if self.requested_session.is_some() {
             return;
         }

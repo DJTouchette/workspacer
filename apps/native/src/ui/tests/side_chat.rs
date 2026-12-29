@@ -1,0 +1,590 @@
+//! A chat beside the window's first one: what it does itself, what it leaves
+//! to the window's workspace.
+use super::*;
+use std::collections::BTreeSet;
+use wks_native::shell::ui_requests::{Intent, Request};
+
+/// Draws the side chat, inside the actions of the window's workspace when
+/// `around` is set, the way the window's shell will be around it.
+struct Host {
+    owner: Entity<Workspace>,
+    chat: Entity<Workspace>,
+    around: bool,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = div().size_full();
+        let shell = if self.around {
+            self.owner
+                .update(cx, |owner, cx| owner.chat_keys(shell, cx))
+        } else {
+            shell
+        };
+        shell.child(self.chat.clone())
+    }
+}
+
+struct Side {
+    owner: Entity<Workspace>,
+    chat: Entity<Workspace>,
+    owner_commands: tokio::sync::mpsc::Receiver<Command>,
+    chat_commands: tokio::sync::mpsc::Receiver<Command>,
+    // Held so the controllers' channels stay open.
+    _updates: [tokio::sync::watch::Sender<Arc<View>>; 2],
+}
+
+/// The window's workspace, on session "a", and a side chat on "b". `path` is
+/// where the window keeps its settings.
+fn side(
+    cx: &mut TestAppContext,
+    path: Option<std::path::PathBuf>,
+    around: bool,
+) -> (Side, VisualTestContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        bind_keys(cx);
+    });
+    let mut made = None;
+    let window = cx.add_window(|window, cx| {
+        let (controller, owner_commands, first) = Controller::test_channels();
+        let owner = cx.new(|cx| {
+            let mut owner = Workspace::new(controller, false, window, cx);
+            let settings = wks_native::shell::navigation::Settings {
+                reduce_motion: true,
+                simplified_chat: false,
+                ..Default::default()
+            };
+            owner.configure_settings(settings, path, "hub".into(), window, cx);
+            owner
+        });
+        let (controller, chat_commands, second) = Controller::test_channels();
+        let shared = owner.read(cx).shared();
+        let chat =
+            cx.new(|cx| Workspace::new_side_chat(&owner, shared, controller, false, window, cx));
+        owner.update(cx, |owner, _| owner.adopt_side_chat(&chat));
+        for (workspace, id) in [(&owner, "a"), (&chat, "b")] {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(state(id)), window, cx)
+            });
+        }
+        let host = cx.new(|_| Host {
+            owner: owner.clone(),
+            chat: chat.clone(),
+            around,
+        });
+        made = Some(Side {
+            owner,
+            chat,
+            owner_commands,
+            chat_commands,
+            _updates: [first, second],
+        });
+        Root::new(host, window, cx)
+    });
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.run_until_parked();
+    let mut side = made.unwrap();
+    while side.owner_commands.try_recv().is_ok() {}
+    while side.chat_commands.try_recv().is_ok() {}
+    (side, visual)
+}
+
+/// Handled by every chat, for the session it shows.
+const CHAT: &[&str] = &[
+    "SendMessage",
+    "ComposerEnter",
+    "SendNow",
+    "QueueMessage",
+    "SlashUp",
+    "SlashDown",
+    "SlashAccept",
+    "SlashEnter",
+    "SlashClose",
+    "RefUp",
+    "RefDown",
+    "RefAccept",
+    "RefEnter",
+    "RefClose",
+    "AllowPending",
+    "DenyPending",
+    "FocusComposer",
+    "QuoteSelection",
+    "NormalMode",
+    "ShowConversation",
+    "ShowChanges",
+    "ShowSessionDetails",
+    "ShowModel",
+    "PageUp",
+    "PageDown",
+    "OpenEditor",
+    "ToggleTerminal",
+    "FindInChat",
+    "FindOlder",
+    "FindNewer",
+];
+
+/// Handled by the window's own workspace, wherever the keyboard is.
+const WINDOW: &[&str] = &[
+    "CreateSession",
+    "NextSession",
+    "PreviousSession",
+    "NextWaiting",
+    "Refresh",
+    "ShowProjects",
+    "ShowSettings",
+    "ShowHistory",
+    "ShowSetup",
+    "ShowDesignSystem",
+    "ShowJobs",
+    "ShowHosts",
+    "ShowTickets",
+    "ShowPullRequests",
+    "Search",
+    "OpenProject",
+    "FirstItem",
+    "LastItem",
+    "CycleTheme",
+    "ToggleVim",
+    "CycleProvider",
+    "ZoomIn",
+    "ZoomOut",
+    "ZoomReset",
+    "ToggleBrowser",
+    "SwitchSession",
+    "SearchEnter",
+];
+
+/// Handled by the card, menu or viewer that is open, or by the app itself.
+const ELSEWHERE: &[&str] = &[
+    "ModelMenuClose",
+    "QueueEditSave",
+    "QueueEditCancel",
+    "SubmitAsyncAnswers",
+    "SubmitAnswers",
+    "AnswerEnter",
+    "ViewerTab",
+    "ViewerToggleSource",
+    "ViewerFind",
+    "ViewerSave",
+    "PickCancel",
+    "Quit",
+];
+
+fn names(of: &[&[&'static str]]) -> BTreeSet<String> {
+    of.concat().into_iter().map(str::to_owned).collect()
+}
+
+/// The app's own actions a focused `workspace` would take.
+fn taken(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> BTreeSet<String> {
+    visual.update(|window, cx| window.focus(&workspace.read(cx).focus));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window
+            .available_actions(cx)
+            .iter()
+            .filter_map(|action| action.name().strip_prefix("native::").map(str::to_owned))
+            .filter(|name| name != "Quit")
+            .collect()
+    })
+}
+
+/// A new action has to be put on one of the lists: a side chat's keys must
+/// never quietly do nothing, or act on the first chat.
+#[gpui::test]
+fn every_action_belongs_to_a_chat_or_to_the_window(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let all: BTreeSet<String> = visual.update(|_, cx| {
+        cx.all_action_names()
+            .iter()
+            .filter_map(|name| name.strip_prefix("native::").map(str::to_owned))
+            .collect()
+    });
+    assert_eq!(all, names(&[CHAT, WINDOW, ELSEWHERE]));
+    assert_eq!(all.len(), CHAT.len() + WINDOW.len() + ELSEWHERE.len());
+    assert_eq!(taken(&side.chat, &mut visual), names(&[CHAT]));
+}
+
+#[gpui::test]
+fn the_window_takes_every_chat_and_window_action(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    assert_eq!(taken(&workspace, &mut visual), names(&[CHAT, WINDOW]));
+}
+
+/// A key the side chat passes on goes to its text field, never to the first
+/// chat, whose draft stays unsent.
+#[gpui::test]
+fn a_key_a_side_chat_passes_on_never_reaches_the_first_chat(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, true);
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            // At work, so Tab there would queue its draft.
+            let mut busy = state("a");
+            Arc::make_mut(&mut busy.sessions.roster)[0].mode = Some("responding".into());
+            this.update_view(Arc::new(busy), window, cx);
+            this.settings.enter_sends = true;
+            this.composer
+                .update(cx, |input, cx| input.set_value("for a", window, cx));
+            cx.notify();
+        });
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx))
+        });
+    });
+    visual.run_until_parked();
+    // Nothing to send in the side chat, nothing to queue or to complete.
+    for keys in ["enter", "tab", "ctrl-enter", "up", "escape"] {
+        visual.simulate_keystrokes(keys);
+    }
+    let sent = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        std::iter::from_fn(|| commands.try_effect().ok())
+            .filter_map(|command| match command {
+                Command::Act { session, .. } => Some(session.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(sent(&mut side.owner_commands).is_empty());
+    assert!(sent(&mut side.chat_commands).is_empty());
+    // What is typed in the side chat goes to its own session.
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer.update(cx, |input, cx| {
+                input.set_value("for b", window, cx);
+                input.focus(window, cx)
+            })
+        })
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    assert_eq!(sent(&mut side.chat_commands), ["b"]);
+    assert!(sent(&mut side.owner_commands).is_empty());
+    side.owner.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value().as_ref(), "for a")
+    });
+}
+
+/// Ctrl+F in a side chat looks through that chat, and closing its bar leaves
+/// the words another chat marked.
+#[gpui::test]
+fn a_side_chat_has_its_own_find_bar(cx: &mut TestAppContext) {
+    use gpui_component::text::TextMarks;
+    let (side, mut visual) = side(cx, None, true);
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx))
+        })
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("find-bar").is_some());
+    let painted: std::rc::Rc<std::cell::RefCell<_>> = Default::default();
+    visual.update(|_, cx| {
+        cx.set_global(TextMarks {
+            find: std::rc::Rc::new(|_| Vec::new()),
+            background: gpui::red(),
+            painted: painted.clone(),
+        })
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    visual.update(|window, _| window.clear_debug_bounds());
+    side.chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("find-bar").is_none());
+    visual.update(|_, cx| {
+        let marks = cx.global::<TextMarks>();
+        assert!(std::rc::Rc::ptr_eq(&marks.painted, &painted));
+    });
+}
+
+/// Settings are the window's: a side chat follows them, and one it changes is
+/// saved there, once, with everything else in the file kept.
+#[gpui::test]
+fn a_side_chat_follows_the_windows_settings_and_saves_none(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!("native-side-chat-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let (side, mut visual) = side(cx, Some(path.clone()), false);
+    visual.update(|window, cx| {
+        side.owner.update(cx, |this, cx| {
+            this.set_appearance(Appearance::ALL[1], window, cx);
+            this.settings.text_size = 18;
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    side.chat.read_with(&visual, |this, _| {
+        assert_eq!(this.appearance, Appearance::ALL[1]);
+        assert_eq!(this.settings.text_size, 18);
+        assert_eq!(this.project_scope, "hub");
+    });
+    assert!(!path.exists());
+    side.chat.update(&mut visual, |this, cx| {
+        this.settings.tool_rail = !this.settings.tool_rail;
+        this.save_settings(cx);
+    });
+    visual.run_until_parked();
+    let rail = side
+        .chat
+        .read_with(&visual, |this, _| this.settings.tool_rail);
+    side.owner.read_with(&visual, |this, _| {
+        assert_eq!(this.settings.tool_rail, rail);
+        assert_eq!(this.settings.text_size, 18);
+    });
+    assert!(path.exists());
+    // Closing it writes nothing: the window may have changed them since.
+    std::fs::remove_file(&path).unwrap();
+    let Side { chat, owner, .. } = side;
+    visual.update(|window, cx| {
+        let empty = cx.new(|_| Empty);
+        window.replace_root(cx, |window, cx| Root::new(empty, window, cx));
+    });
+    let gone = chat.downgrade();
+    drop(chat);
+    visual.run_until_parked();
+    assert!(gone.upgrade().is_none(), "the side chat is closed");
+    assert!(!path.exists());
+    drop(owner);
+}
+
+struct Empty;
+impl Render for Empty {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Pages about its session are its own; every other page, and New session,
+/// are the window's.
+#[gpui::test]
+fn a_side_chat_leaves_the_windows_pages_to_the_window(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let screens = |visual: &VisualTestContext| {
+        [&side.owner, &side.chat].map(|w| w.read_with(visual, |this, _| this.screen))
+    };
+    let mut open = |screen: Screen| {
+        visual.update(|window, cx| {
+            side.chat
+                .update(cx, |this, cx| this.open_feature(screen, window, cx))
+        });
+        visual.run_until_parked();
+        screens(&visual)
+    };
+    assert_eq!(
+        open(Screen::Session),
+        [Screen::Conversation, Screen::Session]
+    );
+    assert_eq!(open(Screen::Jobs), [Screen::Jobs, Screen::Session]);
+    assert_eq!(
+        open(Screen::Conversation),
+        [Screen::Jobs, Screen::Conversation]
+    );
+    visual.update(|window, cx| {
+        side.chat
+            .update(cx, |this, cx| this.show_new_session(window, cx))
+    });
+    visual.run_until_parked();
+    assert!(side.owner.read_with(&visual, |this, _| this.new_session));
+    assert!(!side.chat.read_with(&visual, |this, _| this.new_session));
+}
+
+/// The hub's requests to the app and its alerts are answered once, by the
+/// window.
+#[gpui::test]
+fn a_side_chat_answers_no_request_to_the_app(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    let asked = |id: &str| {
+        let mut view = state(id);
+        view.shell.ui_requests = vec![Request {
+            number: 1,
+            intent: Intent::OpenGuide,
+            payload: serde_json::Value::Null,
+        }];
+        // A session that now waits for the user, with the window behind.
+        Arc::make_mut(&mut view.sessions.roster)[0].approval =
+            Some(wks_native::wire::dto::session::approval(
+                &serde_json::json!({"toolName": "Bash", "toolInput": {"command": "ls"}}),
+            ));
+        Arc::new(view)
+    };
+    features::POSTED_ALERTS.take();
+    visual.deactivate_window();
+    visual.update(|window, cx| {
+        for (workspace, id) in [(&side.owner, "a"), (&side.chat, "b")] {
+            workspace.update(cx, |this, cx| this.update_view(asked(id), window, cx));
+        }
+    });
+    visual.run_until_parked();
+    let consumed = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|c| matches!(c, Command::ConsumeUiRequest(_)))
+            .count()
+    };
+    assert_eq!(consumed(&mut side.owner_commands), 1);
+    assert_eq!(consumed(&mut side.chat_commands), 0);
+    assert_eq!(features::POSTED_ALERTS.take().len(), 1);
+    side.chat.read_with(&visual, |this, _| {
+        assert!(this.extras.open_alerts.is_empty());
+        assert!(this.away_timer.is_none());
+    });
+}
+
+/// One of them writes down when a session's turns ended, never both: the one
+/// that shows it.
+#[gpui::test]
+fn the_turns_of_a_session_are_kept_once(cx: &mut TestAppContext) {
+    let (side, visual) = side(cx, None, false);
+    let keeps = |workspace: &Entity<Workspace>, id: &str| {
+        workspace.read_with(&visual, |this, cx| this.keeps_turns_of(id, &this.view, cx))
+    };
+    assert!(keeps(&side.owner, "a") && !keeps(&side.chat, "a"));
+    assert!(keeps(&side.chat, "b") && !keeps(&side.owner, "b"));
+}
+
+/// `id`'s view, where `session` has `shell` and those in `ended` are over.
+fn with_shell(id: &str, session: &str, shell: Option<&str>, ended: &[&str]) -> Arc<View> {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let mut view = state(id);
+    view.sessions.terminals.insert(
+        session.into(),
+        Terminal {
+            agent: session.into(),
+            shell: shell.map(str::to_owned),
+            status: match shell {
+                Some(_) => Status::Live,
+                None => Status::Exited,
+            },
+            ..Default::default()
+        },
+    );
+    view.sessions.ended_shells = Arc::new(ended.iter().map(|id| (*id).to_owned()).collect());
+    Arc::new(view)
+}
+
+/// The shells and endings last told to a connection since the last look, and
+/// how often it was told.
+fn tracked(
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) -> (usize, Vec<(String, String)>, Vec<String>) {
+    use wks_native::sessions::terminal::Command as T;
+    let mut told = (0, vec![], vec![]);
+    while let Ok(command) = commands.try_recv() {
+        if let Command::Terminal(T::Track { shells, ended }) = command {
+            told = (
+                told.0 + 1,
+                shells.into_iter().collect(),
+                ended.iter().cloned().collect(),
+            );
+        }
+    }
+    told
+}
+
+/// A shell started, restarted or ended in one chat is known to every other
+/// connection of the window, and an old answer never undoes it.
+#[gpui::test]
+fn every_chat_knows_the_shells_of_the_others(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    fn show(chat: &Entity<Workspace>, visual: &mut VisualTestContext, view: Arc<View>) {
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    }
+    let list = |shells: &[(&str, &str)]| {
+        shells
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let same = |visual: &VisualTestContext, side: &Side| {
+        let owner = side
+            .owner
+            .read_with(visual, |this, _| this.known_shells().clone());
+        side.chat
+            .read_with(visual, |this, _| *this.known_shells() == owner)
+    };
+    let (owner, chat) = (side.owner.clone(), side.chat.clone());
+    show(&chat, &mut visual, with_shell("b", "b", Some("s1"), &[]));
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (1, list(&[("b", "s1")]), vec![])
+    );
+    // Restarted there; what the window's connection still says of the shell
+    // before is old, whether it lives or has just ended.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", Some("s2"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (1, list(&[("b", "s2")]), vec!["s1".to_owned()])
+    );
+    show(&owner, &mut visual, with_shell("a", "b", Some("s1"), &[]));
+    show(&owner, &mut visual, with_shell("a", "b", None, &["s1"]));
+    assert!(same(&visual, &side));
+    // Nobody was told anything twice, nor its own news.
+    assert_eq!(tracked(&mut side.owner_commands).0, 0);
+    assert_eq!(tracked(&mut side.chat_commands).0, 0);
+    // One the window started goes the other way.
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "a", Some("t1"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.chat_commands),
+        (1, list(&[("a", "t1"), ("b", "s2")]), vec!["s1".to_owned()])
+    );
+    // Ended, and a late word of it does not bring it back.
+    show(
+        &chat,
+        &mut visual,
+        with_shell("b", "b", None, &["s1", "s2"]),
+    );
+    show(
+        &owner,
+        &mut visual,
+        with_shell("a", "b", Some("s2"), &["s1"]),
+    );
+    assert_eq!(
+        tracked(&mut side.owner_commands),
+        (
+            1,
+            list(&[("a", "t1")]),
+            vec!["s1".to_owned(), "s2".to_owned()]
+        )
+    );
+    assert!(same(&visual, &side));
+}
+
+/// The folder of a session started from a side chat is recorded by the
+/// window's connection, which writes the registry for the whole window.
+#[gpui::test]
+fn the_window_records_the_folder_a_side_chat_started_in(cx: &mut TestAppContext) {
+    let (mut side, mut visual) = side(cx, None, false);
+    let touches = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|c| {
+                use wks_native::requests::{ContextRequest, WorkspaceRequest};
+                matches!(
+                    c,
+                    Command::Request(ContextRequest::Workspace(
+                        WorkspaceRequest::TouchProject { .. }
+                    ))
+                )
+            })
+            .count()
+    };
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.touch_project("/work/b".into(), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(touches(&mut side.owner_commands), 1);
+    assert_eq!(touches(&mut side.chat_commands), 0);
+}

@@ -53,6 +53,8 @@ pub(crate) enum Step {
     Ended(String, Result<Value>),
     /// A page of a recording, already handed to the player.
     Page,
+    /// An element, already handed to the pane.
+    Picked,
     Recordings(Result<Value>),
     Deleted(Result<Value>),
 }
@@ -282,6 +284,29 @@ impl ControllerLoop {
                 });
             }
             Command::Input { session } => self.send_browser_input(&session),
+            Command::Pick {
+                session,
+                at: (x, y),
+                full,
+                reply,
+            } => {
+                let backend = self.backend.clone();
+                let epoch = self.epoch;
+                self.push_in_flight(Box::pin(async move {
+                    let picked = backend
+                        .call(
+                            methods::BROWSER_PICK,
+                            json!({"sessionId": session, "x": x, "y": y, "picture": full}),
+                        )
+                        .await;
+                    let _ = reply.try_send(match picked {
+                        Ok(picked) => dto::picked(&picked)
+                            .ok_or_else(|| "The hub did not say what is there.".to_owned()),
+                        Err(error) => Err(error.to_string()),
+                    });
+                    Completion::Browser(epoch, Step::Picked)
+                }));
+            }
             Command::DecideSite {
                 session,
                 id,
@@ -490,7 +515,7 @@ impl ControllerLoop {
                 }
                 self.refuse(&session, error);
             }
-            Step::Page => {}
+            Step::Page | Step::Picked => {}
             Step::Recordings(result) => {
                 self.browsers.recordings_busy = false;
                 match result {

@@ -26,6 +26,7 @@ pub(super) mod session_menu;
 pub(super) mod session_refs;
 pub(super) mod session_tools;
 pub(super) mod shared_sidebar;
+pub(super) mod shells;
 pub(super) mod sidebar;
 pub(super) mod slash;
 pub(super) mod suggestions;

@@ -466,6 +466,29 @@ async fn the_built_in_browser_shows_a_board_and_holds_it_in() {
     .unwrap();
     assert!(open.ends_with("\"The shop\""), "{open}");
 
+    // The user points at their own pages, whose key is in the address.
+    for page in ["all", "design"] {
+        let opened = owner.call("boards.open", json!({"page":page})).await;
+        let url = opened.unwrap()["url"].as_str().unwrap().to_owned();
+        let key = url.split('/').nth(3).unwrap();
+        owner
+            .call("browser.navigate", json!({"sessionId":"_you","url":url}))
+            .await
+            .unwrap();
+        let from = std::time::Instant::now();
+        let picked = loop {
+            let pick = json!({"sessionId":"_you","x":60,"y":60,"picture":true});
+            match owner.call("browser.pick", pick).await {
+                Ok(picked) => break picked,
+                // Not drawn yet.
+                Err(error) => assert!(from.elapsed().as_secs() < 10, "{error}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert!(!picked.to_string().contains(key), "{picked}");
+        assert!(picked["url"].as_str().unwrap().ends_with("/hidden"));
+    }
+
     let html = format!(
         r#"<p id="out">start</p><script>
 const say = t => {{ out.textContent += ' ' + t; }};

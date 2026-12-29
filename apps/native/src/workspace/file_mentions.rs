@@ -95,7 +95,7 @@ pub fn token_end(draft: &str, token: &Token, cursor: usize, after: Option<&str>)
         // `copy(1)` keeps the bracket it opened.
         let unopened = |open: char| name.matches(last).count() > name.matches(open).count();
         let ends = match last {
-            ',' | ';' | ':' | '!' | '?' => true,
+            ',' | ';' | ':' | '!' | '?' | '.' | '"' | '\'' | '`' => true,
             ')' => unopened('('),
             ']' => unopened('['),
             _ => false,
@@ -222,6 +222,8 @@ mod tests {
         assert_eq!(replaced("@\"my é|té\nx\""), "@\"my été");
         assert_eq!(replaced("(@src/ma|in.rs), then"), "@src/main.rs");
         assert_eq!(replaced("@app/(gr|oup)?!"), "@app/(group)");
+        assert_eq!(replaced("look at @ma|."), "@ma");
+        assert_eq!(replaced("say \"@ma|\""), "@ma");
         assert_eq!(replaced("@app/[i|d]]"), "@app/[id]");
     }
 

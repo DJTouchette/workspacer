@@ -105,14 +105,27 @@ fn inflate(bytes: &[u8]) -> Option<String> {
     (read as u64 <= limit).then_some(text)
 }
 
+/// Finds a hub's address by a folder of this machine's.
+pub type Locate = fn(&std::path::Path) -> Option<String>;
+
 #[derive(Clone)]
 pub struct Config {
     pub url: String,
     pub token: Option<String>,
     pub call_timeout: Duration,
+    /// Where the hub is now, asked before each dial, for one that may come
+    /// back at another address. `None` from it means it is not there: what
+    /// answers at its last address may be anyone, so it gets no credential.
+    pub locate: Option<(Locate, std::path::PathBuf)>,
 }
 
 impl Config {
+    fn address(&self) -> Option<String> {
+        match &self.locate {
+            Some((find, at)) => find(at),
+            None => Some(self.url.clone()),
+        }
+    }
     pub fn new(url: String, token: Option<String>) -> Result<Self> {
         let parsed = url::Url::parse(&url).map_err(|_| anyhow!("Invalid hub URL"))?;
         if !matches!(parsed.scheme(), "ws" | "wss") || parsed.host_str().is_none() {
@@ -137,6 +150,7 @@ impl Config {
             url,
             token,
             call_timeout: CALL_TIMEOUT,
+            locate: None,
         })
     }
 }
@@ -439,7 +453,9 @@ async fn run(
         if detached {
             continue;
         }
-        let mut request = match dial_url(&config.url).into_client_request() {
+        let address = config.address();
+        let url = address.as_deref().unwrap_or(&config.url);
+        let mut request = match dial_url(url).into_client_request() {
             Ok(r) => r,
             Err(_) => return,
         };
@@ -454,10 +470,12 @@ async fn run(
             max_frame_size: Some(MAX_FRAME_BYTES),
             ..Default::default()
         };
-        let dial = timeout(
-            Duration::from_secs(10),
-            connect_async_with_config(request, Some(limits), true),
-        );
+        let dial = timeout(Duration::from_secs(10), async {
+            if address.is_none() {
+                return Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into());
+            }
+            connect_async_with_config(request, Some(limits), true).await
+        });
         tokio::pin!(dial);
         let result = loop {
             tokio::select! {

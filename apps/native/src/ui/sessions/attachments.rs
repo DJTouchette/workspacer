@@ -24,6 +24,10 @@ impl Workspace {
         let state = &next.sessions.upload;
         if state.request.is_some() && !state.loading && state.number > self.extras.upload_receipt {
             self.extras.upload_receipt = state.number;
+            if self.extras.upload_out {
+                self.extras.upload_out = false;
+                self.extras.uploads.pop_front();
+            }
             if let Some(error) = &state.error {
                 self.extras.notice = format!("Attachment failed: {error}");
             } else if let Some(SessionsRequest::Upload { session, .. }) = &state.request
@@ -39,6 +43,11 @@ impl Workspace {
                     .or_default()
                     .push((name.clone(), file.path.clone()));
             }
+        }
+        if !self.extras.uploads.is_empty() {
+            // After this update: the request changes the view being taken in.
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.next_upload(cx)));
         }
         let fresh = self.receipts.fresh.clone();
         for receipt in &fresh {
@@ -82,6 +91,31 @@ impl Workspace {
         }
     }
 
+    /// Upload `source` for `session`'s draft, after those already waiting:
+    /// the hub is sent one at a time.
+    pub(in crate::ui) fn upload(
+        &mut self,
+        session: String,
+        source: AttachmentSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.extras.uploads.push_back((session, source));
+        self.next_upload(cx);
+    }
+
+    fn next_upload(&mut self, cx: &mut Context<Self>) {
+        if self.extras.upload_out || self.view.sessions.upload.is_loading() {
+            return;
+        }
+        if let Some((session, source)) = self.extras.uploads.front().cloned() {
+            self.extras.upload_out = true;
+            // What the last one said stays until something else is said.
+            let notice = std::mem::take(&mut self.extras.notice);
+            self.request(SessionsRequest::Upload { session, source }, cx);
+            self.extras.notice = notice;
+        }
+    }
+
     pub(in crate::ui) fn pick_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.view.sessions.selected.clone() else {
             return;
@@ -100,13 +134,8 @@ impl Workspace {
             let _ = this.update_in(cx, |this, _, cx| match result {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.first() {
-                        this.request(
-                            SessionsRequest::Upload {
-                                session: session.to_string(),
-                                source: AttachmentSource::File(path.clone()),
-                            },
-                            cx,
-                        );
+                        let source = AttachmentSource::File(path.clone());
+                        this.upload(session.to_string(), source, cx);
                     }
                 }
                 Ok(Ok(None)) => {}
@@ -156,29 +185,18 @@ impl Workspace {
                         cx.notify();
                         return true;
                     }
-                    self.request(
-                        SessionsRequest::Upload {
-                            session: session.to_string(),
-                            source: AttachmentSource::Image {
-                                name,
-                                bytes: Arc::new(image.bytes().to_vec()),
-                            },
-                        },
-                        cx,
-                    );
+                    let source = AttachmentSource::Image {
+                        name,
+                        bytes: Arc::new(image.bytes().to_vec()),
+                    };
+                    self.upload(session.to_string(), source, cx);
                     return true;
                 }
             }
         }
         #[cfg(target_os = "windows")]
         {
-            self.request(
-                SessionsRequest::Upload {
-                    session: session.to_string(),
-                    source: AttachmentSource::WindowsClipboard,
-                },
-                cx,
-            );
+            self.upload(session.to_string(), AttachmentSource::WindowsClipboard, cx);
             true
         }
         #[cfg(not(target_os = "windows"))]
@@ -217,9 +235,7 @@ impl Workspace {
                 }))
             })
         };
-        let uploading = self.uploading()
-            && matches!(&self.view.sessions.upload.request, Some(SessionsRequest::Upload { session, .. })
-                    if self.view.is_selected(session));
+        let uploading = self.uploading();
         div()
             .flex()
             .flex_wrap()
@@ -328,8 +344,18 @@ impl Workspace {
             })
     }
 
+    /// Something for the selected session's draft is on its way to the hub.
     pub(in crate::ui) fn uploading(&self) -> bool {
-        self.view.sessions.upload.is_loading()
+        let waiting = self.extras.uploads.iter();
+        let waiting = waiting.map(|(session, _)| session.as_str());
+        let slot = &self.view.sessions.upload;
+        let sent = match &slot.request {
+            Some(SessionsRequest::Upload { session, .. }) if slot.is_loading() => Some(session),
+            _ => None,
+        };
+        waiting
+            .chain(sent.map(String::as_str))
+            .any(|session| self.view.is_selected(session))
     }
 
     /// The draft's attachments the hub hands the provider as real images:

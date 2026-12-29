@@ -739,6 +739,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = key.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_ticket(asked, window, cx)
+        }) {
+            return;
+        }
         self.tickets.preview = None;
         self.tickets.selected = Some(key);
         self.open_feature(Screen::Tickets, window, cx);

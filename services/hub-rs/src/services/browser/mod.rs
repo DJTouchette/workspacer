@@ -8,7 +8,7 @@
 //! - `chromium` finds and runs the program; `cdp` talks to it.
 //! - `sites` says what may load; `world` is what the hub knows of its
 //!   browsers, and `service` keeps the two and Chromium in step.
-//! - `page`, `keys` and `snapshot` work one page; `agent` and `owner` are the
+//! - `page`, `keys`, `pick` and `snapshot` work one page; `agent` and `owner` are the
 //!   two sides' methods, which `handlers` puts on the bus.
 //! - `recordings` keeps runs on disk.
 //!
@@ -21,6 +21,7 @@ mod handlers;
 mod keys;
 mod owner;
 mod page;
+mod pick;
 pub(crate) mod recordings;
 mod service;
 mod sites;
@@ -72,6 +73,9 @@ pub(crate) fn open(
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Browser);
     if let Some(browsers) = &services.browsers {
+        if let Some(boards) = &services.boards {
+            let _ = browsers.boards.set(boards.clone());
+        }
         browsers.start();
         handlers::install(registrar, browsers);
         if let Some(store) = browsers.recordings() {

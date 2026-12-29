@@ -410,9 +410,14 @@ fn main() -> Result<()> {
             default_install.then_some(wks_native::embedded::DEFAULT_MCP_PORT);
         options.preferred_hub_port =
             default_install.then_some(wks_native::embedded::DEFAULT_HUB_PORT);
+        let service = default_install && options.has_service();
+        anyhow::ensure!(
+            !(service && args.import_electron),
+            "Workspacer's hub runs as a service, which has your data open. Run `workspacer service remove`, then --import-electron again."
+        );
         options.electron_import = {
             use wks_native::embedded::electron_import::ElectronImport;
-            match (args.import_electron, default_install) {
+            match (args.import_electron, default_install && !service) {
                 (true, _) => ElectronImport::Force,
                 (false, true)
                     if wks_native::embedded::electron_import::take_request(&options.directory) =>
@@ -423,7 +428,11 @@ fn main() -> Result<()> {
                 (false, false) => ElectronImport::Off,
             }
         };
-        Some(Mode::Rust(options))
+        Some(if service {
+            Mode::Service(options)
+        } else {
+            Mode::Rust(options)
+        })
     } else {
         None
     };
@@ -497,9 +506,7 @@ fn main() -> Result<()> {
     } else if local_requested {
         #[cfg(feature = "rust-hub")]
         {
-            let Mode::Rust(options) = &mode else {
-                unreachable!("local mode has a Rust owner")
-            };
+            let options = mode.local().expect("local mode has its own stores");
             options.settings_scope(args.rust_local_dir.is_none())
         }
         #[cfg(not(feature = "rust-hub"))]
@@ -527,13 +534,17 @@ fn main() -> Result<()> {
     };
     #[cfg(not(feature = "rust-hub"))]
     let electron_offer: Option<(PathBuf, bool)> = None;
+    #[cfg(feature = "rust-hub")]
+    let hub_service = matches!(mode, Mode::Service(_));
+    #[cfg(not(feature = "rust-hub"))]
+    let hub_service = false;
     let keep_running = Rc::new(std::cell::Cell::new(
         args.keep_running || settings.keep_running,
     ));
     // One app per data folder: a second launch brings the first forward.
     #[cfg(feature = "rust-hub")]
-    let raise_requests = match &mode {
-        Mode::Rust(options) => match wks_native::shell::instance::claim(&options.directory) {
+    let raise_requests = match mode.local() {
+        Some(options) => match wks_native::shell::instance::claim(&options.directory) {
             wks_native::shell::instance::Claim::Running if args.import_electron => anyhow::bail!(
                 "Workspacer is already running. Quit it, then run --import-electron again."
             ),
@@ -543,7 +554,7 @@ fn main() -> Result<()> {
             }
             wks_native::shell::instance::Claim::Owner(requests) => Some(requests),
         },
-        _ => None,
+        None => None,
     };
     #[cfg(not(feature = "rust-hub"))]
     let raise_requests: Option<async_channel::Receiver<()>> = None;
@@ -551,10 +562,7 @@ fn main() -> Result<()> {
     // trial, and start the kept version instead when this one was rolled
     // back.
     #[cfg(feature = "rust-hub")]
-    let database = match &mode {
-        Mode::Rust(options) => Some(options.database.clone()),
-        _ => None,
-    };
+    let database = mode.local().map(|options| options.database.clone());
     #[cfg(not(feature = "rust-hub"))]
     let database: Option<PathBuf> = None;
     if let Some(kept) = wks_native::shell::updates::launch(database) {
@@ -615,6 +623,7 @@ fn main() -> Result<()> {
                         view.configure_settings(settings, settings_path, project_scope, window, cx);
                         view.report_settings_problem(settings_problem, cx);
                         view.configure_local(local_requested, keep_running.clone());
+                        view.configure_hub_service(hub_service);
                         view.configure_electron_import(electron_offer);
                         view.set_appearance(appearance, window, cx);
                         view.load_custom_themes(window, cx);

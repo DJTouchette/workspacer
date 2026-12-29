@@ -76,6 +76,7 @@ mod session_list;
 mod session_menu;
 mod session_refs;
 mod shared_sidebar;
+mod side_chat;
 mod sign_in;
 mod switched_chat;
 mod switching;

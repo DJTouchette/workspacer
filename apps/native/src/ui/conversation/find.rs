@@ -348,7 +348,8 @@ impl Workspace {
     /// The words are marked in the chat only, not on another screen.
     pub(in crate::ui) fn sync_marks(&self, cx: &mut Context<Self>) {
         let shown = self.find.open && self.find.asked.is_some() && self.can_find();
-        if shown != cx.has_global::<TextMarks>() {
+        let marked = cx.has_global::<TextMarks>();
+        if shown && !marked || !shown && self.marks_here(cx) {
             let words = if shown {
                 self.find_words(cx)
             } else {
@@ -419,9 +420,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the words marked are this chat's: another may have a find bar
+    /// of its own.
+    fn marks_here(&self, cx: &App) -> bool {
+        cx.try_global::<TextMarks>()
+            .is_some_and(|marks| Rc::ptr_eq(&marks.painted, &self.find.painted))
+    }
+
     fn mark_words(&self, words: Words, cx: &mut Context<Self>) {
         if words.is_empty() {
-            if cx.has_global::<TextMarks>() {
+            if self.marks_here(cx) {
                 cx.remove_global::<TextMarks>();
             }
             return;
