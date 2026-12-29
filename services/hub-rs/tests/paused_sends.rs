@@ -399,14 +399,29 @@ async fn run(root: PathBuf) {
     // reaches it live; the old one never runs.
     // Its caller's id is on the frame that CLI read, and in the reply.
     let named = uuid::Uuid::new_v4().to_string();
-    let sent = client
-        .call(
+    // Sent twice at once, as by a phone whose connection was lost on the way:
+    // one of them waits for the other.
+    let send = || {
+        client.call(
             "sessions.sendMessage",
             json!({"sessionId":old,"text":"for the manager","resumePaused":true,
                 "messageUuid":named}),
         )
-        .await
-        .unwrap();
+    };
+    let (one, two) = tokio::join!(send(), send());
+    let (one, two) = (one.unwrap(), two.unwrap());
+    let (sent, again) = if one["duplicate"] == true {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    assert_eq!(sent["duplicate"], Value::Null, "{sent}");
+    let as_sent = |mut reply: Value| {
+        assert_eq!(reply["duplicate"].take(), true, "{reply}");
+        reply.as_object_mut().unwrap().remove("duplicate");
+        reply
+    };
+    assert_eq!(as_sent(again), sent);
     assert_eq!(sent["sessionId"], new, "{sent}");
     assert_eq!(sent["messageUuid"], named, "{sent}");
     assert_eq!(
@@ -420,7 +435,10 @@ async fn run(root: PathBuf) {
         (&sent["sessionId"], &sent["resumed"]),
         (&json!(new), &Value::Null)
     );
+    // Sent again when it had long arrived: the same answer, and nothing said.
+    assert_eq!(as_sent(send().await.unwrap())["sessionId"], new);
     answered(&root, &client, &new, "once it is up").await;
+    assert_eq!(read(&root, &new, "for the manager").len(), 1);
 
     // Nor is it resumed on its own: the hub refuses that launch outright.
     let stale = client
