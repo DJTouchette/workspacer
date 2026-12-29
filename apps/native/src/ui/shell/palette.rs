@@ -1056,7 +1056,11 @@ impl Workspace {
                 "Ctrl+Shift+B",
                 IconName::Globe,
                 true,
-                |this, window, cx| this.toggle_browser(window, cx),
+                |this, window, cx| {
+                    this.with_chat_in_use(window, cx, |chat, window, cx| {
+                        chat.toggle_browser(window, cx)
+                    })
+                },
             ),
             (
                 "own-browser",
@@ -1065,7 +1069,11 @@ impl Workspace {
                 "",
                 IconName::Globe,
                 has_session,
-                |this, window, cx| this.show_own_browser(window, cx),
+                |this, window, cx| {
+                    this.with_chat_in_use(window, cx, |chat, window, cx| {
+                        chat.show_own_browser(window, cx)
+                    })
+                },
             ),
             (
                 "boards",

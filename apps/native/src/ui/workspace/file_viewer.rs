@@ -1974,12 +1974,13 @@ struct PaneButtons {
 impl Workspace {
     /// The main window's viewer is open as a modal sheet.
     pub(in crate::ui) fn viewer_modal(&self, window: &Window) -> bool {
-        self.chat.viewer.pane.is_some() && self.dock(window).is_none()
+        self.on_screen && self.chat.viewer.pane.is_some() && self.dock(window).is_none()
     }
 
     /// Keys go to the viewer, not the workspace: it is modal, or focused.
     pub(in crate::ui) fn viewer_owns_keys(&self, window: &Window, cx: &App) -> bool {
-        self.viewer_modal(window) || self.viewer_has_focus(window, cx)
+        (self.viewer_modal(window) && self.sheet_has_keyboard(window, cx))
+            || self.viewer_has_focus(window, cx)
     }
 
     pub(in crate::ui) fn close_file_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2004,9 +2005,7 @@ impl Workspace {
                 (pane.state.number, pane.has_focus(window, cx))
             };
             self.chat.dismissed.insert(KEY.into(), number);
-            if inside || self.viewer_return.is_some() {
-                self.release_viewer_focus(window, cx);
-            }
+            self.leave_viewer(inside, window, cx);
         }
         cx.notify();
     }
@@ -2224,6 +2223,7 @@ impl Workspace {
         });
         self.chat.viewer.pane = Some(pane);
         self.chat.viewer.opened += 1;
+        self.panel.asked += 1;
         self.hold_viewer_focus(window, cx);
         cx.notify();
     }
@@ -2238,16 +2238,16 @@ impl Workspace {
             return;
         };
         let inside = pane.read(cx).has_focus(window, cx);
-        if !inside && !self.owns_window() && !self.has_keyboard(window, cx) {
+        if !inside && !self.sheet_has_keyboard(window, cx) {
+            // Nor later, when the user comes to this chat.
+            pane.update(cx, |pane, _| pane.wants_focus = false);
             return;
         }
         let modal = self.viewer_modal(window);
         let wants = pane.update(cx, |pane, _| std::mem::take(&mut pane.wants_focus));
         // Docked, arriving content never takes the keyboard from a draft
         // being typed beside it.
-        let typing = !modal
-            && (self.composer.read(cx).focus_handle(cx).is_focused(window)
-                || self.side_chat_focused(window, cx));
+        let typing = !modal && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let take = if modal {
             true
         } else {
@@ -2274,6 +2274,16 @@ impl Workspace {
             .pane
             .as_ref()
             .is_some_and(|pane| pane.read(cx).has_focus(window, cx))
+    }
+
+    /// The file goes. The keyboard goes back to where it was, unless the user
+    /// has taken it to another chat since.
+    fn leave_viewer(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !inside && self.keyboard_elsewhere(window, cx) {
+            self.viewer_return = None;
+        } else if inside || self.viewer_return.is_some() {
+            self.release_viewer_focus(window, cx);
+        }
     }
 
     /// Return focus to the composer if it had it, otherwise the workspace.
@@ -2491,10 +2501,20 @@ impl Workspace {
                 self.chat.viewer.pane =
                     Some(cx.new(|cx| PreviewPane::new(workspace, presentation, state, window, cx)));
                 self.chat.viewer.opened += 1;
+                self.panel.asked += 1;
             }
             return;
         };
         let current = pane.read(cx).state.number;
+        let shown = pane.read(cx).target();
+        let named = |state: &PreviewState| match &state.request {
+            Some(WorkspaceRequest::FilePreview { target, .. }) => shown != Some(target),
+            _ => false,
+        };
+        if incoming.is_some_and(named) {
+            self.panel.asked += 1;
+        }
+
         match incoming {
             Some(state) if state.number >= current => {
                 let state = state.clone();
@@ -2586,9 +2606,7 @@ impl Workspace {
                     window: handle,
                     pane: popped,
                 });
-                if inside || self.viewer_return.is_some() {
-                    self.release_viewer_focus(window, cx);
-                }
+                self.leave_viewer(inside, window, cx);
                 self.watch_popout(handle.window_id(), watch, window, cx);
             }
             Err(error) => pane.update(cx, |pane, cx| {
@@ -2713,6 +2731,7 @@ impl Workspace {
         });
         self.chat.viewer.pane = Some(pane);
         self.chat.viewer.opened += 1;
+        self.panel.asked += 1;
         self.hold_viewer_focus(window, cx);
         cx.notify();
     }
@@ -2807,7 +2826,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if self.dock(window).is_some() {
+        if !self.viewer_modal(window) {
             return None;
         }
         let pane = self.chat.viewer.pane.clone()?;
@@ -2824,13 +2843,7 @@ impl Workspace {
                 div()
                     .id("file-viewer-backdrop")
                     .debug_selector(|| "file-viewer-backdrop".into())
-                    .absolute()
-                    .inset_0()
-                    // The sheet paints above the caption; leave its strip
-                    // free so the window buttons stay visible and usable.
-                    .when(chrome::custom_caption(), |d| {
-                        d.top(px(chrome::CAPTION_HEIGHT))
-                    })
+                    .map(|d| self.over_chat(d))
                     .occlude()
                     .bg(gpui::Hsla::from(rgb(p.shadow)).opacity(0.45))
                     .flex()

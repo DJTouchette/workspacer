@@ -595,13 +595,10 @@ impl Workspace {
         self.browser.own_over = None;
         self.show_browser(window, cx);
         let session = self.browser_session();
-        if self.browser_popped_out(&session, cx) {
-            if let Some((handle, pane)) = &self.browser.popout {
-                let pane = pane.clone();
-                let _ = handle.update(cx, |_, window, cx| {
-                    pane.update(cx, |pane, cx| then(pane, window, cx))
-                });
-            }
+        if let Some((handle, pane)) = self.popped_browser(&session, cx) {
+            let _ = handle.update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| then(pane, window, cx))
+            });
         } else if self.browser_showing()
             && let Some(pane) = self.browser.pane.clone()
         {

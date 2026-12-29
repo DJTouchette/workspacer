@@ -537,6 +537,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-\\", OpenBeside, Some("Workspace")),
         KeyBinding::new("ctrl-alt-left", PreviousChat, Some("Workspace")),
         KeyBinding::new("ctrl-alt-right", NextChat, Some("Workspace")),
+        // Out of an open file too.
+        KeyBinding::new("ctrl-alt-left", PreviousChat, Some("FileViewer")),
+        KeyBinding::new("ctrl-alt-right", NextChat, Some("FileViewer")),
         KeyBinding::new("ctrl-w h", PreviousChat, Some("VimNormal && Chats")),
         KeyBinding::new("ctrl-w l", NextChat, Some("VimNormal && Chats")),
         KeyBinding::new("ctrl-w k", PreviousChat, Some("VimNormal && Chats")),
@@ -779,6 +782,8 @@ pub struct Workspace {
     /// The chats side by side (see `conversation/split.rs`).
     split: split::SplitUi,
     split_rows: sessions::split_rows::SplitRows,
+    /// The place beside the chats, for a file, a page or tasks.
+    panel: conversation::side_panel::PanelRoom,
     /// Off the screen while another chat may show its session: this one only
     /// finishes what it started.
     resting: bool,
@@ -1341,7 +1346,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                if this.owns_window()
+                if this.sheet_has_keyboard(window, cx)
                     && this.viewer_modal(window)
                     && !this.viewer_has_focus(window, cx)
                 {
@@ -1411,6 +1416,12 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
         let redraw = main.downgrade();
+        if owns_window {
+            let this = cx.entity();
+            focus_watch.push(cx.observe_in(&this, window, |this, _, window, cx| {
+                this.settle_panel(window, cx)
+            }));
+        }
         focus_watch.push(cx.observe_self(move |_, cx| {
             let _ = redraw.update(cx, |_, cx| cx.notify());
         }));
@@ -1419,6 +1430,7 @@ impl Workspace {
             side_chats: Vec::new(),
             split: Default::default(),
             split_rows: Default::default(),
+            panel: Default::default(),
             resting: false,
             on_screen: true,
             main,
@@ -2403,9 +2415,7 @@ impl Workspace {
         self.sync_terminals(window, cx);
         // A send that was taken, a session that is gone.
         self.keep_drafts_soon(cx);
-        if self.owns_window() {
-            self.sync_browser(window, cx);
-        }
+        self.sync_browser(window, cx);
         self.sync_review(window, cx);
         self.sync_worktree_start(cx);
         self.sync_worktrees(cx);
@@ -3411,14 +3421,15 @@ impl Workspace {
                 }
             }
         };
-        let content = self.render_browser_in_place(window, cx).unwrap_or(content);
-        let docked = [
-            self.render_docked_viewer(window, cx),
-            self.render_docked_tasks(window, cx),
-            self.render_docked_browser(window, cx),
-        ]
-        .into_iter()
-        .flatten();
+        let content = match self.split_showing() {
+            // Over its own chat alone, there.
+            true => content,
+            false => self.render_browser_in_place(window, cx).unwrap_or(content),
+        };
+        let docked = match self.side_with_panel() {
+            Some(chat) => self.render_side_panel(&chat, window, cx),
+            None => self.render_docked(window, cx),
+        };
         let flyout = self.render_rail_flyout(window, cx);
         let main = div()
             .relative()
@@ -3452,13 +3463,20 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.owns_window() {
-            self.follow_browser(window, cx);
             self.settle_split(window, cx);
         }
+        self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);
         let terminal = self.render_terminal_overlay(window, cx);
-        let browser = self.render_browser_overlay(cx);
+        let browser = match self.side_with_panel() {
+            Some(chat) => chat
+                .read(cx)
+                .render_browser_overlay(self.terminal.origin, cx),
+            // The window draws what is docked there.
+            None if !self.owns_window() && self.dock(window).is_some() => None,
+            None => self.render_browser_overlay(self.terminal.origin, cx),
+        };
         let main = gpui::AnyView::from(self.main.clone());
         // Reused only while the docked terminal or browser is what redraws, and nothing
         // else drawn here (the modal viewer) is a view whose changes the

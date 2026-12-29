@@ -12,6 +12,7 @@
 //! | its session's own pages (`Screen::of_session`) | every other page, New session       |
 //! | the menus opened from its messages        | the palette, usage, quitting, updates    |
 //! | what it read and marked seen              | alerts and the hub's requests to the app |
+//! | its file, browser and tasks               | the one place beside the chats for them  |
 //! | its docked terminal's view                | which shell belongs to which session     |
 //! | the turn times of the session it shows    | the turn times of every other session    |
 //! | the text in its composer                  | writing down all that is not sent        |
@@ -51,6 +52,7 @@ pub(in crate::ui) struct Shared {
     saves: timing::SaveQueue,
     unsent: sessions::unsent::Store,
     shells: sessions::shells::Known,
+    browser_windows: browser::Windows,
 }
 
 impl Screen {
@@ -144,7 +146,7 @@ impl Workspace {
         self.side_chats
             .iter()
             .filter_map(|chat| chat.upgrade())
-            .any(|chat| chat.read(cx).focus.contains_focused(window, cx))
+            .any(|chat| chat.read(cx).keyboard_inside(window, cx))
     }
 
     /// This chat may put the keyboard where it needs it: it is on screen,
@@ -153,8 +155,29 @@ impl Workspace {
         !self.resting
             && match self.owns_window() {
                 true => !self.side_chat_focused(window, cx),
-                false => self.focus.contains_focused(window, cx),
+                false => self.keyboard_inside(window, cx),
             }
+    }
+
+    /// The keyboard is in another chat of the window.
+    pub(in crate::ui) fn keyboard_elsewhere(&self, window: &Window, cx: &App) -> bool {
+        match self.owns_window() {
+            true => self.side_chat_focused(window, cx),
+            false => window.focused(cx).is_some() && !self.keyboard_inside(window, cx),
+        }
+    }
+
+    /// A file open here may take the keyboard. Side by side it is over its own
+    /// chat alone: the sidebar and the switcher keep theirs.
+    pub(in crate::ui) fn sheet_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        if !self.owns_window() || !self.split_showing() {
+            return self.has_keyboard(window, cx);
+        }
+        let in_chat = self.viewer_has_focus(window, cx)
+            || self.terminal_has_focus(window, cx)
+            || self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let nowhere = self.focus.is_focused(window) || window.focused(cx).is_none();
+        in_chat || nowhere && !self.side_in_use()
     }
 
     /// This workspace is the window's own, not a side chat.
@@ -172,6 +195,7 @@ impl Workspace {
             saves: self.timing_saves.clone(),
             unsent: self.unsent.clone(),
             shells: self.known_shells().clone(),
+            browser_windows: self.browser.windows.clone(),
         }
     }
 
@@ -192,6 +216,7 @@ impl Workspace {
         self.project_scope = shared.project_scope;
         self.appearance = shared.appearance;
         self.palette_override = shared.palette;
+        self.browser.windows = shared.browser_windows;
         self.load_review_comments();
         self.follow_shells(shared.shells, cx);
         // Text size, fonts and folding all change the height of rows.
@@ -248,11 +273,11 @@ impl Workspace {
         self.sync_marks(cx);
         let content = match self.screen {
             Screen::Changes => self.render_review(window, cx).into_any_element(),
-            Screen::Conversation => {
+            Screen::Conversation => self.render_browser_in_place(window, cx).unwrap_or_else(|| {
                 let (narrow, compact) = self.chat_fit(window);
                 self.render_conversation(narrow, compact, window, cx)
                     .into_any_element()
-            }
+            }),
             _ => self.render_feature(window, cx).into_any_element(),
         };
         div()

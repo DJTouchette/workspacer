@@ -184,11 +184,14 @@ impl Workspace {
     /// assistant's: it works in a folder of its own that is no project.
     pub(in crate::ui) fn selected_project(&self) -> Option<String> {
         let sessions = &self.view.sessions;
-        let selected = sessions.selected.as_ref()?;
-        if self.lookout_session().is_some_and(|s| s.id == *selected) {
+        let selected = self.session_on_screen()?;
+        if self
+            .lookout_session()
+            .is_some_and(|s| s.id.as_str() == selected)
+        {
             return None;
         }
-        let at = sessions.roster.iter().position(|s| s.id == *selected)?;
+        let at = { sessions.roster.iter() }.position(|s| s.id.as_str() == selected)?;
         projects::session_project(
             &sessions.roster,
             at,

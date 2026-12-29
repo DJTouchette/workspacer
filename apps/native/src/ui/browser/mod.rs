@@ -40,6 +40,10 @@ pub(in crate::ui) fn icon(path: &'static str) -> Icon {
     Icon::empty().path(path)
 }
 
+/// The popped-out browsers of a window's chats.
+pub(in crate::ui) type Windows =
+    std::rc::Rc<std::cell::RefCell<Vec<(WindowHandle<Root>, gpui::WeakEntity<BrowserPane>)>>>;
+
 #[derive(Default)]
 pub(in crate::ui) struct BrowserUi {
     pub open: bool,
@@ -48,6 +52,8 @@ pub(in crate::ui) struct BrowserUi {
     own_over: Option<Option<wks_native::kernel::SessionId>>,
     pane: Option<Entity<BrowserPane>>,
     popout: Option<(WindowHandle<Root>, Entity<BrowserPane>)>,
+    /// Those of every chat in the window: a browser is in one place.
+    pub windows: Windows,
     /// Where the window keeps room for the pane, as last painted. The
     /// workspace draws the pane over it, so a frame redraws the pane alone.
     slot: Option<gpui::Bounds<Pixels>>,
@@ -77,16 +83,37 @@ impl Workspace {
     /// The docked pane has a place in the window now.
     pub(in crate::ui) fn browser_showing(&self) -> bool {
         self.browser.open
+            && self.on_screen
+            && !self.resting
             && !self.new_session
             && self.screen == Screen::Conversation
             && !self.viewer_in_slot()
     }
 
+    /// `session`'s browser in a window of its own, whichever chat opened it.
+    fn popped_browser(
+        &self,
+        session: &str,
+        cx: &App,
+    ) -> Option<(WindowHandle<Root>, Entity<BrowserPane>)> {
+        let windows = self.browser.windows.borrow();
+        let mut open = windows
+            .iter()
+            .filter_map(|(handle, pane)| Some((*handle, pane.upgrade()?)));
+        open.find(|(_, pane)| pane.read(cx).session() == session)
+    }
+
     fn browser_popped_out(&self, session: &str, cx: &App) -> bool {
-        self.browser
-            .popout
-            .as_ref()
-            .is_some_and(|(_, pane)| pane.read(cx).session() == session)
+        self.popped_browser(session, cx).is_some()
+    }
+
+    /// The popped-out browser of this chat, which has its window no more.
+    fn take_popout(&mut self) -> Option<(WindowHandle<Root>, Entity<BrowserPane>)> {
+        let popout = self.browser.popout.take()?;
+        let id = popout.0.window_id();
+        let mut windows = self.browser.windows.borrow_mut();
+        windows.retain(|(handle, _)| handle.window_id() != id);
+        Some(popout)
     }
 
     /// A pane, docked or in its window, shows `session`'s browser.
@@ -104,28 +131,16 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn show_own_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ask_window(window, cx, move |this, window, cx| {
-            this.show_own_browser(window, cx)
-        }) {
-            return;
-        }
         self.browser.own_over = Some(self.view.sessions.selected.clone());
         self.show_browser(window, cx);
     }
 
     pub(in crate::ui) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ask_window(window, cx, move |this, window, cx| {
-            this.show_browser(window, cx)
-        }) {
-            return;
-        }
         let session = self.browser_session();
         if session != browser::OWN && self.refuse_remote(cx) {
             return;
         }
-        if let Some((handle, _)) = &self.browser.popout
-            && self.browser_popped_out(&session, cx)
-        {
+        if let Some((handle, _)) = self.popped_browser(&session, cx) {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
             return;
         }
@@ -141,6 +156,7 @@ impl Workspace {
             self.close_tasks(cx);
         }
         self.browser.open = true;
+        self.panel.asked += 1;
         if self.new_session || self.screen != Screen::Conversation {
             self.show_screen(Screen::Conversation, window, cx);
         }
@@ -240,7 +256,9 @@ impl Workspace {
     pub(in crate::ui) fn sync_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_browser(window, cx);
         self.sync_browser_panes(cx);
-        self.announce_site_asks(window, cx);
+        if self.owns_window() {
+            self.announce_site_asks(window, cx);
+        }
     }
 
     /// Also when the palette or text size changed.
@@ -266,13 +284,22 @@ impl Workspace {
     fn announce_site_asks(&mut self, window: &Window, cx: &mut Context<Self>) {
         let mut waiting = HashSet::new();
         let mut alerts = Vec::new();
+        let beside = self.chats_on_screen();
+        let mut shown = HashSet::new();
+        for session in self.view.browser.browsers.keys() {
+            if self.browser_on_screen(session, cx) || { beside.iter() }
+                .any(|chat| chat.read(cx).browser_on_screen(session, cx))
+            {
+                shown.insert(session.clone());
+            }
+        }
         for (session, state) in &self.view.browser.browsers {
             for ask in &state.asks {
                 let key = (session.clone(), ask.id.clone());
                 waiting.insert(key.clone());
                 if !self.browser.announced.insert(key.clone())
                     || !self.alerts(AlertKind::Requests, session)
-                    || (window.is_window_active() && self.browser_on_screen(session, cx))
+                    || (window.is_window_active() && shown.contains(session))
                 {
                     continue;
                 }
@@ -313,12 +340,20 @@ impl Workspace {
     ) {
         if session == browser::OWN {
             window.activate_window();
-            self.show_own_browser(window, cx);
+            self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.show_own_browser(window, cx)
+            });
             return;
         }
         self.open_alerted_session(session.clone(), window, cx);
-        self.browser.open = true;
-        cx.notify();
+        self.with_chat_in_use(window, cx, |chat, _, cx| {
+            if chat.tasks.open {
+                chat.close_tasks(cx);
+            }
+            chat.browser.open = true;
+            chat.panel.asked += 1;
+            cx.notify();
+        });
     }
 
     /// Keys typed at a focused page go to the page, ahead of every binding;
@@ -423,7 +458,11 @@ impl Workspace {
     /// The docked pane, drawn by the workspace over the room kept for it.
     /// Cached: redrawing the workspace reuses it unless the pane itself
     /// changed, and a frame of the page redraws nothing else.
-    pub(in crate::ui) fn render_browser_overlay(&self, cx: &App) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_browser_overlay(
+        &self,
+        origin: gpui::Point<Pixels>,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let pane = self.browser.pane.as_ref()?;
         if !self.browser_showing() || !pane.read(cx).showing() {
             return None;
@@ -432,8 +471,8 @@ impl Workspace {
         Some(
             div()
                 .absolute()
-                .left(slot.origin.x - self.terminal.origin.x)
-                .top(slot.origin.y - self.terminal.origin.y)
+                .left(slot.origin.x - origin.x)
+                .top(slot.origin.y - origin.y)
                 .w(slot.size.width)
                 .h(slot.size.height)
                 .child(
@@ -556,7 +595,11 @@ impl Workspace {
             let _ = main.update(cx, |_, _, cx| {
                 workspace.update(cx, |ws, cx| {
                     match opened {
-                        Ok(handle) => ws.browser.popout = Some((handle, pane)),
+                        Ok(handle) => {
+                            let popped = (handle, pane.downgrade());
+                            ws.browser.windows.borrow_mut().push(popped);
+                            ws.browser.popout = Some((handle, pane));
+                        }
                         Err(error) => {
                             ws.extras.notice = format!("Couldn’t open a browser window: {error}");
                             pane.update(cx, |pane, _| pane.place = Place::Docked);
@@ -573,11 +616,36 @@ impl Workspace {
 
     /// Bring a popped-out browser back beside its conversation.
     pub(in crate::ui) fn dock_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((handle, pane)) = self.browser.popout.take() else {
+        let Some((handle, pane)) = self.take_popout() else {
             return;
         };
         let _ = handle.update(cx, |_, window, _| window.remove_window());
         let session = pane.read(cx).session().to_owned();
+        let own = session == browser::OWN;
+        let selected = self.view.is_selected(&session);
+        // It goes beside its session, in whichever chat that is by now.
+        if self.resting || self.in_split() && !own && !selected {
+            window.activate_window();
+            let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if !own {
+                    this.go_to_session(session.into(), window, cx);
+                }
+                this.with_chat_in_use(window, cx, |chat, window, cx| match own {
+                    true => chat.show_own_browser(window, cx),
+                    false => {
+                        chat.browser.own_over = None;
+                        chat.show_browser(window, cx)
+                    }
+                });
+            };
+            if self.owns_window() {
+                show(self, window, cx);
+            } else {
+                self.ask_window(window, cx, show);
+            }
+            cx.notify();
+            return;
+        }
         pane.update(cx, |pane, cx| pane.set_place(Place::Docked, window, cx));
         if session == browser::OWN {
             self.browser.own_over = Some(self.view.sessions.selected.clone());
@@ -599,9 +667,24 @@ impl Workspace {
             .as_ref()
             .is_some_and(|(handle, _)| handle.window_id() == id)
         {
-            self.browser.popout = None;
+            self.take_popout();
             cx.notify();
         }
+    }
+
+    pub(in crate::ui) fn browser_slot(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.browser.slot
+    }
+
+    pub(in crate::ui) fn browser_has_focus(&self, window: &Window, cx: &App) -> bool {
+        let pane = self.browser.pane.as_ref();
+        self.browser_showing() && pane.is_some_and(|pane| pane.read(cx).holds_focus(window, cx))
+    }
+
+    /// Off the screen: nothing is drawn, or read, for it.
+    pub(in crate::ui) fn rest_browser(&mut self) {
+        self.browser.pane = None;
+        self.browser.slot = None;
     }
 
     /// Has a window of its own open.
@@ -611,7 +694,7 @@ impl Workspace {
 
     /// A popped-out browser goes with its owner.
     pub(in crate::ui) fn close_browser_popout(&mut self, cx: &mut App) {
-        if let Some((handle, _)) = self.browser.popout.take() {
+        if let Some((handle, _)) = self.take_popout() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }

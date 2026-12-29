@@ -134,5 +134,11 @@ shares of the room, the one in use), in `native-splits.json` beside the settings
   `select_session` never does.
 - What acts on "this chat" from the window (the switcher's commands, the keyboard after a
   dialog) goes through `with_chat_in_use`; `session_in_use` is the session it is on.
+- One place beside the chats takes a file, a browser or background tasks
+  (`conversation/side_panel.rs`): the chat's that opened something last, whatever chat is
+  in use. A side chat's panel is drawn in the window by its `SidePanel` view. When the
+  editor there asks about unsaved edits, the newcomer opens over its own chat (`over_chat`).
+- A page about a side chat's session (`Screen::of_session`) covers the split
+  (`SplitUi::page`) until it is closed or another chat is used.
 - To see one: `native-harness serve --rich-transcript --sidebar-mix --sessions 6`, then
   `scripts/smoke.py --bus ... --no-input --split demo-0000 demo-0002`.
