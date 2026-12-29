@@ -359,7 +359,7 @@ impl Workspace {
         if let Some(session) = roster.iter().find(|s| s.id == *target) {
             self.extras.notice =
                 format!("Sent to {}, which took this one's place.", session.title());
-            if self.view.is_selected(from) && self.view.sessions.child.is_none() {
+            if self.writes_to(from) && self.view.sessions.child.is_none() {
                 self.command(Command::Select(target.clone()), cx);
             }
         }
@@ -652,9 +652,9 @@ impl Workspace {
         // The draft that was sent moves to the bubble. Whatever was typed
         // since it went (an edit, a next message) is not that draft: it
         // stays in the composer, and only an unchanged draft is cleared.
-        let sent = self.extras.sent_drafts.remove(id);
+        let sent = self.take_sent(id);
         let mut sent = sent.unwrap_or_else(|| SentDraft::new(text.clone(), text.clone()));
-        let unchanged = sent.added(self.composer.read(cx).value().as_ref()) == Some("");
+        let unchanged = sent.added(&self.draft_of(id, cx)) == Some("");
         if unchanged {
             sent = sent.cleared();
         }
@@ -662,12 +662,15 @@ impl Workspace {
         if self.resuming.as_deref() != Some(id) {
             return false;
         }
-        self.unsent_mut().drafts.remove(id);
-        // What was added to it is still in the composer, to be put away anew.
-        self.extras.put_away = None;
         if unchanged {
-            self.composer
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.set_draft_of(id, String::new(), window, cx);
+        }
+        // A resting chat's text is another's to keep.
+        if self.writes_to(id) {
+            self.unsent_mut().drafts.remove(id);
+            // What was added to it is still in the composer, to be put away
+            // anew.
+            self.extras.put_away = None;
         }
         true
     }

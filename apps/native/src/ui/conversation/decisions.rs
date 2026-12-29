@@ -716,11 +716,20 @@ impl Workspace {
 
     /// Send a decision from an approval card; the card then says how it went.
     pub(super) fn decide(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.decided(action, cx);
+    }
+
+    /// `false` when it did not go.
+    fn decided(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
         if self.deciding() {
-            return;
+            return false;
         }
         self.decision.sent = pending_key(&self.view).map(|key| (key, Sent::Waiting));
-        self.act(action, cx);
+        let went = self.acted(action, cx);
+        if !went {
+            self.decision.sent = None;
+        }
+        went
     }
 
     /// The open session waits on its plan: a message now would reach the
@@ -755,17 +764,24 @@ impl Workspace {
             return;
         }
         let sent = self.outgoing(session, draft, note.clone());
-        self.extras.sent_drafts.insert(session.to_owned(), sent);
+        self.note_sent(session, sent, cx);
         let card = self.selected_session().and_then(Session::card);
-        self.decide(Action::DenyWithNote(note, card), cx);
+        if !self.decided(Action::DenyWithNote(note, card), cx) {
+            self.take_sent(session);
+        }
         self.user_sent_to(session, cx);
     }
 
     /// The decision on the pending approval card is on its way.
     pub(super) fn deciding(&self) -> bool {
-        self.view.shell.busy
-            && matches!(&self.decision.sent, Some((key, Sent::Waiting))
-                if Some(key) == pending_key(&self.view).as_ref())
+        self.view.shell.busy && self.decision_out()
+    }
+
+    /// A decision the hub has not answered yet, taken up by the controller
+    /// or not.
+    pub(super) fn decision_out(&self) -> bool {
+        matches!(&self.decision.sent, Some((key, Sent::Waiting))
+            if Some(key) == pending_key(&self.view).as_ref())
     }
 
     pub(super) fn decision_status(&self) -> Option<Div> {

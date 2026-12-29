@@ -955,9 +955,9 @@ impl PreviewPane {
             Pending::FinishUpdate => {
                 self.workspace_call(window, cx, |ws, window, cx| ws.install_update(window, cx))
             }
-            Pending::CloseWindow => self.workspace_call(window, cx, |ws, window, cx| {
-                ws.close_main_window(window, cx)
-            }),
+            Pending::CloseWindow => {
+                self.workspace_call(window, cx, |ws, window, cx| ws.close_when_saved(window, cx))
+            }
         }
         cx.notify();
     }
@@ -2041,6 +2041,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.confirm_close(Pending::CloseWindow, window, cx)
+            && self.confirm_beside(
+                |chat, window, cx| chat.confirm_close(Pending::CloseWindow, window, cx),
+                window,
+                cx,
+            )
     }
 
     /// Saving/discarding an update prompt must recheck helper readiness, not
@@ -2051,6 +2056,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.confirm_close(Pending::FinishUpdate, window, cx)
+            && self.confirm_beside(
+                |chat, window, cx| chat.confirm_close(Pending::FinishUpdate, window, cx),
+                window,
+                cx,
+            )
     }
 
     fn confirm_close(
@@ -2075,7 +2085,30 @@ impl Workspace {
         false
     }
 
-    /// After the editor's question was answered: close the main window.
+    /// The editor has a question up about its unsaved edits.
+    pub(in crate::ui) fn asks_about_edits(&self, cx: &App) -> bool {
+        self.showing_pane()
+            .is_some_and(|pane| pane.read(cx).pending.is_some())
+    }
+
+    pub(in crate::ui) fn viewer_popped_out(&self) -> bool {
+        self.chat.viewer.popout.is_some()
+    }
+
+    /// An editor's question was answered: the next chat's asks, or the
+    /// window closes.
+    fn close_when_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, |this, window, cx| {
+            this.close_when_saved(window, cx)
+        }) {
+            return;
+        }
+        if self.confirm_unsaved_close(window, cx) {
+            self.close_main_window(window, cx);
+        }
+    }
+
+    /// Close the main window.
     pub(in crate::ui) fn close_main_window(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(main) = self.main_window {
             cx.defer(move |cx| {
@@ -2205,11 +2238,16 @@ impl Workspace {
             return;
         };
         let inside = pane.read(cx).has_focus(window, cx);
+        if !inside && !self.owns_window() && !self.has_keyboard(window, cx) {
+            return;
+        }
         let modal = self.viewer_modal(window);
         let wants = pane.update(cx, |pane, _| std::mem::take(&mut pane.wants_focus));
         // Docked, arriving content never takes the keyboard from a draft
         // being typed beside it.
-        let typing = !modal && self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let typing = !modal
+            && (self.composer.read(cx).focus_handle(cx).is_focused(window)
+                || self.side_chat_focused(window, cx));
         let take = if modal {
             true
         } else {

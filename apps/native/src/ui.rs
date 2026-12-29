@@ -28,7 +28,7 @@ use kit::{
 };
 use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
-use conversation::{island, plan, side_chat, tools, transcript};
+use conversation::{island, plan, side_chat, split, tools, transcript};
 use sessions::{
     async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
     terminal, turn_changes,
@@ -763,6 +763,13 @@ pub struct Workspace {
     /// The side chats in this window. Read while this workspace updates, so
     /// never update it from inside an update of one of them.
     side_chats: Vec<gpui::WeakEntity<Workspace>>,
+    /// The chats side by side (see `conversation/split.rs`).
+    split: split::SplitUi,
+    /// Off the screen while another chat may show its session: this one only
+    /// finishes what it started.
+    resting: bool,
+    /// Drawn where the user can see it: its session is being looked at.
+    on_screen: bool,
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
     tools: session_tools::ToolsUi,
@@ -1119,6 +1126,7 @@ impl Workspace {
                     }
                     // Focusing a paused session's composer pre-warms it.
                     gpui_component::input::InputEvent::Focus => {
+                        this.composer_in_use(cx);
                         this.extras.prewarm_asked = this
                             .view
                             .sessions
@@ -1347,8 +1355,13 @@ impl Workspace {
             if !this.owns_window() {
                 this.stash_answers(cx);
                 this.put_draft_away(cx);
-                // The quotes of a resume still out went with its message.
+                // The comments, quotes and files of a resume still out went
+                // with its message.
+                if let Some((id, sent)) = this.extras.resume_out.clone() {
+                    this.comments_sent(&id, &sent.comments);
+                }
                 let mut unsent = this.unsent_mut();
+                unsent.sent_drafts.retain(|_, sent| sent.by != Some(chat));
                 if let Some((id, sent)) = unsent.leaving.remove(&chat) {
                     if let Some(quotes) = unsent.quotes.get_mut(&id) {
                         quotes.retain(|quote| !sent.quotes.contains(quote));
@@ -1388,6 +1401,9 @@ impl Workspace {
         Self {
             role,
             side_chats: Vec::new(),
+            split: Default::default(),
+            resting: false,
+            on_screen: true,
             main,
             extras,
             tools,
@@ -2009,8 +2025,10 @@ impl Workspace {
                     self.unsent_mut().attachments.remove(NEW_SESSION);
                     self.keep_drafts_soon(cx);
                 }
-                self.composer
-                    .update(cx, |input, cx| input.focus(window, cx));
+                if self.has_keyboard(window, cx) {
+                    self.composer
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
             }
         }
         self.settle_late_launches(&view, window, cx);
@@ -2221,7 +2239,8 @@ impl Workspace {
                 // A send settles its own draft (`sync_attachments`).
                 && let Action::Answer(sent, _) = &receipt.action
             {
-                if view.is_selected(receipt.session.as_str()) {
+                // Not a resting chat's: its text is the store's.
+                if view.is_selected(receipt.session.as_str()) && !self.resting {
                     if self.composer.read(cx).value().as_ref() == sent
                         || self.attachment_text(
                             receipt.session.as_str(),
@@ -2379,6 +2398,7 @@ impl Workspace {
             self.hand_off_update(window, cx);
             self.show_asked_board(window, cx);
         }
+        self.sync_split(window, cx);
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
         self.sync_find(cx);
@@ -2539,6 +2559,9 @@ impl Workspace {
     /// The open conversation on a focused window is being looked at: clear
     /// its finished-turn mark on the hub, once per finished turn.
     fn mark_viewed_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.on_screen {
+            return;
+        }
         if !window.is_window_active() || self.new_session || self.screen != Screen::Conversation {
             return;
         }
@@ -2604,7 +2627,31 @@ impl Workspace {
         }));
     }
 
+    /// Have this connection open `id`, wherever its chat is drawn.
+    /// `false` when it was not told.
+    fn select_session(
+        &mut self,
+        id: wks_native::kernel::SessionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let told = self.controller.command(Command::Select(id.clone()));
+        cx.notify();
+        match told {
+            Ok(()) => self.navigation_selected = Some(id),
+            Err(error) => {
+                self.local_notice = error.to_string();
+                return false;
+            }
+        }
+        true
+    }
+
     fn command(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.told(command, cx);
+    }
+
+    /// `false` when the connection did not take it.
+    fn told(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
         let command = if matches!(command, Command::Refresh) && self.view.shell.power_paused {
             Command::ResumePowerPause(self.view.shell.power_pause_generation)
         } else {
@@ -2620,7 +2667,18 @@ impl Workspace {
                 "This window is pinned by --session. Open another window to browse sessions."
                     .into();
             cx.notify();
-            return;
+            return false;
+        }
+        if matches!(command, Command::Select(_) | Command::OpenRecent(_)) {
+            // A chat beside the window's stays with its session.
+            if let side_chat::Role::SideChat { owner, .. } = &self.role {
+                let owner = owner.clone();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |owner, cx| owner.command(command, cx));
+                });
+                return true;
+            }
+            self.leave_split_for_one(cx);
         }
         let selection = match &command {
             Command::Select(id) => Some(id.clone()),
@@ -2632,7 +2690,9 @@ impl Workspace {
             _ => None,
         };
         let picked = selection.is_some();
-        match self.controller.command(command) {
+        let told = self.controller.command(command);
+        let went = told.is_ok();
+        match told {
             Ok(()) => {
                 if let Some(id) = selection {
                     self.navigation_selected = Some(id.clone());
@@ -2654,6 +2714,7 @@ impl Workspace {
             Err(error) => self.local_notice = error.to_string(),
         }
         cx.notify();
+        went
     }
 
     fn send(&mut self, _: &SendMessage, window: &mut Window, cx: &mut Context<Self>) {
@@ -2693,12 +2754,9 @@ impl Workspace {
     /// session's send never holds it.
     pub(super) fn composer_held(&self) -> bool {
         self.view.shell.busy
-            || self
-                .view
-                .sessions
-                .selected
-                .as_ref()
-                .is_some_and(|id| self.view.sessions.sending_to(id))
+            || self.view.sessions.selected.as_ref().is_some_and(|id| {
+                self.view.sessions.sending_to(id) || self.sent_elsewhere(id.as_str())
+            })
     }
 
     /// The selected agent is mid-turn, waiting on a decision, or about to
@@ -2849,8 +2907,10 @@ impl Workspace {
         };
         let message = action.draft_text().unwrap_or_default().to_owned();
         let sent = self.outgoing(id.as_str(), draft, message);
-        self.extras.sent_drafts.insert(id.to_string(), sent);
-        self.act(action, cx);
+        self.note_sent(id.as_str(), sent, cx);
+        if !self.acted(action, cx) {
+            self.take_sent(id.as_str());
+        }
         // Writing to a lineage set aside or marked done brings it back.
         self.user_sent_to(id.as_str(), cx);
     }
@@ -2878,6 +2938,11 @@ impl Workspace {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.acted(action, cx);
+    }
+
+    /// `false` when it did not go, and no answer will come.
+    fn acted(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
         // A linked machine's Lookout is only read here: say why (a
         // shortcut can still ask).
         if !matches!(action, Action::McpStatus)
@@ -2885,10 +2950,11 @@ impl Workspace {
         {
             self.extras.notice = notice;
             cx.notify();
-            return;
+            return false;
         }
-        if let Some(session) = self.view.sessions.selected.clone() {
-            self.command(Command::Act { session, action }, cx);
+        match self.view.sessions.selected.clone() {
+            Some(session) => self.told(Command::Act { session, action }, cx),
+            None => false,
         }
     }
 
@@ -3321,9 +3387,13 @@ impl Workspace {
                 Screen::Settings => self.render_settings(window, cx).into_any_element(),
                 Screen::DesignSystem => self.render_design_system(window, cx).into_any_element(),
                 Screen::Conversation => {
-                    let (narrow, compact) = self.chat_fit(window);
-                    self.render_conversation(narrow, compact, window, cx)
-                        .into_any_element()
+                    if let Some(split) = self.render_split(window, cx) {
+                        split
+                    } else {
+                        let (narrow, compact) = self.chat_fit(window);
+                        self.render_conversation(narrow, compact, window, cx)
+                            .into_any_element()
+                    }
                 }
             }
         };
@@ -3369,6 +3439,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.owns_window() {
             self.follow_browser(window, cx);
+            self.settle_split(window, cx);
         }
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);
@@ -3379,7 +3450,9 @@ impl Render for Workspace {
         // else drawn here (the modal viewer) is a view whose changes the
         // content may show. Otherwise it is rebuilt with every redraw of the
         // workspace, as it always was.
-        let main = if (terminal.is_some() || browser.is_some()) && !self.viewer_modal(window) {
+        let beside = self.render_beside(window, cx);
+        let over = terminal.is_some() || browser.is_some() || !beside.is_empty();
+        let main = if over && !self.viewer_modal(window) {
             main.cached(gpui::StyleRefinement::default().size_full())
         } else {
             main
@@ -3394,6 +3467,7 @@ impl Render for Workspace {
                 },
             ))
             .child(main)
+            .children(beside)
             .children(terminal)
             .children(browser)
     }

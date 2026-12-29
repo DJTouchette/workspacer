@@ -846,7 +846,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
             this.update_view(Arc::new(answered), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
             assert!(this.unsent().attachments["a"].is_empty());
-            assert!(!this.extras.sent_drafts.contains_key("a"));
+            assert!(!this.unsent().sent_drafts.contains_key("a"));
         })
     });
     assert!(

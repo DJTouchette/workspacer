@@ -86,6 +86,7 @@ impl Workspace {
         self.fonts.sync(&self.settings, window, cx);
         self.apply_typography(cx);
         self.load_kept_drafts(window, cx);
+        self.load_splits();
         self.load_review_comments();
     }
 

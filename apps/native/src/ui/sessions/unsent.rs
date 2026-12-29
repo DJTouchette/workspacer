@@ -8,6 +8,7 @@
 //! one chat at a time.
 use super::*;
 use crate::ui::sessions::attachments::DraftAttachments;
+use crate::ui::sessions::sent::SentDraft;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use wks_native::sessions::kept_drafts::Drafts;
@@ -34,6 +35,9 @@ pub(in crate::ui) struct Unsent {
     pub picked: HashMap<String, Vec<Choice>>,
     /// Answers of cards that are not on screen now, given back when they are.
     pub answers: Drafts,
+    /// Each session's draft out as a send, until its receipt. Here, so that
+    /// a chat which shows the session meanwhile does not send it again.
+    pub sent_drafts: HashMap<String, SentDraft>,
     /// What each chat's resume is taking to the hub, with its session: it is
     /// not written down without its text.
     pub leaving: HashMap<gpui::EntityId, (String, Leaving)>,
@@ -46,7 +50,7 @@ pub(in crate::ui) struct Leaving {
 }
 
 impl Leaving {
-    pub fn of(sent: &super::sent::SentDraft) -> Self {
+    pub fn of(sent: &SentDraft) -> Self {
         let files = sent.attachments.iter();
         Self {
             quotes: sent.quotes.clone(),
@@ -95,12 +99,21 @@ impl Workspace {
         !self.owns_window() || !self.side_chats.is_empty()
     }
 
+    /// `session` is shown in this chat, on the screen: its text is in this
+    /// composer. A resting chat's is not; another may show the session.
+    pub(in crate::ui) fn writes_to(&self, session: &str) -> bool {
+        !self.resting && self.view.is_selected(session)
+    }
+
     /// Put the composer's text away under its session, unless it is there
     /// since this chat last did: another chat may have written on.
     pub(in crate::ui) fn put_draft_away(&mut self, cx: &App) {
-        let Some(id) = &self.view.sessions.selected else {
+        let Some(id) = self.view.sessions.selected.as_ref() else {
             return;
         };
+        if self.resting {
+            return;
+        }
         let now = (id.to_string(), self.composer.read(cx).value().to_string());
         if self.extras.put_away.as_ref() != Some(&now) {
             let (id, text) = now.clone();
@@ -179,9 +192,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.view.is_selected(session) {
+        if !self.writes_to(session) {
             return;
         }
+        // Its review comments are each chat's own copy of one file.
+        self.sync_review_comments();
         if let Some((old, new)) = words
             && self.composer.read(cx).value().as_ref() == old
         {

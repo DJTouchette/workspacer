@@ -12,6 +12,7 @@ pub mod launch_profiles;
 pub mod navigation;
 pub mod perf;
 pub mod requests;
+pub mod splits;
 pub mod state;
 pub mod ui_requests;
 pub mod updates;

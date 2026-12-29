@@ -146,7 +146,13 @@ impl Workspace {
         for (id, quotes) in quotes {
             now.entry(disk::draft_key(id)).or_default().quotes = quotes.clone();
         }
-        if let Some(id) = &self.view.sessions.selected {
+        if let Some(id) = self
+            .view
+            .sessions
+            .selected
+            .as_ref()
+            .filter(|_| !self.resting)
+        {
             let text = self.composer.read(cx).value().to_string();
             now.entry(disk::draft_key(id.as_str())).or_default().text = text;
         }
@@ -182,6 +188,9 @@ impl Workspace {
     /// Put away the answers being written on the cards on screen; an answered
     /// card's go.
     pub(in crate::ui) fn stash_answers(&mut self, cx: &App) {
+        if self.resting {
+            return;
+        }
         for (key, kept) in self.async_unsent(cx) {
             self.unsent_mut().put(key, kept);
         }
@@ -200,6 +209,10 @@ impl Workspace {
             kept.picks = picks.map(|p| p.iter().copied().collect()).collect();
         }
         self.unsent_mut().put(key, kept);
+    }
+
+    pub(in crate::ui) fn forget_kept_card(&mut self) {
+        self.extras.kept.card = None;
     }
 
     /// The question card on screen is about to be replaced by `set` of

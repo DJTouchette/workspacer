@@ -12,6 +12,7 @@ pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
 pub(super) mod side_chat;
+pub(super) mod split;
 pub(super) mod tools;
 pub(super) mod transcript;
 pub(super) mod turn_rail;
@@ -403,6 +404,7 @@ impl Workspace {
         // its right allows. A paint offset, not layout: the capsule's measured
         // width (which decides where the context gauge goes) never moves.
         let captioned = self.chat_under_caption(window);
+        let in_split = self.in_split();
         let nudge = if captioned {
             // The widest the capsule gets: drawn last frame, or at rest with
             // its actions revealed, but never past its column (where the title
@@ -453,7 +455,23 @@ impl Workspace {
                         .h(px(56.)),
                 )
             })
-            .when(captioned, |d| d.pr(px(chrome::CAPTION_WIDTH)))
+            // Its close button takes as much on either side: the title stays
+            // in the middle.
+            .when(in_split && !captioned, |d| d.px(px(split::CLOSE_ROOM)))
+            .when(captioned, |d| {
+                let room = if in_split { split::CLOSE_ROOM } else { 0. };
+                d.pr(px(chrome::CAPTION_WIDTH + room))
+            })
+            .when(in_split, |d| {
+                let right = if captioned { chrome::CAPTION_WIDTH } else { 0. };
+                d.child(
+                    div()
+                        .absolute()
+                        .top_3()
+                        .right(px(right + 8.))
+                        .child(self.render_leave_split(cx)),
+                )
+            })
             .child(
                 chrome::chat_column()
                     .relative()
@@ -1562,6 +1580,11 @@ impl Workspace {
         let composer = div()
             .id("floating-composer")
             .debug_selector(|| "chat-composer".into())
+            .when(self.in_split(), |d| {
+                d.capture_any_mouse_down(
+                    cx.listener(|this, _, window, cx| this.composer_clicked(window, cx)),
+                )
+            })
             .key_context(
                 match (self.settings.enter_sends, slash_menu.is_none(), ref_open) {
                     (true, true, _) => "Composer ComposerEnter",

@@ -39,6 +39,12 @@ impl Workspace {
         }
     }
 
+    /// Have the card on screen read back what is put away for it.
+    pub(in crate::ui) fn forget_question_card(&mut self) {
+        self.extras.question_signature.clear();
+        self.forget_kept_card();
+    }
+
     /// A new question set (or another session's) starts fresh: no picks,
     /// answers or focus carried over from the last one.
     pub(in crate::ui) fn sync_questions(

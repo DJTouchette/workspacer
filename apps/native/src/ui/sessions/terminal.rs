@@ -1419,6 +1419,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Has a window of its own open.
+    pub(in crate::ui) fn terminal_in_window(&self) -> bool {
+        self.terminal.popout.is_some()
+    }
+
     /// Close a popped-out terminal with its owner (main window closing).
     pub(in crate::ui) fn close_terminal_popout(&mut self, cx: &mut App) {
         if let Some((handle, agent)) = self.terminal.popout.take() {
