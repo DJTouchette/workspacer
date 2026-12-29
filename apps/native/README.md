@@ -861,6 +861,13 @@ Transcript rendering is described below.
   ignored**, and the tree says so. A hub older than this option keeps hiding
   them. Choosing a file opens it in the same editor, docked, as a sheet or in
   its popped-out window, so the explorer works as a small editor window.
+- **Search in files.** The field above the tree (Ctrl/Cmd+Shift+F, or "Search
+  in project" in the palette) finds text in the project's files with
+  `search.project`; the hub needs nothing installed for it. Matches replace the
+  tree, grouped by file; ↑/↓ and Enter, or a click, open one at its line.
+  **Aa**, **ab** and **.\*** match case, whole words and a regular expression.
+  Dotfiles are searched, git-ignored files only with **Show ignored**, and
+  `.git` never.
 - `.md`/`.markdown` files (any case) open as a rendered document with a
   **Preview / Source** toggle (Ctrl+Shift+V). The preview uses the chat's
   Markdown renderer at a 760 px reading measure: headings, paragraphs, lists,
@@ -1232,8 +1239,8 @@ be expanded, and attachment controls share the composer action row.
   shell and replays its screen. A restart of this client re-attaches too (the
   agent → shell pairing is remembered per hub under `native-terminals/`).
   While the terminal has focus every key goes to the shell, except
-  Ctrl+\` (hide), Ctrl+Shift+C/V (copy screen / paste), Ctrl+Shift+E and
-  Quit. **Pop out** moves it into a resizable window of its own (its keys
+  Ctrl+\` (hide), Ctrl+Shift+C/V (copy screen / paste), Ctrl+Shift+E
+  (files), Ctrl+Shift+F (search) and Quit. **Pop out** moves it into a resizable window of its own (its keys
   are its own); **Dock under the chat** brings it back. Restart ends the shell
   and starts a new one in the same folder. Shell sessions never appear in the
   session list. Scrollback keeps 5,000 lines (mouse wheel; full-screen
@@ -1762,6 +1769,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/conversation/links.rs` | Chat link classification, path/line resolution, preview bounds and errors |
 | `src/ui/workspace/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
 | `src/ui/workspace/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
+| `src/ui/workspace/project_search.rs` | Text search in the explorer: the field, its results and the shortcut (`src/workspace/search.rs` reads the reply) |
 | `src/ui/workspace/review.rs` | Git-style Changes review with the file explorer on the right |
 | `src/ui/workspace/review/branch.rs` | Its Branch view: the whole branch against its base |
 | `src/conversation/diff.rs` | Unified diff parsing into numbered rows |

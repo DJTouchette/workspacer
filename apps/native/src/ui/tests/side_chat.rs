@@ -120,6 +120,7 @@ const CHAT: &[&str] = &[
     "PageUp",
     "PageDown",
     "OpenEditor",
+    "SearchProject",
     "ToggleTerminal",
     "FindInChat",
     "FindOlder",
