@@ -10,6 +10,8 @@ pub struct Fold {
     pub input: f64,
     pub output: f64,
     pub cost: f64,
+    /// Tokens of turns whose model has no known price; `cost` leaves them out.
+    pub unpriced: f64,
     pub peak: f64,
     pub models: serde_json::Map<String, Value>,
 }
@@ -131,15 +133,21 @@ pub fn recompute(files: &[PathBuf], rates: &Value) -> Result<Option<Fold>> {
                 crate::services::usage::pricing::Pricing::turn_cost_with(rates, model, usage);
             out.input += input;
             out.output += output;
+            let unpriced = if cost.is_none() { input + output } else { 0. };
+            let cost = cost.unwrap_or(0.);
             out.cost += cost;
+            out.unpriced += unpriced;
             let slice = out
                 .models
                 .entry(model.unwrap_or("(unknown)").to_string())
-                .or_insert(json!({"inputTokens":0.,"outputTokens":0.,"costUSD":0.}));
+                .or_insert(
+                    json!({"inputTokens":0.,"outputTokens":0.,"costUSD":0.,"unpricedTokens":0.}),
+                );
             for (key, value) in [
                 ("inputTokens", input),
                 ("outputTokens", output),
                 ("costUSD", cost),
+                ("unpricedTokens", unpriced),
             ] {
                 slice[key] = (n(&[&slice[key]]) + value).into();
             }

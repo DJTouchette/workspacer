@@ -764,7 +764,8 @@ pub(super) async fn run(
         "cwd":cwd,"worktree":receipt["worktree"],"parentSessionId":target.session,
     });
     if run.follow {
-        return follow(args, &target, &id, &short, None, false, deadline, out, err).await;
+        let turn = Turn::new(&id, None).to(&message, &message_uuid);
+        return follow(args, &target, turn, &short, None, false, deadline, out, err).await;
     }
     if run.wait {
         return finish(
@@ -992,7 +993,7 @@ pub(super) async fn logs(
         return follow(
             args,
             &target,
-            &id,
+            Turn::new(&id, None),
             &picked.short,
             logs.tail,
             logs.full,
@@ -1051,7 +1052,7 @@ fn tail(read: &Value, count: Option<u32>) -> &[Value] {
 async fn follow(
     args: &CommandLine,
     target: &Target,
-    id: &str,
+    mut turn: Turn,
     short: &str,
     count: Option<u32>,
     full: bool,
@@ -1059,9 +1060,9 @@ async fn follow(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32> {
+    let id = &turn.id.clone();
     let mut watch = Watch::open(target, Some(id)).await?;
     let mut printer = Printer::new(full);
-    let mut turn = Turn::new(id, None);
     let mut seen: Option<u64> = None;
     let mut epoch = Value::Null;
     // Entries after `seen` already printed (`--json`).

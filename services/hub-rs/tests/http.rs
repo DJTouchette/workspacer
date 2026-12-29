@@ -42,6 +42,7 @@ async fn health_hides_topology_and_websocket_checks_credentials_host_and_origin(
             "browser.logs",
             "browser.navigate",
             "browser.open",
+            "browser.pick",
             "browser.screenshot",
             "browser.snapshot",
             "browser.unwatch",

@@ -5,7 +5,7 @@
 //! screen. See `wks_native::sessions::terminal`.
 use super::*;
 use gpui::{AnyElement, FontStyle, FontWeight, Keystroke, Pixels, TextRun, UnderlineStyle};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 use wks_native::requests::LaunchRequest;
 use wks_native::sessions::terminal::{self as term, Status};
 
@@ -26,10 +26,6 @@ pub(in crate::ui) struct TerminalUi {
     /// that id. Named by the id shown until then.
     pub deferred: Option<wks_native::kernel::SessionId>,
     views: HashMap<String, Entity<TerminalView>>,
-    /// agent → shell id for this hub, mirrored to disk.
-    remembered: BTreeMap<String, String>,
-    loaded: bool,
-    adopted: bool,
     /// A terminal in its own window, and the agent it belongs to.
     popout: Option<(gpui::WindowHandle<gpui_component::Root>, String)>,
     /// Where the panel keeps room for the grid, in window coordinates, as
@@ -791,22 +787,7 @@ impl Workspace {
     /// the remembered shells current.
     pub(in crate::ui) fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_setup_terminal(cx);
-        if !self.terminal.loaded {
-            self.terminal.loaded = true;
-            if self.owns_window()
-                && let Some(path) = &self.settings_path
-            {
-                self.terminal.remembered =
-                    term::load_remembered(&term::remembered_path(path, &self.project_scope));
-            }
-        }
-        if self.view.shell.connected && !self.terminal.adopted {
-            self.terminal.adopted = true;
-            if !self.terminal.remembered.is_empty() {
-                let known = self.terminal.remembered.clone();
-                self.command(Command::Terminal(term::Command::Adopt(known)), cx);
-            }
-        }
+        self.adopt_shells(cx);
         self.drain_terminals(cx);
         // The panel follows the selected agent: its own shell, if it has one.
         if self.terminal.open && self.view.sessions.selected != self.terminal.agent {
@@ -872,38 +853,7 @@ impl Workspace {
         self.terminal.views.retain(|agent, _| {
             shown.as_ref().is_some_and(|s| s == agent) || Some(agent) == popped.as_ref()
         });
-        // Persist agent → shell for this hub.
-        let mut remembered = self.terminal.remembered.clone();
-        for (agent, state) in &self.view.sessions.terminals {
-            // A sign-in terminal lives only as long as its window.
-            if term::one_off(agent.as_str()) {
-                continue;
-            }
-            match (&state.shell, state.status) {
-                (Some(shell), _) => {
-                    remembered.insert(agent.to_string(), shell.clone());
-                }
-                (None, Status::Exited | Status::Failed) => {
-                    remembered.remove(agent.as_str());
-                }
-                _ => {}
-            }
-        }
-        while remembered.len() > term::MAX_REMEMBERED {
-            remembered.pop_first();
-        }
-        if remembered != self.terminal.remembered {
-            self.terminal.remembered = remembered;
-            if self.owns_window()
-                && let Some(path) = &self.settings_path
-                && let Err(error) = term::save_remembered(
-                    &term::remembered_path(path, &self.project_scope),
-                    &self.terminal.remembered,
-                )
-            {
-                eprintln!("Could not save native terminal sessions: {error}");
-            }
-        }
+        self.sync_shells(cx);
     }
 
     /// The terminal the docked panel shows a live grid for: the panel is on

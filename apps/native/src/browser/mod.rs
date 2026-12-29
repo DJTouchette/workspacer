@@ -11,6 +11,7 @@ pub(crate) mod browser_controller;
 pub mod feed;
 pub mod frame;
 pub mod input;
+pub mod pick;
 pub mod placement;
 pub mod player;
 pub mod runs;
@@ -258,6 +259,14 @@ pub enum Command {
     /// The feed holds input for this browser.
     Input {
         session: String,
+    },
+    /// What is at a point of the page, in CSS pixels. `full`: all that is
+    /// told of it, with a picture. Only the pane that asked hears.
+    Pick {
+        session: String,
+        at: (f32, f32),
+        full: bool,
+        reply: async_channel::Sender<Result<pick::Picked, String>>,
     },
     DecideSite {
         session: String,

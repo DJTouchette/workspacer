@@ -405,6 +405,17 @@ request service or a ticket service.
   first and refuses anything but a clean (or, once shown, unstable) state.
   `enablePullRequestAutoMerge` also enters a merge queue. After a lost answer
   the state is read again, never the request sent again.
+- `pr.checkLog` and `pr.rerunCheck` (`pull_requests/check_log.rs`) work on a
+  check that failed on the last commit, found among those `pr.get` lists.
+  `Check::id` is the provider's own handle; without one another service ran
+  it. On GitHub it comes from the check's page address, which whoever made the
+  check chose, so the job's `head_sha` is compared before anything is read or
+  run. Order matters in a log: terminal codes off, private keys masked over
+  all that is kept, then `secrets::mask_output` on the lines shown, then cut.
+  A log is cut at whole lines, because half a token is recognised by nothing.
+- The watch reads logs in `fetch`, only for a failure an idle author has not
+  heard of (`Links::unheard`). `ToldCi::rerun` makes a second failure on the
+  same commit news; `MAX_RERUNS` keeps that from becoming a loop.
 - `launch.spawn {reviewPullRequest:{url,provider?}}` checks out the head
   (`refs/pull/N/head`; the source branch, or the fork's, on Azure DevOps)
   under a dedicated ref and a `wks/` branch. The link with the role `review`

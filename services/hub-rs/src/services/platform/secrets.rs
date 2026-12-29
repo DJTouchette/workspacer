@@ -1,6 +1,6 @@
 //! Recognising secrets in text the hub is about to keep.
 //!
-//! Two uses, with different costs of being wrong:
+//! Three uses, with different costs of being wrong:
 //!
 //! - [`mask`] replaces credential-shaped strings in text that is kept or
 //!   shown anyway (a summary, a recap). It is deliberately narrow: known
@@ -10,16 +10,22 @@
 //!   (`password: …`, `user:password`, a URL's userinfo) and by how random
 //!   they look. A wrong refusal costs the agent one rewrite; a wrong pass
 //!   leaves a password in every later agent's prompt.
+//! - [`mask_output`] masks a program's output that goes to an agent (a
+//!   build's log): what [`find`] would refuse and a good deal more. Hiding a
+//!   harmless word there costs a little reading.
 //!
 //! [`find`] says what kind of secret it saw and never repeats it.
 use regex::Regex;
-use std::sync::OnceLock;
+use std::{ops::Range, sync::OnceLock};
+
+mod output;
+pub(crate) use output::{mask_keys, mask_output};
 
 fn private_key() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)",
         )
         .unwrap()
     })
@@ -42,6 +48,11 @@ pub(crate) fn mask(text: &str) -> String {
     known_token().replace_all(&text, "[redacted]").into_owned()
 }
 
+/// What [`random`] looks at.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')))
+}
+
 /// What kind of secret `text` holds, if it seems to hold one.
 pub(crate) fn find(text: &str) -> Option<&'static str> {
     if private_key().is_match(text) {
@@ -50,24 +61,33 @@ pub(crate) fn find(text: &str) -> Option<&'static str> {
     if known_token().is_match(text) {
         return Some("an access token");
     }
-    if url_password(text) || named_secret(text) || login_pair(text) {
+    if !url_passwords(text).is_empty()
+        || !named_values(text).is_empty()
+        || !login_values(text).is_empty()
+    {
         return Some("a password or key");
     }
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')))
+    words(text)
         .any(random)
         .then_some("a random-looking string that could be a key")
 }
 
 /// `scheme://user:password@host`.
-fn url_password(text: &str) -> bool {
+fn url_passwords(text: &str) -> Vec<Range<usize>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:([^\s/@]+)@").unwrap())
         .captures_iter(text)
-        .any(|found| !placeholder(&found[1]))
+        .filter(|found| !placeholder(&found[1]))
+        .map(|found| span(&found, 1))
+        .collect()
+}
+
+fn span(found: &regex::Captures<'_>, group: usize) -> Range<usize> {
+    found.get(group).expect("the pattern has the group").range()
 }
 
 /// `password: x`, `the password is x`, `API_TOKEN=x`, `Bearer x`.
-fn named_secret(text: &str) -> bool {
+fn named_values(text: &str) -> Vec<Range<usize>> {
     static NAMED: OnceLock<Regex> = OnceLock::new();
     static BEARER: OnceLock<Regex> = OnceLock::new();
     let named = NAMED.get_or_init(|| {
@@ -84,7 +104,7 @@ fn named_secret(text: &str) -> bool {
         )
         .unwrap()
     });
-    let named = named.captures_iter(text).any(|found| {
+    let named = named.captures_iter(text).filter(|found| {
         let raw = &found["value"];
         let value = raw.trim_end_matches(['.', ',', ';', ')', ':', '!']);
         if value.chars().count() < 4 && !value.chars().all(|c| c.is_ascii_digit()) {
@@ -101,17 +121,22 @@ fn named_secret(text: &str) -> bool {
         let name = found["name"].to_ascii_lowercase();
         (name.starts_with("pass") || name == "pwd" || name == "pin")
             && !found["join"].trim().is_empty()
-            && (raw.len() != value.len() || found["rest"].trim().is_empty() && last(text, &found))
+            && (raw.len() != value.len() || found["rest"].trim().is_empty() && last(text, found))
             && !ORDINARY.contains(&value.to_ascii_lowercase().as_str())
             && !identifier(value)
     });
-    named
-        || BEARER
+    let value = |found: regex::Captures<'_>| found.name("value").map(|value| value.range());
+    let mut values: Vec<Range<usize>> = named.filter_map(value).collect();
+    values.extend(
+        BEARER
             .get_or_init(|| {
                 Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9+/_.=-]{8,})").unwrap()
             })
             .captures_iter(text)
-            .any(|found| mixed(&found[1]) && !placeholder(&found[1]))
+            .filter(|found| mixed(&found[1]) && !placeholder(&found[1]))
+            .map(|found| span(&found, 1)),
+    );
+    values
 }
 
 /// Whether `found` ends the text or its line.
@@ -125,7 +150,7 @@ fn last(text: &str, found: &regex::Captures<'_>) -> bool {
 }
 
 /// `user:password`, where the text is about signing in.
-fn login_pair(text: &str) -> bool {
+fn login_values(text: &str) -> Vec<Range<usize>> {
     static ABOUT: OnceLock<Regex> = OnceLock::new();
     static PAIR: OnceLock<Regex> = OnceLock::new();
     if !ABOUT
@@ -134,11 +159,11 @@ fn login_pair(text: &str) -> bool {
         })
         .is_match(text)
     {
-        return false;
+        return Vec::new();
     }
     PAIR.get_or_init(|| Regex::new(r#"(?:^|[\s"'`(=])[A-Za-z][\w.@-]*:([^\s"'`/]{6,})"#).unwrap())
         .captures_iter(text)
-        .any(|found| {
+        .filter(|found| {
             let value = found[1].trim_end_matches(['.', ',', ';', ')', ':']);
             let version = value
                 .trim_start_matches('v')
@@ -146,6 +171,8 @@ fn login_pair(text: &str) -> bool {
                 && value.contains(['.', '-']);
             mixed(value) && !version && !placeholder(value)
         })
+        .map(|found| span(&found, 1))
+        .collect()
 }
 
 /// A value that stands for a secret rather than being one: `$TOKEN`,

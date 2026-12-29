@@ -2,15 +2,24 @@
 
 Workspacer can run any coding agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio. You
-list the agents in the hub's `config.yaml`. Each one then shows up in the New
-Agent picker, in `launch.providers` and in the MCP `spawn_agent` tool, beside
-Claude, Codex and Antigravity.
+add them in the native app, or in the hub's `config.yaml`. Each one then shows
+up in the New Agent picker, in `launch.providers` and in the MCP `spawn_agent`
+tool, beside Claude, Codex and Antigravity.
 
 The built-in Antigravity provider uses the same ACP client. ACP agents get the
 same session handling as Antigravity: approvals, plans, tool cards, cancel and
 resume.
 
 ## Configuring an agent
+
+In the native app, open Settings → Providers → **Your own agents** and choose
+**Add an agent**. Give it a name and the command that starts it, then its
+arguments and environment variables, one per line. **Test** starts the agent,
+says whether it answers and which models it offers, and stops it again; if it
+does not answer, you see its last output. Once saved, the values of environment
+variables are not shown again: type a new value to replace one, or remove it.
+
+The form writes this to `config.yaml`:
 
 ```yaml
 acp:
@@ -43,9 +52,8 @@ the agent can read its own environment.
 
 `acp` is host-trusted. A `config.save` that comes over the hub bus (a remote or
 web client, a plugin, or an agent through the MCP tools) has its `acp` section
-removed before the save. Only the hub owner can add or change an agent, by
-editing `config.yaml` or through the hub's own process. Launches name an agent
-only by `id`. The command, args and env always come from this config, never
+removed before the save. Only the hub owner can add or change an agent, in
+Settings or by editing `config.yaml`. Launches name an agent only by `id`. The command, args and env always come from this config, never
 from the request.
 
 The engine is the trust boundary below the hub, as for every provider. Its
@@ -59,9 +67,7 @@ resolves it through the hub, never from the request.
 
 - **Native app:** the New Agent harness menu lists configured agents by name,
   after Claude, Codex and Antigravity. An agent whose command is not on the
-  hub's machine says "Command not found on the hub". With no agents
-  configured, the menu shows one row that points at `acp.agents` in
-  `config.yaml`. ACP agents start only on this hub, right away: they cannot be
+  hub's machine says "Command not found on the hub". ACP agents start only on this hub, right away: they cannot be
   queued or sent to a peer.
 - **Bus:** `launch.spawn` with `provider: "acp"` and `acpAgent: "<id>"`. An
   empty or unknown id is refused. The launch records `settings.acpAgent` and
@@ -71,7 +77,9 @@ resolves it through the hub, never from the request.
   whether its command was found.
 - **Models:** `launch.models` with `provider: "acp"` and `acpAgent` runs a
   short handshake with that agent and lists the models it reports. An agent
-  that reports none gets one `default` row.
+  that reports none gets one `default` row. The list is cached; `test: true`
+  starts the agent each time and quotes its stderr when it does not answer,
+  and is refused to anyone but the hub's owner.
 
 ## What Workspacer sends
 

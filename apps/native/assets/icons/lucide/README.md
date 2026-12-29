@@ -41,3 +41,6 @@ Lucide repository's `icons/` directory.
 `rotate-cw.svg`, `play.svg`, `pause.svg`, `trash-2.svg`,
 `monitor-smartphone.svg` (page size), `ellipsis.svg` and `mouse-pointer-2.svg` (where the agent acted, filled) are
 the browser pane's; they are the official Lucide repository's icons.
+
+`square-dashed-mouse-pointer.svg` (pointing at an element of a page for the
+agent) comes from the official Lucide repository's `icons/` directory.

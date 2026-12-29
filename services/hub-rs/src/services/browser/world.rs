@@ -223,6 +223,8 @@ pub(super) struct Browser {
     pub told: Value,
     /// What the action under way answers to a dialog; none: no.
     pub accepts: Option<Accept>,
+    /// What was typed in password fields, to leave out of a pick.
+    pub typed: super::pick::Typed,
     /// One agent action at a time.
     pub turn: Arc<tokio::sync::Mutex<()>>,
 }
