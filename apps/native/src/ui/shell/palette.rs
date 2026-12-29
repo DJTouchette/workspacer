@@ -951,7 +951,7 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 13] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 14] = [
             (
                 "open-assistant",
                 &assistant,
@@ -996,6 +996,15 @@ impl Workspace {
                 IconName::FolderOpen,
                 has_session,
                 Workspace::open_selected_editor,
+            ),
+            (
+                "search-project",
+                "Search in project",
+                "find text in files code grep",
+                "Ctrl+Shift+F",
+                IconName::Search,
+                self.project_search_reachable(),
+                Workspace::open_project_search,
             ),
             (
                 "focus-composer",

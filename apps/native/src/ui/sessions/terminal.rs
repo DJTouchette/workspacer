@@ -143,10 +143,11 @@ impl TerminalView {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.text()));
             return true;
         }
-        // Reserved for the app: hide the terminal, Quit, open the editor.
+        // Reserved for the app: hide the terminal, Quit, open the editor,
+        // search the project.
         if (m.control || m.platform) && key == "`"
             || (m.platform && key == "q")
-            || (m.control && m.shift && matches!(key, "q" | "e"))
+            || (m.control && m.shift && matches!(key, "q" | "e" | "f"))
         {
             return false;
         }

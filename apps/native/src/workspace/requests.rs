@@ -462,6 +462,9 @@ pub enum Request {
         path: String,
         include_ignored: bool,
     },
+    /// Text search in a project's files on the session's machine. A newer
+    /// one takes its place, which stops it on the hub too.
+    SearchProject(crate::workspace::search::Query),
     /// The pictures a previewed Markdown document shows, read on the
     /// session's machine by `fs.readImage` (bounded in number and size) and
     /// returned by path as PNGs no wider than the reading column needs.
@@ -537,6 +540,7 @@ impl Policy for Request {
             | Self::BranchDiff { .. }
             | Self::Git(_)
             | Self::ListDir { .. }
+            | Self::SearchProject(_)
             | Self::DocumentImages { .. } => Vec::new(),
         }
     }
@@ -606,6 +610,7 @@ impl Policy for Request {
             Self::FilePreview { .. } => "file-preview",
             Self::SaveFile { .. } => "file-save",
             Self::ListDir { .. } => "file-tree",
+            Self::SearchProject(_) => "project-search",
             Self::DocumentImages { .. } => "document-images",
         }
     }
@@ -659,6 +664,7 @@ impl Policy for Request {
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
             Self::PrDetect { .. } => Some(methods::PR_DETECT),
+            Self::SearchProject(_) => Some(methods::SEARCH_PROJECT),
             Self::PrProviders => Some(methods::PR_PROVIDERS),
             Self::PrSearch { .. } => Some(methods::PR_SEARCH),
             Self::TicketSearch { .. } => Some(methods::TICKETS_SEARCH),
@@ -1210,6 +1216,16 @@ impl Request {
                 ensure!(
                     lists(&value, "entries"),
                     "The hub returned no directory entries."
+                );
+                Ok(value)
+            }
+            Self::SearchProject(query) => {
+                let value = backend
+                    .call(methods::SEARCH_PROJECT, query.params())
+                    .await?;
+                ensure!(
+                    lists(&value, "results"),
+                    "The hub returned no search results."
                 );
                 Ok(value)
             }

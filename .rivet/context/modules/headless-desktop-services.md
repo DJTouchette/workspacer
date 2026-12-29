@@ -89,6 +89,20 @@ Caller cancellation or lost acknowledgement is not proof a mutation was rolled
 back and is not authorization to replay it. The spawn coordinator retains
 accepted work beyond its caller, and actual engine observations fence teardown.
 
+## Search in a project's files
+
+`search.project` (`workspace/search.rs`) runs ripgrep's libraries (`ignore`,
+`grep-*`) in the hub, so no `rg` has to be installed. Dropping the call (a
+cancelled or disconnected caller) stops the walk and the file being read; after
+15 seconds it answers with what it has, `truncated` and `timedOut`. A match's
+`column` counts bytes in the untrimmed line and `text` is cut at 300
+characters, so neither can place the match in the text shown: ask for
+`preview`, whose `start`/`end` are characters of the cut it returns. `.git` is
+skipped by the walk itself, never left to ignore rules, which a project file
+can override. Hidden and ignored files, and matching capitals regardless of
+the query's, are opt-in (`includeHidden`, `includeIgnored`, `ignoreCase`), so
+agents' `search_project` keeps ripgrep's defaults.
+
 ## Persistence and retirement
 
 Current configuration has a Rust writer and, in the deprecated Electron app, a

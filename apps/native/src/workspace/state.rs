@@ -81,6 +81,9 @@ pub struct WorkspaceState {
     pub icons: Slot<Icons, WorkspaceRequest>,
     /// One directory of a file explorer; its request names it.
     pub file_tree: Slot<DirListing, WorkspaceRequest>,
+    /// A text search of a project's files; its request names the folder and
+    /// what was looked for.
+    pub project_search: Slot<crate::workspace::search::Matches, WorkspaceRequest>,
     /// The open pull request for a folder's branch.
     pub pr_branch: Slot<BranchLookup, WorkspaceRequest>,
     /// The open pull request for the reviewed folder's branch, as Review
@@ -189,6 +192,7 @@ crate::typed_slots!(WorkspaceState {
     "project-browse" => browse,
     "project-icons" => icons,
     "file-tree" => file_tree,
+    "project-search" => project_search,
     "pr-branch" => pr_branch,
     "review-pr-branch" => review_pr_branch,
     "pr-draft" => pr_draft,

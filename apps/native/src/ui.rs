@@ -489,6 +489,7 @@ actions!(
         ViewerFind,
         ViewerSave,
         OpenEditor,
+        SearchProject,
         ToggleTerminal,
         ToggleBrowser,
         SwitchSession,
@@ -664,6 +665,11 @@ pub fn bind_keys(cx: &mut App) {
         // The editor on the selected session's folder, and its terminal.
         KeyBinding::new("ctrl-shift-e", OpenEditor, Some("Workspace")),
         KeyBinding::new("cmd-shift-e", OpenEditor, Some("Workspace")),
+        // Text search in that folder's files, from the chat or the editor.
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("FileViewer")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("FileViewer")),
         KeyBinding::new("g f", OpenEditor, Some("VimNormal")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("cmd-`", ToggleTerminal, Some("Workspace")),

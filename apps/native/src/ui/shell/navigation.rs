@@ -942,6 +942,9 @@ impl Workspace {
                     this.open_selected_editor(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &SearchProject, window, cx| {
+                this.open_project_search(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleTerminal, window, cx| {
                     this.toggle_terminal(window, cx)

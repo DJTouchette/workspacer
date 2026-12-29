@@ -32,6 +32,11 @@ libc = "0.2"
 jsonschema = { version = "0.58", default-features = false }
 tar = "0.4"
 rand = "0.8"
+# search.project: ripgrep's own engine, so a search needs no `rg` installed.
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
 regex = "1"
 regex-syntax = "0.8"
 # Both root sets: the bundled ones work without any system store, and the

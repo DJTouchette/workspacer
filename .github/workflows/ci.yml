@@ -217,8 +217,6 @@ jobs:
           workspaces: |
             services/hub-rs
             apps/tui
-      - name: Install search engine
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Rust backend format check
         run: cargo fmt -- --check
       - uses: taiki-e/install-action@v2
@@ -339,26 +337,6 @@ jobs:
           reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
         shell: cmd
 
-      # Same reason as the hub job: search.project shells out to ripgrep, and the
-      # guard case that proves it searches the path the guard RETURNED has to run
-      # the search to see where it looked. The Windows runner has no rg either.
-      - name: Install ripgrep (search.project's engine)
-        shell: pwsh
-        run: |
-          # Pin the upstream archive: Chocolatey feed outages can report success
-          # without installing rg, making the later containment test misleading.
-          $rgArchive = Join-Path $env:RUNNER_TEMP 'ripgrep.zip'
-          $rgRoot = Join-Path $env:RUNNER_TEMP 'ripgrep'
-          Invoke-WebRequest -Uri 'https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-pc-windows-msvc.zip' -OutFile $rgArchive -MaximumRetryCount 3
-          if ((Get-FileHash $rgArchive -Algorithm SHA256).Hash -ne '124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a') {
-            throw 'ripgrep archive checksum mismatch'
-          }
-          Expand-Archive -Path $rgArchive -DestinationPath $rgRoot
-          $rgBin = Join-Path $rgRoot 'ripgrep-15.1.0-x86_64-pc-windows-msvc'
-          Add-Content -Path $env:GITHUB_PATH -Value $rgBin
-          & (Join-Path $rgBin 'rg.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw 'ripgrep is not runnable' }
-
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.140
@@ -393,8 +371,6 @@ jobs:
             crates/workspacer-shim
             services/claudemon
             services/hub-rs
-      - name: Install search engine
-        run: command -v rg || brew install ripgrep
       # The next two build only the shim and the engine, so a change to the hub
       # alone cannot affect them.
       - name: Agent shim tests and clippy

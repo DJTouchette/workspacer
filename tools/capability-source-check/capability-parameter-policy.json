@@ -981,11 +981,11 @@
     "search.project": {
       "regex": {
         "kind": "regex",
-        "reason": "a boolean MODE selector, not a value: false (the default) makes the provider pass ripgrep -F so `query` is a fixed string, true means `query` is a real pattern. It carries nothing of its own, and the pattern's own safety is argued in the `query` decision"
+        "reason": "a boolean MODE selector, not a value: false (the default) makes `query` a fixed string, true means `query` is a real pattern. It carries nothing of its own, and the pattern's own safety is argued in the `query` decision"
       },
       "query": {
         "kind": "regex",
-        "reason": "passed after `--` in ripgrep's argv, so it can never become an option; with regex:true it is a real pattern, but rg's engine is linear-time (Rust regex, no backtracking) and the exec is timeout-bounded on both providers"
+        "reason": "compiled in process by ripgrep's grep-regex library, never an argv or a path; with regex:true it is a real pattern, but the engine is linear-time (Rust regex, no backtracking), its compiled size is capped, and the search is time-bounded and stops when its caller goes away"
       }
     },
     "files.receiveUpload": {
