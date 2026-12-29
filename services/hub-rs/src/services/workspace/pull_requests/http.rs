@@ -16,17 +16,38 @@ pub(crate) fn client() -> reqwest::Client {
 /// A request that may have been carried out although no answer says so: the
 /// connection broke, or the server failed while working on it.
 #[derive(Debug)]
-pub(crate) struct Unanswered(String);
+pub(crate) struct Unanswered {
+    message: String,
+    /// It was done, but perhaps not to what the user agreed to.
+    doubtful: bool,
+}
 
 impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 impl std::error::Error for Unanswered {}
 
 pub(crate) fn unanswered(message: impl Into<String>) -> anyhow::Error {
-    anyhow::Error::new(Unanswered(message.into()))
+    anyhow::Error::new(Unanswered {
+        message: message.into(),
+        doubtful: false,
+    })
+}
+
+/// Done, but perhaps not to what the user agreed to: that it was done, as a
+/// later look will show, does not settle it.
+pub(super) fn doubtful(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Unanswered {
+        message: message.into(),
+        doubtful: true,
+    })
+}
+
+pub(super) fn is_doubtful(error: &anyhow::Error) -> bool {
+    let unanswered = error.downcast_ref::<Unanswered>();
+    unanswered.is_some_and(|error| error.doubtful)
 }
 
 /// Whether what failed with `error` may have happened all the same.
