@@ -1,9 +1,11 @@
-//! The Topology context's requests: Hosts, the work queue's placement and
-//! remote access.
+//! The Topology context's requests: Hosts, the work queue's placement,
+//! remote access and moving sessions between linked machines.
 use anyhow::{Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Settled};
+use crate::topology::session_move::{Act, Ask, Brief};
 use crate::topology::state::TopologyState;
 use crate::wire::backend::Backend;
 
@@ -52,11 +54,21 @@ pub enum Request {
     /// how it went and the devices again. Its own key, so a refresh of the
     /// list never cancels a test that is out.
     PushTest(String),
+    /// What moving a session would do (`sessions.moveCheck`). Only reads, on
+    /// both machines; a newer one replaces it.
+    MoveCheck(Ask),
+    /// Start that move (`sessions.move`). Never superseded: the hub may have
+    /// begun it.
+    MoveStart { ask: Ask, brief: Brief },
+    /// Every move the hub knows (`sessions.moves`).
+    Moves,
+    /// Go on with a stopped move, or cancel one. Never superseded.
+    MoveAct { id: String, act: Act },
 }
 
 impl Policy for Request {
-    /// Hosts, the work queue, sharing and linked machines: none names a
-    /// session. A queued launch (`QueueSubmit`) starts a new one, under an
+    /// Hosts, the work queue, sharing and linked machines: only a move of a
+    /// session names one. A queued launch (`QueueSubmit`) starts a new one, under an
     /// id the hub mints; a host action names a queue item, not a session.
     fn sessions(&self) -> Vec<&str> {
         match self {
@@ -69,7 +81,10 @@ impl Policy for Request {
             | Self::PeerConfig
             | Self::PeerAction(_)
             | Self::PushDevices
-            | Self::PushTest(_) => Vec::new(),
+            | Self::PushTest(_)
+            | Self::Moves
+            | Self::MoveAct { .. } => Vec::new(),
+            Self::MoveCheck(ask) | Self::MoveStart { ask, .. } => vec![ask.session.as_str()],
         }
     }
 
@@ -85,28 +100,41 @@ impl Policy for Request {
             Self::PeerAction(_) => "peer-action",
             Self::PushDevices => "push-devices",
             Self::PushTest(_) => "push-test",
+            Self::MoveCheck(_) => "move-check",
+            Self::MoveStart { .. } => "move-start",
+            Self::Moves => "moves",
+            Self::MoveAct { .. } => "move-act",
         }
     }
 
     fn never_superseded(&self) -> bool {
         matches!(
             self,
-            Self::HostAction(_) | Self::QueueSubmit(_) | Self::PeerAction(_)
+            Self::HostAction(_)
+                | Self::QueueSubmit(_)
+                | Self::PeerAction(_)
+                | Self::MoveStart { .. }
+                | Self::MoveAct { .. }
         )
     }
 
     fn method(&self) -> Option<&'static str> {
         match self {
-            Self::PeerConfig => Some(crate::kernel::methods::FEDERATION_PEER_CONFIG),
+            Self::PeerConfig => Some(methods::FEDERATION_PEER_CONFIG),
             Self::PeerAction(action) => Some(action.wire().0),
+            Self::MoveCheck(_) => Some(methods::SESSIONS_MOVE_CHECK),
+            Self::MoveStart { .. } => Some(methods::SESSIONS_MOVE),
+            Self::Moves => Some(methods::SESSIONS_MOVES),
+            Self::MoveAct { act, .. } => Some(act.method()),
             _ => None,
         }
     }
 
     /// The Hosts page and a launch's targets stay on screen while a re-read
-    /// (the page's own, another folder, a refresh) is running.
+    /// (the page's own, another folder, a refresh) is running, and so do the
+    /// moves, read again with every step of one.
     fn keeps(&self, _before: &Self, before_failed: bool) -> bool {
-        matches!(self, Self::Hosts | Self::QueueTargets { .. }) && !before_failed
+        matches!(self, Self::Hosts | Self::QueueTargets { .. } | Self::Moves) && !before_failed
     }
 }
 
@@ -144,10 +172,7 @@ impl Request {
             Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
             Self::PeerConfig => {
                 backend
-                    .call(
-                        crate::kernel::methods::FEDERATION_PEER_CONFIG,
-                        serde_json::json!({}),
-                    )
+                    .call(methods::FEDERATION_PEER_CONFIG, json!({}))
                     .await
             }
             Self::PeerAction(action) => {
@@ -159,6 +184,18 @@ impl Request {
             }
             Self::PushDevices => crate::topology::push::devices(backend).await,
             Self::PushTest(endpoint) => crate::topology::push::test(backend, endpoint).await,
+            Self::MoveCheck(ask) => {
+                backend
+                    .call(methods::SESSIONS_MOVE_CHECK, ask.params())
+                    .await
+            }
+            Self::MoveStart { ask, brief } => {
+                let mut params = ask.params();
+                params["brief"] = json!(brief.wire());
+                backend.call(methods::SESSIONS_MOVE, params).await
+            }
+            Self::Moves => backend.call(methods::SESSIONS_MOVES, json!({})).await,
+            Self::MoveAct { id, act } => backend.call(act.method(), json!({"moveId": id})).await,
         }
     }
 }
@@ -177,6 +214,10 @@ pub fn apply(
     // The links changed: read them, and the new machine's sessions, again.
     if matches!(request, Request::PeerAction(_)) && settled.ok() {
         return Some(FollowUp::PeersChanged);
+    }
+    // Refused too: "is already being moved" is about one not listed yet.
+    if matches!(request, Request::MoveStart { .. } | Request::MoveAct { .. }) {
+        return Some(FollowUp::MovesChanged);
     }
     None
 }

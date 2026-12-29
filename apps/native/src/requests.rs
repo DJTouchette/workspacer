@@ -217,6 +217,8 @@ pub enum FollowUp {
     Forgotten(String),
     /// A linked machine was added or removed: re-read the links.
     PeersChanged,
+    /// A session's move began, went on or was cancelled: re-read the moves.
+    MovesChanged,
     /// A triage change lost its compare-and-swap: re-read the document.
     TriageStale,
 }

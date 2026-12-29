@@ -460,6 +460,11 @@ impl Workspace {
             && self.view.sessions.child.is_none())
         .then(|| self.render_earlier_parts(window, cx))
         .flatten();
+        let moved_from = (ix == 0
+            && !self.view.conversation.transcript.has_older
+            && self.view.sessions.child.is_none())
+        .then(|| self.render_moved_from(cx))
+        .flatten();
         // Sends the transcript has not echoed yet follow its last message.
         let pending = if ix + 1 == rows.len() && self.view.sessions.child.is_none() {
             self.render_pending_messages(window, cx)
@@ -481,6 +486,7 @@ impl Workspace {
             .child(
                 chrome::chat_column()
                     .children(earlier)
+                    .children(moved_from)
                     .children(earlier_parts)
                     .child(body)
                     .children(pending)

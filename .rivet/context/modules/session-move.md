@@ -15,6 +15,9 @@ related_paths:
   - "services/hub-rs/src/services/topology/session_move/names.rs"
   - "services/hub-rs/src/services/topology/session_move/git.rs"
   - "services/hub-rs/src/services/topology/session_move/tests.rs"
+  - "apps/native/src/topology/session_move.rs"
+  - "apps/native/src/ui/topology/session_move.rs"
+  - "apps/native/src/ui/tests/continue_on.rs"
 owner: Damien Touchette
 last_reviewed: 2026-12-29
 ---
@@ -24,7 +27,8 @@ last_reviewed: 2026-12-29
 A move continues a session on another machine, with its uncommitted work: a new
 session starts in a new worktree there, and the old one stays as it is, marked
 with where it went on. It is not a **Handoff**, which continues a Session with
-another Provider. No app shows it yet.
+another Provider. The native app offers it; the phone and the terminal client do
+not yet.
 
 ## The hub's part
 
@@ -86,6 +90,37 @@ on the target; the project's setup commands do run.
 `tests/session_moves.rs` runs two real hubs through a proxy that can cut the
 link, with a made-up `Host` (`Options::move_host`), and one hub with its real
 engine and a made-up `claude`.
+
+## The app's part
+
+`apps/native/src/topology/session_move.rs` is the model,
+`ui/topology/session_move.rs` the dialog, the card beside the chat and the
+notices of both sessions. The app holds no state of a move: it reads
+`sessions.moves` on every connect, on `sessions.moves.changed` (empty, up to
+once a second) and after each start, resume or cancel, refused ones included.
+An event that arrives while a read is out makes one more read afterwards
+instead of cutting it short. A list from another connection is dropped.
+
+**Who is offered it.** `offer()` needs both methods, a hub that has listed its
+moves, a session of this computer or of a machine linked directly, and no move
+of it that is still open. Whether a machine takes work from here (`dispatch`)
+is known only to the owner, from `federation.peerConfig`; when it is not known
+the hub refuses with its own sentence.
+
+**One answer, one choice.** The dialog uses a check only if its request names
+the session and machine on screen and its number is past the one the slot had
+when it was asked, so an answer from an earlier opening is not used either. A
+new connection asks again. When a move of the session appears in the list, the
+dialog follows it, also when the answer to the start was lost.
+
+**Marks are the other hub's words.** `continuedOn` on a local row names one of
+this hub's links. On a linked machine's row it uses *that* machine's name for
+its link, so it leads to a session here only when the list of moves or that
+session's own mark says the same; otherwise the app says "another computer" and
+gives no link.
+
+The menu's two rows are in the shared kernel menu (`Item::ContinueThere`,
+`Item::ContinueHere`), but only a client that sets their `Facts` shows them.
 
 # Packing and unpacking a folder
 

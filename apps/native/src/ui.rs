@@ -2409,6 +2409,7 @@ impl Workspace {
         self.sync_earlier(cx);
         if self.owns_window() {
             self.sync_linked(window, cx);
+            self.sync_moving(window, cx);
         }
         // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
@@ -3467,6 +3468,7 @@ impl Workspace {
             .child(sidebar)
             .children(flyout);
         let diagnosis = self.render_diagnosis(window, cx);
+        let moving = self.render_moving(cx);
         let omni = self.render_omni_palette(window, cx);
         if portrait {
             // Panels dock below the conversation, which keeps the width.
@@ -3484,6 +3486,7 @@ impl Workspace {
             main.child(content).children(docked)
         }
         .children(diagnosis)
+        .children(moving)
         .children(omni)
         .into_any_element()
     }

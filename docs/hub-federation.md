@@ -219,6 +219,32 @@ peer for that session's row, and refuses if the session runs with permission
 checks off, or if the row does not say
 ([remote-sharing-security.md §6](remote-sharing-security.md#6-scopes-and-the-default-share)).
 
+## Continue a session on another machine
+
+In the desktop app, a session's menu has "Continue on another machine…", and a
+linked machine's session has "Continue on this computer…". The command palette
+has the same. The project must be cloned on both machines, and the agent
+installed and logged in on the one that goes on.
+
+The app looks at both machines first and shows what goes: the branch, its commits
+and every uncommitted file. It also shows what stays behind, by name where it
+can: files Git ignores (such as `.env` and `node_modules`), stashes, other
+branches, and what is inside submodules. If it is not clear which project the
+work belongs to, you pick it. You also choose what the new agent is told: notes
+the old agent writes, a summary, or a digest made without a model. Full access is
+off for the new session unless you turn it on.
+
+A new session then starts in a new worktree and branch there. The original
+session, its files and its branch stay as they are, and both chats link to each
+other. You can close the dialog, and the app: progress shows beside the
+original's chat. If the move stops, for example because a machine went to sleep,
+the chat says why, and you can continue or cancel it there. A move that was
+under way when the hub restarted waits for you in the same way.
+
+Sending work to a machine needs "Let this hub send dispatched work to it" on its
+link (`dispatch`), under Settings → Remote → Linked machines. Bringing a session
+here does not.
+
 ## Constraints the existing code imposes
 
 These are the sharp edges found by reading the bus, and each one is a place a

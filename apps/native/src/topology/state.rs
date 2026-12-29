@@ -5,6 +5,7 @@ use crate::topology::federation::{Links, PeerConfig};
 use crate::topology::hosts::{Item, Live, Snapshot, Targets};
 use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
+use crate::topology::session_move::{Begun, Checked, Moves};
 
 #[derive(Clone, Debug, Default)]
 pub struct TopologyState {
@@ -35,6 +36,13 @@ pub struct TopologyState {
     pub push_devices: Slot<Devices, TopologyRequest>,
     /// A test notification to one device, with the devices after it.
     pub push_test: Slot<Tested, TopologyRequest>,
+    /// What moving a session would do, for the choice its request names.
+    pub move_check: Slot<Checked, TopologyRequest>,
+    pub move_start: Slot<Begun, TopologyRequest>,
+    /// The hub's moves; read through [`TopologyState::moves`].
+    pub moves: Slot<Moves, TopologyRequest>,
+    /// A move gone on with or cancelled.
+    pub move_act: Slot<Begun, TopologyRequest>,
 }
 
 crate::typed_slots!(TopologyState {
@@ -48,6 +56,10 @@ crate::typed_slots!(TopologyState {
     "peer-action" => peer_action,
     "push-devices" => push_devices,
     "push-test" => push_test,
+    "move-check" => move_check,
+    "move-start" => move_start,
+    "moves" => moves,
+    "move-act" => move_act,
 });
 
 impl TopologyState {
@@ -64,6 +76,12 @@ impl TopologyState {
     /// The newest remote-access state, from a read or a change.
     pub fn remote_state(&self) -> Option<&Remote> {
         newest([&self.remote, &self.remote_action])
+    }
+
+    /// The moves this hub last listed, also while they are read again.
+    /// `None` until it answered: a hub that has none answers with none.
+    pub fn moves(&self) -> Option<&Moves> {
+        self.moves.value.as_deref()
     }
 
     /// The newest list of phone-notification devices, from a read or a test.

@@ -552,7 +552,7 @@ pub fn safe_file_name(name: &str) -> String {
 
 /// Zero-width, bidirectional and byte-order marks: they change how a name
 /// reads without showing.
-pub(super) fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}')
 }
 

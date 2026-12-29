@@ -32,6 +32,7 @@ mod cli_releases;
 mod cold_cache;
 mod composer;
 mod connection;
+mod continue_on;
 mod controls;
 mod create_pr;
 mod decisions;

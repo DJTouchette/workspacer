@@ -586,7 +586,7 @@ impl Workspace {
     }
 
     fn normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keep_open(cx) || self.close_omni(window, cx) {
+        if self.keep_open(cx) || self.close_omni(window, cx) || self.close_moving(cx) {
             return;
         }
         if self.links.menu.take().is_some() || self.tickets.writes.menu.take().is_some() {

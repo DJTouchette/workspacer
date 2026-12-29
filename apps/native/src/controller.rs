@@ -392,6 +392,8 @@ pub(crate) struct ControllerLoop {
     pub(crate) send_notice: Option<SessionId>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
+    /// The moves changed after the read in flight was asked for.
+    pub(crate) moves_again: bool,
     /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
     pub(crate) hosts_watch: bool,
     pub(crate) catalog_number: u64,
@@ -550,6 +552,7 @@ impl ControllerLoop {
             action_number: 0,
             send_notice: None,
             groups_watch: false,
+            moves_again: false,
             hosts_watch: false,
             catalog_number: 0,
             catalog_abort: None,
@@ -956,6 +959,20 @@ impl ControllerLoop {
         if self.view.may_call(methods::LOOKOUT_STATUS) {
             self.request(SessionsRequest::Lookout);
         }
+        self.read_moves();
+    }
+
+    /// The hub's moves of sessions between machines. A move under way says so
+    /// every second: a read in flight is let finish, and made again after.
+    fn read_moves(&mut self) {
+        if !self.view.may_call(methods::SESSIONS_MOVES) {
+            self.view.topology.moves = Default::default();
+            return;
+        }
+        self.moves_again = self.view.topology.moves.is_loading();
+        if !self.moves_again {
+            self.request(TopologyRequest::Moves);
+        }
     }
 
     /// The hub's jobs or their runs changed: read again what this client has
@@ -1294,6 +1311,7 @@ impl ControllerLoop {
                 }
             }
             FollowUp::PeersChanged => self.fetch_peers(),
+            FollowUp::MovesChanged => self.read_moves(),
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
@@ -1438,6 +1456,8 @@ impl ControllerLoop {
                 self.peer_seeds.clear();
                 self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
+                // Another hub's moves are never shown as this one's.
+                self.view.topology.moves = Default::default();
                 self.fetch_fleet();
                 if own {
                     self.fetch_usage(false);
@@ -1615,6 +1635,8 @@ impl ControllerLoop {
                     if !refused && self.view.may_call(methods::TICKETS_PROPOSALS) {
                         self.request(WorkspaceRequest::TicketProposals);
                     }
+                } else if topic == events::SESSIONS_MOVES_CHANGED {
+                    self.read_moves();
                 } else if topic == events::JOBS_CHANGED {
                     self.reread_jobs();
                 } else if topic == events::SESSION_OPEN_CHANGED {
@@ -1729,6 +1751,9 @@ impl ControllerLoop {
                     && let Some((read, _)) = self.after_write.remove(key)
                 {
                     self.request(read);
+                }
+                if key == "moves" && self.moves_again {
+                    self.read_moves();
                 }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;
@@ -1880,6 +1905,7 @@ impl ControllerLoop {
             events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
             events::JOBS_CHANGED.into(),
+            events::SESSIONS_MOVES_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);
