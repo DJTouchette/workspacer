@@ -372,7 +372,7 @@ fn a_match_in_a_file_opened_through_a_link_moves_there_and_keeps_its_edits(
     settle(&mut visual);
     let pane = pane_of(&workspace, &visual);
     visual.update(|window, cx| {
-        let editor = pane.read(cx).editor().unwrap();
+        let editor = pane.read(cx).editor().unwrap().clone();
         editor.update(cx, |editor, cx| editor.insert("// mine ", window, cx));
     });
     visual.run_until_parked();
