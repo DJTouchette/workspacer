@@ -16,14 +16,17 @@ use crate::services::{
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-struct Desk {
-    service: Service,
+pub(super) struct Desk {
+    pub(super) service: Service,
     seen: Arc<Mutex<Vec<Seen>>>,
-    site: String,
+    pub(super) site: String,
     _dir: tempfile::TempDir,
 }
 
-async fn desk(kind: Kind, answer: impl Fn(&str, &str) -> Value + Send + Sync + 'static) -> Desk {
+pub(super) async fn desk(
+    kind: Kind,
+    answer: impl Fn(&str, &str) -> Value + Send + Sync + 'static,
+) -> Desk {
     let reply: Reply = Arc::new(move |seen| match answer(&seen.method, &seen.path) {
         Value::Null => (404, json!({"message": "404 Not found"})),
         value => (200, value),

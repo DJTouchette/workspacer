@@ -627,6 +627,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "pr.forBranch"
             | "pr.get"
             | "pr.threads"
+            | "pr.diff"
             | "pr.search"
             | "pr.inbox"
             | "tickets.providers"

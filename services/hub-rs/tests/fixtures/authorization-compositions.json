@@ -232,6 +232,7 @@
     "pr.providers",
     "sessions.pullRequest",
     "pr.threads",
+    "pr.diff",
     "pr.search",
     "pr.inbox",
     "tickets.providers",

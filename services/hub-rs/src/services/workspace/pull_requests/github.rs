@@ -79,6 +79,25 @@ impl GitHub {
         }
     }
 
+    /// A read of the REST API, for what GraphQL does not have (patches).
+    pub(super) async fn rest(
+        &self,
+        host: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        let base = match &self.api {
+            Some(api) => api.clone(),
+            None if host == "github.com" => "https://api.github.com".into(),
+            None => format!("https://{host}/api/v3"),
+        };
+        let url = format!("{base}{path}");
+        http::json(&self.credentials, Kind::Github, host, || {
+            self.client.get(&url).query(query)
+        })
+        .await
+    }
+
     /// The whole answer: a GraphQL answer can carry data and errors both.
     async fn ask(&self, host: &str, query: &str, variables: Value) -> Result<Value> {
         let endpoint = self.endpoint(host);

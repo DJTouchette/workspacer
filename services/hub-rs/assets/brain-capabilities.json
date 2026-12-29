@@ -182,6 +182,7 @@
     "pr.comment",
     "pr.create",
     "pr.detect",
+    "pr.diff",
     "pr.draft",
     "pr.forBranch",
     "pr.get",

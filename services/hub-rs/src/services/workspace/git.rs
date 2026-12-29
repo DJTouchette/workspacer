@@ -247,6 +247,29 @@ pub(crate) async fn read(cwd: &Path, values: &[&str]) -> Result<Option<String>> 
     Ok(output.ok.then(|| output.stdout.trim().to_owned()))
 }
 
+/// How the files in `dir/a` differ from those in `dir/b`, as a patch. Neither
+/// needs to be in a repository.
+pub(crate) async fn compare(dir: &Path) -> Result<String> {
+    let argv = args(&[
+        "-c",
+        "core.autocrlf=false",
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-textconv",
+        "--no-prefix",
+        "--",
+        "a",
+        "b",
+    ]);
+    let output = run(dir, &argv).await?;
+    // It exits with 1 when there are differences, as `diff` does.
+    if !output.ok && output.stdout.is_empty() {
+        bail!("{}", read_error(&output, "git could not compare the files"));
+    }
+    Ok(output.stdout)
+}
+
 #[cfg(test)]
 tokio::task_local! {
     /// Extra environment for the git commands a test runs (a temporary

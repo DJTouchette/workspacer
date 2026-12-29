@@ -68,12 +68,17 @@ impl Gitlab {
         .await
     }
 
-    async fn get(&self, host: &str, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+    pub(super) async fn get(
+        &self,
+        host: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
         self.send(host, Method::GET, path, query, None).await
     }
 
     /// A list, page by page, and whether there was more than is read here.
-    async fn list(
+    pub(super) async fn list(
         &self,
         host: &str,
         path: &str,
@@ -98,7 +103,7 @@ impl Gitlab {
         Ok((rows, true))
     }
 
-    async fn node(&self, pr: &PrRef) -> Result<Value> {
+    pub(super) async fn node(&self, pr: &PrRef) -> Result<Value> {
         self.get(&pr.repo.host, &merge_request(pr, ""), &[]).await
     }
 
@@ -193,7 +198,7 @@ fn project(repo: &Repo) -> String {
     format!("/projects/{}", encode(&repo.display()))
 }
 
-fn merge_request(pr: &PrRef, rest: &str) -> String {
+pub(super) fn merge_request(pr: &PrRef, rest: &str) -> String {
     format!("{}/merge_requests/{}{rest}", project(&pr.repo), pr.number)
 }
 

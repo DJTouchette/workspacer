@@ -247,6 +247,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PR_PROVIDERS,
     methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
+    methods::PR_DIFF,
     methods::PR_SEARCH,
     methods::PR_INBOX,
     methods::PR_SUBMIT_REVIEW,
@@ -839,6 +840,8 @@ pub mod methods {
     pub const SESSIONS_PULL_REQUEST: &str = "sessions.pullRequest";
     /// `pr.threads`
     pub const PR_THREADS: &str = "pr.threads";
+    /// `pr.diff`
+    pub const PR_DIFF: &str = "pr.diff";
     /// `pr.search`
     pub const PR_SEARCH: &str = "pr.search";
     /// `pr.inbox`
