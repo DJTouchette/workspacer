@@ -128,6 +128,72 @@ pub(crate) enum Mergeable {
     Conflicts,
 }
 
+/// How a pull request's commits land on its target branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+/// Whether the provider would merge it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MergeState {
+    Ready,
+    /// It would, although checks failed or still run: none is required.
+    Checks,
+    /// Not before a rule of the branch is met: a required check, a review.
+    Blocked,
+    Behind,
+    Conflicts,
+    Draft,
+    /// Being worked out.
+    Unknown,
+    /// Merged or closed.
+    Ended,
+}
+
+/// A merge the provider makes by itself once it is allowed to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Scheduled {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<MergeMethod>,
+    /// Who asked for it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub by: String,
+}
+
+/// What the signed-in user can do to finish a pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeOptions {
+    /// What the provider takes a merge by.
+    #[serde(skip)]
+    pub id: String,
+    /// The commit at its head.
+    pub head: String,
+    pub state: MergeState,
+    /// Whether it was merged, when `state` is `Ended`.
+    pub merged: bool,
+    /// The methods allowed, the user's usual one first; empty when the user
+    /// may not merge it.
+    pub methods: Vec<MergeMethod>,
+    /// It can be left to the provider to merge once the branch's rules are
+    /// met.
+    pub can_schedule: bool,
+    /// Why not, when that is worth saying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule_problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<Scheduled>,
+    /// The target branch merges through a queue, which picks the method.
+    pub queue: bool,
+    /// A draft the user can mark ready for review.
+    pub can_mark_ready: bool,
+}
+
 /// How one check ended, or that it has not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {

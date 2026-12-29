@@ -86,6 +86,28 @@ A review is one text for the whole pull request. For a comment on a line, use
 What you type in a comment or reply stays in its box until it is posted, and
 each pull request and thread keeps its own.
 
+## Merge, and end a draft
+
+The **Merge** card on a pull request's page works for GitHub. On the other
+providers use **Open in browser**. What it offers is what the repository
+allows and your account may do.
+
+- **Merge now** names the commit and asks once more before it merges. You pick
+  the way (merge commit, squash, rebase) among those the repository allows.
+- **Merge when checks pass** turns on GitHub's auto-merge: GitHub merges once
+  the checks and reviews the branch *requires* are in. Commits pushed until
+  then are merged too. It needs auto-merge allowed in the repository's
+  settings, and a branch that requires something. Where the branch has a merge
+  queue, the button adds the pull request to it. **Don't merge by itself**
+  takes either back.
+- **Ready for review** ends a draft.
+
+As with a review, nothing is sent when new commits arrived since the page was
+read, each press is sent once, and an answer that never came is said to be
+uncertain. A rule of the target branch that is not met stops the merge from
+here, also when you are an administrator who could get past it on GitHub. Only
+the hub's owner can do any of this: no agent, plugin, job or other device.
+
 ## Review with an agent
 
 **Review with an agent** opens the New session form, filled in for you to
