@@ -1,6 +1,7 @@
 //! Session service over claudemon's in-process API and typed update stream.
 mod carry_over;
 mod codex;
+mod finishing;
 pub(crate) mod fleet_list;
 mod handlers;
 mod pace;
@@ -83,6 +84,8 @@ struct Sessions {
     usage_pending: usage_fill::Pending,
     /// Sessions whose turn ended, for the link watch.
     turn_ends: watch::TurnEnds,
+    /// Sessions to move to Done once their pull request is merged.
+    finishing: finishing::Finishing,
 }
 
 pub(crate) async fn install(
@@ -119,6 +122,12 @@ pub(crate) async fn install(
         evicted: Default::default(),
         usage_pending: Default::default(),
         turn_ends: Default::default(),
+        finishing: finishing::Finishing::new(
+            services
+                .view_sets
+                .as_ref()
+                .map(|sets| (sets.triage.clone(), sets.archive.clone())),
+        ),
         pull_requests: services.pull_requests.clone(),
         ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
@@ -1497,6 +1506,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let http = reqwest::Client::new();
         for (id, event) in [("worker", "SessionStart"), ("worker", "UserPromptSubmit")] {
@@ -1627,6 +1637,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
@@ -1727,6 +1738,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let (updates, receiver) = broadcast::channel(16);
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
@@ -1843,6 +1855,7 @@ mod projection_tests {
                 evicted: Arc::new(evicted),
                 usage_pending: Default::default(),
                 turn_ends: Default::default(),
+                finishing: Default::default(),
             }))
         };
         let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
@@ -2010,6 +2023,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
@@ -2202,6 +2216,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         service
             .evicted
@@ -2305,6 +2320,7 @@ mod projection_tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         let pr = |number: u64| -> PullRequest {
             serde_json::from_value(json!({
