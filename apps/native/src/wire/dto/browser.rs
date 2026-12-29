@@ -148,6 +148,9 @@ pub fn picked(reply: &Value) -> Option<Picked> {
         url: text(&reply["url"]),
         frame: text(&reply["frame"]),
         host: text(&reply["host"]),
+        board: reply["board"]["id"]
+            .as_str()
+            .map(|id| (id.to_owned(), text(&reply["board"]["title"]))),
         shot,
         withheld: reply["withheld"] == true,
     })

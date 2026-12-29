@@ -1557,7 +1557,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def do_GET(self):
         if self.path == '/event':
-            # Before the answer: what is published once it is out must arrive.
+            # Before the headers, which let the client send its first message.
             q = queue.Queue()
             with lock: subscribers.append(q)
             self.send_response(200)
