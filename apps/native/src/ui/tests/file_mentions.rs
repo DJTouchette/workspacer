@@ -599,7 +599,11 @@ fn a_pick_leaves_the_text_after_it(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("tab");
     assert_eq!(draft(&workspace, &visual), "look at @src/main.rs this file");
     // Nor after the pick was undone.
-    visual.simulate_keystrokes("ctrl-z");
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
     assert_eq!(draft(&workspace, &visual), "look at @maithis file");
     answer(&workspace, &mut visual, 24, "mai", &["src/mail.rs"]);
     visual.simulate_keystrokes("tab");
