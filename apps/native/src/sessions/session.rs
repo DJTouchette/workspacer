@@ -48,6 +48,9 @@ pub struct Session {
     /// for other providers and for hubs that did not record them.
     pub acp_agent: String,
     pub acp_agent_name: String,
+    /// It reads what strangers wrote, so the hub's tools ask first
+    /// (`settings.toolsAsk`), or are left out where an agent cannot ask.
+    pub tools_ask: bool,
     /// The session this one was launched under; empty for a top-level
     /// session. An empty id rather than `Option`, so lineage checks stay
     /// `is_empty()` / `==` against another session's id.

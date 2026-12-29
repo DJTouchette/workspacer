@@ -756,7 +756,7 @@ fn a_session_is_named_and_its_agent_told_where_it_is(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("ctrl-enter");
     visual.run_until_parked();
     let text = message(&mut commands);
-    let note = "[Session: \"Fix the login page\" (Claude, in /work/shop, on this hub, id run). To read its conversation, call the get_conversation tool with sessionId \"run\".]";
+    let note = "[Session: \"Fix the login page\" (Claude, in \"/work/shop\", on this hub, id run). To read its conversation, call the get_conversation tool with sessionId \"run\".]";
     assert_eq!(
         text,
         format!("Do as in session \"Fix the login page\" \n\n{note}")
@@ -800,9 +800,23 @@ fn files_come_before_sessions(cx: &mut TestAppContext) {
     answer(&workspace, &mut visual, 20, "login", &paths);
     let list = visual.debug_bounds("mention-menu-list").unwrap();
     let file = visual.debug_bounds("mention-item-login00.rs").unwrap();
+    let sessions = visual.debug_bounds("mention-menu-sessions").unwrap();
     let last = visual.debug_bounds("mention-session-s2").unwrap();
-    assert!(file.top() < last.top());
-    assert!(last.bottom() <= list.bottom(), "no scrolling to it");
+    assert!(file.bottom() <= list.bottom() && list.bottom() <= last.top());
+    assert!(last.bottom() <= sessions.bottom(), "no scrolling to it");
+    // The files past the ones in view are reached with the arrows.
+    for _ in 0..19 {
+        visual.simulate_keystrokes("down");
+    }
+    refresh(&mut visual);
+    let file = visual.debug_bounds("mention-item-login19.rs").unwrap();
+    assert!(file.top() >= list.top() && file.bottom() <= list.bottom());
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "session \"Login one\" ");
+    clear(&workspace, &mut visual);
+    visual.simulate_input("@login");
+    answer(&workspace, &mut visual, 19, "login", &paths);
     visual.simulate_keystrokes("up");
     visual.simulate_keystrokes("tab");
     assert_eq!(draft(&workspace, &visual), "session \"Login two\" ");
@@ -845,6 +859,149 @@ fn enter_takes_a_session_that_was_spelled(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("down");
     visual.simulate_keystrokes("enter");
     assert_eq!(draft(&workspace, &visual), "session \"Ask Dana again\" ");
+}
+
+/// A file typed in full is what was meant: Enter sends and Tab keeps the
+/// file, though a session's title has its name too.
+#[gpui::test]
+fn a_file_typed_in_full_beats_a_session(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
+    let view = fleet(Provider::Claude, &[("s1", "Update README.md", "input")]);
+    show(&workspace, &mut visual, view);
+    visual.simulate_input("@README.md");
+    answer(&workspace, &mut visual, 20, "README.md", &["README.md"]);
+    assert_eq!(sessions_shown(&workspace, &visual), ["s1"]);
+    effects(&mut commands);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(message(&mut commands), "@README.md");
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "@README.md ");
+}
+
+/// Pick the session "Login" into the draft of "a", its agent `mode`.
+fn picked(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+    mode: &str,
+) -> View {
+    ready(workspace, visual, commands, Provider::Claude);
+    let mut view = fleet(Provider::Claude, &[("run", "Login", "input")]);
+    Arc::make_mut(&mut view.sessions.roster)[0].mode = Some(mode.into());
+    show(workspace, visual, view.clone());
+    visual.simulate_input("As in @login");
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(workspace, visual), "As in session \"Login\" ");
+    effects(commands);
+    view
+}
+
+fn receipt(view: &View, number: u64, action: Action, error: Option<&str>) -> View {
+    let mut view = view.clone();
+    view.sessions.receipt = Some(ActionReceipt {
+        number,
+        session: "a".into(),
+        action,
+        error: error.map(str::to_owned),
+        refusal: None,
+        delivered: Default::default(),
+    });
+    view
+}
+
+fn update(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+}
+
+/// A refused send keeps the session with its draft; the next one names it
+/// again, and once taken the draft and what it carried are spent.
+#[gpui::test]
+fn a_refused_send_keeps_the_session_named(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let view = picked(&workspace, &mut visual, &mut commands, "input");
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
+    let text = message(&mut commands);
+    assert!(text.contains("id run)"));
+    let refused = receipt(&view, 1, Action::Send(text.clone()), Some("no"));
+    update(&workspace, &mut visual, refused);
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
+    assert_eq!(message(&mut commands), text);
+    let taken = receipt(&view, 2, Action::Send(text), None);
+    update(&workspace, &mut visual, taken);
+    assert_eq!(draft(&workspace, &visual), "");
+    workspace.read_with(&visual, |this, cx| assert!(this.draft_refs(cx).is_empty()));
+    assert!(
+        !effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Workspace(
+                WorkspaceRequest::AttachReference { .. }
+            ))
+        )),
+        "another session is no reference of this one"
+    );
+}
+
+/// Queued, the agent is told of it when its turn comes; the open entry shows
+/// the words and a chip.
+#[gpui::test]
+fn a_queued_message_names_its_session(cx: &mut TestAppContext) {
+    use wks_native::sessions::message_queue::{Entry, Op, Queue};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = picked(&workspace, &mut visual, &mut commands, "responding");
+    click(&mut visual, "composer-queue");
+    let text = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Act {
+                action: Action::Queue(Op::Add(text)),
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .expect("it is queued");
+    assert!(text.contains("id run)"), "{text}");
+    Arc::make_mut(&mut view.sessions.roster)[0].queue = Queue {
+        entries: vec![Entry {
+            id: "q1".into(),
+            text: format!("One\nTwo\n{text}"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let taken = receipt(&view, 1, Action::Queue(Op::Add(text)), None);
+    update(&workspace, &mut visual, taken);
+    assert_eq!(draft(&workspace, &visual), "");
+    refresh(&mut visual);
+    click(&mut visual, "queue-entry-0-expand");
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("message-sessions").is_some());
+}
+
+/// Another session's draft has its own; back here it is still named.
+#[gpui::test]
+fn switching_sessions_keeps_the_session_named(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let view = picked(&workspace, &mut visual, &mut commands, "input");
+    let mut other = view.clone();
+    other.sessions.selected = Some("run".into());
+    update(&workspace, &mut visual, other);
+    workspace.read_with(&visual, |this, cx| assert!(this.draft_refs(cx).is_empty()));
+    update(&workspace, &mut visual, view);
+    assert_eq!(draft(&workspace, &visual), "As in session \"Login\" ");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.draft_refs(cx).len(), 1);
+        let text = this.attachment_text("a", this.composer.read(cx).value().as_ref());
+        assert!(text.contains("id run)"), "{text}");
+    });
 }
 
 /// Where the agent has no hub tools there is nothing to offer; where files

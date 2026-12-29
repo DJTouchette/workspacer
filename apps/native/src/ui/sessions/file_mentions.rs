@@ -16,7 +16,7 @@ use wks_native::{
     workspace::{
         file_mentions::{self, MENU_ROWS, Token},
         references::Choice,
-        session_mentions::{FILES_BESIDE, MENU_SESSIONS, Offer},
+        session_mentions::{FILES_BESIDE, Offer},
     },
 };
 
@@ -53,8 +53,11 @@ pub(in crate::ui) struct MentionsUi {
     /// The list's scroll, from the top for each (session, query).
     scroll: gpui::ScrollHandle,
     scrolled_for: Option<(String, String)>,
-    /// The list's height in the last frame, to scroll a row into view.
-    list_height: gpui::Pixels,
+    /// The same for the sessions below the files.
+    session_scroll: gpui::ScrollHandle,
+    /// The heights of the two lists in the last frame, to scroll a row into
+    /// view.
+    heights: [gpui::Pixels; 2],
 }
 
 /// One thing the menu offers.
@@ -130,19 +133,21 @@ impl MentionMenu {
             || self.files == 0 && !(self.settled && self.sessions())
     }
 
-    /// The line row `ix` is on: with sessions, each group has a heading.
-    fn line(&self, ix: usize) -> usize {
-        if !self.sessions() {
-            return ix + usize::from(self.notes_files());
+    /// The lines of the files' list and of the sessions': beside each other,
+    /// each has a heading.
+    fn lines(&self) -> [usize; 2] {
+        let files = self.files + usize::from(self.notes_files());
+        match self.rows.len() - self.files {
+            0 => [files, 0],
+            sessions => [files + usize::from(files > 0), sessions + 1],
         }
-        let above = match self.files + usize::from(self.notes_files()) {
-            0 => 0,
-            files => files + 1,
-        };
-        if ix < self.files {
-            1 + ix
-        } else {
-            above + 1 + ix - self.files
+    }
+
+    /// The list row `ix` is in, and its line there.
+    fn place(&self, ix: usize) -> (usize, usize) {
+        match ix.checked_sub(self.files) {
+            Some(ix) => (1, 1 + ix),
+            None => (0, ix + usize::from(self.sessions())),
         }
     }
 
@@ -151,11 +156,15 @@ impl MentionMenu {
     }
 
     /// The row marked while none is picked with the arrows: the first, or the
-    /// first session that is meant when that file is not. None before the
-    /// files are there.
+    /// first session that is meant when that file is not. A file typed in full
+    /// is what was meant, whatever a session is called. None before the files
+    /// are there.
     fn first(&self, provider: &wks_native::kernel::Provider) -> Option<usize> {
         let meant = |row: &Row| row.meant(&self.token.query, provider);
         let first = self.rows.first().filter(|_| self.settled)?;
+        if matches!(first, Row::File(path) if *path == self.token.query) {
+            return Some(0);
+        }
         let session = || (self.files..self.rows.len()).find(|ix| meant(&self.rows[*ix]));
         Some(if meant(first) {
             0
@@ -225,9 +234,6 @@ impl Workspace {
     pub(in crate::ui) fn mention_menu(&self, cx: &App) -> Option<MentionMenu> {
         let mut menu = self.file_menu(self.mention_token(cx)?);
         let sessions = self.session_offers(&menu.token.query);
-        if !sessions.is_empty() {
-            menu.rows.truncate(FILES_BESIDE);
-        }
         menu.files = menu.rows.len();
         menu.rows.extend(sessions.into_iter().map(Row::Session));
         Some(menu)
@@ -400,14 +406,17 @@ impl Workspace {
             menu.rows[next].clone(),
         ));
         // Scroll just enough to show the row.
-        let height = self.mentions.list_height;
+        let (list, line) = menu.place(next);
+        let height = self.mentions.heights[list];
         if height > gpui::Pixels::ZERO {
-            let top = px(menu.line(next) as f32 * ROW_HEIGHT);
-            let view = -self.mentions.scroll.offset().y;
+            let scroll = match list {
+                0 => &self.mentions.scroll,
+                _ => &self.mentions.session_scroll,
+            };
+            let top = px(line as f32 * ROW_HEIGHT);
+            let view = -scroll.offset().y;
             let view = view.min(top).max(top + px(ROW_HEIGHT) - height);
-            self.mentions
-                .scroll
-                .set_offset(gpui::point(gpui::Pixels::ZERO, -view));
+            scroll.set_offset(gpui::point(gpui::Pixels::ZERO, -view));
         }
         cx.notify();
     }
@@ -565,6 +574,9 @@ impl Workspace {
         let owner = Some((self.mention_session(), menu.token.query.clone()));
         if self.mentions.scrolled_for != owner {
             self.mentions.scroll.set_offset(gpui::Point::default());
+            self.mentions
+                .session_scroll
+                .set_offset(gpui::Point::default());
             self.mentions.scrolled_for = owner;
         }
         let note = |text: String, selector: &'static str| {
@@ -608,15 +620,13 @@ impl Workspace {
                 "mention-menu-truncated",
             )
         });
-        let lines = menu
-            .rows
-            .len()
-            .checked_sub(1)
-            .map_or(1, |last| menu.line(last) + 1);
-        // Both groups at once, where there is room.
+        // Files scroll above the sessions, so both groups are in view. Half a
+        // row says there are more.
+        let [files, sessions] = menu.lines().map(|lines| lines as f32);
         let most = match menu.sessions() {
-            true => FILES_BESIDE + MENU_SESSIONS + 2,
-            false => MENU_ROWS,
+            true if files > FILES_BESIDE as f32 + 1. => FILES_BESIDE as f32 + 1.5,
+            true => files,
+            false => files.min(MENU_ROWS as f32),
         };
         let frame = if cut.is_some() {
             px(ROW_HEIGHT)
@@ -625,10 +635,13 @@ impl Workspace {
         };
         let (room, least) = self.composer_menu_room(px(ROW_HEIGHT), window);
         let list_height = (room - frame)
-            .min(px(most as f32 * ROW_HEIGHT))
+            .min(px((most + sessions) * ROW_HEIGHT))
             .max(least)
-            .min(px(lines as f32 * ROW_HEIGHT));
-        self.mentions.list_height = list_height;
+            .min(px((files + sessions) * ROW_HEIGHT));
+        // Where it is tight, each gets its half.
+        let sessions = px(sessions * ROW_HEIGHT)
+            .min((list_height / 2.).max(list_height - px(most * ROW_HEIGHT)));
+        self.mentions.heights = [list_height - sessions, sessions];
         let mut rows: Vec<_> = menu
             .rows
             .iter()
@@ -637,7 +650,7 @@ impl Workspace {
                 self.render_mention_row(ix, &menu, row.clone(), highlight == Some(ix), cx)
             })
             .collect();
-        let sessions = rows.split_off(menu.files);
+        let session_rows = rows.split_off(menu.files);
         let heading = |text: &'static str, shown: bool| {
             shown.then(|| {
                 note(text.into(), "mention-menu-heading")
@@ -645,8 +658,8 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
             })
         };
-        let headed = !sessions.is_empty();
-        let files = headed && (state.is_some() || !rows.is_empty());
+        let headed = !session_rows.is_empty();
+        let file_heading = headed && (state.is_some() || !rows.is_empty());
         div()
             .debug_selector(|| "mention-menu".into())
             .relative()
@@ -669,14 +682,24 @@ impl Workspace {
                     .debug_selector(|| "mention-menu-list".into())
                     .track_scroll(&self.mentions.scroll)
                     .overflow_y_scroll()
-                    .h(list_height)
+                    .h(self.mentions.heights[0])
                     .flex()
                     .flex_col()
-                    .children(heading("Files", files))
+                    .children(heading("Files", file_heading))
                     .children(state)
-                    .children(rows)
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .id("mention-menu-sessions")
+                    .debug_selector(|| "mention-menu-sessions".into())
+                    .track_scroll(&self.mentions.session_scroll)
+                    .overflow_y_scroll()
+                    .h(self.mentions.heights[1])
+                    .flex()
+                    .flex_col()
                     .children(heading("Sessions", headed))
-                    .children(sessions),
+                    .children(session_rows),
             )
             .children(cut)
     }

@@ -8,6 +8,7 @@
 //! Jira project of a ticket the hub has listed. That keeps `UTF-8`, `SHA-256` and `ISO-8601` plain
 //! text for everyone, and for users without Jira nothing links at all.
 use super::tickets::{Category, Summary, TicketList};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -114,7 +115,7 @@ impl PrMatches {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceKind {
     PullRequest,
     Ticket,
@@ -127,7 +128,7 @@ pub enum ChoiceKind {
 }
 
 /// One row of the `#` menu, or a session picked in the `@` menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub kind: ChoiceKind,
     /// `#12` or `PROJ-7`.

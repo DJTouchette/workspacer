@@ -907,6 +907,9 @@ impl Session {
         {
             self.limits.merge(status);
         }
+        if let Some(asks) = value.pointer("/settings/toolsAsk") {
+            self.tools_ask = asks == true;
+        }
         // Which configured ACP agent ran it; a row without them keeps what
         // the last one said.
         for (pointer, slot) in [
