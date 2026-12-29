@@ -97,6 +97,7 @@
     "remote.tokenGetOrCreate",
     "remote.tokenRevoke",
     "remote.tokensList",
+    "search.files",
     "search.project",
     "sessionArchive.set",
     "sessionArchive.setMany",

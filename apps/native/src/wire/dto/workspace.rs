@@ -641,6 +641,13 @@ impl Reply for crate::workspace::references::PrMatches {
     }
 }
 
+/// `search.files`.
+impl Reply for crate::workspace::file_mentions::FileMatches {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `tickets.providers`.
 impl Reply for crate::workspace::tickets::Trackers {
     fn parse(reply: &Value) -> Option<Self> {

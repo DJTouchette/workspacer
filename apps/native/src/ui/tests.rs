@@ -34,6 +34,7 @@ mod connection;
 mod controls;
 mod create_pr;
 mod decisions;
+mod file_mentions;
 mod find;
 mod finished_turns;
 mod first_tidy;
