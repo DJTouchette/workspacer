@@ -122,8 +122,8 @@ Description=Workspacer hub
 [Service]
 ExecStart=%h/.local/bin/workspacer serve --quiet
 Restart=on-failure
-# Needed only with WORKSPACER_AGENT_SHIM=detach, where agents outlive a restart.
-#KillMode=process
+# Agents outlive a crash of the hub, which picks them up when it is back.
+KillMode=process
 
 [Install]
 WantedBy=default.target

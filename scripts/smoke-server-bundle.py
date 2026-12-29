@@ -67,10 +67,19 @@ def extract(archive, destination):
     return destination / 'workspacer-server'
 
 
+def digest(path):
+    with path.open('rb') as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+        return digest.digest()
+
+
 def validate_bundle(bundle, commit, platform):
     suffix = '.exe' if platform == 'windows-x64' else ''
     for name in ('workspacer' + suffix, 'workspacer-rust' + suffix,
-                 'claudemon' + suffix, 'wks-tui' + suffix, 'README.md', 'build-stamp'):
+                 'claudemon' + suffix, 'wks-shim' + suffix, 'wks-tui' + suffix,
+                 'README.md', 'build-stamp'):
         require((bundle / name).is_file(), 'missing server payload: ' + name)
     require((bundle / 'examples').is_dir(), 'missing plugin examples')
     fields = {}
@@ -83,12 +92,6 @@ def validate_bundle(bundle, commit, platform):
         require(fields.get(key) == value, 'build stamp mismatch: ' + key)
     alias = bundle / ('workspacer' + suffix)
     backend = bundle / ('workspacer-rust' + suffix)
-    def digest(path):
-        with path.open('rb') as stream:
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                digest.update(chunk)
-            return digest.digest()
     require(digest(alias) == digest(backend), 'CLI alias differs from Rust backend')
     # web/ held the full browser client (/app), removed with the Electron app.
     for legacy in ('hub', 'brain', 'mcp-facade', 'desktop-host.cjs', 'node', 'web'):
@@ -308,6 +311,11 @@ def smoke(command, bundle, root, timeout=45):
                         for key in ('hub', 'claudemon', 'brain')),
                     'authenticated service registration probe failed')
             require(process.poll() is None, 'server exited during probes')
+            # The engine runs agents under a copy it takes at startup, and
+            # starts them directly (so they end with it) when it finds none.
+            shim, = bundle.glob('wks-shim*')
+            require([digest(path) for path in database.parent.glob('agent-shims/bin/*/wks-shim*')]
+                    == [digest(shim)], 'server did not take up the packaged agent shim')
             process.stdin.close()
             try:
                 code = process.wait(timeout=timeout)

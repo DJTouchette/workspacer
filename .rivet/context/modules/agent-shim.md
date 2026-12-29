@@ -36,7 +36,9 @@ with a token). The engine can exit and a new engine reconnects.
 ## Turning it on
 
 Shims are on by default wherever `wks-shim` sits beside the running executable
-(all three packages ship it). `WORKSPACER_AGENT_SHIM` in the engine's
+(every package ships it, the server download too, but not the bare
+`workspacer-claudemon-*` one; a Windows `install-cli` copies
+it along with the command). `WORKSPACER_AGENT_SHIM` in the engine's
 environment (`agent_shim::configure`, called from `daemon::run_controlled`):
 
 | Value | Agents under shims | Orderly shutdown | Update restart | Crash |
@@ -239,10 +241,10 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
 
 ## Gotchas
 
-- `systemd` services with the default `KillMode=control-group` kill shims on
-  `systemctl restart`, because they are in the service's cgroup. Use
-  `KillMode=process`, or start shims in their own scope, before relying on
-  detach under systemd.
+- `systemd` services with the default `KillMode=control-group` kill shims
+  when the hub crashes and on `systemctl restart`, because they are in the
+  service's cgroup. Use `KillMode=process`, as the unit in
+  `docs/background-agents-cli.md` does.
 - Logging out ends the user's systemd manager unless lingering is on.
   Rebooting kills everything; recovery is the existing transcript resume.
 - A stream agent's shim keeps the whole journal on disk for the agent's life,
