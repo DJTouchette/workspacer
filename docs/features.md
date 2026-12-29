@@ -80,7 +80,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Comment on lines and send the comments to the agent as one message. Pick lines to quote, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
+| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, by hunk or by line, commit, push, pull. Discard the same way, with Undo. Comment on lines and send the comments to the agent as one message. Pick lines to quote, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
 | Push | Publishes the checked-out branch under its own name. Never forced | Working |
 | Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in, or on GitLab or Gitea with a token. Agents can open one with `create_pull_request` | Partial (tried against real GitLab and Gitea servers, not yet against live GitHub or Azure DevOps) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks, conflicts and the merge while it is idle, and can answer threads | Working |

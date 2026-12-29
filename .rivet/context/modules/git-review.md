@@ -122,7 +122,7 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   never fetched that branch the hub answers a `problem`, and Review asks again
   without it (`unusable`), once.
 
-## Staging and discarding part of a file (Rust hub)
+## Staging and discarding part of a file (Rust hub and native app)
 
 `git.applyLines {cwd, path, oldPath?, action, diff, lines}` (`git/lines.rs`) and
 `git.undoDiscard {cwd, path, undo}` (`git/undo.rs`).
@@ -151,6 +151,11 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   is only in the hub's memory (the last 200): a restart ends it, and a client
   cannot forge one. The whole-file `git.discard` answers `undo` too, but none for
   a file over 64 MB, so ask first there.
+- Native: `review/stage_lines.rs`. `line_edits` offers this only while the rows
+  on screen are those of the diff slot's own text, which goes back unchanged. A
+  hunk's lines are read from that text (`diff::changes_under`), because the rows
+  stop at `MAX_ROWS`. Discards are kept as a stack: two in one file only undo in
+  that order. They are not in `extras.notice`, which the next read clears.
 - A path from a caller is a pattern to git unless it goes through `literal`:
   `git clean -- 'a[1].txt'` deleted `a1.txt` as well.
 
