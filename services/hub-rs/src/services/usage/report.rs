@@ -212,7 +212,10 @@ fn name_profiles(report: &mut Value, profiles: &[Profile], home: &Path) {
             let Some(root) = account["account"].as_str().map(str::to_owned) else {
                 continue;
             };
-            let own = roots.iter().filter(|(own, _)| *own == root);
+            // As folders: Windows writes one with either slash.
+            let own = roots
+                .iter()
+                .filter(|(own, _)| Path::new(own) == Path::new(&root));
             account["profiles"] = own.map(|(_, profile)| profile.clone()).collect();
         }
     }
