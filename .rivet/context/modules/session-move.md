@@ -76,7 +76,7 @@ turn and an idle session. Otherwise it answers `changed` and marks nothing.
 `continuedOn` and `movedFrom` reach the rows through `journal::Marks`. If the
 source has forgotten the move, or its link is gone, the move still ends as
 `done`, with a note that the original could not be marked. An answer that is
-only lost stops the move, and it can go on.
+only lost, or a link with too little access, stops the move, and it can go on.
 
 **What stays behind is said twice.** The check reads one side only, so it does
 not know which commits will be sent, and with them the local tags and older Git
