@@ -888,6 +888,19 @@ impl Workspace {
             .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx)
             }))
+            .on_action(chat_action(cx, |this, _: &FindInChat, window, cx| {
+                if this.can_find() {
+                    this.open_find(window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(chat_action(cx, |this, _: &FindOlder, _, cx| {
+                this.find_step(-1, cx)
+            }))
+            .on_action(chat_action(cx, |this, _: &FindNewer, _, cx| {
+                this.find_step(1, cx)
+            }))
     }
 
     /// What only the window's own workspace does.
@@ -1003,15 +1016,6 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &SwitchSession, window, cx| this.toggle_omni(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
-                if this.can_find() {
-                    this.open_find(window, cx)
-                } else {
-                    cx.propagate()
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FindOlder, _, cx| this.find_step(-1, cx)))
-            .on_action(cx.listener(|this, _: &FindNewer, _, cx| this.find_step(1, cx)))
             .on_action(
                 cx.listener(|this, _: &SearchEnter, window, cx| this.open_search_match(window, cx)),
             )
