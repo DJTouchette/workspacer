@@ -41,6 +41,11 @@ pub struct Sample {
     pub swap_total_mb: Option<u64>,
     pub swap_free_mb: Option<u64>,
     pub memory_pressure: Option<f64>,
+    /// macOS: the system says that memory is critically short. Its count of
+    /// available memory leaves out what it could still compress or drop, and
+    /// is near zero on a Mac that is fine.
+    #[serde(skip)]
+    pub memory_critical: Option<bool>,
     pub io_pressure: Option<f64>,
     pub disk_path: String,
     pub disk_free_mb: Option<u64>,
@@ -282,6 +287,29 @@ impl History {
     }
 }
 
+/// What Activity Monitor shows as red memory pressure.
+#[cfg(target_os = "macos")]
+fn memory_critical() -> Option<bool> {
+    // 1 is normal, 2 a warning (common on a Mac that is fine), 4 critical.
+    let mut level: libc::c_int = 0;
+    let mut size = size_of::<libc::c_int>();
+    // SAFETY: a terminated name, and a buffer of the size given.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&raw mut level).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && level > 0).then_some(level >= 4)
+}
+#[cfg(not(target_os = "macos"))]
+fn memory_critical() -> Option<bool> {
+    None
+}
+
 /// Owns what a sample needs from the last one, and the latest sample.
 /// `sample()` blocks briefly on file reads; call it from a blocking context.
 pub struct Monitor {
@@ -357,6 +385,7 @@ impl Monitor {
             }
             self.machine.get_or_init(|| Machine::read(system));
         }
+        sample.memory_critical = memory_critical();
         sample.uptime_sec = Some(sysinfo::System::uptime()).filter(|secs| *secs > 0);
         // Windows has no load average; sysinfo reports zeros there.
         if cfg!(unix) {
@@ -589,5 +618,11 @@ mod tests {
         assert!(wire["cpu"].get("pressureAvg10").is_some());
         #[cfg(not(target_os = "linux"))]
         assert!(wire["io"]["pressureAvg10"].is_null());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_says_whether_its_memory_is_critical() {
+        assert!(memory_critical().is_some());
     }
 }
