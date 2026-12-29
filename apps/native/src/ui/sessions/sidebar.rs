@@ -1677,8 +1677,8 @@ impl Workspace {
                                     Some(cold) => format!("{details}\n{cold}"),
                                     None => details,
                                 };
-                                // Why the Lookout put this lineage here.
-                                let details = match this.lookout_note(&root_id).filter(|_| depth == 0) {
+                                // Why this lineage was moved here.
+                                let details = match this.moved_note(&root_id).filter(|_| depth == 0) {
                                     Some(note) => format!("{details}\n{note}"),
                                     None => details,
                                 };
