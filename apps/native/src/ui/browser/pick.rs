@@ -434,10 +434,10 @@ impl BrowserPane {
 
 impl Workspace {
     /// Put what was picked above `session`'s draft, and show it there.
-    fn hold_picked(
+    pub(in crate::ui) fn hold_picked(
         &mut self,
         session: String,
-        picked: Picked,
+        mut picked: Picked,
         comment: &str,
         popped: bool,
         window: &mut Window,
@@ -446,6 +446,10 @@ impl Workspace {
         // A linked machine's session cannot read a file of this one.
         let here = wks_native::topology::federation::host_of(&session).is_none();
         let shot = picked.shot.clone().filter(|_| here);
+        if let Some((id, _)) = picked.board.as_mut().filter(|_| !here) {
+            // Nor the board: its tools ask its own machine.
+            id.clear();
+        }
         self.hold_quote(&session, picked.quote(comment, shot.is_some()), cx);
         if let Some(shot) = shot {
             let source = AttachmentSource::Image {
