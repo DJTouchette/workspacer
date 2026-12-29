@@ -117,6 +117,12 @@ pub struct Settings {
     pub enter_sends: bool,
     pub keep_running: bool,
     pub notifications: bool,
+    /// Alerts switched off one kind at a time, while `notifications` is on.
+    pub alerts_off: BTreeSet<crate::sessions::session::AlertKind>,
+    /// Alerts play the system's notification sound.
+    pub alert_sound: bool,
+    /// Sessions that raise no alert on this device, by hub identity.
+    pub muted: BTreeMap<String, BTreeSet<String>>,
     /// Review shows its right-hand panel (changed files, tree, commits).
     pub review_panel: bool,
     /// Chrome changes shape at once instead of on springs (the title
@@ -200,6 +206,9 @@ impl Default for Settings {
             enter_sends: false,
             keep_running: false,
             notifications: true,
+            alerts_off: BTreeSet::new(),
+            alert_sound: false,
+            muted: BTreeMap::new(),
             review_panel: true,
             reduce_motion: false,
             tool_rail: true,

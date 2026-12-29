@@ -8,7 +8,7 @@ import { peers, proposals, seesJobs, sessions, refresh, drafts,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
-import { sidebar, canSetView, setView } from '../sidebar.js';
+import { sidebar, canSetView, setView, rowOf } from '../sidebar.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -112,6 +112,37 @@ export function mount(root, ctx) {
       }).join('');
   };
 
+  // Quiet hours and the sessions muted from their menu: this phone's own.
+  const quietRows = () => {
+    const q = push.quietHours();
+    return `<div class="gi"><span class="ico">${ic('clock', 's16')}</span><span class="tx">Quiet hours<span class="s">Nothing is sent then. What waits for you is still in the app</span></span>${toggle(q.on, 'data-quiet', 'Quiet hours')}</div>
+        ${q.on ? `<button class="gi" data-quiet-times><span class="ico">${ic('clock', 's16')}</span><span class="tx">From and to<span class="s">On this phone’s clock</span></span><span class="v">${q.from} – ${q.to} ${ic('chevron-right', 's14')}</span></button>` : ''}`;
+  };
+  const quietSheet = () => {
+    const q = push.quietHours();
+    sheet(`<div class="sh"><h3>Quiet hours</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
+      <label class="sheet-body">From<input class="input" type="time" required data-quiet-from value="${q.from}"></label>
+      <label class="sheet-body">To<input class="input" type="time" required data-quiet-to value="${q.to}"></label>
+      <div class="row2"><button class="btn block" data-close>Cancel</button><button class="btn block primary" data-quiet-save>Save</button></div>`, {
+      label: 'Quiet hours',
+      bind(el, close) {
+        el.querySelector('[data-quiet-save]').onclick = () => {
+          const from = el.querySelector('[data-quiet-from]').value.slice(0, 5), to = el.querySelector('[data-quiet-to]').value.slice(0, 5);
+          if (!from || !to) { notice('Enter both times', 'warning'); return; }
+          if (from === to) { notice('Enter two different times', 'warning'); return; }
+          push.savePrefs({ ...push.prefs, quiet: { on: true, from, to } });
+          close();
+          update();
+        };
+      },
+    });
+  };
+  const mutedRows = () => push.mutedSessions().map((id) => {
+    const row = rowOf(id);
+    // One the hub no longer lists sends nothing either.
+    return row ? `<div class="gi"><span class="ico">${ic('bell', 's16')}</span><span class="tx">${esc(row.title)}<span class="s">Muted on this phone</span></span><button class="btn sm" data-unmute="${esc(id)}">Unmute</button></div>` : '';
+  }).join('');
+
   const toggle = (on, attr, label) => `<button class="toggle${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}></button>`;
   function update() {
     // Read once the token may (lookout.status can arrive after this view
@@ -153,6 +184,9 @@ export function mount(root, ctx) {
         <div class="gi"><span class="ico">${ic('loader-circle', 's16')}</span><span class="tx">Still working<span class="s">A ping at 10 and 30 minutes</span></span>${toggle(push.prefOn('checkpoints'), 'data-pref="checkpoints"', 'Still working')}</div>
         ${tickets.mayDecide() ? `<div class="gi"><span class="ico">${ic('ticket', 's16')}</span><span class="tx">Ticket changes<span class="s">When an agent proposes one: who and which ticket, not the text</span></span>${toggle(push.prefOn('tickets'), 'data-pref="tickets"', 'Ticket changes')}</div>` : ''}
         <div class="gi"><span class="ico">${ic('message-square-plus', 's16')}</span><span class="tx">Show message contents</span>${toggle(push.prefOn('preview'), 'data-pref="preview"', 'Show message contents')}</div>
+        <div class="gi"><span class="ico">${ic('bell', 's16')}</span><span class="tx">Sound</span>${toggle(push.prefOn('sound'), 'data-pref="sound"', 'Sound')}</div>
+        ${quietRows()}
+        ${mutedRows()}
         ${perm === 'granted' && can('push.test') ? `<button class="gi" data-test><span class="ico">${ic('megaphone', 's16')}</span><span class="tx">Send a test notification</span></button>` : ''}
       </div>
 
@@ -217,6 +251,9 @@ export function mount(root, ctx) {
     }
     else if (b.hasAttribute('data-enable')) notice((await push.ensurePush(false)) || 'Notifications on');
     else if (b.dataset.pref) push.savePrefs({ ...push.prefs, [b.dataset.pref]: !push.prefOn(b.dataset.pref) });
+    else if (b.dataset.unmute) push.setMuted(b.dataset.unmute, false);
+    else if (b.hasAttribute('data-quiet')) { const q = push.quietHours(); push.savePrefs({ ...push.prefs, quiet: { ...q, on: !q.on } }); }
+    else if (b.hasAttribute('data-quiet-times')) quietSheet();
     else if (b.hasAttribute('data-after')) {
       const v = await pick('Notify when a turn ran', push.FINISHED_CHOICES.map((c) => ({ value: String(c.sec), label: c.label, on: c.sec === push.finishedAfter() })));
       if (v !== undefined) push.savePrefs({ ...push.prefs, finishedAfterSec: Number(v) });
