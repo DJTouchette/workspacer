@@ -600,3 +600,12 @@ async fn a_repository_listed_twice_is_the_first_trackers() {
     let problem = github["problems"][0].as_str().unwrap();
     assert!(problem.contains("tickets.gitea.projects"), "{problem}");
 }
+
+#[test]
+fn what_is_created_reads_right() {
+    use super::write::one;
+    assert_eq!(
+        (one("Issue"), one("Bug")),
+        ("an Issue".into(), "a Bug".into())
+    );
+}
