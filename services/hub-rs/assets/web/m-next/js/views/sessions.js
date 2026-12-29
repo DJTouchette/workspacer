@@ -19,6 +19,7 @@ import { notice, patchRows, setHtml } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
 import { nodesHtml, bindNodes } from './nodes.js';
 import { usageHtml, openUsage } from './usage.js';
+import { searchable } from '../search.js';
 import { openSessionMenu } from './sessionmenu.js';
 
 // Kept while the app is open, like a sidebar left as it was.
@@ -202,6 +203,7 @@ export function mount(root, ctx) {
     }
     if (d.open) ctx.go('#/s/' + encodeURIComponent(d.open));
     else if (d.usage !== undefined) openUsage();
+    else if (d.say !== undefined) ctx.go('#/history?q=' + encodeURIComponent(query));
     else if (d.childOpen) ctx.go(`#/s/${encodeURIComponent(d.childOpen)}/a/${encodeURIComponent(d.agent)}`);
     else if (d.archive) { closeSwipe(); say(await archiveSession(d.archive, true), 'archive the session', 'Archived — find it in History'); }
     else if (d.clear) { closeSwipe(); say(await clearChildren(JSON.parse(d.clear)), 'clear it'); }
@@ -331,7 +333,7 @@ export function mount(root, ctx) {
     if (pushOk && permission() === 'default' && bus.connected) {
       parts.push(`<div class="card banner">${ic('bell', 's18 t-accent')}<div class="tx"><b>Get a notification when an agent needs you</b><span>Approvals and questions reach this phone even when the app is closed.</span></div><button class="btn sm primary" data-push="1">Turn on</button></div>`);
     }
-    parts.push(...listBlocks(), usageHtml());
+    parts.push(...listBlocks(), searchable(query) ? `<button class="more" data-say>Search messages for “${esc(query)}”</button>` : usageHtml());
     patchRows(list, parts.filter(Boolean), rowKey);
     // A row being swiped can have gone, or have other actions now.
     if (drag && !drag.wrap.isConnected) drag = null;

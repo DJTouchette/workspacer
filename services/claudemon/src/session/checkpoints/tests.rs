@@ -2507,7 +2507,7 @@ async fn put_turn(repo: &Repo, id: &str, turn: u64, at: i64) {
                 tree: &tree,
                 meta: &meta.to_json(),
                 untracked: None,
-                restored: None,
+                keep: None,
                 replaces: None,
             },
             far(),

@@ -3,45 +3,111 @@
 // grouped by project and searchable. Hidden sessions stay here with a badge
 // and their own tab; Delete removes a stopped one for good. An older hub's
 // sessions.recent still works, without paging or delete.
-import { call, can } from '../bus.js';
+import { bus, call, can, SPAWN_ANSWER_MS } from '../bus.js';
 import {
-  sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, forgetSession,
+  sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, historyRow, forgetSession,
   historyAvailable, historyNext, historySearch, archiveReady,
   isArchived, setArchived, status, titleOf, modelOf, providerOf, seed,
 } from '../store.js';
-import { esc, ic, mark, when, basename, modelName, errText } from '../util.js';
-import { notice } from '../ui.js';
+import { esc, ic, mark, spinner, when, basename, modelName, errText } from '../util.js';
+import { notice, setHtml, ask } from '../ui.js';
+import { searchable, searchMessages, speaker, marked, matchHash, queryOf } from '../search.js';
 
 let tab = 'all';
 let query = '';
+let found = null;   // what the search in messages came to: {query, hits, more} or {query, error}
 const SEARCH_DEBOUNCE_MS = 300;
 
-export function mount(root, ctx) {
+export function mount(root, ctx, params) {
+  // The list's search goes on here, once: Back to here finds what the box had.
+  if (params && params.has('q')) {
+    query = params.get('q').trim().toLowerCase();
+    history.replaceState(history.state, '', '#/history');
+  }
   root.innerHTML = `<div class="screen page-screen">
     <div class="pagehead"><button class="ibtn" data-back aria-label="Back">${ic('chevron-left', 's20')}</button><span class="grow"></span>
       <button class="ibtn" data-refresh aria-label="Refresh">${ic('refresh-cw', 's18')}</button></div>
     <div class="page scrolly">
       <div class="ptitle"><h1>Session history</h1><p>Every session this hub has seen, hidden ones included.</p></div>
-      <label class="search inpage">${ic('search', 's18')}<input type="search" placeholder="Search history…" aria-label="Search history"></label>
+      <label class="search inpage">${ic('search', 's18')}<input type="search" placeholder="Search sessions and messages…" aria-label="Search sessions and messages"></label>
       <div class="seg self-start" role="tablist"><button role="tab" data-tab="all">All sessions</button><button role="tab" data-tab="hidden">Hidden</button></div>
       <div data-list></div>
+      <div data-found></div>
       <div data-more></div>
       <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good.</p>
     </div>
   </div>`;
   const $ = (s) => root.querySelector(s);
-  let searchTimer = null;
+  let searchTimer = 0;
   let loadingMore = false;
   $('[data-back]').onclick = () => ctx.back();
-  $('[data-refresh]').onclick = () => { loadRecents(); seed(); };
+  $('[data-refresh]').onclick = () => { loadRecents(); seed(); if (query) search(); };
   const input = $('input');
   input.value = query;
   input.oninput = () => {
     query = input.value.trim().toLowerCase();
     update();
     clearTimeout(searchTimer);
-    if (query && historyAvailable) searchTimer = setTimeout(() => searchHistory(query), SEARCH_DEBOUNCE_MS);
+    searchTimer = query ? setTimeout(() => { searchTimer = 0; search(); }, SEARCH_DEBOUNCE_MS) : 0;
   };
+  let searched = '';
+  // What was found before may be told more of since; no hits is no answer now.
+  if (found && !(found.hits && found.hits.length)) found = null;
+  async function search() {
+    const asked = query;
+    // Asked again once there is a hub to ask (update).
+    if (!bus.connected) return;
+    if (historyAvailable) searchHistory(asked);
+    if (!searchable(asked) || searched === asked) return;
+    searched = asked;
+    let got;
+    try { got = await searchMessages(asked); } catch (e) { got = e.message === 'offline' ? null : { error: errText(e) }; }
+    // Typed on since, or another answer is awaited.
+    if (searched !== asked) return;
+    searched = '';
+    if (query !== asked || !got) return;
+    found = { query: asked, ...got };
+    if (root.isConnected) update();
+  }
+  function foundHtml() {
+    if (!searchable(query) || tab === 'hidden') return '';
+    const done = found && found.query === query;
+    const body = !done ? `<div class="hnote">${spinner()}Searching messages…</div>`
+      : found.error ? `<div class="hnote">Could not search messages: ${esc(found.error)}<button class="btn sm" data-search-again>Try again</button></div>`
+        : !found.hits.length ? '<div class="hnote">Not said in any message on this hub.</div>'
+          : `<div class="group">${found.hits.map((h, i) => {
+            const s = sessions.get(h.id), title = (s && titleOf(s)) || h.title || basename(h.cwd) || h.id.slice(0, 8);
+            return `<button class="hhit" data-hit="${i}"><span class="n">${marked(h.snippet, queryOf(query)).map(([text, on]) => (on ? `<mark>${esc(text)}</mark>` : esc(text))).join('')}</span>` +
+              `<span class="m">${[speaker(h.kind), title, h.at ? when(h.at) : ''].filter(Boolean).map(esc).join(' · ')}</span></button>`;
+          }).join('')}</div>${found.more ? '<div class="hnote">The newest are shown. A longer search finds fewer.</div>' : ''}`;
+    return `<div class="hgroup"><div class="hh">${ic('message-square-plus', 's14 muted')}Messages</div>${body}</div>`;
+  }
+  $('[data-found]').onclick = (e) => {
+    if (e.target.closest('[data-search-again]')) { found = null; update(); search(); return; }
+    const b = e.target.closest('[data-hit]'), h = b && found && found.hits && found.hits[Number(b.dataset.hit)];
+    if (!h) return;
+    if (sessions.has(h.id)) ctx.go(matchHash(h, query)); else openStopped(h, b);
+  };
+  /** A match in a session that is only in the history: resumed, once asked. */
+  async function openStopped(h, b) {
+    const words = query;
+    b.disabled = true;
+    try {
+      const r = await historyRow(h.id);
+      if (!root.isConnected) return;
+      if (!r) { notice('That session is not in the history any more.', 'warning'); return; }
+      if (!can('launch.spawn')) { notice('This session is stopped, and this phone can’t start it again. Resume it on your computer to read it.', 'warning'); return; }
+      if (await ask({ title: 'Resume to open it?', body: `“${r.title || r.name || h.title || basename(r.cwd)}” is stopped. Resuming starts its agent again on the same conversation; it waits for your message.`, confirm: 'Resume' })) {
+        await resume(r, (id) => matchHash({ ...h, id }, words));
+      }
+    } catch (e) { notice('Could not open it: ' + errText(e), 'error'); } finally { b.disabled = false; }
+  }
+  /** Start stopped session `r` again and open it at `to(id)`. */
+  async function resume(r, to) {
+    const out = await call('launch.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId }, SPAWN_ANSWER_MS);
+    await seed();
+    if (root.isConnected) ctx.go(to((out && out.sessionId) || r.sessionId));
+  }
   root.querySelector('.seg').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; update(); } };
   $('[data-more]').onclick = async (e) => {
     if (!e.target.closest('[data-load-more]') || loadingMore) return;
@@ -70,10 +136,7 @@ export function mount(root, ctx) {
       if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return; }
       b.disabled = true; b.textContent = 'Resuming…';
       try {
-        const out = await call('launch.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId });
-        await seed();
-        const id = (out && out.sessionId) || r.sessionId;
-        ctx.go('#/s/' + encodeURIComponent(id));
+        await resume(r, (id) => '#/s/' + encodeURIComponent(id));
       } catch (err) { notice('Could not resume: ' + errText(err), 'error'); update(); }
     }
   };
@@ -128,7 +191,10 @@ export function mount(root, ctx) {
         return `<div class="hrow"><div class="tx"><div class="n">${esc(r.title)}${isHidden ? ' <span class="badge muted">Hidden</span>' : ''}</div>
           <div class="m"><span class="dot t-${r.st.tone}"></span><span class="t-${r.st.tone} w5">${esc(r.st.label)}</span><span class="faint">·</span>${mark(r.provider, 's12')}<span>${esc(modelName(r.model) || r.provider)}</span><span class="faint">·</span><span>${esc(when(r.at))}</span></div></div>${actions.join('')}</div>`;
       }).join('')}</div></div>`).join('');
-    $('[data-list]').innerHTML = html || `<div class="empty">${ic('history', 's20 muted')}<b>${tab === 'hidden' ? 'Nothing hidden' : query ? 'No matches' : 'No history yet'}</b></div>`;
+    $('[data-list]').innerHTML = html || (searchable(query) && tab !== 'hidden' ? '<div class="hnote">No session is called that.</div>' : `<div class="empty">${ic('history', 's20 muted')}<b>${tab === 'hidden' ? 'Nothing hidden' : query ? 'No matches' : 'No history yet'}</b></div>`);
+    // Not asked yet, or the connection was lost while it was.
+    if (bus.connected && !searchTimer && !searched && searchable(query) && !(found && found.query === query)) search();
+    setHtml($('[data-found]'), foundHtml());
     $('[data-more]').innerHTML = !query && historyAvailable && historyNext
       ? `<button class="btn sm self-start" data-load-more${loadingMore ? ' disabled' : ''}>${loadingMore ? 'Loading older sessions…' : 'Load older sessions'}</button>`
       : '';
@@ -137,5 +203,6 @@ export function mount(root, ctx) {
   const release = holdRecents();
   loadRecents();
   update();
-  return { update, destroy: release };
+  if (query) search();
+  return { update, destroy() { clearTimeout(searchTimer); release(); } };
 }
