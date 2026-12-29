@@ -1275,8 +1275,8 @@ impl Workspace {
     ) -> Div {
         let selected = self.view.sessions.selected.is_some();
         let model_enabled = enabled && self.supported_session();
-        // Review, files and the terminal are on a linked machine's session's
-        // own machine: off here, saying so.
+        // The browser is on a linked machine's session's own machine: off
+        // here, saying so.
         let remote = self.selected_remote();
         let local = selected && !remote;
         let here = |label: &'static str| {
@@ -1339,16 +1339,16 @@ impl Workspace {
                     if self.terminal.open {
                         "Hide terminal (Ctrl+`)"
                     } else {
-                        here("Terminal in this session’s folder (Ctrl+`)")
+                        "Terminal in this session’s folder (Ctrl+`)"
                     },
                     IconName::SquareTerminal,
-                    local || self.terminal.open,
+                    selected || self.terminal.open,
                 )
                 .debug_selector(|| "open-terminal".into())
                 .when(self.terminal.open, |d| {
                     d.text_color(rgb(self.palette().accent))
                 })
-                .when(local || self.terminal.open, |d| {
+                .when(selected || self.terminal.open, |d| {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.toggle_terminal(window, cx)

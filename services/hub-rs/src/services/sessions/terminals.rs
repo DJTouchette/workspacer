@@ -20,7 +20,8 @@ use tokio::sync::{Mutex, broadcast, watch};
 use workspacer_kernel::{SessionId, methods};
 mod runs;
 pub use runs::RunCommand;
-const LEASE: Duration = Duration::from_secs(20);
+/// How long a viewer holds a terminal without renewing it.
+pub(crate) const LEASE: Duration = Duration::from_secs(20);
 /// How long a sign-in terminal may go without a viewer before the hub ends
 /// it. A sign-in is for a person at a window: a client that crashed, lost the
 /// hub or quit before its kill arrived must not leave the CLI running.
@@ -128,7 +129,10 @@ fn unwatched_sign_ins(
     stale
 }
 fn id(session: &Option<SessionId>) -> Result<&str> {
-    let id = session.as_ref().map_or("", SessionId::as_str);
+    terminal_id(session.as_ref().map_or("", SessionId::as_str))
+}
+/// `id`, when it can name one terminal (and never a pattern of several).
+pub(crate) fn terminal_id(id: &str) -> Result<&str> {
     if id.is_empty()
         || matches!(id, "." | "..")
         || !id

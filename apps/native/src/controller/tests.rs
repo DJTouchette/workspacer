@@ -3681,20 +3681,112 @@ mod federation_tests {
     }
 
     #[tokio::test]
-    async fn a_peers_session_has_no_terminal_here() {
+    async fn a_peers_session_never_gets_a_shell_on_this_machine() {
+        use crate::sessions::terminal::{Command as T, Status};
         let mut ctl = controller_loop();
         ctl.view.shell.connected = true;
         let key = qualify("studio", "s1").to_string();
-        ctl.terminal(crate::sessions::terminal::Command::Open {
+        let open = |cwd: &str| T::Open {
             agent: key.clone(),
-            cwd: "/studio/repo".into(),
+            cwd: cwd.into(),
             cols: 80,
             rows: 24,
-        })
-        .await;
+        };
+        ctl.terminal(open("/studio/repo")).await;
         let terminal = &ctl.view.sessions.terminals[key.as_str()];
-        assert_eq!(terminal.status, crate::sessions::terminal::Status::Failed);
-        assert!(ctl.shells.is_empty());
+        assert_eq!(terminal.status, Status::Failed);
+        // Its folder there: asked for, and shown by the path it has there.
+        ctl.shells.clear();
+        ctl.terminal(open("hub:studio//studio/repo")).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Starting);
+        assert_eq!(terminal.cwd, "/studio/repo");
+    }
+
+    #[tokio::test]
+    async fn a_shown_terminal_there_is_attached_when_its_machine_is_back() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        ctl.adopt_shell(key.clone(), qualify("studio", "t1").to_string());
+        let shell = ctl.shells.get_mut(&key).unwrap();
+        shell.wanted = true;
+        let generation = shell.generation;
+        let down = Err(anyhow::anyhow!("federation peer disconnected"));
+        ctl.terminal_done(key.clone(), generation, ShellStep::Attached(down))
+            .await;
+        // Its screen stands still, so nothing is typed into it.
+        let typed = T::Input {
+            agent: key.clone(),
+            bytes: b"rm".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert!(ctl.shells[&key].input.is_empty() && !ctl.shells[&key].input_busy);
+        let back = |peer: &str| Event::Data {
+            topic: events::HUB_PEER_CONNECTED.into(),
+            data: json!({"peer": peer}),
+            hub: None,
+        };
+        ctl.event(back("pc")).await;
+        assert!(!ctl.shells[&key].attached);
+        ctl.event(back("studio")).await;
+        assert!(ctl.shells[&key].attached);
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Attaching);
+        // A new link shows nothing yet; one that only fell behind still does.
+        let attaches = |ctl: &ControllerLoop| ctl.view.sessions.terminals[key.as_str()].attach;
+        let before = attaches(&ctl);
+        let mut behind = back("studio");
+        if let Event::Data { data, .. } = &mut behind {
+            data["resync"] = true.into();
+        }
+        ctl.event(behind).await;
+        assert_eq!(attaches(&ctl), before);
+        ctl.event(back("studio")).await;
+        assert_eq!(attaches(&ctl), before + 1);
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_here_waits_for_the_hub_to_come_back() {
+        use crate::sessions::terminal::Command as T;
+        let mut ctl = controller_loop();
+        ctl.adopt_shell("s1".into(), "t1".into());
+        ctl.shells.get_mut("s1").unwrap().wanted = true;
+        ctl.terminals_disconnected();
+        let typed = T::Input {
+            agent: "s1".into(),
+            bytes: b"ls".to_vec(),
+        };
+        ctl.terminal(typed).await;
+        assert_eq!(ctl.shells["s1"].input, b"ls");
+    }
+
+    #[tokio::test]
+    async fn a_peer_only_speaks_for_its_own_terminals() {
+        use crate::sessions::terminal::Status;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        let shell = qualify("studio", "t1").to_string();
+        ctl.adopt_shell(key.clone(), shell.clone());
+        ctl.shells.get_mut(&key).unwrap().attached = true;
+        let said = |host: &str, topic: &str, data| Event::Data {
+            topic: topic.into(),
+            data,
+            hub: Some(host.into()),
+        };
+        let exit = json!({"sessionId": shell});
+        let bytes = format!("pty.bytes.{shell}");
+        ctl.event(said("other", &bytes, json!("aGk="))).await;
+        ctl.event(said("other", "pty.exit", exit.clone())).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_none());
+        assert_eq!(ctl.shells[&key].id.as_deref(), Some(shell.as_str()));
+        ctl.event(said("studio", &bytes, json!("aGk="))).await;
+        assert!(ctl.view.sessions.terminal_feed.next(&shell).is_some());
+        ctl.event(said("studio", "pty.exit", exit)).await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, Status::Exited);
     }
 
     #[tokio::test]
