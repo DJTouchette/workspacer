@@ -86,13 +86,14 @@ impl Workspace {
     pub(in crate::ui) fn keep_drafts_soon(&mut self, cx: &mut Context<Self>) {
         if let side_chat::Role::SideChat { owner, .. } = &self.role {
             let owner = owner.clone();
-            // Its card's answers are its own to read; the text the window
-            // finds in the composer.
-            self.stash_answers(cx);
+            self.mirror_unsent(cx);
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |owner, cx| owner.keep_drafts_soon(cx));
             });
             return;
+        }
+        if self.beside_others() {
+            self.mirror_unsent(cx);
         }
         if self.extras.kept.path.is_none() || self.extras.kept.waiting {
             return;
@@ -126,8 +127,6 @@ impl Workspace {
     /// Everything typed and not sent.
     fn all_unsent(&mut self, cx: &App) -> Drafts {
         self.stash_answers(cx);
-        let chats: Vec<_> = self.side_chats.iter().filter_map(|c| c.upgrade()).collect();
-        let shown = std::iter::once(&*self).chain(chats.iter().map(|chat| chat.read(cx)));
         let unsent = self.unsent();
         let mut now = unsent.answers.clone();
         let drafts = unsent.drafts.iter();
@@ -136,17 +135,18 @@ impl Workspace {
         for (id, quotes) in quotes {
             now.entry(disk::draft_key(id)).or_default().quotes = quotes.clone();
         }
-        for chat in shown {
-            if let Some(id) = &chat.view.sessions.selected {
-                let text = chat.composer.read(cx).value().to_string();
-                now.entry(disk::draft_key(id.as_str())).or_default().text = text;
-            }
-            // Those a resume is taking to the hub go with its text, which the
-            // composer let go of too.
-            if let Some((id, sent)) = &chat.extras.resume_out
-                && let Some(kept) = now.get_mut(&disk::draft_key(id))
-            {
-                kept.quotes.retain(|quote| !sent.quotes.contains(quote));
+        if let Some(id) = &self.view.sessions.selected {
+            let text = self.composer.read(cx).value().to_string();
+            now.entry(disk::draft_key(id.as_str())).or_default().text = text;
+        }
+        // Those a resume is taking to the hub go with its text, which the
+        // composer let go of too.
+        let out = self.extras.resume_out.as_ref();
+        let out = out.map(|(id, sent)| (id, &sent.quotes));
+        let beside = unsent.leaving.values().map(|(id, quotes)| (id, quotes));
+        for (id, quotes) in out.into_iter().chain(beside) {
+            if let Some(kept) = now.get_mut(&disk::draft_key(id)) {
+                kept.quotes.retain(|quote| !quotes.contains(quote));
             }
         }
         drop(unsent);

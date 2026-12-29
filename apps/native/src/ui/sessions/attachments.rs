@@ -44,6 +44,7 @@ impl Workspace {
                     .entry(session.clone())
                     .or_default()
                     .push((name.clone(), file.path.clone()));
+                self.unsent_changed(session, None, window, cx);
             }
         }
         if !self.extras.uploads.is_empty() {

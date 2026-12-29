@@ -16,6 +16,9 @@
 //! | the turn times of the session it shows    | the turn times of every other session    |
 //! | the text in its composer                  | writing down all that is not sent        |
 //!
+//! A session is shown in one chat at a time; what is typed for it is in the
+//! window's one store ([`sessions::unsent`]), whichever chat that is.
+//!
 //! A side chat that needs one of those asks with [`Workspace::ask_window`].
 //! It never updates the window's workspace directly: that one may be in the
 //! middle of drawing or updating this very chat.
@@ -108,9 +111,17 @@ impl Workspace {
     /// Count `chat` as one of this window's: what is typed in it is never for
     /// the first chat.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::ui) fn adopt_side_chat(&mut self, chat: &Entity<Workspace>) {
+    pub(in crate::ui) fn adopt_side_chat(
+        &mut self,
+        chat: &Entity<Workspace>,
+        cx: &mut Context<Self>,
+    ) {
         self.side_chats.retain(|chat| chat.upgrade().is_some());
         self.side_chats.push(chat.downgrade());
+        // From now on another chat may show what this one has shown.
+        self.mirror_unsent(cx);
+        let shown = self.view.sessions.selected.clone();
+        self.drop_async_drafts(shown.as_ref().map(|id| id.as_str()));
     }
 
     /// Whether this workspace is the one that writes down `session`'s

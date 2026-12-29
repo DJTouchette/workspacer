@@ -369,6 +369,8 @@ pub(in crate::ui) struct Extras {
     /// whether it was seen at rest since: shown stopped meanwhile
     /// ([`Workspace::end_refused`]).
     pub refused_live: std::collections::BTreeMap<String, bool>,
+    /// The session and text this chat last put in the window's store.
+    pub put_away: Option<(String, String)>,
     /// The resume this window has out (one launch at a time): its session,
     /// and the draft it took until its receipt.
     pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
@@ -647,6 +649,7 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             refused_live: Default::default(),
+            put_away: None,
             resume_out: None,
             background: Default::default(),
             resumed: Default::default(),

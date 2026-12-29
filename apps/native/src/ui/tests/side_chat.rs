@@ -1,6 +1,7 @@
 //! A chat beside the window's first one: what it does itself, what it leaves
 //! to the window's workspace.
 use super::*;
+use crate::ui::sessions::sent::SentDraft;
 use std::collections::BTreeSet;
 use wks_native::shell::ui_requests::{Intent, Request};
 
@@ -62,7 +63,7 @@ fn side(
         let shared = owner.read(cx).shared();
         let chat =
             cx.new(|cx| Workspace::new_side_chat(&owner, shared, controller, false, window, cx));
-        owner.update(cx, |owner, _| owner.adopt_side_chat(&chat));
+        owner.update(cx, |owner, cx| owner.adopt_side_chat(&chat, cx));
         for (workspace, id) in [(&owner, "a"), (&chat, "b")] {
             workspace.update(cx, |this, cx| {
                 this.update_view(Arc::new(state(id)), window, cx)
@@ -590,10 +591,10 @@ fn what_is_typed_follows_the_session_from_chat_to_chat(cx: &mut TestAppContext) 
     // A send the first chat made of it is answered only now: the composer
     // that still holds the words lets them go, and one with others does not.
     let answer = |was: &'static str, visual: &mut VisualTestContext| {
+        let sent = SentDraft::new(was.into(), was.into());
         visual.update(|window, cx| {
             side.owner.update(cx, |this, cx| {
-                this.unsent_mut().drafts.insert("a".into(), was.into());
-                this.set_draft_of("a", String::new(), window, cx);
+                this.let_sent_draft_go("a", &sent, window, cx)
             })
         });
         visual.run_until_parked();
@@ -634,20 +635,106 @@ fn the_window_keeps_what_is_typed_beside_it(cx: &mut TestAppContext) {
             .map(|kept| kept.text.clone())
     };
     assert_eq!(saved().as_deref(), Some("typed beside"));
-    // The window reads the composer itself when it writes on its way out.
+    // Written at once when the window writes on its way out.
     visual.update(|window, cx| {
         side.chat.update(cx, |this, cx| {
             this.composer
                 .update(cx, |input, cx| input.set_value("and more", window, cx));
-        });
-        side.owner.update(cx, |this, cx| this.save_kept_drafts(cx));
+        })
     });
+    side.owner
+        .update(&mut visual, |this, cx| this.save_kept_drafts(cx));
     assert_eq!(saved().as_deref(), Some("and more"));
-    // A chat that goes leaves its words behind.
-    side.chat
-        .read_with(&visual, |this, cx| this.put_draft_away(cx));
-    side.owner.read_with(&visual, |this, _| {
-        assert_eq!(this.unsent().drafts["b"], "and more");
+    // Closed together, in whichever order they go: what was typed last is
+    // written on the way out.
+    visual.update(|window, cx| {
+        side.chat.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("the last", window, cx));
+        })
     });
+    visual.update(|window, _| {
+        drop(side);
+        window.remove_window();
+    });
+    visual.run_until_parked();
+    assert_eq!(saved().as_deref(), Some("the last"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A resume refused after its session went to another chat: its message comes
+/// back there, ahead of what was typed since.
+#[gpui::test]
+fn a_refused_message_comes_back_in_the_chat_that_shows_it(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    for (from, to, session) in [
+        (&side.owner, &side.chat, "b"),
+        (&side.chat, &side.owner, "a"),
+    ] {
+        visual.update(|window, cx| {
+            to.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value("new", window, cx));
+            })
+        });
+        let sent = SentDraft::new("refused".into(), "refused".into());
+        visual.update(|window, cx| {
+            from.update(cx, |this, cx| {
+                this.restore_sent_draft(session, &sent, window, cx)
+            })
+        });
+        visual.run_until_parked();
+        to.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value().as_ref(), "refused\nnew");
+            assert_eq!(this.unsent().drafts[session], "refused\nnew");
+        });
+    }
+}
+
+/// A question card drawn in one chat and then in another: the answer written
+/// last is the one kept, and the first chat reads it back.
+#[gpui::test]
+fn a_half_written_answer_is_the_same_in_every_chat(cx: &mut TestAppContext) {
+    let (side, mut visual) = side(cx, None, false);
+    let card = |chat: &Entity<Workspace>, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            chat.update(cx, |this, cx| {
+                this.async_input("a\0item", 0, false, window, cx)
+            })
+        })
+    };
+    let show = |chat: &Entity<Workspace>, visual: &mut VisualTestContext, id: &str| {
+        let view = Arc::new(state(id));
+        visual.update(|window, cx| chat.update(cx, |this, cx| this.update_view(view, window, cx)));
+        visual.run_until_parked();
+    };
+    let write = |input: Entity<InputState>, visual: &mut VisualTestContext, text: &'static str| {
+        visual.update(|window, cx| {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        visual.run_until_parked();
+    };
+    let input = card(&side.owner, &mut visual);
+    write(input, &mut visual, "first");
+    show(&side.owner, &mut visual, "c");
+    show(&side.chat, &mut visual, "a");
+    let input = card(&side.chat, &mut visual);
+    assert_eq!(
+        input.read_with(&visual, |i, _| i.value().to_string()),
+        "first"
+    );
+    write(input, &mut visual, "second");
+    // The first chat saves, and changes: what it held is not put back.
+    side.owner.update(&mut visual, |this, cx| {
+        this.keep_drafts_soon(cx);
+        this.save_kept_drafts(cx);
+    });
+    visual.run_until_parked();
+    show(&side.chat, &mut visual, "b");
+    show(&side.owner, &mut visual, "a");
+    let input = card(&side.owner, &mut visual);
+    assert_eq!(
+        input.read_with(&visual, |i, _| i.value().to_string()),
+        "second"
+    );
 }

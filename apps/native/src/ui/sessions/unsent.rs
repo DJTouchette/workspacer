@@ -2,8 +2,10 @@
 //! session's words are the same whichever chat shows it, and the window
 //! alone writes them to disk ([`super::kept_drafts`]).
 //!
-//! The session a chat shows has its text in that chat's composer; what is
-//! here for it is from before it was shown.
+//! With one chat, the shown session's text is in its composer, and what is
+//! here for it is from before it was shown. With several, each keeps its own
+//! here as it changes ([`Workspace::mirror_unsent`]). A session is shown in
+//! one chat at a time.
 use super::*;
 use crate::ui::sessions::attachments::DraftAttachments;
 use std::cell::{Ref, RefCell, RefMut};
@@ -26,6 +28,9 @@ pub(in crate::ui) struct Unsent {
     pub picked: HashMap<String, Vec<Choice>>,
     /// Answers of cards that are not on screen now, given back when they are.
     pub answers: Drafts,
+    /// The quotes each chat's resume is taking to the hub, with their
+    /// session: they are not written down without their text.
+    pub leaving: HashMap<gpui::EntityId, (String, Vec<String>)>,
 }
 
 pub(in crate::ui) type Store = Rc<RefCell<Unsent>>;
@@ -58,12 +63,51 @@ impl Workspace {
         self.unsent.borrow_mut()
     }
 
-    /// Put a side chat's text away, for whoever shows its session next.
-    pub(in crate::ui) fn put_draft_away(&self, cx: &App) {
-        if let Some(id) = &self.view.sessions.selected {
-            let text = self.composer.read(cx).value().to_string();
-            self.unsent_mut().drafts.insert(id.to_string(), text);
+    /// Whether other chats are open in this window: then the store follows
+    /// every composer as it changes, so no chat has to ask another, and the
+    /// order in which they close does not matter.
+    pub(in crate::ui) fn beside_others(&self) -> bool {
+        !self.owns_window() || !self.side_chats.is_empty()
+    }
+
+    /// Put the composer's text away under its session, unless it is there
+    /// since this chat last did: another chat may have written on.
+    pub(in crate::ui) fn put_draft_away(&mut self, cx: &App) {
+        let Some(id) = &self.view.sessions.selected else {
+            return;
+        };
+        let now = (id.to_string(), self.composer.read(cx).value().to_string());
+        if self.extras.put_away.as_ref() != Some(&now) {
+            let (id, text) = now.clone();
+            self.unsent_mut().drafts.insert(id, text);
+            self.extras.put_away = Some(now);
         }
+    }
+
+    /// This chat leaves its session: what is typed for it stays for whoever
+    /// shows it next. The answers on its cards are let go of too when that
+    /// can be another chat, which would else find them overwritten by the
+    /// ones still held here.
+    pub(in crate::ui) fn leave_unsent(&mut self, cx: &App) {
+        self.put_draft_away(cx);
+        self.extras.put_away = None;
+        if self.beside_others() {
+            self.stash_answers(cx);
+            self.drop_async_drafts(None);
+        }
+    }
+
+    /// Everything here goes in the store, now and as it changes.
+    pub(in crate::ui) fn mirror_unsent(&mut self, cx: &mut Context<Self>) {
+        self.stash_answers(cx);
+        self.put_draft_away(cx);
+        let out = self.extras.resume_out.as_ref();
+        let out = out.map(|(id, sent)| (id.clone(), sent.quotes.clone()));
+        let mut unsent = self.unsent_mut();
+        match out {
+            Some(out) => unsent.leaving.insert(cx.entity_id(), out),
+            None => unsent.leaving.remove(&cx.entity_id()),
+        };
     }
 
     /// Show what was typed for the session a new chat opens on.
@@ -76,47 +120,50 @@ impl Workspace {
         }
     }
 
-    /// `session`'s draft, not shown here, went from `old` to `new` (a send
-    /// this chat made was answered): a chat that shows it now and still
-    /// holds `old` follows.
-    pub(in crate::ui) fn draft_changed(
+    /// What is held for `session` changed here, where it is not shown: a
+    /// chat that shows it draws it again. `words` is its text before and
+    /// after, when that changed: a composer that still holds the old follows.
+    pub(in crate::ui) fn unsent_changed(
         &mut self,
         session: &str,
-        old: String,
-        new: String,
+        words: Option<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let subject = session.to_owned();
-        let (before, after) = (old.clone(), new.clone());
+        let (subject, told) = (session.to_owned(), words.clone());
         if self.ask_window(window, cx, move |this, window, cx| {
-            this.follow_draft(&subject, &before, &after, window, cx);
-            this.draft_changed(&subject, before, after, window, cx);
+            this.follow_unsent(&subject, told.as_ref(), window, cx);
+            this.unsent_changed(&subject, told, window, cx);
         }) {
             return;
         }
         for chat in self.side_chats.iter().filter_map(|chat| chat.upgrade()) {
-            let (session, old, new) = (session.to_owned(), old.clone(), new.clone());
+            let (session, words) = (session.to_owned(), words.clone());
             window.defer(cx, move |window, cx| {
                 chat.update(cx, |chat, cx| {
-                    chat.follow_draft(&session, &old, &new, window, cx)
+                    chat.follow_unsent(&session, words.as_ref(), window, cx)
                 })
             });
         }
     }
 
-    fn follow_draft(
+    fn follow_unsent(
         &mut self,
         session: &str,
-        old: &str,
-        new: &str,
+        words: Option<&(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.view.is_selected(session) && self.composer.read(cx).value().as_ref() == old {
-            let text = new.to_owned();
+        if !self.view.is_selected(session) {
+            return;
+        }
+        if let Some((old, new)) = words
+            && self.composer.read(cx).value().as_ref() == old
+        {
+            let text = new.clone();
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
+        cx.notify();
     }
 }

@@ -147,7 +147,8 @@ impl Workspace {
                 unsent.drafts.insert(session.to_owned(), text.clone())
             };
             drop(unsent);
-            self.draft_changed(session, old.unwrap_or_default(), text, window, cx);
+            let words = (old.unwrap_or_default(), text);
+            self.unsent_changed(session, Some(words), window, cx);
         }
     }
 
@@ -175,6 +176,7 @@ impl Workspace {
         if let Some(picked) = self.unsent_mut().picked.get_mut(session) {
             picked.retain(|item| !sent.refs.iter().any(|s| s.id() == item.id()));
         }
+        self.unsent_changed(session, None, window, cx);
         // What the message was about stays on the session.
         for choice in &sent.refs {
             if draft_contains_ref(&sent.draft, &choice.insert) {
@@ -229,6 +231,7 @@ impl Workspace {
             &sent.refs,
             |a, b| a.id() == b.id(),
         );
+        self.unsent_changed(session, None, window, cx);
         let typed = self.draft_of(session, cx);
         if sent.draft.is_empty() || sent.added(&typed).is_some() || typed == sent.draft {
             return;

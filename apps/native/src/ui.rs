@@ -1991,11 +1991,7 @@ impl Workspace {
         {
             self.tool_expansion.clear();
             self.links = Default::default();
-            if let Some(id) = &self.view.sessions.selected {
-                self.unsent_mut()
-                    .drafts
-                    .insert(id.to_string(), self.composer.read(cx).value().to_string());
-            }
+            self.leave_unsent(cx);
             let draft = view
                 .sessions
                 .selected
@@ -2170,6 +2166,8 @@ impl Workspace {
                     == Some(sent)
                 {
                     self.unsent_mut().drafts.remove(receipt.session.as_str());
+                    let words = (sent.clone(), String::new());
+                    self.unsent_changed(receipt.session.as_str(), Some(words), window, cx);
                 }
             }
         }
