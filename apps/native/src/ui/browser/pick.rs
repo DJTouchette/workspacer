@@ -445,7 +445,7 @@ impl Workspace {
         // A linked machine's session cannot read a file of this one.
         let here = wks_native::topology::federation::host_of(&session).is_none();
         let shot = picked.shot.clone().filter(|_| here);
-        self.hold_quote(&session, picked.quote(comment, shot.is_some()));
+        self.hold_quote(&session, picked.quote(comment, shot.is_some()), cx);
         if let Some(shot) = shot {
             let source = AttachmentSource::Image {
                 name: shot.name,
