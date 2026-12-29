@@ -440,6 +440,24 @@ impl Db {
         Ok((rows, next))
     }
 
+    /// Every id History knows a conversation by: each row's own, and the
+    /// provider's where its transcript is named otherwise.
+    pub fn history_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut rows = guard.prepare("SELECT id, transcript_path FROM sessions")?;
+        let mut ids = std::collections::HashSet::new();
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            ids.insert(row.get(0)?);
+            let path: Option<String> = row.get(1)?;
+            ids.extend(
+                path.as_deref()
+                    .and_then(|path| Path::new(path).file_stem()?.to_str().map(str::to_owned)),
+            );
+        }
+        Ok(ids)
+    }
+
     /// One session's history row, if it has one.
     pub fn history_row(&self, id: &str) -> Result<Option<HistoryRow>> {
         let guard = self.conn.lock().expect("db mutex poisoned");

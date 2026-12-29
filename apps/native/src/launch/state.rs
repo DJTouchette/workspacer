@@ -55,6 +55,9 @@ pub struct LaunchState {
     pub update_other: Slot<CliUpdated, LaunchRequest>,
     /// A fork of a session; the controller opens it.
     pub fork: Slot<Forked, LaunchRequest>,
+    /// A conversation from a terminal continued in a copy; the controller
+    /// opens it.
+    pub continue_outside: Slot<Forked, LaunchRequest>,
 }
 
 crate::typed_slots!(LaunchState {
@@ -66,6 +69,7 @@ crate::typed_slots!(LaunchState {
     "provider-cli-update-antigravity" => update_antigravity,
     "provider-cli-update-other" => update_other,
     "fork" => fork,
+    "continue-outside" => continue_outside,
 });
 
 impl LaunchState {
@@ -211,7 +215,7 @@ pub struct CliUpdated {
     pub after: Option<String>,
 }
 
-/// The session a fork made.
+/// The session a fork made, or a conversation continued in a copy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forked {
     pub session: SessionId,

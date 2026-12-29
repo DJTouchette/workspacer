@@ -102,7 +102,7 @@ fn message_text(payload: &Value) -> String {
 
 /// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
 /// to the model with the prompt, never typed by anyone.
-fn injected_context(text: &str) -> bool {
+pub fn injected_context(text: &str) -> bool {
     [
         "<environment_context",
         "<user_instructions",
@@ -477,6 +477,20 @@ pub fn thread_for(session_id: &str) -> Option<String> {
         .get("thread_id")
         .and_then(Value::as_str)
         .map(str::to_owned)
+}
+
+/// Every thread a session here is recorded on.
+pub(crate) fn recorded_threads() -> Vec<String> {
+    let Some(files) = threads_dir_path().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    files
+        .flatten()
+        .filter_map(|file| {
+            let name = file.file_name();
+            thread_for(name.to_str()?.strip_suffix(".json")?)
+        })
+        .collect()
 }
 
 /// Thread → rollout paths already located, keyed by sessions root too so a

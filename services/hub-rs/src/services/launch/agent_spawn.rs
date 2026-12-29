@@ -32,17 +32,20 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 /// What an `launch.fork` launch resumes: the source session, and the user
 /// message it continues before (absent = the whole conversation).
 #[derive(Clone, Debug)]
-struct ForkSource {
-    session: String,
-    before: Option<String>,
+pub(super) struct ForkSource {
+    pub(super) session: String,
+    pub(super) before: Option<String>,
     /// The source's recorded project (`metadata.projectCwd`).
-    project: Option<ProjectPath>,
+    pub(super) project: Option<ProjectPath>,
     /// The source's execution cwd, which the fork runs in.
-    cwd: ProjectPath,
+    pub(super) cwd: ProjectPath,
+    /// The transcript of a source that is no session of this hub (see
+    /// `continue_outside`).
+    pub(super) outside: Option<PathBuf>,
 }
 /// A session or message id as `launch.fork` accepts it: bounded and plain,
 /// never a path segment that could climb.
-fn plain_id(value: &str) -> bool {
+pub(super) fn plain_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
         && value
@@ -124,7 +127,7 @@ pub struct SpawnCoordinator {
 /// Which launch this is: an ordinary one, the Lookout's own, or a resume
 /// that must rejoin its conversation (never start fresh).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
+pub(super) enum Role {
     User,
     Lookout,
     Rejoin,
@@ -416,6 +419,7 @@ impl SpawnCoordinator {
                 before,
                 project,
                 cwd: source.cwd.clone(),
+                outside: None,
             },
         ))
     }
@@ -497,7 +501,7 @@ impl SpawnCoordinator {
         self.spawn_admitted(params, None, None, None, Role::Lookout)
             .await
     }
-    async fn spawn_admitted(
+    pub(super) async fn spawn_admitted(
         self: &Arc<Self>,
         params: Value,
         caller: Option<crate::Caller>,
@@ -1041,8 +1045,11 @@ impl SpawnCoordinator {
         }
         // Before the Lookout is dropped as a parent below: what it starts
         // still runs on its account.
-        let mut implied_profile =
-            fork.is_none() && self.choose_profile(&mut params, &self.config.get())?;
+        let mut implied_profile = match &fork {
+            None => self.choose_profile(&mut params, &self.config.get())?,
+            // The account its transcript is in: nobody picked its pins.
+            Some(fork) => fork.outside.is_some(),
+        };
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
         // the Lookout. The Lookout's own launch names no parent.
@@ -1387,7 +1394,11 @@ impl SpawnCoordinator {
                 plan.request["resume"]=json!(fork.session);plan.request["fork"]=json!(true);
                 if let Some(before)=&fork.before{plan.request["fork_before"]=json!(before);}
                 plan.metadata["forkedFrom"]=json!({"sessionId":fork.session,"atMessageId":fork.before});
+                if let Some(transcript)=&fork.outside{super::continue_outside::mark(&mut plan,&fork.session,transcript);}
             }
+            // Until something is said in it, a copy of an outside conversation
+            // has nothing of its own: the engine copies the original again.
+            if let Some(previous)=&previous{super::continue_outside::carry(&mut plan,previous);}
             // Its parent is not named to the launch: it comes with what the
             // session has once this one runs, and grants nothing here.
             if let Some(source)=&continued&&!text(&source.metadata,"parentSessionId").is_empty(){

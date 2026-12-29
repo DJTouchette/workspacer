@@ -1269,6 +1269,38 @@ impl crate::requests::Reply for crate::sessions::history::HistoryList {
     }
 }
 
+/// `sessions.outside`'s page (see
+/// [`crate::sessions::outside::outside_page`]).
+impl crate::requests::Reply for crate::sessions::outside::OutsideList {
+    fn parse(reply: &Value) -> Option<Self> {
+        let page = &reply["page"];
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
+        let rows = page["conversations"]
+            .as_array()?
+            .iter()
+            .map(|row| crate::sessions::outside::OutsideRow {
+                provider: text(row, "provider").as_str().into(),
+                id: text(row, "id"),
+                cwd: text(row, "cwd"),
+                title: text(row, "title"),
+                updated_at: row["updatedAt"].as_i64().unwrap_or(0),
+                folder_exists: row["folderExists"] != false,
+                account: row["account"].as_str().map(str::to_owned),
+            })
+            .filter(|row| !row.id.is_empty())
+            .collect();
+        Some(Self {
+            query: text(reply, "query"),
+            next: page["next"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            truncated: page["truncated"] == true,
+            rows,
+        })
+    }
+}
+
 /// `agents.autoTitle` as `crate::sessions::titles::title_settings` reads
 /// it; no answer unless an object.
 impl crate::requests::Reply for crate::sessions::titles::TitleSettings {

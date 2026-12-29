@@ -16,6 +16,7 @@ use crate::sessions::checkpoints::{
 };
 use crate::sessions::history::HistoryList;
 use crate::sessions::history::{HISTORY_PAGE, history_page};
+use crate::sessions::outside::{OUTSIDE_PAGE, OutsideList, outside_page};
 use crate::sessions::state::{ArchiveReceipt, SessionsState, TriageReceipt};
 use crate::sessions::titles::{TitleChange, title_settings};
 use crate::wire::backend::Backend;
@@ -32,6 +33,14 @@ pub enum Request {
     /// server-side search for `query` (the `recent-search` slot), kept apart
     /// from the unfiltered list so clearing a search costs no reload.
     HistoryPage {
+        query: String,
+        cursor: Option<String>,
+    },
+    /// Conversations started in a terminal outside Workspacer
+    /// (`sessions.outside`) that match `query`: the newest, or with a
+    /// `cursor` the next older ones for the list already shown (its own
+    /// `outside-more` slot).
+    Outside {
         query: String,
         cursor: Option<String>,
     },
@@ -385,6 +394,7 @@ impl Policy for Request {
             Self::ChangeTriage { change } => change.sessions(),
             Self::Recent
             | Self::HistoryPage { .. }
+            | Self::Outside { .. }
             | Self::Search { .. }
             | Self::Archive
             | Self::OpenSessions
@@ -411,6 +421,10 @@ impl Policy for Request {
                 cursor: Some(_), ..
             } => "recent-more",
             Self::HistoryPage { cursor: None, .. } => "recent-search",
+            Self::Outside { cursor: None, .. } => "outside",
+            Self::Outside {
+                cursor: Some(_), ..
+            } => "outside-more",
             Self::Search { .. } => "session-search",
             Self::ForgetSession { .. } => "session-forget",
             Self::Archive => "archive",
@@ -492,6 +506,7 @@ impl Policy for Request {
             Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
             Self::RestoreCheckpoint { .. } => Some(methods::SESSIONS_RESTORE_CHECKPOINT),
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
+            Self::Outside { .. } => Some(methods::SESSIONS_OUTSIDE),
             Self::Search { .. } => Some(methods::SESSIONS_SEARCH),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
@@ -548,6 +563,19 @@ impl Request {
                 let page = backend.call(methods::SESSIONS_HISTORY, params).await?;
                 history_page(page, query.trim(), cursor.as_deref())
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
+            }
+            Self::Outside { query, cursor } => {
+                let query = query.trim();
+                let mut params = json!({"limit": OUTSIDE_PAGE});
+                if !query.is_empty() {
+                    params["query"] = json!(query);
+                }
+                if let Some(cursor) = cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                let page = backend.call(methods::SESSIONS_OUTSIDE, params).await?;
+                outside_page(page, query)
+                    .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid list."))
             }
             Self::Search { query } => backend
                 .call(
@@ -1030,6 +1058,18 @@ pub fn apply(
                 && list.next.as_deref() == Some(cursor.as_str())
             {
                 std::sync::Arc::make_mut(list).append(&page);
+            }
+        }
+        Request::Outside {
+            cursor: Some(cursor),
+            query,
+        } => {
+            if let Some(page) = OutsideList::parse(reply)
+                && let Some(list) = state.outside.value.as_mut()
+                && list.query == query.trim()
+                && list.next.as_deref() == Some(cursor.as_str())
+            {
+                std::sync::Arc::make_mut(list).append(page);
             }
         }
         // A session deleted from history leaves every history list on

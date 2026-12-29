@@ -746,6 +746,11 @@ pub struct SpawnManagedPayload {
     /// Resolved by `handle_managed` for a fork; never on the wire.
     #[serde(skip)]
     pub fork_plan: Option<ForkPlan>,
+    /// The conversation from outside Workspacer this session continues in a
+    /// copy of its own, sent on its first launch (a `fork` of it) and on
+    /// every resume (see [`super::outside`]).
+    #[serde(default)]
+    pub outside: Option<super::outside::Source>,
     /// Extra argv appended verbatim, for EVERY harness that takes profiles —
     /// Claude's `--settings`, `codex -p <preset>`, and any hand-written
     /// `extraArgs` a profile carries.
@@ -945,6 +950,9 @@ pub async fn handle_managed(
         .clone()
         .or_else(|| payload.resume.clone().filter(|_| !payload.fork))
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // Before anything reads a transcript under the profile's own root.
+    crate::session::transcript::allow_spawn_env(&payload.env);
+    super::outside::copy_again_if_unwritten(&store, &mut payload, &session_id).await;
     // A session whose start failed before anything of it was written has no
     // conversation to rejoin: sent to again, it starts anew, still itself.
     if !payload.fork
@@ -957,7 +965,12 @@ pub async fn handle_managed(
     }
     // A resume or fork reads the source's provider transcript. If the provider
     // has since deleted it, put the history copy back first.
-    if let Some(source) = payload.resume.as_deref() {
+    // Never for an original from outside: its file is not ours to write.
+    if let Some(source) = payload
+        .resume
+        .as_deref()
+        .filter(|_| !(payload.fork && payload.outside.is_some()))
+    {
         restore_history_transcript(&db, source).await;
     }
     if payload.fork {
@@ -992,9 +1005,6 @@ pub async fn handle_managed(
         // The hub always sends the launcher it resolved; a caller that omits
         // it gets the same rule the hub would have used.
         .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
-    // Same as the PTY path: a profile config dir relocates the transcript root.
-    crate::session::transcript::allow_spawn_env(&payload.env);
-
     let registry = store.engines.clone();
     let pinned = match db.execution_lease(&session_id) {
         Ok(pinned) => pinned,
@@ -1133,8 +1143,12 @@ pub async fn handle_prewarm(
     {
         return skip("live");
     }
-    // Nothing to resume: its next launch starts anew.
-    if store.start_failed(&resume) {
+    // Nothing to resume: its next launch starts anew (or copies again).
+    crate::session::transcript::allow_spawn_env(&payload.env);
+    if store.start_failed(&resume)
+        || (payload.outside.is_some()
+            && !super::outside::copy_written(&store, &payload, &resume).await)
+    {
         return skip("never-started");
     }
     crate::agent_shim::last_agent_gone(&resume).await;
@@ -1291,6 +1305,9 @@ async fn resolve_fork(
         return Err(bad(StatusCode::BAD_REQUEST, "invalid source session id"));
     }
     let before = payload.fork_before.as_deref().filter(|b| !b.is_empty());
+    if let Some(outside) = &payload.outside {
+        return super::outside::fork_plan(&payload.provider, source, outside).await;
+    }
     let plan = crate::providers::adapter::managed_adapter(&payload.provider)
         .and_then(|adapter| adapter.fork_plan(store, conv, payload, source, before));
     match plan {

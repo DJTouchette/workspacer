@@ -3,6 +3,7 @@
   "actors": [
     "agents.dispatchPrepare",
     "launch.fork",
+    "launch.continueOutside",
     "launch.prewarm",
     "fleet.reportProgress",
     "sessions.sendMessage",
@@ -275,6 +276,7 @@
     "sessions.conversation",
     "sessions.detachTerminal",
     "sessions.history",
+    "sessions.outside",
     "sessions.search",
     "sessions.references",
     "sessions.kept",

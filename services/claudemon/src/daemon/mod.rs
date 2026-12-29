@@ -7,6 +7,7 @@ pub mod hook;
 pub mod init;
 pub mod mcp_ask;
 pub mod oneshot;
+pub mod outside;
 // Test-only: derives contracts/claudemon-routes.json from the two routers above
 // and fails when the fixture drifts. See the module doc.
 #[cfg(test)]

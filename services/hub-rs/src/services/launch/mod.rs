@@ -12,12 +12,13 @@
 //! records and the manager replacement journal are ports it owns
 //! (`fleet_hooks`), which Fleet implements.
 //!
-//! Bus namespace: `launch.*` (`spawn`, `fork`, `models`, `providers`, and
+//! Bus namespace: `launch.*` (`spawn`, `fork`, `continueOutside`, `models`, `providers`, and
 //! the `handoff*Brief` methods, which the session live controls still
 //! register: exceptions in `services::namespaces`).
 pub mod acp_agents;
 pub mod agent_lifecycle;
 pub mod agent_spawn;
+mod continue_outside;
 pub mod dispatch_templates;
 pub mod fleet_hooks;
 pub mod harness_binaries;
@@ -137,6 +138,20 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             let coordinator = forks.clone();
             async move { coordinator.fork_for(caller, params).await }
         });
+        if let Some(outside) = services.outside.clone() {
+            let coordinator = services.spawn_coordinator.clone().expect("checked above");
+            registrar.typed(
+                methods::LAUNCH_CONTINUE_OUTSIDE,
+                move |caller, params: continue_outside::Params| {
+                    let (coordinator, outside) = (coordinator.clone(), outside.clone());
+                    async move {
+                        coordinator
+                            .continue_outside_for(caller, params, &outside)
+                            .await
+                    }
+                },
+            );
+        }
     }
     models::install(registrar, services, config.clone());
     if let (Some(_), Some(utilities)) = (

@@ -1724,6 +1724,7 @@ impl Workspace {
         self.note_pending(&view);
         self.sync_message_action(&view, cx);
         self.sync_message_fork(&view, window, cx);
+        self.sync_continued_outside(&view, window, cx);
         self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);

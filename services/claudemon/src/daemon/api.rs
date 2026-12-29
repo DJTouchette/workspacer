@@ -313,6 +313,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id", get(get_session))
         .route("/sessions/:id/forget", post(forget_session))
         .route("/history", get(get_history))
+        .route("/history/known", post(crate::daemon::outside::post_known))
         .route("/search", get(get_search))
         .route("/sessions/:id/input", post(post_input))
         .route("/sessions/:id/message", post(post_message))

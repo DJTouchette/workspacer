@@ -117,6 +117,9 @@ pub struct Services {
     pub(crate) memory: Option<Arc<workspace::memory::Memory>>,
 
     // Sessions
+    /// Conversations started outside Workspacer (Sessions lists them, Launch
+    /// continues one).
+    pub(crate) outside: Option<Arc<sessions::outside::Outside>>,
     pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
     pub(crate) view_sets: Option<sessions::ViewSets>,
     pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
@@ -465,6 +468,16 @@ impl Services {
             jobs.service.attach_config(config.clone());
         }
 
+        let outside = match (&configured, &host.home_dir) {
+            (Some(directory), Some(home)) => Some(Arc::new(sessions::outside::Outside::new(
+                directory.clone(),
+                home.clone(),
+                host.engine.clone(),
+                lifecycle.clone(),
+            ))),
+            _ => None,
+        };
+
         Ok(Self {
             host: Arc::new(host),
             handle,
@@ -492,6 +505,7 @@ impl Services {
             tickets,
             ticket_proposals,
             memory,
+            outside,
             confirmed_controls,
             view_sets,
             terminals,

@@ -94,6 +94,19 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/history/known",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::outside::post_known"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "answers which of the conversation ids the caller already names are sessions here — a yes or no per id, less than /history lists; it changes nothing"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/search",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

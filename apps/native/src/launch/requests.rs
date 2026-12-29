@@ -46,6 +46,18 @@ pub enum Request {
         at: Option<String>,
         label: Option<String>,
     },
+    /// Continue a conversation started in a terminal, in a copy
+    /// (`launch.continueOutside`), as a new session in the folder it ran in.
+    /// The hub finds the conversation itself: `cwd` and `title` are only
+    /// what the new row says until the hub describes it.
+    ContinueOutside {
+        provider: Provider,
+        id: String,
+        cwd: String,
+        title: String,
+        permission_mode: &'static str,
+        skip_permissions: bool,
+    },
 }
 
 impl Policy for Request {
@@ -55,7 +67,8 @@ impl Policy for Request {
             Self::Setup { .. }
             | Self::ProviderClis { .. }
             | Self::ProviderCliUpdate { .. }
-            | Self::CliReleases => Vec::new(),
+            | Self::CliReleases
+            | Self::ContinueOutside { .. } => Vec::new(),
         }
     }
 
@@ -66,16 +79,21 @@ impl Policy for Request {
             Self::CliReleases => "cli-releases",
             Self::ProviderCliUpdate { provider } => provider_cli_update_key(provider),
             Self::Fork { .. } => "fork",
+            Self::ContinueOutside { .. } => "continue-outside",
         }
     }
 
     fn never_superseded(&self) -> bool {
-        matches!(self, Self::ProviderCliUpdate { .. } | Self::Fork { .. })
+        matches!(
+            self,
+            Self::ProviderCliUpdate { .. } | Self::Fork { .. } | Self::ContinueOutside { .. }
+        )
     }
 
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::Fork { .. } => Some(methods::LAUNCH_FORK),
+            Self::ContinueOutside { .. } => Some(methods::LAUNCH_CONTINUE_OUTSIDE),
             _ => None,
         }
     }
@@ -169,12 +187,32 @@ impl Request {
                 );
                 Ok(value)
             }
+            Self::ContinueOutside {
+                provider,
+                id,
+                permission_mode,
+                skip_permissions,
+                ..
+            } => {
+                let value = backend
+                    .call(
+                        methods::LAUNCH_CONTINUE_OUTSIDE,
+                        json!({"provider": provider, "id": id, "permissionMode": permission_mode,
+                               "skipPermissions": skip_permissions}),
+                    )
+                    .await?;
+                ensure!(
+                    crate::wire::dto::session::named_session(&value).is_some(),
+                    "The hub returned no session id; refresh before trying again"
+                );
+                Ok(value)
+            }
         }
     }
 }
 
-/// Fold a finished Launch request: a fork opens as soon as the hub has made
-/// it.
+/// Fold a finished Launch request: a fork, or a conversation continued in a
+/// copy, opens as soon as the hub has made it.
 pub fn apply(request: &Request, settled: &Settled<'_>) -> Option<FollowUp> {
     match request {
         Request::Fork { session, label, .. } if settled.ok() => {
@@ -185,6 +223,17 @@ pub fn apply(request: &Request, settled: &Settled<'_>) -> Option<FollowUp> {
                 label: label.clone(),
             })
         }
+        Request::ContinueOutside {
+            provider,
+            cwd,
+            title,
+            ..
+        } if settled.ok() => Some(FollowUp::Continued {
+            session: crate::wire::dto::session::named_session(settled.reply)?,
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: title.clone(),
+        }),
         _ => None,
     }
 }

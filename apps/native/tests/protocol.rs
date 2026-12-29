@@ -6188,6 +6188,85 @@ async fn history_pages_fall_back_append_and_forget() {
     assert!(ids(v.sessions.recent_search.ready().unwrap()).is_empty());
 }
 
+/// Conversations from a terminal: older pages join the search they were asked
+/// for, and the copy one is continued in is opened as soon as it is made.
+#[tokio::test]
+async fn outside_conversations_page_and_open_when_continued() {
+    use wks_native::requests::{LaunchRequest, SessionsRequest};
+
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    serve_until(
+        &mut hub,
+        |f| match f["method"].as_str().unwrap_or("") {
+            "sessions.snapshots" => Some(json!([session("a")])),
+            _ => Some(json!({"version":1,"open":{},"ended":{},"archived":{}})),
+        },
+        |seen| called(seen, "sessions.snapshots"),
+    )
+    .await;
+    view(&controller, |v| {
+        v.shell.connected && !v.sessions.roster.is_empty()
+    })
+    .await;
+    let page = |cursor: Option<&str>| {
+        let request = SessionsRequest::Outside {
+            query: " webhook ".into(),
+            cursor: cursor.map(str::to_owned),
+        };
+        controller
+            .command(Command::Request(request.into()))
+            .unwrap()
+    };
+    let row = |id: &str| json!({"provider":"codex","id":id,"cwd":"/w","title":"T","updatedAt":5,"folderExists":true});
+    page(None);
+    let call = hub.frame("call", Some("sessions.outside")).await;
+    assert_eq!(call.value["params"], json!({"limit":50,"query":"webhook"}));
+    call.result(json!({"conversations":[row("x1")],"next":"5:codex:x1","truncated":false}))
+        .await;
+    view(&controller, |v| v.sessions.outside.ready().is_some()).await;
+    page(Some("5:codex:x1"));
+    let call = hub.frame("call", Some("sessions.outside")).await;
+    assert_eq!(call.value["params"]["cursor"], "5:codex:x1");
+    call.result(json!({"conversations":[row("x1"),row("x2")],"truncated":false}))
+        .await;
+    let v = view(&controller, |v| {
+        v.sessions
+            .outside
+            .ready()
+            .is_some_and(|list| list.rows.len() == 2)
+    })
+    .await;
+    assert_eq!(v.sessions.outside.ready().unwrap().next, None);
+
+    controller
+        .command(Command::Request(
+            LaunchRequest::ContinueOutside {
+                provider: "codex".into(),
+                id: "x2".into(),
+                cwd: "/w".into(),
+                title: "T".into(),
+                permission_mode: "ask",
+                skip_permissions: false,
+            }
+            .into(),
+        ))
+        .unwrap();
+    let call = hub.frame("call", Some("launch.continueOutside")).await;
+    assert_eq!(
+        call.value["params"],
+        json!({"provider":"codex","id":"x2","permissionMode":"ask","skipPermissions":false})
+    );
+    call.result(json!({"sessionId":"copy"})).await;
+    let v = view(&controller, |v| {
+        v.sessions.selected.as_ref().is_some_and(|id| *id == "copy")
+    })
+    .await;
+    let made = v.sessions.roster.iter().find(|s| s.id == "copy").unwrap();
+    assert_eq!((made.cwd.as_str(), made.label.as_str()), ("/w", "T"));
+    assert!(v.launch.continue_outside.ready().is_some());
+}
+
 /// Projects as groups of folders (docs/features/projects.md): the list
 /// subscribes `projectGroups.changed`, a change re-reads it, a save sends the
 /// editor's params and answers with the refreshed list plus the saved id, and

@@ -82,6 +82,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Board** | A page an agent published for the user (`boards.*`), kept and served by the Hub in the user's design. Not a Workflow's artifacts, nor the build output that worktree artifact cleanup removes. | `page` alone in ids, `report`, `document` |
 | **Recording** | The frames and steps of one agent run in a Browser, kept on the Hub's machine. | `capture`, `video`, `replay` for the thing itself |
 | **Context window** | Token capacity of a model and its current fill. | bare `window` |
+| **Outside conversation** | A conversation started with plain `claude` or `codex` in a terminal, found in the CLI's own transcript folder (`sessions.outside`). Not a Session until it is **continued** in a copy (`launch.continueOutside`); its transcript is never written. | `external session`, `terminal session`; `resume` for continuing one |
 
 ### Fleet, scheduling, usage, accounts
 

@@ -933,6 +933,10 @@ impl Core {
             || (bare == "launch.fork"
                 && !external_provider
                 && (qualified.is_some() || !self.launch_ready()))
+            // Nor is a conversation from outside continued anywhere but here.
+            || (bare == "launch.continueOutside"
+                && !external_provider
+                && (qualified.is_some() || !self.launch_ready()))
             // A pre-warm likewise: only for this hub's own launches.
             || (bare == "launch.prewarm"
                 && !external_provider

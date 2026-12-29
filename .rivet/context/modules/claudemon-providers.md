@@ -869,6 +869,25 @@ launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.
 
+**Conversations from outside Workspacer.** `sessions.outside {query?, cursor?,
+limit?}` lists what plain `claude`/`codex` left in the transcript folders of
+every account the hub knows (`services/sessions/outside.rs`: heads only, cached
+by mtime+len, 5,000 newest). It leaves out print/exec/SDK runs, subagents, and
+every id Workspacer has: launch records, `POST /history/known` (rows, live
+sessions, Codex threads behind them). `launch.continueOutside {provider, id}`
+continues one, always as a fork, never as a resume: `--resume <id>` and
+`thread/resume` append to the original, and the original must keep its bytes and
+mtime. The spawn payload's `outside: {session, transcript}` makes the engine
+refuse anything but a fork of that file (`daemon/outside.rs`), and a Codex
+without `thread/fork` is refused with "Update Codex". Claude writes a fork's
+transcript only with the first message, so a copy closed before that has
+nothing to resume: the launch record keeps `metadata.forkedFrom.outside`, each
+resume repeats it, and the engine copies the original again while the copy is
+unwritten. A continued original is listed again once its copy is deleted unused
+or once it changes after the copy was made. Codex's `archived_sessions` are left
+out (`thread/fork` cannot find them). Both methods answer only this hub's own
+callers with full access: no peer, triage or view scope.
+
 Ask a fork (claudemon `POST /sessions/:id/ask-fork {question}`, hub
 `lookout.askFork`, tool `ask_fork`; `providers/claude_stream/ask.rs`): a
 one-shot, read-only fork of a RUNNING Claude stream session. The live driver

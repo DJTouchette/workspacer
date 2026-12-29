@@ -164,6 +164,8 @@
     "sessionArchive.set": "the only caller values are `sessionId`, an opaque bounded id, and the boolean `archived`. It adds or removes that id in the hub's own session-archive.json, which clients read only to decide which sidebar rows to list. Never a path, argv or policy input, and never a lifecycle action: nothing is stopped, signalled, closed or deleted",
     "sessions.forget": "the only caller value is `sessionId`, an opaque bounded id. It deletes that session's row, events and transcript copy from the engine's own permanent history store through claudemon's POST /sessions/:id/forget, which refuses a live session, then drops the id from the hub's own session-open.json and session-archive.json. Never a path, argv or policy input; it stops, signals or closes nothing, and the provider's own transcript is never touched",
     "sessions.history": "reads the engine's permanent history store through claudemon's GET /history. `cursor` is an opaque <seconds>:<id> page token, `limit` a bounded integer (1-200), `query` a plain text substring the store matches case-insensitively, and `cwd` an exact-match filter string; none is opened, joined, confined or executed. Rows disclose what sessions.recent and agent.snapshot already carry plus the hub's own archive and sidebar membership",
+    "sessions.outside": "lists conversations started with plain claude or codex among the transcript folders of the accounts the hub knows. No path is taken: `cursor` is an opaque <ms>:<provider>:<id> page token compared as values, `limit` a bounded integer (1-100), `query` words matched as plain text; both strings are bounded and refused with control characters. Each transcript's head is only read",
+    "launch.continueOutside": "launches a copy of one conversation the hub finds itself: `provider` is the closed enum claude|codex and `id` a bounded plain id matched against the names of the transcripts sessions.outside lists, never joined into a path. `permissionMode` and `skipPermissions` are launch.spawn's own, resolved by the same plan",
     "sessions.search": "reads what was said in sessions through claudemon's GET /search: live conversation logs and the transcripts claudemon already replays for sessions.conversation (the recorded or discovered provider file, else its history copy). `query` is a bounded plain-text substring matched case-insensitively in memory and `limit` a bounded integer (1-100); neither is opened, joined, confined or executed. Results disclose snippets of text sessions.conversation already serves, with session ids, cwd and names sessions.history already carries",
     "sessions.taskStop": "sessionId plus taskId select a background task the daemon already lists as running on that session; the only effect is the CLI's own stop_task control request for that task. It can only ever STOP work, sends no signal, and takes no path, argv or policy value",
     "sessions.react": "leaves, changes or takes back the user's reaction on one message of the assistant's own chat. `sessionId` must be one of this hub's Lookout conversations (any other session is refused), `messageId` is an opaque id compared with the messages of that conversation (an id it lacks is refused) and never a path, and `emoji` is null or one of six fixed values. A Peer's call and one stamped with an agent's `callerSessionId` are refused. The message's opening words, not the caller's text, are quoted to the assistant with the user's next message; no turn starts and nothing pending is answered",
@@ -768,6 +770,26 @@
       "query": {
         "kind": "regex",
         "reason": "a plain substring, not a pattern: the store binds it as a SQL parameter and finds it with instr() over lowercased id, cwd, name, title and first prompt; bounded to 200 characters with control characters refused, and never reaches argv or a regex engine"
+      }
+    },
+    "launch.continueOutside": {
+      "id": {
+        "kind": "id",
+        "reason": "bounded and plain (letters, digits and a few marks, no separators), compared with the ids the hub read from the names of the transcripts it found itself; the file opened is the hub's own finding, never a path made from this"
+      },
+      "permissionMode": {
+        "kind": "permission",
+        "reason": "launch.spawn's own field: the same plan admits, normalizes or refuses it, under the same launch authority the method needs"
+      },
+      "skipPermissions": {
+        "kind": "permission",
+        "reason": "launch.spawn's own field, read by the same plan under the same launch authority: a new session a caller at this tier could already start with it"
+      }
+    },
+    "sessions.outside": {
+      "query": {
+        "kind": "regex",
+        "reason": "plain words, not a pattern: each is looked for with str::contains in the lowercased title, folder and provider the hub read; bounded to 200 bytes with control characters refused"
       }
     },
     "sessions.search": {

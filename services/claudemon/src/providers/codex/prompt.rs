@@ -503,6 +503,10 @@ pub(super) async fn run_session(
                         if let Some(method) = value.get("method").and_then(Value::as_str) {
                             history.observe(method, value.get("params").unwrap_or(&Value::Null));
                         }
+                        let value = match &fork {
+                            Some(fork) if thread_id.is_none() => super::tui::refuse_source(value, &fork.thread),
+                            _ => value,
+                        };
                         let applied = store.with_generation(session_id, evidence.generation, || {
                             if live_status.observe(&value, store, conv, session_id, thread_id.as_deref()) {
                                 return;

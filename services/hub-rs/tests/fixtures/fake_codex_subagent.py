@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 
 root = Path(os.environ["WKS_LOCAL_SPAWN_FIXTURE"])
 if "--version" in sys.argv:
@@ -25,6 +26,11 @@ parent = "fixture-codex-parent"
 child = "fixture-codex-child"
 with (root / "codex-processes.jsonl").open("a") as output:
     output.write(json.dumps({"pid": os.getpid()}) + "\n")
+
+
+def rollout(thread):
+    sessions = Path(os.environ["HOME"]) / ".codex" / "sessions"
+    return next(sessions.glob(f"*/*/*/rollout-*-{thread}.jsonl"), None) if thread else None
 
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -107,11 +113,32 @@ class Server(http.server.BaseHTTPRequestHandler):
                     partial.replace(root / "codex-skill-roots.json")
                 if "id" not in request:
                     continue
+                params = request.get("params") or {}
+                if method == "thread/fork":
+                    # As the real one does: the source is read, and the copy
+                    # is a rollout of its own.
+                    source = rollout(params["threadId"])
+                    if (root / "codex-cannot-fork").exists() or source is None:
+                        send({"jsonrpc": "2.0", "id": request["id"], "error": {
+                            "code": -32600, "message": "Invalid request: unknown variant `thread/fork`"}})
+                        continue
+                    copy = str(uuid.uuid4())
+                    rows = [json.loads(row) for row in source.read_text().splitlines()]
+                    rows[0]["payload"].update(id=copy, forked_from_id=params["threadId"], originator="workspacer")
+                    (source.parent / f"rollout-2026-01-03T00-00-00-{copy}.jsonl").write_text(
+                        "".join(json.dumps(row) + "\n" for row in rows))
+                    send({"jsonrpc": "2.0", "id": request["id"], "result": {"thread": {"id": copy}}})
+                    continue
+                # A resume and a turn write to the thread they name.
+                if method in ("thread/resume", "turn/start") and rollout(params.get("threadId", "")):
+                    with rollout(params["threadId"]).open("a") as output:
+                        output.write(json.dumps({"type": "event_msg", "payload": {"type": method}}) + "\n")
                 result = {"thread": {"id": parent}} if method in ("thread/start", "thread/resume") else {}
                 send({"jsonrpc": "2.0", "id": request["id"], "result": result})
                 if method == "turn/start":
-                    send({"method": "turn/started", "params": {"threadId": parent}})
-                    send({"method": "turn/completed", "params": {"threadId": parent, "turn": {"status": "completed"}}})
+                    thread = params.get("threadId", parent)
+                    send({"method": "turn/started", "params": {"threadId": thread}})
+                    send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"status": "completed"}}})
                     if exposing is None:
                         exposing = threading.Thread(target=expose, daemon=True)
                         exposing.start()

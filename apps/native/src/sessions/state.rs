@@ -17,6 +17,7 @@ use crate::sessions::{
     checkpoints::{CheckpointList, RestorePlan, TurnDiff},
     history::HistoryList,
     lookout::{LookoutOpened, LookoutStatus},
+    outside::OutsideList,
     session::Session,
     session_controls::Rewind,
     sets::{ArchiveSet, OpenSet, SidebarSet, TriageSet, UnseenSet},
@@ -103,6 +104,10 @@ pub struct SessionsState {
     pub recent_more: Slot<HistoryList, SessionsRequest>,
     /// The hub's own search of history for one query.
     pub recent_search: Slot<HistoryList, SessionsRequest>,
+    /// Conversations started in a terminal, for one query, and the latest
+    /// older page asked for (it joins the list).
+    pub outside: Slot<OutsideList, SessionsRequest>,
+    pub outside_more: Slot<OutsideList, SessionsRequest>,
     /// Text said in sessions, for one query (`sessions.search`).
     pub search: Slot<crate::sessions::search::SearchResults, SessionsRequest>,
     /// Automatic session names (`agents.autoTitle`); a write's request
@@ -218,6 +223,8 @@ crate::typed_slots!(SessionsState {
     "recent" => recent,
     "recent-more" => recent_more,
     "recent-search" => recent_search,
+    "outside" => outside,
+    "outside-more" => outside_more,
     "session-search" => search,
     "titles" => titles,
     "terminal-shell" => terminal_shell,
