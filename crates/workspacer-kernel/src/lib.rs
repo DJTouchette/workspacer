@@ -30,6 +30,8 @@
 //! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
 //!   (sections, order, status words, menu) that native runs itself and the Hub
 //!   runs for the phone;
+//! - **search text** ([`search_text`]): what a typed search looks for in a text,
+//!   the same in the engine, the Hub and the app that marks the words;
 //! - **turn ends** ([`turn`]): how a session's last turn ended, and what a
 //!   provider's failure text says about it;
 //! - **usage** ([`usage`]): which usage window stops an account, until when.
@@ -59,6 +61,7 @@ mod project;
 mod protocol;
 mod provider;
 pub mod reactions;
+pub mod search_text;
 mod session;
 pub mod sidebar;
 mod transport;

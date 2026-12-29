@@ -27,32 +27,51 @@ export async function searchMessages(text) {
  *  said nowhere in it. */
 export const matchHash = (hit, text) => `#/s/${encodeURIComponent(hit.id)}` + (hit.kind === 'reference' ? '' : `?${new URLSearchParams({ q: queryOf(text), ...(hit.at ? { at: hit.at } : {}) })}`);
 
-/** What is looked for in a text, as the engine does (claudemon search.rs
- *  `needle_of`, `find_match`): any case, "#12" also as "PR 12", and a number
- *  only as a whole one. */
-export const needleOf = (query) => queryOf(query).toLowerCase().replace(/^#(?=\d)/, '');
-/** Where `needle` is in `text` from `from` on, or -1. */
-export function findText(text, needle, from = 0) {
+/** What is looked for in a text, as the engine does (workspacer-kernel
+ *  search_text.rs): every word, in any order and any case; words in quotes
+ *  stay together, "#12" is also "PR 12", and a number is only a whole one. */
+export function wordsIn(query) {
+  const typed = [...queryOf(query).toLowerCase().matchAll(/"([^"]*)"?|(\S+)/g)];
+  return [...new Set(typed.map((m) => (m[1] ?? m[2]).replace(/^#(?=\d)/, '')).filter((w) => w.trim()))];
+}
+/** Where `word` is in `text` from `from` on, or -1. */
+export function findText(text, word, from = 0) {
   const low = text.toLowerCase(), digit = (c) => c >= '0' && c <= '9';
-  if (!needle) return -1;
-  for (let i = low.indexOf(needle, from); i >= 0; i = low.indexOf(needle, i + 1)) {
-    const end = i + needle.length;
-    if (!(digit(needle[0]) && digit(low[i - 1] || '')) && !(digit(needle.at(-1)) && digit(low[end] || ''))) return i;
+  if (!word) return -1;
+  for (let i = low.indexOf(word, from); i >= 0; i = low.indexOf(word, i + 1)) {
+    const end = i + word.length;
+    if (!(digit(word[0]) && digit(low[i - 1] || '')) && !(digit(word.at(-1)) && digit(low[end] || ''))) return i;
   }
   return -1;
 }
+/** How many of `words` are in `text`. */
+export const countWords = (text, words) => words.filter((w) => findText(text, w) >= 0).length;
+export const saysAll = (text, words) => words.length > 0 && countWords(text, words) === words.length;
 
-/** `text` split where `query` is in it, as [words, is a match], in any case. */
-export function marked(text, query) {
-  const out = [], q = needleOf(query);
-  // Some letters change their length with their case: then nothing is marked.
-  if (!q || text.toLowerCase().length !== text.length) return [[text, false]];
-  let from = 0;
-  for (let i = findText(text, q); i >= 0; i = findText(text, q, from)) {
-    if (i > from) out.push([text.slice(from, i), false]);
-    out.push([text.slice(i, i + q.length), true]);
-    from = i + q.length;
+/** Where any of `words` is in `text`, in order, as [from, to]. */
+export function placesOf(text, words) {
+  // Some letters change their length with their case: then no place is known.
+  if (text.toLowerCase().length !== text.length) return [];
+  const places = [];
+  for (const w of words) for (let i = findText(text, w); i >= 0; i = findText(text, w, i + w.length)) places.push([i, i + w.length]);
+  places.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const joined = [];
+  for (const [from, to] of places) {
+    const last = joined.at(-1);
+    if (last && from < last[1]) last[1] = Math.max(last[1], to); else joined.push([from, to]);
   }
-  if (from < text.length) out.push([text.slice(from), false]);
+  return joined;
+}
+
+/** `text` split where the words of `query` are in it, as [words, is a match]. */
+export function marked(text, query) {
+  const out = [];
+  let from = 0;
+  for (const [a, b] of placesOf(text, wordsIn(query))) {
+    if (a > from) out.push([text.slice(from, a), false]);
+    out.push([text.slice(a, b), true]);
+    from = b;
+  }
+  if (from < text.length || !out.length) out.push([text.slice(from), false]);
   return out;
 }
