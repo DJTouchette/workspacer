@@ -207,7 +207,19 @@
     "worktrees.list",
     "worktrees.check",
     "worktrees.restore",
-    "git.updateDefault"
+    "git.updateDefault",
+    "moves.brief",
+    "moves.pack",
+    "moves.release",
+    "moves.drop",
+    "moves.receive",
+    "moves.write",
+    "moves.unpack",
+    "moves.start",
+    "moves.discard",
+    "sessions.move",
+    "sessions.moveResume",
+    "sessions.moveCancel"
   ],
   "inert": [
     "sessions.close",
@@ -306,7 +318,13 @@
     "browser.recording",
     "browser.recordings",
     "boards.read",
-    "boards.open"
+    "boards.open",
+    "moves.look",
+    "moves.read",
+    "moves.folders",
+    "moves.have",
+    "sessions.moveCheck",
+    "sessions.moves"
   ],
   "pairs": [
     {

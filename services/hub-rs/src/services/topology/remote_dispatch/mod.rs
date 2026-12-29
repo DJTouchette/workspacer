@@ -17,12 +17,12 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-struct Journal<T> {
+pub(super) struct Journal<T> {
     path: PathBuf,
     rows: Mutex<BTreeMap<String, T>>,
 }
 impl<T: Clone + Serialize + DeserializeOwned> Journal<T> {
-    fn open(path: PathBuf, key: impl Fn(&T) -> Result<String>) -> Result<Self> {
+    pub(super) fn open(path: PathBuf, key: impl Fn(&T) -> Result<String>) -> Result<Self> {
         let rows: Vec<T> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
@@ -63,7 +63,10 @@ impl<T: Clone + Serialize + DeserializeOwned> Journal<T> {
         }
         anyhow::bail!("remote dispatch legacy journal has an unknown or mixed schema")
     }
-    fn change<R>(&self, update: impl FnOnce(&mut BTreeMap<String, T>) -> Result<R>) -> Result<R> {
+    pub(super) fn change<R>(
+        &self,
+        update: impl FnOnce(&mut BTreeMap<String, T>) -> Result<R>,
+    ) -> Result<R> {
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
         let result = update(&mut next)?;
@@ -75,10 +78,10 @@ impl<T: Clone + Serialize + DeserializeOwned> Journal<T> {
         *rows = next;
         Ok(result)
     }
-    fn list(&self) -> Vec<T> {
+    pub(super) fn list(&self) -> Vec<T> {
         self.rows.lock().unwrap().values().cloned().collect()
     }
-    fn get(&self, id: &str) -> Option<T> {
+    pub(super) fn get(&self, id: &str) -> Option<T> {
         self.rows.lock().unwrap().get(id).cloned()
     }
 }

@@ -167,6 +167,9 @@ pub struct Options {
     /// Shorter waits and extra switches for the built-in browser's tests.
     #[doc(hidden)]
     pub browser: crate::services::browser::Tuning,
+    /// Stands in for this hub's sessions in the tests of session moves.
+    #[doc(hidden)]
+    pub move_host: Option<Arc<dyn crate::services::topology::session_move::Host>>,
     pub call_timeout: Duration,
     pub event_buffer: usize,
     /// The hub's session projection and the paired-worker projections. The
@@ -229,6 +232,7 @@ impl Default for Options {
             plugin_examples_dir: None,
             engine: None,
             browser: Default::default(),
+            move_host: None,
             call_timeout: crate::protocol::CALL_BUDGET,
             event_buffer: 64,
             session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),

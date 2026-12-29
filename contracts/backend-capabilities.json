@@ -117,7 +117,25 @@
     "sidebar.get",
     "sidebar.set",
     "sidebar.settings",
-    "usage.report"
+    "usage.report",
+    "moves.look",
+    "moves.brief",
+    "moves.pack",
+    "moves.read",
+    "moves.release",
+    "moves.drop",
+    "moves.folders",
+    "moves.have",
+    "moves.receive",
+    "moves.write",
+    "moves.unpack",
+    "moves.start",
+    "moves.discard",
+    "sessions.moveCheck",
+    "sessions.move",
+    "sessions.moves",
+    "sessions.moveResume",
+    "sessions.moveCancel"
   ],
   "full": [
     "sessions.close",
@@ -917,6 +935,78 @@
     "git.updateDefault": {
       "authority": "git.pull",
       "reason": "Rust: after a merge, bring the local default branch up to its remote's. git.pull's authority with less reach: the hub picks the remote and the branch, fetches it as git.fetch does, and moves the local branch forward only (merge --ff-only in the folder that has it checked out, else a fast-forward-only local ref update). No caller remote, ref or argv reaches git, no merge commit is made, and no other folder or branch moves."
+    },
+    "moves.look": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: look at the session a move would start from: sessionId only selects a session row this hub has; refused unless it is idle, has no children and is not a manager. Reads its folder through git and answers the launch facts, counts and names of what would stay behind. Changes nothing. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.brief": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: write the notes the next agent reads, with launch.handoffAgentBrief's or launch.handoffBrief's own builder for one idle session; kind is the closed enum agent|summary|digest. moveId is a canonical UUID and names the only folder written, inside this hub's session-moves directory. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.pack": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: pack the uncommitted work and own commits of the session's folder, as the row has it, into this hub's own staging folder for moveId (a canonical UUID). have is a list of commit ids, each parsed as hexadecimal and looked up as an object before git is told of it. The session's folder is only read. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.read": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: read at most 1 MiB at offset from the one pack file of the caller's own move, named by a canonical UUID and the credential that opened it. No path is taken. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.release": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: say that the caller's own move started a session elsewhere. The row is marked only when digest equals what was packed and a fresh look at the folder and the session finds them unchanged. sessionId and to are bounded plain text that is shown, never opened; for a linked hub the name is taken from the link and to is ignored. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.drop": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: forget the caller's own unfinished move and remove its staging folder, named by a canonical UUID. The session and its folder are not touched. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.folders": {
+      "authority": "fleet.dispatchCapabilities",
+      "reason": "Rust: the project folders and installed providers fleet.dispatchCapabilities already answers a linked hub that may run work here. No params are read. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.have": {
+      "authority": "fleet.dispatchCapabilities",
+      "reason": "Rust: commit ids at the branches of one project; project is compared for equality with the folders this hub offers and the hub's own spelling is opened. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.receive": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: announce what a move will send. project is compared for equality with the folders this hub offers; the manifest is bounded, typed and checked again in full before anything is made from it; sizes are bounded per move and together, and the row belongs to the credential that opened it. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.write": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: append at most 1 MiB of base64 to the one pack file of the caller's own move, only at its exact end and never beyond the announced size. No path is taken. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.unpack": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: make a new worktree and branch, both named by this hub from moveId, from what arrived for the caller's own move. The library checks every name, object and digest, and nothing that exists is written to. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.start": {
+      "authority": "launch.spawn",
+      "reason": "Rust: start one session in the worktree this hub made for the caller's own move, through the launch door every launch uses. launch is a typed record of provider, model and permission choices, each bounded and planned as launch.spawn's own fields are, with full access passed explicitly; it names no path, profile, argv, environment or MCP item. brief is bounded text for the first message. The id is saved before the launch, so it starts once. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "moves.discard": {
+      "authority": "agents.dispatchPrepare",
+      "reason": "Rust: remove the worktree and branch this hub made for the caller's own move, when no session started in it and nobody has used it since; else they are left and said. No path is taken. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+    },
+    "sessions.moveCheck": {
+      "authority": "launch.spawn",
+      "reason": "Rust: the user's question whether a session's work can continue on one linked hub, or here. from and to name a configured link or are empty; project is compared for equality with the folders the target offers. Reads both sides and changes nothing. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
+    },
+    "sessions.move": {
+      "authority": "launch.spawn",
+      "reason": "Rust: the user moves a session's work between this hub and one linked hub, after the check of sessions.moveCheck. brief is the closed enum agent|summary|digest. fullAccess can only keep what the source session has. The source is never stopped, edited or deleted. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
+    },
+    "sessions.moves": {
+      "authority": "launch.spawn",
+      "reason": "Rust: the moves this hub drives, with their states. No params are read. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
+    },
+    "sessions.moveResume": {
+      "authority": "launch.spawn",
+      "reason": "Rust: go on with a stopped move this hub has a record of. moveId only selects the record. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
+    },
+    "sessions.moveCancel": {
+      "authority": "launch.spawn",
+      "reason": "Rust: cancel a move whose new session has not started, and remove what it made. moveId only selects the record. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
     }
   },
   "renamedMethods": {

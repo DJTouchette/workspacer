@@ -280,6 +280,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
         "app.diagnose" => 120,
+        // Every file of the folder is read, and the logins on the other
+        // computer are looked at.
+        "sessions.moveCheck" | "sessions.move" => 120,
         // An answer cut short would leave the user unsure whether it was sent.
         // Line comments may go one by one, for up to 80 s of this
         // (`pull_requests/review.rs`).

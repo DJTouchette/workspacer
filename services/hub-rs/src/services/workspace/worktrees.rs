@@ -77,7 +77,7 @@ async fn git_with(
 ) -> Result<Output> {
     capture(&mut git_command(cwd, config, args), timeout).await
 }
-fn git_command(cwd: &Path, config: &[String], args: &[&str]) -> tokio::process::Command {
+pub(crate) fn git_command(cwd: &Path, config: &[String], args: &[&str]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd).arg("--no-replace-objects");
     for key in GIT_NO_EXEC {
@@ -774,6 +774,16 @@ fn allocation(destination: &Path, root: &Path) -> Result<Value> {
         allocation["ino"] = json!(meta.ino());
     }
     Ok(allocation)
+}
+
+/// Record a worktree another part of the hub made under `root`, as
+/// [`Worktrees`] does its own. `git_dir`: the worktree's own Git directory.
+pub(crate) fn record_allocation(git_dir: &Path, destination: &Path, root: &Path) -> Result<()> {
+    atomic_json(
+        &git_dir.join(artifact_cleanup::WORKTREE_ALLOCATION),
+        &allocation(destination, root)?,
+        true,
+    )
 }
 
 /// A commit with no files and no parent.

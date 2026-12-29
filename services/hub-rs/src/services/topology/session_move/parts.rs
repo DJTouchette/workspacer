@@ -1,0 +1,1135 @@
+//! The two parts a hub can play in a move: the source, whose folder is only
+//! read, and the target, where a new worktree and a new session are made.
+//!
+//! The hub that drives a move calls these here, or on a linked hub as
+//! `moves.*`. Every call may be repeated: it first looks up in the journal
+//! what was done before and answers that, so a lost answer costs nothing. A
+//! slow one goes on by itself and is asked for again until it is done.
+use super::{
+    super::remote_dispatch::{Capabilities, Directory, now},
+    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, NotSent, Released, discard, fingerprint, have,
+    host::{Activity, BRIEF_MAX, Brief, Host, Launch, Session, Started},
+    journal::{
+        Arrived, Elsewhere, Marks, Packed, Source, Store, Target, expired, keep_newest, lock,
+    },
+    look, pack, traces, unpack,
+};
+use crate::{
+    federation::Routes,
+    services::{
+        platform::{atomic_bytes, blocking, paths},
+        scheduling::work_queue::project_links::same_path,
+        workspace::worktrees::main_checkout,
+    },
+};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use futures_util::FutureExt;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{Read, Seek, SeekFrom, Write},
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{sync::watch, task::JoinSet};
+use workspacer_kernel::methods;
+
+/// The most content one `moves.read` or `moves.write` carries.
+pub(super) const CHUNK: usize = 1024 * 1024;
+/// The largest manifest: one message must hold it with room to spare.
+const MANIFEST_MAX: usize = 16 * 1024 * 1024;
+/// Open moves one credential may have here in one part, and everyone.
+const OPEN_EACH: usize = 4;
+const OPEN_ALL: usize = 8;
+/// What the unfinished uploads may take together.
+const UPLOADS_MAX: u64 = 3 * MAX_BYTES;
+/// How long a call waits for a step before it answers that it goes on.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long an answer nobody fetched is kept.
+const ANSWER_KEPT: Duration = Duration::from_secs(60);
+const STEPS_MAX: usize = 32;
+/// How long the source may still work after it wrote its brief.
+const SETTLE: Duration = Duration::from_secs(120);
+/// A source another machine opened and left counts as abandoned after this.
+const ABANDONED_MS: i64 = 60 * 60 * 1000;
+/// How often reading says that the move goes on.
+const TOUCH_MS: i64 = 10 * 60 * 1000;
+
+const MANIFEST: &str = "manifest.json";
+const BRIEF: &str = "brief.md";
+
+/// Who calls: this hub's user, or a linked hub.
+#[derive(Clone, Debug)]
+pub(super) struct Who {
+    /// Its credential's fingerprint; empty for the user here.
+    pub owner: String,
+    /// The link to its hub, if this hub has one.
+    pub hub: Option<String>,
+}
+
+impl Who {
+    pub fn here() -> Self {
+        Self {
+            owner: String::new(),
+            hub: None,
+        }
+    }
+}
+
+/// What a part method answers. A refusal is an answer: the caller knows then
+/// that the other side decided, and did not just stop talking.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Answer {
+    Done(Value),
+    /// It goes on; ask again.
+    Working,
+    Refused(String),
+}
+
+type Step = watch::Receiver<Option<(Instant, Answer)>>;
+
+pub(super) struct Parts {
+    pub host: Arc<dyn Host>,
+    pub store: Store,
+    marks: Arc<Marks>,
+    routes: Routes,
+    steps: Mutex<HashMap<String, Step>>,
+    /// One move does one thing at a time in each part.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    pub tasks: Mutex<JoinSet<()>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LookAt {
+    session_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteBrief {
+    move_id: String,
+    session_id: String,
+    #[serde(default)]
+    kind: Brief,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackIt {
+    move_id: String,
+    session_id: String,
+    have: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadAt {
+    move_id: String,
+    offset: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    move_id: String,
+    #[serde(default)]
+    to: Option<String>,
+    session_id: String,
+    digest: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Only {
+    move_id: String,
+}
+#[derive(Deserialize)]
+struct In {
+    project: PathBuf,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Receive {
+    move_id: String,
+    project: PathBuf,
+    /// The session it continues, on the caller's side.
+    session_id: String,
+    #[serde(default)]
+    from: Option<String>,
+    manifest: Value,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteAt {
+    move_id: String,
+    offset: u64,
+    data: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Start {
+    move_id: String,
+    brief: String,
+    launch: Launch,
+}
+
+/// What the check says of the source.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Seen {
+    pub folder: String,
+    /// The project's main folder, and its normalized `origin`.
+    pub project: String,
+    pub remote: Option<String>,
+    pub launch: Launch,
+    pub background_tasks: u64,
+    #[serde(flatten)]
+    pub look: Look,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Landed {
+    pub folder: PathBuf,
+    pub branch: String,
+    pub digest: String,
+    pub executable_bits_lost: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Begun {
+    pub session_id: String,
+    /// Why the project's setup commands failed; empty when they did not.
+    #[serde(default)]
+    pub setup_failed: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Discarded {
+    /// The session that did start: nothing was removed.
+    pub session_id: Option<String>,
+    /// The folder that was left because somebody has used it.
+    pub kept: Option<PathBuf>,
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
+    serde_json::from_value(params).context("This call is not valid.")
+}
+
+fn check_id(id: &str) -> Result<()> {
+    let fresh = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    ensure!(fresh, MoveError::BadMoveId);
+    Ok(())
+}
+
+/// Text from another machine, for a row or a launch.
+pub(super) fn plain(text: &str, max: usize) -> Result<()> {
+    ensure!(
+        text.len() <= max && !text.chars().any(char::is_control),
+        "A name in this call is not valid."
+    );
+    Ok(())
+}
+
+fn ready(session: &Session) -> Result<()> {
+    match session.activity {
+        Activity::Idle => Ok(()),
+        Activity::Working => bail!(
+            "The agent is in the middle of a turn. Wait until it is done, or stop it, and try again."
+        ),
+        Activity::Approval => {
+            bail!("The agent waits for a permission. Answer it first, and try again.")
+        }
+        Activity::Question => bail!("The agent asked a question. Answer it first, and try again."),
+    }
+}
+
+const GONE: &str = "This move is not known here any more. Cancel it and start again.";
+
+impl Parts {
+    pub fn open(
+        host: Arc<dyn Host>,
+        directory: &Path,
+        marks: Arc<Marks>,
+        routes: Routes,
+    ) -> Result<Arc<Self>> {
+        let store = Store::open(directory)?;
+        store.sweep();
+        marks.load(&store);
+        Ok(Arc::new(Self {
+            host,
+            store,
+            marks,
+            routes,
+            steps: Mutex::default(),
+            turns: Mutex::default(),
+            tasks: Mutex::default(),
+        }))
+    }
+
+    /// Call part method `method` for `who`.
+    pub async fn answer(self: &Arc<Self>, who: &Who, method: &str, params: Value) -> Answer {
+        let named = ["moveId", "sessionId", "project"].map(|key| params[key].as_str());
+        let named = named.into_iter().flatten().next().unwrap_or("");
+        let key = format!("{} {method} {named}", who.owner);
+        let (parts, who) = (self.clone(), who.clone());
+        let slow = async move |work: std::pin::Pin<
+            Box<dyn Future<Output = Result<Value>> + Send>,
+        >| { self.step(key, work).await };
+        match method {
+            methods::MOVES_LOOK => {
+                slow(Box::pin(async move { parts.look(parse(params)?).await })).await
+            }
+            methods::MOVES_BRIEF => {
+                slow(Box::pin(
+                    async move { parts.brief(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_PACK => {
+                slow(Box::pin(
+                    async move { parts.pack(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_RELEASE => {
+                slow(Box::pin(
+                    async move { parts.release(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_DROP => {
+                slow(Box::pin(
+                    async move { parts.drop_it(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_FOLDERS => slow(Box::pin(async move { parts.folders().await })).await,
+            methods::MOVES_HAVE => {
+                slow(Box::pin(async move { parts.have(parse(params)?).await })).await
+            }
+            methods::MOVES_UNPACK => {
+                slow(Box::pin(
+                    async move { parts.unpack(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_START => {
+                slow(Box::pin(
+                    async move { parts.start(who, parse(params)?).await },
+                ))
+                .await
+            }
+            methods::MOVES_DISCARD => {
+                slow(Box::pin(
+                    async move { parts.discard(who, parse(params)?).await },
+                ))
+                .await
+            }
+            // Quick, and different each time.
+            _ => {
+                let done = async move {
+                    match method {
+                        methods::MOVES_READ => parts.read(&who, parse(params)?),
+                        methods::MOVES_RECEIVE => parts.receive(who, parse(params)?).await,
+                        methods::MOVES_WRITE => parts.write(&who, parse(params)?).await,
+                        _ => bail!("There is no {method}."),
+                    }
+                };
+                settled(done.await)
+            }
+        }
+    }
+
+    /// Run `work`, unless it runs already, and wait a while for its answer.
+    /// It goes on when the caller goes away.
+    async fn step(
+        self: &Arc<Self>,
+        key: String,
+        work: impl Future<Output = Result<Value>> + Send + 'static,
+    ) -> Answer {
+        let mut step = {
+            let mut steps = lock(&self.steps);
+            steps.retain(|_, step| {
+                step.borrow()
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() < ANSWER_KEPT)
+            });
+            match steps.get(&key) {
+                Some(step) => step.clone(),
+                None if steps.len() >= STEPS_MAX => {
+                    return Answer::Refused("Too many moves are going on here. Try later.".into());
+                }
+                None => {
+                    let (done, step) = watch::channel(None);
+                    steps.insert(key.clone(), step.clone());
+                    let mut tasks = lock(&self.tasks);
+                    while tasks.try_join_next().is_some() {}
+                    tasks.spawn(async move {
+                        let result = AssertUnwindSafe(work).catch_unwind().await;
+                        let result = result.unwrap_or_else(|_| {
+                            Err(anyhow::anyhow!("Something went wrong in Workspacer."))
+                        });
+                        done.send_replace(Some((Instant::now(), settled(result))));
+                    });
+                    step
+                }
+            }
+        };
+        let answer = match tokio::time::timeout(PATIENCE, step.wait_for(Option::is_some)).await {
+            Err(_) => return Answer::Working,
+            Ok(Ok(answer)) => answer.as_ref().map(|(_, answer)| answer.clone()),
+            Ok(Err(_)) => None,
+        };
+        lock(&self.steps).remove(&key);
+        answer.unwrap_or_else(|| Answer::Refused("Workspacer is closing.".into()))
+    }
+
+    async fn turn(&self, part: &str, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = lock(&self.turns);
+            turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+            turns.entry(format!("{part} {id}")).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+
+    fn other_hub(&self, who: &Who, told: Option<String>) -> Option<String> {
+        if who.owner.is_empty() {
+            told
+        } else {
+            who.hub.clone()
+        }
+    }
+
+    /// Which link a federated caller's credential belongs to, if one does.
+    pub fn link_of(&self, credential: &str) -> Option<String> {
+        self.routes.peer_presenting(credential)
+    }
+
+    // The source.
+
+    async fn look(&self, params: LookAt) -> Result<Value> {
+        let mut session = self.host.session(&params.session_id)?;
+        ready(&session)?;
+        let label = session.launch.label.chars().take(200);
+        session.launch.label = label
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let look = look(&session.folder).await?;
+        let project = main_checkout(&look.root).unwrap_or_else(|| look.root.clone());
+        let project = paths::git_argument(&project)?;
+        Ok(json!(Seen {
+            folder: paths::git_argument(&session.folder)?,
+            remote: super::super::remote_dispatch::readiness::origin_remote(&project).await,
+            project,
+            launch: session.launch,
+            background_tasks: session.background_tasks,
+            look,
+        }))
+    }
+
+    fn source_row(&self, who: &Who, id: &str) -> Result<Source> {
+        let row = self.store.source.get(id).filter(|r| r.owner == who.owner);
+        row.context(GONE)
+    }
+
+    /// The row of move `id`, opened if this is its first call.
+    fn open_source(&self, who: &Who, id: &str, session: &str) -> Result<Source> {
+        check_id(id)?;
+        plain(session, 200)?;
+        let mut replaced = Vec::new();
+        let row = self.store.source.change(|rows| {
+            if let Some(row) = rows.get_mut(id) {
+                ensure!(row.owner == who.owner && row.session_id == session, GONE);
+                row.at = now();
+                return Ok(row.clone());
+            }
+            let open = |row: &&Source| row.released.is_none();
+            // One caller has one open move of a session, so an earlier one
+            // of its own is over: it could not say so.
+            let mut other = false;
+            for row in rows
+                .values()
+                .filter(open)
+                .filter(|r| r.session_id == session)
+            {
+                if row.owner == who.owner || now() - row.at > ABANDONED_MS {
+                    replaced.push(row.id.clone());
+                } else {
+                    other = true;
+                }
+            }
+            ensure!(!other, "This session is already being moved.");
+            for id in &replaced {
+                rows.remove(id);
+            }
+            within_limits(rows.values().filter(open).map(|r| &r.owner), &who.owner)?;
+            let row = Source {
+                id: id.to_owned(),
+                owner: who.owner.clone(),
+                session_id: session.to_owned(),
+                at: now(),
+                packed: None,
+                released: None,
+            };
+            rows.insert(id.to_owned(), row.clone());
+            Ok(row)
+        })?;
+        for id in replaced {
+            self.store.remove_data("source", &id)?;
+        }
+        Ok(row)
+    }
+
+    async fn brief(&self, who: Who, params: WriteBrief) -> Result<Value> {
+        let _turn = self.turn("source", &params.move_id).await;
+        let row = self.open_source(&who, &params.move_id, &params.session_id)?;
+        ensure!(row.released.is_none(), GONE);
+        let file = self.store.make_data("source", &row.id)?.join(BRIEF);
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            return Ok(json!({"text": text}));
+        }
+        ready(&self.host.session(&row.session_id)?)?;
+        let mut text = self.host.brief(&row.session_id, params.kind).await?;
+        if text.len() > BRIEF_MAX {
+            text.truncate(text.floor_char_boundary(BRIEF_MAX));
+        }
+        atomic_bytes(&file, text.as_bytes(), true)?;
+        Ok(json!({"text": text}))
+    }
+
+    async fn pack(&self, who: Who, params: PackIt) -> Result<Value> {
+        let _turn = self.turn("source", &params.move_id).await;
+        let row = self.open_source(&who, &params.move_id, &params.session_id)?;
+        ensure!(row.released.is_none(), GONE);
+        let data = self.store.make_data("source", &row.id)?;
+        if let Some(packed) = &row.packed {
+            ensure!(
+                self.unchanged(&row, packed).await,
+                "The session went on after its work was packed. Cancel this move and start again."
+            );
+            let manifest: Value = serde_json::from_slice(&std::fs::read(data.join(MANIFEST))?)?;
+            return Ok(json!({"manifest": manifest}));
+        }
+        let patience = Instant::now() + SETTLE;
+        let session = loop {
+            let session = self.host.session(&row.session_id)?;
+            // It says a last word after its brief.
+            if session.activity != Activity::Working || Instant::now() > patience {
+                break session;
+            }
+            if !data.join(BRIEF).exists() {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        ready(&session)?;
+        let manifest = pack(&session.folder, &params.have, &data).await?;
+        let after = self.host.session(&row.session_id)?;
+        ready(&after)?;
+        ensure!(after.turn == session.turn, MoveError::Changed);
+        let bytes = serde_json::to_vec(&manifest)?;
+        ensure!(
+            bytes.len() <= MANIFEST_MAX,
+            "Too many files changed in this folder to move them. Commit some of them first."
+        );
+        atomic_bytes(&data.join(MANIFEST), &bytes, true)?;
+        self.store.source.change(|rows| {
+            rows.get_mut(&row.id).context(GONE)?.packed = Some(Packed {
+                folder: session.folder,
+                digest: manifest.digest.clone(),
+                turn: session.turn,
+            });
+            Ok(())
+        })?;
+        Ok(json!({"manifest": manifest}))
+    }
+
+    /// Whether the session and its folder are as they were when packed.
+    async fn unchanged(&self, row: &Source, packed: &Packed) -> bool {
+        let same = || {
+            self.host.session(&row.session_id).is_ok_and(|session| {
+                ready(&session).is_ok()
+                    && session.turn == packed.turn
+                    && session.folder == packed.folder
+            })
+        };
+        same()
+            && fingerprint(&packed.folder)
+                .await
+                .is_ok_and(|now| now.digest == packed.digest)
+            && same()
+    }
+
+    fn read(&self, who: &Who, params: ReadAt) -> Result<Value> {
+        let row = self.source_row(who, &params.move_id)?;
+        ensure!(row.packed.is_some() && row.released.is_none(), GONE);
+        if now() - row.at > TOUCH_MS {
+            self.store.source.change(|rows| {
+                rows.get_mut(&row.id).context(GONE)?.at = now();
+                Ok(())
+            })?;
+        }
+        let path = self.store.data("source", &row.id).join(DATA_FILE);
+        blocking(|| {
+            let mut file = std::fs::File::open(path)?;
+            let size = file.metadata()?.len();
+            ensure!(params.offset <= size, "This call is not valid.");
+            file.seek(SeekFrom::Start(params.offset))?;
+            let mut bytes = Vec::with_capacity(CHUNK);
+            file.take(CHUNK as u64).read_to_end(&mut bytes)?;
+            let next = params.offset + bytes.len() as u64;
+            Ok(json!({"data": BASE64.encode(bytes), "next": next, "done": next == size}))
+        })
+    }
+
+    /// The new session runs: mark this one, unless it went on meanwhile.
+    async fn release(&self, who: Who, params: Release) -> Result<Value> {
+        let _turn = self.turn("source", &params.move_id).await;
+        let row = self.source_row(&who, &params.move_id)?;
+        let released = match row.released.clone() {
+            Some(released) => released,
+            None => {
+                plain(&params.session_id, 200)?;
+                let packed = row.packed.as_ref().context(GONE)?;
+                ensure!(
+                    params.digest == packed.digest,
+                    "What arrived there is not what was packed here."
+                );
+                let released = if self.unchanged(&row, packed).await {
+                    Released::ContinuedOn(Elsewhere {
+                        hub: self.other_hub(&who, params.to),
+                        session_id: params.session_id,
+                        at: now(),
+                    })
+                } else {
+                    Released::Changed
+                };
+                let row = self.store.source.change(|rows| {
+                    let row = rows.get_mut(&row.id).context(GONE)?;
+                    row.released = Some(released.clone());
+                    let row = row.clone();
+                    keep_newest(rows, |r| r.released.is_some(), |r| r.at);
+                    Ok(row)
+                })?;
+                self.marks.source(&row);
+                released
+            }
+        };
+        self.store.remove_data("source", &row.id)?;
+        let changed = matches!(released, Released::Changed);
+        Ok(json!({"released": !changed, "changed": changed}))
+    }
+
+    /// Forget a move that will not be finished. The folder is not touched.
+    async fn drop_it(&self, who: Who, params: Only) -> Result<Value> {
+        check_id(&params.move_id)?;
+        let _turn = self.turn("source", &params.move_id).await;
+        if let Ok(row) = self.source_row(&who, &params.move_id)
+            && row.released.is_none()
+        {
+            self.store.source.change(|rows| {
+                rows.remove(&row.id);
+                Ok(())
+            })?;
+            self.store.remove_data("source", &row.id)?;
+        }
+        Ok(json!({}))
+    }
+
+    // The target.
+
+    async fn folders(&self) -> Result<Value> {
+        let Capabilities {
+            providers, cwds, ..
+        } = self.host.capabilities().await?;
+        Ok(json!({"providers": providers, "projects": repositories(cwds)}))
+    }
+
+    /// `project`, if this hub offers it.
+    async fn project(&self, project: &Path) -> Result<PathBuf> {
+        let found = repositories(self.host.projects().await?)
+            .into_iter()
+            .find(|folder| folder.path.as_path() == project);
+        let found = found.context("That folder is not one of the projects on that computer.")?;
+        Ok(found.path.as_path().to_owned())
+    }
+
+    async fn have(&self, params: In) -> Result<Value> {
+        let project = self.project(&params.project).await?;
+        Ok(json!({"ids": have(&project).await?}))
+    }
+
+    fn target_row(&self, who: &Who, id: &str) -> Result<Target> {
+        let row = self.store.target.get(id).filter(|r| r.owner == who.owner);
+        row.context(GONE)
+    }
+
+    /// How much of the data file is here.
+    async fn receive(&self, who: Who, params: Receive) -> Result<Value> {
+        let id = params.move_id.as_str();
+        check_id(id)?;
+        plain(&params.session_id, 200)?;
+        let _turn = self.turn("target", id).await;
+        let bytes = serde_json::to_vec(&params.manifest)?;
+        ensure!(bytes.len() <= MANIFEST_MAX, "This call is not valid.");
+        let manifest: Manifest = parse(params.manifest)?;
+        if let Some(row) = self.store.target.get(id) {
+            ensure!(row.owner == who.owner, GONE);
+            ensure!(
+                row.digest == manifest.digest
+                    && row.size == manifest.data.size
+                    && row.project == params.project,
+                MoveError::DifferentMove
+            );
+            let offset = match row.arrived {
+                Some(_) => row.size,
+                None => self.received(&row)?,
+            };
+            self.store.target.change(|rows| {
+                rows.get_mut(id).context(GONE)?.at = now();
+                Ok(())
+            })?;
+            return Ok(json!({"offset": offset}));
+        }
+        if manifest.data.size > MAX_BYTES {
+            bail!(MoveError::TooLarge {
+                bytes: manifest.data.size,
+                limit: MAX_BYTES,
+            });
+        }
+        let project = self.project(&params.project).await?;
+        let data = self.store.make_data("target", id)?;
+        atomic_bytes(&data.join(MANIFEST), &bytes, true)?;
+        let row = Target {
+            id: id.to_owned(),
+            owner: who.owner.clone(),
+            at: now(),
+            project,
+            digest: manifest.digest,
+            size: manifest.data.size,
+            from: Elsewhere {
+                hub: self.other_hub(&who, params.from),
+                session_id: params.session_id,
+                at: now(),
+            },
+            arrived: None,
+            session_id: None,
+            started: false,
+        };
+        let opened = self.store.target.change(|rows| {
+            let open = || rows.values().filter(|row| !row.started);
+            within_limits(open().map(|r| &r.owner), &who.owner)?;
+            let waiting: u64 = open()
+                .filter(|row| row.arrived.is_none())
+                .map(|row| row.size)
+                .sum();
+            ensure!(
+                waiting.saturating_add(row.size) <= UPLOADS_MAX,
+                "Other moves to that computer are not finished yet. Try again after them."
+            );
+            rows.insert(id.to_owned(), row);
+            Ok(())
+        });
+        if opened.is_err() {
+            self.store.remove_data("target", id)?;
+        }
+        opened?;
+        Ok(json!({"offset": 0}))
+    }
+
+    fn received(&self, row: &Target) -> Result<u64> {
+        let data = self.store.make_data("target", &row.id)?;
+        match std::fs::metadata(data.join(DATA_FILE)) {
+            Ok(found) => Ok(found.len()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn write(&self, who: &Who, params: WriteAt) -> Result<Value> {
+        ensure!(
+            params.data.len() <= CHUNK.div_ceil(3) * 4,
+            "This call is not valid."
+        );
+        let bytes = BASE64.decode(params.data)?;
+        let _turn = self.turn("target", &params.move_id).await;
+        let row = self.target_row(who, &params.move_id)?;
+        ensure!(row.arrived.is_none(), "This work has arrived already.");
+        let at = self.received(&row)?;
+        ensure!(
+            params.offset == at && !bytes.is_empty() && at + bytes.len() as u64 <= row.size,
+            "This part of the work does not follow what is there."
+        );
+        blocking(|| {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let path = self.store.data("target", &row.id).join(DATA_FILE);
+            let mut file = options.open(path)?;
+            file.write_all(&bytes)?;
+            file.sync_data()
+        })?;
+        Ok(json!({"offset": at + bytes.len() as u64}))
+    }
+
+    fn manifest(&self, id: &str) -> Result<Manifest> {
+        let file = self.store.data("target", id).join(MANIFEST);
+        Ok(serde_json::from_slice(&std::fs::read(file)?)?)
+    }
+
+    async fn unpack(&self, who: Who, params: Only) -> Result<Value> {
+        let id = &params.move_id;
+        let _turn = self.turn("target", id).await;
+        let row = self.target_row(&who, id)?;
+        let arrived = match row.arrived {
+            Some(arrived) => arrived,
+            None => {
+                ensure!(
+                    self.received(&row)? == row.size,
+                    "The work has not arrived completely."
+                );
+                let manifest = self.manifest(id)?;
+                let data = self.store.data("target", id);
+                let made =
+                    unpack(&row.project, &manifest, &data, id, &self.host.worktrees()?).await;
+                if let Err(MoveError::Damaged(_)) = &made {
+                    // Sent again from its start when the move goes on.
+                    std::fs::remove_file(data.join(DATA_FILE))?;
+                }
+                let made = made?;
+                let folder = Some(made.path.join(&manifest.subfolder));
+                let arrived = Arrived {
+                    folder: folder
+                        .filter(|folder| !manifest.subfolder.is_empty() && folder.is_dir())
+                        .unwrap_or_else(|| made.path.clone()),
+                    traces: traces(&made.path).await.ok(),
+                    worktree: made.path,
+                    branch: made.branch,
+                    digest: made.digest,
+                    executable_bits_lost: made.executable_bits_lost.len() as u64,
+                    setup: None,
+                };
+                self.change_arrived(id, arrived.clone())?;
+                std::fs::remove_file(data.join(DATA_FILE))?;
+                arrived
+            }
+        };
+        Ok(json!(Landed {
+            folder: arrived.folder,
+            branch: arrived.branch,
+            digest: arrived.digest,
+            executable_bits_lost: arrived.executable_bits_lost,
+        }))
+    }
+
+    fn change_arrived(&self, id: &str, arrived: Arrived) -> Result<()> {
+        self.store.target.change(|rows| {
+            rows.get_mut(id).context(GONE)?.arrived = Some(arrived);
+            Ok(())
+        })
+    }
+
+    async fn start(&self, who: Who, params: Start) -> Result<Value> {
+        let id = &params.move_id;
+        let _turn = self.turn("target", id).await;
+        let row = self.target_row(&who, id)?;
+        let mut arrived = row
+            .arrived
+            .clone()
+            .context("The work has not arrived yet.")?;
+        if !row.started {
+            check_launch(&params)?;
+            if arrived.setup.is_none() {
+                let setup = self.host.set_up(&row.project, &arrived.worktree).await?;
+                arrived.setup = Some(setup.chars().take(2000).collect());
+                arrived.traces = traces(&arrived.worktree).await.ok();
+                self.change_arrived(id, arrived.clone())?;
+            }
+            self.launch(&row, &arrived, params).await?;
+        }
+        let row = self.target_row(&who, &row.id)?;
+        self.store.remove_data("target", &row.id)?;
+        Ok(json!(Begun {
+            session_id: row.session_id.context(GONE)?,
+            setup_failed: arrived.setup.unwrap_or_default(),
+        }))
+    }
+
+    /// Start the new session, once. Its id is on disk before anything can
+    /// start with it, so whether it did is always asked and never guessed.
+    async fn launch(&self, row: &Target, arrived: &Arrived, params: Start) -> Result<()> {
+        let mut session = row.session_id.clone();
+        if let Some(id) = &session {
+            match self.host.started(id).await? {
+                Started::Yes => return self.set_started(&row.id),
+                Started::No => {}
+                Started::Never => session = None,
+            }
+        }
+        let session = match session {
+            Some(id) => id,
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                self.set_session(&row.id, Some(id.clone()))?;
+                id
+            }
+        };
+        let stays = self.manifest(&row.id)?.not_sent;
+        let message = first_message(row, arrived, &stays, &params.brief);
+        let folder = &arrived.folder;
+        let started = self.host.start(&session, folder, &params.launch, message);
+        if let Err(error) = started.await {
+            match self.host.started(&session).await? {
+                Started::Yes => {}
+                Started::No | Started::Never => {
+                    self.set_session(&row.id, None)?;
+                    bail!("The new session could not be started: {error:#}");
+                }
+            }
+        }
+        self.set_started(&row.id)
+    }
+
+    fn set_session(&self, id: &str, session: Option<String>) -> Result<()> {
+        self.store.target.change(|rows| {
+            rows.get_mut(id).context(GONE)?.session_id = session;
+            Ok(())
+        })
+    }
+
+    fn set_started(&self, id: &str) -> Result<()> {
+        let row = self.store.target.change(|rows| {
+            let row = rows.get_mut(id).context(GONE)?;
+            row.started = true;
+            let row = row.clone();
+            keep_newest(rows, |row| row.started, |row| row.at);
+            Ok(row)
+        })?;
+        self.marks.target(&row);
+        Ok(())
+    }
+
+    async fn discard(&self, who: Who, params: Only) -> Result<Value> {
+        check_id(&params.move_id)?;
+        let _turn = self.turn("target", &params.move_id).await;
+        match self.target_row(&who, &params.move_id) {
+            Ok(row) => Ok(json!(self.discard_row(&row).await?)),
+            Err(_) => Ok(json!(Discarded::default())),
+        }
+    }
+
+    /// Remove what a move made here, unless its session started or somebody
+    /// has used the worktree. The caller has the move's turn.
+    async fn discard_row(&self, row: &Target) -> Result<Discarded> {
+        if let Some(session) = &row.session_id
+            && (row.started || self.host.started(session).await? == Started::Yes)
+        {
+            if !row.started {
+                self.set_started(&row.id)?;
+            }
+            self.store.remove_data("target", &row.id)?;
+            return Ok(Discarded {
+                session_id: Some(session.clone()),
+                kept: None,
+            });
+        }
+        let mut kept = None;
+        // A project that is gone took everything in it along.
+        if row.project.is_dir() {
+            if let Some(arrived) = &row.arrived
+                && arrived.worktree.is_dir()
+                && self.host.in_use(&arrived.worktree).await?
+            {
+                kept = Some(arrived.worktree.clone());
+            } else {
+                let traces = row.arrived.as_ref().and_then(|a| a.traces.as_deref());
+                match discard(&row.project, &row.id, traces).await {
+                    Ok(()) => {}
+                    Err(MoveError::AlreadyInUse(folder)) => kept = Some(folder.into()),
+                    Err(error) => bail!("What arrived could not be removed: {error}"),
+                }
+            }
+        }
+        self.store.target.change(|rows| {
+            rows.remove(&row.id);
+            Ok(())
+        })?;
+        self.store.remove_data("target", &row.id)?;
+        Ok(Discarded {
+            session_id: None,
+            kept,
+        })
+    }
+
+    // Expiry.
+
+    fn expire_source(&self) {
+        let old: Vec<_> = self.store.source.list();
+        let old = old
+            .into_iter()
+            .filter(|row| row.released.is_none() && expired(row.at));
+        for row in old {
+            let removed = self.store.source.change(|rows| {
+                rows.remove(&row.id);
+                Ok(())
+            });
+            let removed = removed.and_then(|()| self.store.remove_data("source", &row.id));
+            if let Err(error) = removed {
+                tracing::warn!(%error, "an old move's data was not removed");
+            }
+        }
+    }
+
+    async fn expire_targets(&self) {
+        for row in self.store.target.list() {
+            if row.started || !expired(row.at) {
+                continue;
+            }
+            // One that is being worked on has not expired.
+            let key = format!("target {}", row.id);
+            let turn = lock(&self.turns).entry(key).or_default().clone();
+            let Ok(_turn) = turn.try_lock_owned() else {
+                continue;
+            };
+            let Some(row) = self.store.target.get(&row.id) else {
+                continue;
+            };
+            if row.started || !expired(row.at) {
+                continue;
+            }
+            if let Err(error) = self.discard_row(&row).await {
+                tracing::warn!(%error, "an old move was not cleaned up");
+            }
+        }
+    }
+
+    /// Remove what was left for longer than a move can wait.
+    pub async fn expire(&self) {
+        self.expire_source();
+        self.expire_targets().await;
+    }
+}
+
+/// The repositories among `folders`. An agent's own worktree stands for the
+/// repository it belongs to, or one project would be offered many times.
+fn repositories(folders: Vec<Directory>) -> Vec<Directory> {
+    let mut all: Vec<Directory> = Vec::new();
+    for mut folder in folders.into_iter().filter(|folder| folder.git) {
+        let main = main_checkout(folder.path.as_path());
+        if let Some(main) = main.and_then(|main| paths::git_argument(&main).ok())
+            && !same_path(&main, folder.path.as_str())
+        {
+            folder.name = Directory::name_of(&main);
+            folder.path = Path::new(&main).into();
+        }
+        match all.iter_mut().find(|other| other.path == folder.path) {
+            Some(other) if other.source == Directory::RECENT => *other = folder,
+            Some(_) => {}
+            None => all.push(folder),
+        }
+    }
+    all
+}
+
+fn settled(result: Result<Value>) -> Answer {
+    match result {
+        Ok(value) => Answer::Done(value),
+        Err(error) => Answer::Refused(format!("{error:#}")),
+    }
+}
+
+fn within_limits<'a>(open: impl Iterator<Item = &'a String>, owner: &str) -> Result<()> {
+    let (mut own, mut all) = (0, 0);
+    for of in open {
+        all += 1;
+        own += usize::from(of == owner);
+    }
+    ensure!(
+        own < OPEN_EACH && all < OPEN_ALL,
+        "Too many moves are not finished yet. Continue or cancel one of them first."
+    );
+    Ok(())
+}
+
+fn check_launch(params: &Start) -> Result<()> {
+    ensure!(params.brief.len() <= BRIEF_MAX, "This call is not valid.");
+    plain_launch(&params.launch)
+}
+
+/// A launch another machine described.
+pub(super) fn plain_launch(launch: &Launch) -> Result<()> {
+    plain(&launch.label, 1000)?;
+    for name in [
+        &launch.provider,
+        &launch.permission_mode,
+        &launch.model,
+        &launch.model_identity,
+        &launch.effort,
+    ] {
+        plain(name, 200)?;
+    }
+    ensure!(
+        !matches!(
+            launch.permission_mode.as_str(),
+            "bypassPermissions" | "yolo"
+        ),
+        "This call is not valid."
+    );
+    Ok(())
+}
+
+/// What the new agent reads first.
+fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) -> String {
+    let place = row.from.hub.as_ref().map_or_else(
+        || "another computer".to_owned(),
+        |hub| format!("another computer, {hub}"),
+    );
+    let mut text = format!(
+        "You continue the work of an agent on {place}. Its project folder was copied to {}, on the new branch {}, with every uncommitted change. Paths in its notes below may be paths on that computer.",
+        arrived.folder.display(),
+        arrived.branch,
+    );
+    let behind = stays_behind(stays);
+    if !behind.is_empty() {
+        text += &format!(" These did not come along: {}.", behind.join("; "));
+    }
+    if let Some(why) = arrived.setup.as_deref().filter(|why| !why.is_empty()) {
+        text += &format!(" The project's setup commands failed here: {why}.");
+    }
+    format!("{text}\n\nIts notes:\n\n{brief}")
+}
+
+/// What a move leaves on the source, in words.
+pub(super) fn stays_behind(stays: &NotSent) -> Vec<String> {
+    let mut behind = Vec::new();
+    let ignored = &stays.ignored.names;
+    if ignored.count > 0 {
+        let names: Vec<_> = ignored.names.iter().take(10).map(String::as_str).collect();
+        let more = if ignored.count as usize > names.len() {
+            " and others"
+        } else {
+            ""
+        };
+        behind.push(format!(
+            "files that git ignores ({}{more})",
+            names.join(", ")
+        ));
+    }
+    let mut count = |n: u64, what: &str| {
+        if n > 0 {
+            behind.push(format!("{what} ({n})"));
+        }
+    };
+    count(stays.stashes, "git stashes");
+    count(stays.branches.count, "other local branches");
+    count(stays.lfs_files, "older versions of Git LFS files");
+    count(stays.submodules.count, "the contents of submodules");
+    count(stays.empty_folders.count, "empty folders");
+    behind
+}

@@ -521,7 +521,7 @@ fn timestamp(value: &Value) -> Option<SystemTime> {
 }
 
 /// Why the fleet still protects this worktree, if it does. Idle is live.
-pub(super) fn inactivity_reason(
+pub(crate) fn inactivity_reason(
     cwd: &Path,
     state: &CleanupState,
     min_age: Duration,

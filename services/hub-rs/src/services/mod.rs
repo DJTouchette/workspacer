@@ -80,6 +80,8 @@ pub struct Services {
     /// Each context's facts about a session row, in a fixed order.
     pub(crate) enrichers: sessions::snapshots::SnapshotEnrichers,
     pub(crate) site_asks: Arc<browser::asks::Asks>,
+    /// Where sessions went on, and where they came from.
+    pub(crate) move_marks: Arc<topology::session_move::Marks>,
     /// Topology's provider relay curates with the central hub's layout.
     pub(crate) upstream_layout: Option<Arc<RwLock<Value>>>,
 
@@ -212,6 +214,9 @@ impl Services {
         // The site an agent waits to have allowed.
         let site_asks = Arc::<browser::asks::Asks>::default();
         enrichers.register(site_asks.clone());
+        // The machine a session was moved to, or came from.
+        let move_marks = Arc::<topology::session_move::Marks>::default();
+        enrichers.register(move_marks.clone());
         let owner_lookup =
             sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone());
 
@@ -490,6 +495,7 @@ impl Services {
             remote_proxy_snapshots,
             enrichers,
             site_asks,
+            move_marks,
             upstream_layout,
             config,
             layout,

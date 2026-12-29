@@ -69,6 +69,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Subagent** | A *provider-native* sub-agent inside one Session (Claude Task, Codex collab). Has an `AgentId` inside its Session. | `child` |
 | **Child session** | A *Hub* Session spawned by another Session (`parentSessionId`). | `worker` (except under Fleet), `owner`/`caller` session spellings |
 | **Handoff** | Continue a Session with another Provider. | `updates::Handoff` (rename to `InstallerHelper`) |
+| **Session move** | Continue a Session's work on another machine, uncommitted files included, in a new Session (`sessions.move`). The first Session stays and is **continued on** that machine. | `Handoff`, `transfer`, `migrate` |
 | **Sidebar view** | Which list every client of a Hub shows (`sidebar.set`): **Status** (sections by what each Session is doing) or **Triage** (the user's own Pin, Later and Done decide where a lineage sits). | `inbox` for the view |
 | **Sidebar** | The session list native and `/m-next` share: sections, order, nesting, words and menus worked out by one set of rules (kernel `sidebar`), served to the phone as `sidebar.get`. | a client's own list rules |
 | **Clear** | Hide a *finished* Child session or Subagent from every client's sidebar until it works again (`sidebar.clear`). Ends and archives nothing. | `archive`, `hide` for this |
@@ -144,6 +145,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Host** | Any machine that can run Sessions for this Hub. The umbrella term in UI and prose. A Host is `local`, a Peer or a Node. | `machine` (except for power: `machine.power`) |
 | **Peer** | A Host with **its own Hub**, linked by federation (`federation.*`, `hub:<peer>/…`). Symmetric: it has its own clients, sessions and owner. | |
 | **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
+| **Session move** | Taking a Session's work to the same Project on another Host (`session_move`). So far only the packing and unpacking of its files. | handoff for this |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
 | **Layout** / **Layout preset** | The live window arrangement (`layout.*`) / a saved one (`layoutPresets.*`). | `sessions.list/save/load/delete` and `layouts.*` for presets (renamed) |
 | **Workspace** | The native window only. In code also one chat with its connection: the window's own, or a Side chat's. | |
