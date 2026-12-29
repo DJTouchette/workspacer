@@ -827,6 +827,20 @@ pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
     original.is_file().then_some((original, row))
 }
 
+/// Whether the history of `id` shows the agent answered in it: a tool call, a
+/// finished turn, or a transcript once copied. Blocking.
+pub fn went_on(db: &Db, id: &str) -> bool {
+    let finished = || -> Result<bool> {
+        let guard = db.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT COALESCE(json_extract(last_turn, '$.outcome') = 'finished', 0)
+                     FROM sessions WHERE id = ?1";
+        let found = guard.query_row(sql, [id], |row| row.get(0)).optional()?;
+        Ok(found.unwrap_or(false))
+    };
+    matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
+        || finished().unwrap_or(false)
+}
+
 /// Whether [`restore_before_resume`] has a copy to put back for `id`. Blocking.
 pub fn can_restore(db: &Db, id: &str) -> bool {
     let Ok(Some(row)) = db.history_row(id) else {

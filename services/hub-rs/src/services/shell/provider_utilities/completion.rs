@@ -279,6 +279,27 @@ pub async fn antigravity_ping(binary: &Path, home: &Path) -> Outcome<()> {
     }
     Ok(())
 }
+/// The provider check's one turn.
+pub(super) const CLAUDE_PING: [&str; 17] = [
+    "--safe-mode",
+    "--print",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--system-prompt",
+    "Reply OK.",
+    "--output-format",
+    "json",
+    "--model",
+    "haiku",
+    // Claude Code deletes old transcripts whenever it starts; a check must not.
+    "--settings",
+    "{\"cleanupPeriodDays\":36500}",
+];
 pub async fn claude_ping(binary: &Path) -> Outcome<()> {
     if cfg!(windows) || !native(binary) {
         return Err(Failure::Unsupported);
@@ -312,23 +333,7 @@ pub async fn claude_ping(binary: &Path) -> Outcome<()> {
         return Err(Failure::Unsupported);
     }
     let raw = run(
-        command().args([
-            "--safe-mode",
-            "--print",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
-            "--disable-slash-commands",
-            "--no-session-persistence",
-            "--system-prompt",
-            "Reply OK.",
-            "--output-format",
-            "json",
-            "--model",
-            "haiku",
-        ]),
+        command().args(CLAUDE_PING),
         "Reply OK.",
         8000,
         Duration::from_secs(15),

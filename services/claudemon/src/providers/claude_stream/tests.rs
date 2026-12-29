@@ -3315,7 +3315,7 @@ fn real_claude_keeps_an_old_original() {
         "this Claude Code no longer deletes old transcripts at start"
     );
     let mut kept = vec!["--settings".into(), r#"{"disableAllHooks":true}"#.into()];
-    crate::daemon::init::keep_transcripts(&mut kept, "/", None).unwrap();
+    crate::daemon::init::keep_transcripts(&mut kept, "/", None, false).unwrap();
     assert!(survives(kept));
 }
 

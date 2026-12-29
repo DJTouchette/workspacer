@@ -241,34 +241,43 @@ pub async fn handle(
     let effective_context_window =
         context_window_for_spawn(payload.context_window, prior_context_window);
     set_context_window_in_argv(&mut payload.argv, input_provider, effective_context_window);
-    if !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
+    // Told by the caller, whatever the launcher is called.
+    if let Some(outside) = &payload.outside {
+        crate::session::transcript::allow_spawn_env(&payload.env);
+        let cwd = &payload.cwd;
+        let state =
+            super::outside::copy_state(&store, &db, &Provider::Claude, cwd, outside, &session_id);
+        use super::outside::CopyState;
+        let problem = match state.await {
+            CopyState::Written => super::outside::keep_originals_in_terminal(
+                &mut payload.argv,
+                cwd,
+                &session_id,
+                super::outside::settings_dir().as_deref(),
+            )
+            .err(),
+            CopyState::Lost => Some(super::outside::LOST.to_owned()),
+            CopyState::Unwritten => Some(
+                "nothing has been said in this copy yet, so a terminal has nothing to resume; \
+                 send it a message in the chat first"
+                    .to_owned(),
+            ),
+        };
+        if let Some(problem) = problem {
+            return (StatusCode::CONFLICT, problem).into_response();
+        }
+    }
+    let claude =
+        !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
+    if claude || payload.outside.is_some() {
         if let Some(source) = resume_from_argv(&payload.argv) {
             // A PTY resume never drives a pre-warmed stream CLI: one held
             // for this session must not run beside it.
             store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
         }
-        if let Some(outside) = payload.outside.clone() {
-            let id = &session_id;
-            crate::session::transcript::allow_spawn_env(&payload.env);
-            if !super::outside::copy_written(
-                &store,
-                &db,
-                &Provider::Claude,
-                &payload.cwd,
-                &outside,
-                id,
-            )
-            .await
-            {
-                return (StatusCode::CONFLICT, "nothing has been said in this copy yet, so a terminal has nothing to resume; send it a message in the chat first").into_response();
-            }
-            if let Err(problem) =
-                super::outside::keep_originals(&mut payload.argv, &payload.cwd, false)
-            {
-                return (StatusCode::CONFLICT, problem).into_response();
-            }
-        }
+    }
+    if claude {
         attach_launch_hooks(&mut payload).await;
     }
     match store.engines.start_pty(
@@ -902,7 +911,7 @@ async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
 }
 
 /// The session a Claude PTY argv resumes: `--resume <id>` or `--resume=<id>`.
-fn resume_from_argv(argv: &[String]) -> Option<String> {
+pub(super) fn resume_from_argv(argv: &[String]) -> Option<String> {
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg == "--resume" || arg == "-r" {
@@ -977,7 +986,11 @@ pub async fn handle_managed(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     // Before anything reads a transcript under the profile's own root.
     crate::session::transcript::allow_spawn_env(&payload.env);
-    super::outside::copy_again_if_unwritten(&store, &db, &mut payload, &session_id).await;
+    if let Err(problem) =
+        super::outside::copy_again_if_unwritten(&store, &db, &mut payload, &session_id).await
+    {
+        return (StatusCode::CONFLICT, problem).into_response();
+    }
     // A session whose start failed before anything of it was written has no
     // conversation to rejoin: sent to again, it starts anew, still itself.
     if !payload.fork
@@ -1007,9 +1020,16 @@ pub async fn handle_managed(
             Err((status, problem)) => return (status, problem).into_response(),
         }
     }
-    if payload.outside.is_some() && payload.provider == Provider::Claude {
+    if let Some(outside) = payload
+        .outside
+        .as_ref()
+        .filter(|_| payload.provider == Provider::Claude)
+    {
+        let original = payload
+            .fork
+            .then(|| std::path::Path::new(&outside.transcript));
         if let Err(problem) =
-            super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, payload.fork)
+            super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, original)
         {
             return (StatusCode::CONFLICT, problem).into_response();
         }
@@ -1182,12 +1202,15 @@ pub async fn handle_prewarm(
     }
     if let Some(outside) = payload.outside.clone() {
         let provider = &payload.provider;
-        if !super::outside::copy_written(&store, &db, provider, &payload.cwd, &outside, &resume)
+        use super::outside::CopyState;
+        match super::outside::copy_state(&store, &db, provider, &payload.cwd, &outside, &resume)
             .await
         {
-            return skip("never-started");
+            CopyState::Written => {}
+            CopyState::Unwritten => return skip("never-started"),
+            CopyState::Lost => return skip("transcript-missing"),
         }
-        if super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, false).is_err() {
+        if super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, None).is_err() {
             return skip("settings");
         }
     }

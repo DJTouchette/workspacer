@@ -557,6 +557,12 @@ fn take_settings_args(argv: &mut Vec<String>, first: usize) -> Option<String> {
     last
 }
 
+/// A settings file's JSON, past the byte order mark Windows PowerShell 5
+/// starts one with.
+fn from_file(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+}
+
 /// What a launch's `--settings` holds: inline JSON, or a file relative to `cwd`.
 fn read_settings(value: Option<&str>, cwd: &str) -> Result<Value> {
     match value {
@@ -568,7 +574,7 @@ fn read_settings(value: Option<&str>, cwd: &str) -> Result<Value> {
             let path = Path::new(cwd).join(value);
             let text =
                 fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+            from_file(text.as_bytes()).with_context(|| format!("parsing {}", path.display()))
         }
     }
 }
@@ -603,12 +609,13 @@ pub(crate) const KEEP_TRANSCRIPTS_DAYS: u32 = 36_500;
 /// Have a Claude launch delete no transcripts: merge `cleanupPeriodDays` into
 /// the one `--settings` in `args` (the CLI reads only the last). A file's
 /// settings stay in a file, a new one in `dir`: they may hold secrets, which
-/// a command line would show. An error leaves `args` alone, and the launch
+/// a command line would show. With `file`, all of them go into one. An error leaves `args` alone, and the launch
 /// must not go ahead.
 pub(crate) fn keep_transcripts(
     args: &mut Vec<String>,
     cwd: &str,
     dir: Option<&Path>,
+    file: bool,
 ) -> Result<()> {
     let mut rest = args.clone();
     let own = take_settings_args(&mut rest, 0);
@@ -616,7 +623,7 @@ pub(crate) fn keep_transcripts(
     doc.as_object_mut()
         .context("the launch's --settings is not an object")?
         .insert("cleanupPeriodDays".into(), json!(KEEP_TRANSCRIPTS_DAYS));
-    let inline = own.is_none_or(|value| value.trim_start().starts_with('{'));
+    let inline = !file && own.is_none_or(|value| value.trim_start().starts_with('{'));
     let value = if inline {
         doc.to_string()
     } else {
@@ -630,20 +637,18 @@ pub(crate) fn keep_transcripts(
     Ok(())
 }
 
-/// Whether this machine's managed (policy) settings say when transcripts are
-/// deleted, sooner than [`KEEP_TRANSCRIPTS_DAYS`]: no launch can override them.
-pub(crate) fn policy_deletes_transcripts(managed: &Path) -> bool {
+/// After how many days this machine's managed (policy) settings have
+/// transcripts deleted, which no launch can override. `None` when they do not
+/// say, the shortest when several files do.
+pub(crate) fn policy_cleanup_days(managed: &Path) -> Option<f64> {
     let mut files = vec![managed.to_path_buf()];
     if let Ok(more) = fs::read_dir(managed.with_extension("d")) {
         files.extend(more.flatten().map(|entry| entry.path()));
     }
-    files.iter().any(|path| {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|doc| doc["cleanupPeriodDays"].as_f64())
-            .is_some_and(|days| days < KEEP_TRANSCRIPTS_DAYS.into())
-    })
+    files
+        .iter()
+        .filter_map(|path| from_file(&fs::read(path).ok()?).ok()?["cleanupPeriodDays"].as_f64())
+        .min_by(f64::total_cmp)
 }
 
 /// Give a PTY Claude launch our hooks without touching the user's files: build
@@ -1520,7 +1525,7 @@ mod tests {
         let out = dir.as_path().join("out");
         let kept = |given: &[&str]| -> (Vec<String>, String) {
             let mut args = args(given);
-            keep_transcripts(&mut args, &cwd, Some(&out)).unwrap();
+            keep_transcripts(&mut args, &cwd, Some(&out), false).unwrap();
             let mut rest = args.clone();
             let value = take_settings_args(&mut rest, 0).unwrap();
             assert_eq!(args.len(), rest.len() + 2, "one --settings: {args:?}");
@@ -1550,25 +1555,30 @@ mod tests {
             own
         );
         assert_eq!(kept(&["--settings", "profile.json"]).1, value);
+        // As Windows PowerShell 5 writes it, with a byte order mark.
+        fs::write(dir.as_path().join("marked.json"), format!("\u{feff}{own}")).unwrap();
+        assert_eq!(kept(&["--settings", "marked.json"]).1, value);
         // What cannot be merged is an error, never a launch without it.
         for bad in ["missing.json", "{not json", "[]"] {
             let mut given = args(&["--settings", bad]);
-            assert!(keep_transcripts(&mut given, &cwd, Some(&out)).is_err());
+            assert!(keep_transcripts(&mut given, &cwd, Some(&out), false).is_err());
             assert_eq!(given, args(&["--settings", bad]));
         }
     }
 
     #[test]
-    fn a_policy_that_deletes_transcripts_is_seen() {
+    fn a_policy_on_old_transcripts_is_read() {
         let dir = scratch();
         let managed = dir.as_path().join("managed-settings.json");
-        assert!(!policy_deletes_transcripts(&managed));
+        assert_eq!(policy_cleanup_days(&managed), None);
         fs::write(&managed, r#"{"model":"opus"}"#).unwrap();
-        assert!(!policy_deletes_transcripts(&managed));
+        assert_eq!(policy_cleanup_days(&managed), None);
+        fs::write(&managed, "\u{feff}{\"cleanupPeriodDays\":20}").unwrap();
+        assert_eq!(policy_cleanup_days(&managed), Some(20.0));
         let more = dir.as_path().join("managed-settings.d");
         fs::create_dir(&more).unwrap();
         fs::write(more.join("10-keep.json"), r#"{"cleanupPeriodDays":14}"#).unwrap();
-        assert!(policy_deletes_transcripts(&managed));
+        assert_eq!(policy_cleanup_days(&managed), Some(14.0));
     }
 
     #[test]

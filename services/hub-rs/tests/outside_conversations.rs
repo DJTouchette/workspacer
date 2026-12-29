@@ -452,6 +452,29 @@ async fn run(root: PathBuf) {
     assert!(last.contains(&format!("--resume {copy}")) && !last.contains("--fork-session"));
     originals.unchanged("resuming the copy");
 
+    // In a terminal, with settings that keep the originals.
+    fixture.stop(&copy).await;
+    let before = fixture.launches().len();
+    fixture
+        .client
+        .call(
+            "launch.spawn",
+            json!({"resumeSessionId": copy, "transport": "pty"}),
+        )
+        .await
+        .unwrap();
+    until("terminal launch", async || {
+        fixture.launches().len() > before
+    })
+    .await;
+    let last = fixture.launches().pop().unwrap();
+    assert!(last.contains(&format!("--resume {copy}")) && !last.contains("--print"));
+    let settings = last.split("--settings ").nth(1).unwrap();
+    let settings = settings.split(' ').next().unwrap();
+    let settings: Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    assert_eq!(settings["cleanupPeriodDays"], 36_500);
+    originals.unchanged("resuming the copy in a terminal");
+
     // Codex: a thread of its own, and a turn that goes to it.
     let thread = fixture.resume("codex", CODEX).await.unwrap();
     fixture.says(&thread, "Call it Reader.").await;
