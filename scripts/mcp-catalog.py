@@ -27,8 +27,8 @@ CHANGES = frozenset("""
     lookout_note memory_forget memory_note notify notify_when open_browser open_pane
     open_spawn_dialog open_terminal propose_job propose_ticket_change publish_board react
     reload_config remove_job remove_library remove_own_job remove_profile remove_skill
-    reply_pull_request report_progress resolve_manager_request resolve_pull_request_thread
-    respawn_with resume_session run_job run_ui_action save_config save_layout save_library
+    reply_pull_request report_progress rerun_pull_request_check resolve_manager_request
+    resolve_pull_request_thread respawn_with resume_session run_job run_ui_action save_config save_layout save_library
     save_saved_session select_default_workflow select_project_workflow send_message
     set_approval_gate set_model signal spawn_agent start_workflow tell_peer_lookout
     terminal_input terminal_resize ticket_proposals triage_lineage update_profile

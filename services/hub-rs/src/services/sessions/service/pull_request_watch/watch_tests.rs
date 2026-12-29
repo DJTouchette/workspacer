@@ -509,6 +509,68 @@ async fn ci_is_news_once_per_commit_when_every_check_has_ended() -> Result<()> {
     story.rig.close().await
 }
 
+/// A check GitHub Actions ran as the job `id`.
+fn actions(checks: &[(u64, Option<&str>)]) -> Value {
+    let conclusions: Vec<_> = checks.iter().map(|(_, conclusion)| *conclusion).collect();
+    let mut commits = commits("one", &conclusions);
+    let nodes = &mut commits["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"];
+    for (at, (id, _)) in checks.iter().enumerate() {
+        let url = format!("https://github.com/o/r/actions/runs/1/job/{id}");
+        nodes[at]["detailsUrl"] = json!(url);
+    }
+    commits
+}
+
+#[tokio::test]
+async fn a_failure_is_told_with_its_log_and_a_new_run_with_its_end() -> Result<()> {
+    let rig = Rig::new(&["a"], "").await?;
+    let first = json!({"commits": actions(&[(1, None), (2, None)])});
+    let fields = Arc::new(Mutex::new(first));
+    let graphql = github_with(Default::default(), fields.clone());
+    let (service, seen) = fake(Arc::new(move |request: &Seen| {
+        if request.path.ends_with("/logs") {
+            return (200, json!({"raw": "PASSWORD=hunter\nboom\n"}));
+        }
+        if request.path.contains("/actions/jobs/") {
+            return (
+                200,
+                json!({"head_sha": "one", "conclusion": "failure", "steps": []}),
+            );
+        }
+        graphql(request)
+    }))
+    .await;
+    service.links.set("a", linked_now())?;
+    let story = Story {
+        rig,
+        service: Arc::new(service),
+        fields,
+    };
+    assert_eq!(story.told().await, None, "first sight");
+    story.set("commits", actions(&[(1, FAIL), (2, FAIL)]));
+    let text = story.told().await.expect("both failed");
+    assert!(text.contains("(event ci-log)\n  > PASSWORD=[redacted]\n  > boom\n"));
+    assert!(text.contains("rerun_pull_request_check"));
+    let pr = story.service.parse(GITHUB_PR, None)?;
+    // Each new run ends between two looks: the first check passes now, then
+    // the other fails once more.
+    for (id, after) in [
+        ("1", actions(&[(3, PASS), (2, FAIL)])),
+        ("2", actions(&[(3, PASS), (4, FAIL)])),
+    ] {
+        story.service.rerun(&pr, Some(id)).await?;
+        assert_eq!(story.told().await, None, "not before it ran");
+        story.set("commits", after);
+        let text = story.told().await.expect("the run ended");
+        assert!(text.contains("CI failed on one: 1 of 2 checks"), "{text}");
+        assert_eq!(story.told().await, None);
+    }
+    let logs = |seen: &Seen| seen.path.ends_with("/logs");
+    let read = seen.lock().unwrap().iter().filter(|s| logs(s)).count();
+    assert_eq!(read, 4, "no log is read for old news");
+    story.rig.close().await
+}
+
 #[tokio::test]
 async fn new_conflicts_are_news_until_they_are_resolved() -> Result<()> {
     let story = Story::new(linked_now(), json!({"mergeable": "MERGEABLE"})).await?;

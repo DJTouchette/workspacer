@@ -662,6 +662,7 @@ impl Session {
     pub fn merge(&mut self, value: &Value) {
         self.telemetry.merge(value);
         self.context.merge(value);
+        self.cost.merge(value);
         self.queue.merge(value);
         // A whole daemon row always carries `compacting`; an optional field it
         // omits has cleared. Partial rows (state-only reconciliations, a
