@@ -2144,9 +2144,10 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
             WorkspaceRequest::Changes { .. }
         ))]
     ));
-    workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.notice, "Discarded changes to src/lib.rs.")
-    });
+    workspace.read_with(&visual, |this, _| assert!(this.extras.notice.is_empty()));
+    // An older hub kept nothing to take it back with.
+    assert!(visual.debug_bounds("review-discarded").is_some());
+    assert!(visual.debug_bounds("review-discard-undo").is_none());
     // Arming one file does not carry over to another.
     click(&mut visual, "review-discard");
     click(&mut visual, "review-change-scratch.txt");

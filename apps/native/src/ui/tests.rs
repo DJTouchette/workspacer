@@ -82,6 +82,7 @@ mod session_refs;
 mod shared_sidebar;
 mod side_chat;
 mod sign_in;
+mod stage_lines;
 mod switched_chat;
 mod switching;
 mod tables;
