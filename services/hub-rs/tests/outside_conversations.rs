@@ -349,7 +349,7 @@ async fn run(root: PathBuf) {
     let second = root.join("second");
     std::fs::create_dir(&second).unwrap();
     let own = root.join("second-settings.json");
-    std::fs::write(&own, r#"{"env":{"FIXTURE":"private"}}"#).unwrap();
+    std::fs::write(&own, r#"{"env":{"FIXTURE":"only-in-the-file"}}"#).unwrap();
     std::fs::write(
         root.join("config/claude-profiles.json"),
         json!({"profiles":[
@@ -529,7 +529,7 @@ async fn run(root: PathBuf) {
         .into_iter()
         .rfind(|launch| launch.contains(&other))
         .unwrap();
-    assert!(launch.contains("claude-settings-") && !launch.contains("private"));
+    assert!(launch.contains("claude-settings-") && !launch.contains("only-in-the-file"));
     originals.unchanged("continuing on the second account");
     // Its settings cannot be read any more: nothing runs without them.
     fixture.stop(&other).await;
