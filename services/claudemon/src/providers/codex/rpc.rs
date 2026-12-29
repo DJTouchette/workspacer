@@ -62,13 +62,16 @@ impl Posture {
 /// `thread/fork`) or rejoined (`thread/resume`).
 ///
 /// `ask` states nothing, which is the whole point of the split: such a session
-/// must keep whatever codex's own config resolves for its cwd, untouched.
+/// must keep whatever codex's own config resolves for its cwd, untouched. Only
+/// where its thread was once at another level (`stated`) is it named: codex
+/// gives a thread it resumes or forks that sandbox again, and may go on with
+/// its goal before any `turn/start` could say otherwise.
 ///
 /// Hybrid never states anything: there the native TUI creates the thread and
 /// carries the level in its own argv ([`access_args`]), so it is real at the
 /// source and ours would be redundant.
-fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess) {
-    if !headless || access == CodexAccess::Ask {
+fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess, stated: bool) {
+    if !headless || (access == CodexAccess::Ask && !stated) {
         return;
     }
     let posture = posture(access);
@@ -88,9 +91,18 @@ fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess) 
 
 /// The headless bootstrap `thread/start` (id 101) — this client creates the
 /// thread, so the access has to be stated here.
+///
+/// `workspace` starts read only and its first `turn/start` opens the folder:
+/// codex records a folder as trusted in the user's configuration when a thread
+/// starts there able to write, which gives every later session in it more.
 pub(super) fn thread_start_request(cwd: &str, headless: bool, access: CodexAccess) -> Value {
     let mut params = json!({ "cwd": cwd });
-    state_thread_access(&mut params, headless, access);
+    if headless && access == CodexAccess::Workspace {
+        params["sandbox"] = json!("read-only");
+        params["approvalPolicy"] = json!("never");
+    } else {
+        state_thread_access(&mut params, headless, access, false);
+    }
     json!({ "jsonrpc": "2.0", "id": 101, "method": "thread/start", "params": params })
 }
 
@@ -111,21 +123,27 @@ pub(super) fn thread_fork_request(
     cwd: &str,
     headless: bool,
     access: CodexAccess,
+    stated: bool,
 ) -> Value {
     let mut params = json!({ "threadId": fork.thread, "cwd": cwd });
     if let Some(turn) = &fork.last_turn_id {
         params["lastTurnId"] = json!(turn);
     }
-    state_thread_access(&mut params, headless, access);
+    state_thread_access(&mut params, headless, access, stated);
     json!({ "jsonrpc": "2.0", "id": 101, "method": "thread/fork", "params": params })
 }
 
 /// The headless `thread/resume` (id 2) — the resume path skips `thread/start`
 /// entirely, so it needs the same overrides or a resumed worker comes back at
 /// another level than it had.
-pub(super) fn thread_resume_request(thread_id: &str, headless: bool, access: CodexAccess) -> Value {
+pub(super) fn thread_resume_request(
+    thread_id: &str,
+    headless: bool,
+    access: CodexAccess,
+    stated: bool,
+) -> Value {
     let mut params = json!({ "threadId": thread_id });
-    state_thread_access(&mut params, headless, access);
+    state_thread_access(&mut params, headless, access, stated);
     json!({ "jsonrpc": "2.0", "id": 2, "method": "thread/resume", "params": params })
 }
 
@@ -383,7 +401,7 @@ mod tests {
             thread: "src".into(),
             last_turn_id: Some("t1".into()),
         };
-        let req = thread_fork_request(&fork, "/w", true, CodexAccess::Full);
+        let req = thread_fork_request(&fork, "/w", true, CodexAccess::Full, false);
         assert_eq!(req["method"], "thread/fork");
         assert_eq!(req["id"], 101, "the id-101 handler captures the new thread");
         assert_eq!(req["params"]["threadId"], "src");
@@ -401,6 +419,7 @@ mod tests {
             "/w",
             true,
             CodexAccess::Ask,
+            false,
         );
         assert!(whole["params"].get("lastTurnId").is_none());
     }
@@ -585,7 +604,7 @@ mod tests {
     /// bypassed worker silently comes back sandboxed.
     #[test]
     fn headless_bypassed_thread_resume_carries_the_same_override() {
-        let req = thread_resume_request("th_1", true, CodexAccess::Full);
+        let req = thread_resume_request("th_1", true, CodexAccess::Full, false);
         assert_eq!(req["method"], "thread/resume");
         assert_eq!(req["params"]["threadId"], "th_1");
         assert_eq!(req["params"]["sandbox"], "danger-full-access");
@@ -595,7 +614,7 @@ mod tests {
     #[test]
     fn headless_unbypassed_thread_resume_sends_neither_param() {
         assert_eq!(
-            thread_resume_request("th_1", true, CodexAccess::Ask)["params"],
+            thread_resume_request("th_1", true, CodexAccess::Ask, false)["params"],
             json!({ "threadId": "th_1" })
         );
     }
@@ -708,9 +727,8 @@ mod tests {
             ),
         ] {
             for req in [
-                thread_start_request("/w", true, access),
-                thread_resume_request("th", true, access),
-                thread_fork_request(&fork, "/w", true, access),
+                thread_resume_request("th", true, access, true),
+                thread_fork_request(&fork, "/w", true, access, true),
             ] {
                 assert_eq!(req["params"]["sandbox"], mode);
                 assert_eq!(req["params"]["approvalPolicy"], approval);
@@ -729,6 +747,25 @@ mod tests {
             }
             assert!(!live.bypassing(), "its approvals are not auto-accepted");
         }
+    }
+
+    #[test]
+    fn a_new_thread_never_starts_able_to_write_at_a_sandboxed_level() {
+        for (access, approval) in [
+            (CodexAccess::ReadOnly, "on-request"),
+            (CodexAccess::Workspace, "never"),
+        ] {
+            let params = &thread_start_request("/w", true, access)["params"];
+            assert_eq!(params["sandbox"], "read-only");
+            assert_eq!(params["approvalPolicy"], approval);
+        }
+    }
+
+    #[test]
+    fn ask_is_stated_on_a_thread_that_was_at_another_level() {
+        let params = &thread_resume_request("th", true, CodexAccess::Ask, true)["params"];
+        assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["approvalPolicy"], "on-request");
     }
 
     #[test]

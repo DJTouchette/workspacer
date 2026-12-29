@@ -23,6 +23,8 @@ pub struct LiveCodexAccess {
     told: AtomicU8,
     /// Changes sent to the thread and not answered yet.
     telling: AtomicU32,
+    /// The level the last of them states.
+    sent: AtomicU8,
     switched: tokio::sync::Notify,
 }
 
@@ -33,6 +35,7 @@ impl LiveCodexAccess {
             stated: AtomicBool::new(level != CodexAccess::Ask),
             told: AtomicU8::new(level as u8),
             telling: AtomicU32::new(0),
+            sent: AtomicU8::new(level as u8),
             switched: tokio::sync::Notify::new(),
         })
     }
@@ -71,8 +74,9 @@ impl LiveCodexAccess {
         self.told(level.unwrap_or(CodexAccess::Full));
     }
 
-    /// A change was sent to the thread.
+    /// The current level was sent to the thread.
     pub fn telling(&self) {
+        self.sent.store(self.get() as u8, Ordering::Relaxed);
         self.telling.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -92,7 +96,10 @@ impl LiveCodexAccess {
     /// Whether a turn Codex starts by itself now would have more access than
     /// the session's level: the switch rides on the next `turn/start`.
     pub fn thread_has_more(&self) -> bool {
-        self.telling.load(Ordering::Relaxed) == 0 && read(&self.told) > self.get()
+        // Codex takes requests in order, so one on its way counts already.
+        let on_its_way = self.telling.load(Ordering::Relaxed) > 0;
+        let has = if on_its_way { &self.sent } else { &self.told };
+        read(has) > self.get()
     }
 }
 
@@ -157,6 +164,14 @@ mod tests {
         assert!(live.thread_has_more(), "refused");
         live.told(ReadOnly);
         assert!(!live.thread_has_more());
+        // Switched while a turn that states the old level is on its way.
+        live.set(Full);
+        live.telling();
+        live.set(ReadOnly);
+        assert!(live.thread_has_more());
+        live.answered(Some(Full));
+        assert!(live.thread_has_more());
+        live.told(ReadOnly);
         live.set(Workspace);
         assert!(!live.thread_has_more(), "less is safe");
     }

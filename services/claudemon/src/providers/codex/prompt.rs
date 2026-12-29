@@ -144,15 +144,13 @@ pub(super) async fn run_session(
     let mut instructions_sent = false;
     let mut terminal_access = access;
     let live_access = LiveCodexAccess::new(access);
-    let recorded = crate::providers::codex_rollout::access_for(session_id).is_some();
-    let source = resume_thread
-        .as_deref()
-        .or(fork.as_ref().map(|fork| fork.thread.as_str()));
-    if let Some(thread) = source.filter(|_| {
-        // Every other level is stated as the thread is resumed.
-        recorded && (access == CodexAccess::Ask || reattached.is_some())
-    }) {
-        live_access.thread_had(crate::providers::codex_rollout::last_turn_access(thread));
+    if crate::providers::codex_rollout::access_for(session_id).is_some() {
+        // A thread once at another level: `ask` is stated too from here on.
+        live_access.state_it();
+        if let Some(thread) = resume_thread.as_deref().filter(|_| reattached.is_some()) {
+            // Still loaded in its app-server, at what its last turn ran at.
+            live_access.thread_had(crate::providers::codex_rollout::last_turn_access(thread));
+        }
     }
     let started = match reattached {
         Some(reattached) => {
@@ -418,12 +416,23 @@ pub(super) async fn run_session(
         // send neither param and keep codex's resolved defaults.
         match (&thread_id, &fork) {
             (Some(tid), _) => {
-                let _ = out_tx.send(thread_resume_request(tid, headless, access));
+                let _ = out_tx.send(thread_resume_request(
+                    tid,
+                    headless,
+                    access,
+                    policy.access.stated(),
+                ));
             }
             // Same id-101 bootstrap as `thread/start`: the fork's response
             // names the NEW thread exactly as a start's does.
             (None, Some(fork)) => {
-                let _ = out_tx.send(thread_fork_request(fork, cwd, headless, access));
+                let _ = out_tx.send(thread_fork_request(
+                    fork,
+                    cwd,
+                    headless,
+                    access,
+                    policy.access.stated(),
+                ));
             }
             (None, None) => {
                 let _ = out_tx.send(thread_start_request(cwd, headless, access));
@@ -538,7 +547,8 @@ pub(super) async fn run_session(
                         });
                         if applied.is_none() { break 'driver DriverExit::Superseded; }
                         if store.with_generation(session_id, evidence.generation, || {
-                            aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed)
+                            aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);
+                            aux.hold_goal(conv, &out_tx, thread_id.as_deref());
                         }).is_none() { break 'driver DriverExit::Superseded; }
                         if subscribed && !readiness_logged {
                             readiness_logged = true;

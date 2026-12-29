@@ -628,6 +628,14 @@ a sandbox plus an approval policy (`codex/rpc.rs` `posture`):
 - A linked hub must list the level in `fleet.dispatchCapabilities.codexAccess`;
   `federation.rs` `forward` asks before a launch, queue item or job goes there.
   `launch.providers` carries the same list for clients.
+- Codex gives a thread it resumes or forks its last sandbox again, and starts
+  some turns itself (reviews, a goal's next step) at whatever the thread was last
+  told. So `ask` is stated on a thread that was ever at another level, and while
+  the thread still has more than the session's level (`thread_has_more`) an
+  active goal is paused and a review or goal is refused until the next message.
+- A new `workspace` thread starts read only and its first turn opens the folder.
+  Codex writes a folder down as trusted, in the user's `config.toml`, when a
+  thread starts there able to write; that gives every later session in it more.
 - `workspace` keeps `.git` read-only, so `git commit` is refused, and it refuses
   MCP tools that are not marked read-only (`send_message`, `spawn_agent`).
 
