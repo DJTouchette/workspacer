@@ -77,6 +77,17 @@ impl Boards {
         url.contains(&key).then_some(key)
     }
 
+    /// The id and title of the board shown at `url`.
+    pub(crate) fn board_at(&self, url: &str) -> Option<(String, String)> {
+        let path = url.strip_prefix(&format!("http://{}/", self.address.get()?))?;
+        let id = path
+            .split(['/', '?', '#'])
+            .next()
+            .filter(|id| store::is_id(id))?;
+        let board = self.store.get(id).ok()?;
+        Some((board.id, board.title))
+    }
+
     pub(crate) fn close(&self) {
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
