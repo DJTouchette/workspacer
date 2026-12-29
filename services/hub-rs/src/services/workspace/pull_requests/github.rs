@@ -830,6 +830,7 @@ fn merge_options(repository: &Value, node: &Value) -> Option<MergeOptions> {
         schedule_problem: schedule_problem.map(str::to_owned),
         methods,
         scheduled,
+        push_cancels: false,
         queue,
         can_mark_ready: state == MergeState::Draft && node["viewerCanUpdate"] == true,
     })
@@ -990,6 +991,7 @@ fn check(node: &Value) -> (Check, Outcome) {
             name: text(node, "context"),
             url: node["targetUrl"].as_str().map(str::to_owned),
             id: None,
+            run: None,
         };
         return (check, outcome);
     }
@@ -1007,6 +1009,7 @@ fn check(node: &Value) -> (Check, Outcome) {
         },
         url: node["detailsUrl"].as_str().map(str::to_owned),
         id: node["detailsUrl"].as_str().and_then(job),
+        run: None,
     };
     (check, outcome)
 }

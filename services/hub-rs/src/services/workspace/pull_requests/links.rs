@@ -129,7 +129,7 @@ pub(crate) struct ToldCi {
     pub failed: Option<String>,
     /// The agent heard of a failure and not yet of a passing run.
     pub broken: bool,
-    /// A failed check of `failed` was run again from here. These are the ids
+    /// A failed check of `failed` was run again from here. These are the runs
     /// that had failed by then: once others have, that run has ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rerun: Option<BTreeSet<String>>,
@@ -139,9 +139,9 @@ impl ToldCi {
     /// Whether these failures are news.
     pub(crate) fn news(&self, checks: &Checks) -> bool {
         // One that passed this time is gone; one that failed again has
-        // another id. Either way the run ended.
+        // another id, or another run of it. Either way the run ended.
         let again = |known: &BTreeSet<String>| {
-            let failing = checks.failing.iter().filter_map(|check| check.id.clone());
+            let failing = checks.failing.iter().filter_map(super::model::Check::ran);
             failing.collect::<BTreeSet<String>>() != *known
         };
         self.failed.as_deref() != Some(&checks.commit) || self.rerun.as_ref().is_some_and(again)

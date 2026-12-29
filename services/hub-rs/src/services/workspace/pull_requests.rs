@@ -1196,6 +1196,8 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
 }
 
 #[cfg(test)]
+mod forge_merge_tests;
+#[cfg(test)]
 mod forge_tests;
 #[cfg(test)]
 pub(crate) mod live_tests;
