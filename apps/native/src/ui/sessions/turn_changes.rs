@@ -959,6 +959,10 @@ impl Workspace {
                             }),
                     )
                     .child(line(plan.summary(), chrome::Tone::Info))
+                    .children(plan.pulled_note().map(|note| {
+                        line(note, chrome::Tone::Info)
+                            .debug_selector(|| "turn-restore-pulled".into())
+                    }))
                     .children(listed.into_iter().take(8).map(|text| {
                         div()
                             .pl(px(19.))

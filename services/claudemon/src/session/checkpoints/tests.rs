@@ -163,7 +163,7 @@ fn tree_paths(fx: &Fixture, tree: &str) -> Vec<String> {
 }
 
 /// A store with checkpoints on, fast timing, and a managed session in `cwd`.
-fn session(cwd: &Path, id: &str) -> (SessionStore, ConversationStore) {
+pub(super) fn session(cwd: &Path, id: &str) -> (SessionStore, ConversationStore) {
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.checkpoints().set_timing(fast());
@@ -172,7 +172,7 @@ fn session(cwd: &Path, id: &str) -> (SessionStore, ConversationStore) {
     (store, conv)
 }
 
-fn mode(store: &SessionStore, id: &str, mode: SessionMode) {
+pub(super) fn mode(store: &SessionStore, id: &str, mode: SessionMode) {
     let write = match mode {
         SessionMode::Approval => PendingWrite::Park(
             PendingOwner::Primary,
@@ -191,7 +191,11 @@ fn mode(store: &SessionStore, id: &str, mode: SessionMode) {
 }
 
 /// Wait for `probe` on the session's list to hold.
-async fn until_list(store: &SessionStore, id: &str, probe: impl Fn(&Value) -> bool) -> Value {
+pub(super) async fn until_list(
+    store: &SessionStore,
+    id: &str,
+    probe: impl Fn(&Value) -> bool,
+) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let list = store.checkpoints().list(store, None, id).await.unwrap();
@@ -206,7 +210,7 @@ async fn until_list(store: &SessionStore, id: &str, probe: impl Fn(&Value) -> bo
     }
 }
 
-fn complete_turns(list: &Value) -> Vec<Value> {
+pub(super) fn complete_turns(list: &Value) -> Vec<Value> {
     list["turns"]
         .as_array()
         .unwrap()
@@ -218,7 +222,7 @@ fn complete_turns(list: &Value) -> Vec<Value> {
 
 /// One whole turn: work in `Responding`, then back to `Input` and wait for
 /// the end capture. Returns the turn number.
-async fn turn(store: &SessionStore, id: &str, work: impl FnOnce()) -> u64 {
+pub(super) async fn turn(store: &SessionStore, id: &str, work: impl FnOnce()) -> u64 {
     let newest = |l: &Value| {
         complete_turns(l)
             .iter()
@@ -237,7 +241,7 @@ async fn turn(store: &SessionStore, id: &str, work: impl FnOnce()) -> u64 {
 }
 
 /// Wait until the worker has taken the start snapshot of the current turn.
-async fn until_working(store: &SessionStore, id: &str) {
+pub(super) async fn until_working(store: &SessionStore, id: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let slot = store.checkpoints().slot(id);
@@ -1430,7 +1434,7 @@ async fn fetch_prune_and_gc_keep_checkpoint_refs_and_push_never_sends_them() {
 }
 
 /// A restore request for `turn` or `undo`.
-fn ask(turn: Option<u64>, undo: Option<&Value>, apply: bool) -> RestoreRequest {
+pub(super) fn ask(turn: Option<u64>, undo: Option<&Value>, apply: bool) -> RestoreRequest {
     RestoreRequest {
         turn,
         undo: undo.and_then(Value::as_str).map(str::to_owned),
@@ -1439,7 +1443,7 @@ fn ask(turn: Option<u64>, undo: Option<&Value>, apply: bool) -> RestoreRequest {
     }
 }
 
-fn names(value: &Value) -> Vec<String> {
+pub(super) fn names(value: &Value) -> Vec<String> {
     let mut out: Vec<String> = value
         .as_array()
         .unwrap()
@@ -1919,7 +1923,7 @@ fn start_ref(fx: &Fixture, turn: u64) -> String {
         .expect("a start ref")
 }
 
-fn skipped_reasons(preview: &Value) -> Vec<(String, String)> {
+pub(super) fn skipped_reasons(preview: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = preview["skipped"]
         .as_array()
         .unwrap()
@@ -2848,7 +2852,7 @@ fn shared(value: &Value) -> Vec<String> {
 }
 
 /// A preview of going back to before `turn`.
-async fn preview(store: &SessionStore, id: &str, turn: u64) -> Value {
+pub(super) async fn preview(store: &SessionStore, id: &str, turn: u64) -> Value {
     let request = ask(Some(turn), None, false);
     store
         .checkpoints()

@@ -679,7 +679,7 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    fn checked(self, what: &str) -> Result<Self, Skip> {
+    pub(super) fn checked(self, what: &str) -> Result<Self, Skip> {
         if self.ok {
             Ok(self)
         } else {
@@ -783,7 +783,7 @@ async fn run_keep(
 }
 
 /// Small outputs: hashes, ref lists, file lists.
-const SMALL: usize = 8 * 1024 * 1024;
+pub(super) const SMALL: usize = 8 * 1024 * 1024;
 
 /// The most of a snapshot read back for its [`Untracked`] record.
 const RECORD_MAX: usize = 4 * SMALL;
@@ -1109,7 +1109,11 @@ impl Repo {
         })
     }
 
-    async fn write_tree(&self, index: &TempIndex, deadline: Instant) -> Result<String, Skip> {
+    pub(super) async fn write_tree(
+        &self,
+        index: &TempIndex,
+        deadline: Instant,
+    ) -> Result<String, Skip> {
         let mut write = self.git();
         write.env("GIT_INDEX_FILE", &index.path).arg("write-tree");
         let tree = run(write, None, deadline, SMALL)
@@ -1318,17 +1322,20 @@ impl Repo {
     }
 
     /// The confirm token of a restore preview: a hash of the snapshot it
-    /// compared and of the files it would delete, so an apply that starts
-    /// from other files, or would delete anything else, is refused.
+    /// compared, the one it goes back to and the files it would delete, so an
+    /// apply that starts from other files, or would write or delete anything
+    /// else, is refused.
     pub(crate) async fn preview_token(
         &self,
         tree: &str,
+        target: &str,
         delete: &[Vec<u8>],
         deadline: Instant,
     ) -> Result<String, Skip> {
         let mut delete: Vec<&[u8]> = delete.iter().map(Vec::as_slice).collect();
         delete.sort();
-        let mut input = format!("workspacer restore preview\ntree {tree}\n").into_bytes();
+        let mut input =
+            format!("workspacer restore preview\ntree {tree}\nto {target}\n").into_bytes();
         for path in delete {
             input.extend_from_slice(b"delete ");
             input.extend_from_slice(path);
@@ -2083,7 +2090,7 @@ pub(crate) struct TempIndex {
 }
 
 impl TempIndex {
-    fn new(git_dir: &Path) -> Self {
+    pub(super) fn new(git_dir: &Path) -> Self {
         Self {
             path: git_dir.join(format!(
                 "workspacer-checkpoint-{}-{}.index",
@@ -2250,7 +2257,7 @@ fn batch_objects(mut out: &[u8], count: usize) -> Option<Vec<Option<(&str, &[u8]
 
 /// The contents `cat-file --batch` gave for `count` blobs, in order; `None`
 /// when one is missing, not a blob, or the output is cut short.
-fn batch_blobs(out: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
+pub(super) fn batch_blobs(out: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
     batch_objects(out, count)?
         .into_iter()
         .map(|object| match object {

@@ -551,6 +551,22 @@ turn's file changes can be shown as a diff and put back.
   touched; a symbolic link is replaced or removed as a link, never followed. A
   checkpoint taken in another work tree than the session's current one is
   refused. A restore that stops part way answers 422 with its `undo`.
+- **Pulled code stays** (`checkpoints/upstream.rs`). A snapshot is of the whole
+  work tree, so writing one back after a pull or a rebase would undo upstream's
+  commits too. A restore therefore goes to the snapshot with upstream's changes
+  since carried onto it (`carry`: a three-way merge per file, from the merge
+  base of the checkpoint's HEAD and the newest upstream commits HEAD gained).
+  Upstream's are the commits a remote-tracking branch or `FETCH_HEAD` reaches,
+  less the ones HEAD's reflog says were made in this work tree since (an agent
+  pushes its own); with no reflog, the commit date decides. The agent's commits
+  are taken back out of upstream's side, so work that was merged or squashed
+  and pulled again still goes. A commit on no remote is local work, so a local
+  branch merged in is taken back. A file both changed in the same place stays as
+  it is and is listed in `skipped`; `pulledFiles` counts what stays. The Undo of
+  a restore follows the same rule, and the confirm token covers the tree it goes
+  to. When the checkpoint's HEAD commit was amended away and collected, nothing
+  can be told apart and the snapshot goes back whole. A commit made in another
+  worktree, pushed and pulled here counts as upstream's.
 - **Bounds.** After each recorded turn the session keeps its newest
   `maxPerSession` turns and 10 restore snapshots, and unfinished starts are
   dropped. A repository, all its sessions together, keeps 500 turns and

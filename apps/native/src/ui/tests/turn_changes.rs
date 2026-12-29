@@ -219,6 +219,7 @@ fn a_recorded_turn_opens_its_diff_and_restores_with_preview_confirm_and_undo(
         json!({"applied":false,"restore":["a.txt"],"delete":["new.txt"],"recreate":[],
             "skipped":[],"outsideChanges":["a.txt"],"headMoved":true,"previewTree":TREE}),
     );
+    assert!(visual.debug_bounds("turn-restore-pulled").is_none());
     assert!(
         visual.debug_bounds("turn-restore-outside").is_some(),
         "later edits that would be lost are named"
@@ -532,8 +533,9 @@ fn a_failed_restore_offers_the_undo_it_names(cx: &mut TestAppContext) {
         restore(RestoreTarget::Turn(2), None),
         2,
         json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],"skipped":[],
-            "previewTree":TREE}),
+            "pulledFiles":2,"previewTree":TREE}),
     );
+    assert!(visual.debug_bounds("turn-restore-pulled").is_some());
     assert!(visual.debug_bounds("turn-restore-outside").is_none());
     tap(&mut visual, "turn-restore-confirm");
     sessions_requests(&mut commands);
