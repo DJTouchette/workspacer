@@ -23,7 +23,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
-use workspacer_kernel::methods;
+use workspacer_kernel::{methods, CodexAccess};
 
 use crate::types::{HostName, SessionId};
 
@@ -520,6 +520,30 @@ impl Driver {
         self.spawn_as(cwd, profile, resume_session_id, None).await
     }
 
+    /// Spawn a fresh Claude agent that asks, whatever its profile or the
+    /// hub's settings would give it. Over the bus the profile is not named: the
+    /// hub then takes its default one's account and leaves its access flags.
+    pub async fn spawn_asking(
+        &self,
+        cwd: String,
+        profile: &crate::profiles::Profile,
+    ) -> Result<SessionId> {
+        let profile = crate::profiles::asking(profile);
+        let Some(bus) = &self.bus else {
+            return self.spawn(cwd, &profile, None).await;
+        };
+        let mut params = json!({
+            "cwd": cwd,
+            "transport": self.transport.as_str(),
+            "permissionMode": "default",
+            "skipPermissions": false,
+        });
+        if let Some(model) = crate::profiles::profile_model(&profile) {
+            add_model(&mut params, "claude", model);
+        }
+        launched_id(call_proposing(bus, params, None).await?)
+    }
+
     /// [`Self::spawn`], with the id the caller already shows the new agent
     /// under. Direct spawns pin it (they minted one here anyway). Over the bus
     /// it is proposed as `sessionId` on a fresh launch only: a hub that refuses
@@ -547,15 +571,7 @@ impl Driver {
                     params["resumeSessionId"] = json!(rid);
                 }
                 if let Some(model) = profile_model {
-                    crate::claudemon::add_model_wire_fields(&mut params, "claude", model);
-                    if let Some(fields) = params.as_object_mut() {
-                        if let Some(identity) = fields.remove("model_identity") {
-                            fields.insert("modelIdentity".into(), identity);
-                        }
-                        if let Some(window) = fields.remove("context_window") {
-                            fields.insert("contextWindow".into(), window);
-                        }
-                    }
+                    add_model(&mut params, "claude", model);
                 }
                 let res = call_proposing(b, params, proposed.as_deref()).await?;
                 launched_id(res)
@@ -730,7 +746,7 @@ impl Driver {
         effort: Option<&str>,
         yolo: bool,
     ) -> Result<SessionId> {
-        self.spawn_managed_as(provider, cwd, model, effort, yolo, None, None)
+        self.spawn_managed_as(provider, cwd, model, effort, yolo, None, None, None)
             .await
             .map(|launch| launch.session_id)
     }
@@ -747,6 +763,9 @@ impl Driver {
     /// delivery: sending again could deliver it twice, so the reason comes
     /// back in [`ManagedLaunch::message_error`] instead. A message that cannot
     /// be delivered does not fail the spawn.
+    ///
+    /// `access` names what the agent may do (another provider than Codex is
+    /// only ever given `ask`); without it the launch's own defaults decide.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_managed_as(
         &self,
@@ -755,6 +774,7 @@ impl Driver {
         model: Option<&str>,
         effort: Option<&str>,
         yolo: bool,
+        access: Option<CodexAccess>,
         proposed: Option<&str>,
         message: Option<&str>,
     ) -> Result<ManagedLaunch> {
@@ -766,18 +786,14 @@ impl Driver {
                     params["message"] = json!(text);
                 }
                 if let Some(m) = model {
-                    crate::claudemon::add_model_wire_fields(&mut params, provider, m);
-                    if let Some(fields) = params.as_object_mut() {
-                        if let Some(identity) = fields.remove("model_identity") {
-                            fields.insert("modelIdentity".into(), identity);
-                        }
-                        if let Some(window) = fields.remove("context_window") {
-                            fields.insert("contextWindow".into(), window);
-                        }
-                    }
+                    add_model(&mut params, provider, m);
                 }
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
+                }
+                if let Some(level) = access {
+                    params["permissionMode"] = json!(level.as_str());
+                    params["skipPermissions"] = json!(level == CodexAccess::Full);
                 }
                 let res = check_ok(call_proposing(b, params, proposed).await?)?;
                 let receipt = first_message_receipt(&res);
@@ -800,7 +816,15 @@ impl Driver {
             None => {
                 let session_id = self
                     .claudemon
-                    .spawn_managed(provider, cwd, model, effort, yolo, proposed.unwrap_or(""))
+                    .spawn_managed(
+                        provider,
+                        cwd,
+                        model,
+                        effort,
+                        yolo,
+                        access,
+                        proposed.unwrap_or(""),
+                    )
                     .await?;
                 let mut message_error = None;
                 if let Some(text) = message {
@@ -818,6 +842,19 @@ impl Driver {
                     message_error,
                 })
             }
+        }
+    }
+}
+
+/// A launch's model, in the hub's spelling.
+fn add_model(params: &mut Value, provider: &str, model: &str) {
+    crate::claudemon::add_model_wire_fields(params, provider, model);
+    if let Some(fields) = params.as_object_mut() {
+        if let Some(identity) = fields.remove("model_identity") {
+            fields.insert("modelIdentity".into(), identity);
+        }
+        if let Some(window) = fields.remove("context_window") {
+            fields.insert("contextWindow".into(), window);
         }
     }
 }
@@ -1288,6 +1325,43 @@ mod tests {
         assert!(err.to_string().contains("no model switch"), "got {err}");
     }
 
+    /// What a Codex session at `workspace` hands on: the level to Codex, and
+    /// asking to another agent, whose profile would skip the prompts.
+    #[tokio::test]
+    async fn a_launch_names_its_access() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = recording_hub(listener, json!({ "sessionId": "n1" }));
+        let driver = bus_driver(addr);
+
+        let access = Some(CodexAccess::Workspace);
+        driver
+            .spawn_managed_as("codex", "/w", None, None, false, access, None, None)
+            .await
+            .expect("spawned");
+        let (method, params) = rx.recv().await.expect("a call");
+        assert_eq!(method, "launch.spawn");
+        assert_eq!(params["permissionMode"], json!("workspace"));
+        assert_eq!(params["skipPermissions"], json!(false));
+
+        let profile = crate::profiles::Profile {
+            extra_args: vec![
+                "--dangerously-skip-permissions".into(),
+                "--model=opus".into(),
+            ],
+            ..crate::profiles::Profile::default_profile()
+        };
+        driver
+            .spawn_asking("/w".into(), &profile)
+            .await
+            .expect("spawned");
+        let (_, params) = rx.recv().await.expect("a call");
+        assert_eq!(params["permissionMode"], json!("default"));
+        assert_eq!(params["skipPermissions"], json!(false));
+        assert_eq!(params["model"], json!("opus"));
+        assert!(params.get("profileId").is_none(), "{params}");
+    }
+
     #[tokio::test]
     async fn driver_set_permission_mode_returns_mode() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1470,7 +1544,16 @@ mod tests {
             }
         });
         let err = bus_driver(addr)
-            .spawn_managed_as("codex", "/w", None, None, false, Some("mine"), Some("hi"))
+            .spawn_managed_as(
+                "codex",
+                "/w",
+                None,
+                None,
+                false,
+                None,
+                Some("mine"),
+                Some("hi"),
+            )
             .await
             .expect_err("no answer came");
         assert!(err.is::<OutcomeUnknown>(), "{err}");
@@ -1514,7 +1597,16 @@ mod tests {
             vec![json!({ "sessionId": "m-1", "messageQueued": true })],
         );
         let launch = bus_driver(addr)
-            .spawn_managed_as("codex", "/w", None, None, false, Some("m-1"), Some("go"))
+            .spawn_managed_as(
+                "codex",
+                "/w",
+                None,
+                None,
+                false,
+                None,
+                Some("m-1"),
+                Some("go"),
+            )
             .await
             .expect("spawn ok");
         assert_eq!(launch.session_id, "m-1");
@@ -1547,7 +1639,7 @@ mod tests {
             })],
         );
         let launch = bus_driver(addr)
-            .spawn_managed_as("codex", "/w", None, None, false, None, Some("go"))
+            .spawn_managed_as("codex", "/w", None, None, false, None, None, Some("go"))
             .await
             .expect("the spawn itself succeeded");
         assert_eq!(launch.session_id, "m-3");
@@ -1588,7 +1680,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let mut rx = scripted_hub(listener, vec![json!({ "sessionId": "m-2" })]);
         bus_driver(addr)
-            .spawn_managed_as("codex", "/w", None, None, false, None, Some("go"))
+            .spawn_managed_as("codex", "/w", None, None, false, None, None, Some("go"))
             .await
             .expect("spawn ok");
         next_call(&mut rx).await;

@@ -18,6 +18,7 @@
 pub mod acp_agents;
 pub mod agent_lifecycle;
 pub mod agent_spawn;
+pub mod codex_access;
 mod continue_outside;
 pub mod dispatch_templates;
 pub mod fleet_hooks;

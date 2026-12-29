@@ -1,8 +1,9 @@
 use super::terminals::MAX_SESSION_LOGS;
 use super::*;
 use crate::session::background_tasks as bg;
+use crate::session::codex_access::LiveCodexAccess;
 use crate::session::conversation::ConversationItem;
-use std::sync::atomic::AtomicBool;
+use workspacer_kernel::CodexAccess;
 
 fn setup(experimental: bool) -> (SessionStore, ConversationStore, Extras, PathBuf) {
     let store = SessionStore::new();
@@ -142,8 +143,8 @@ fn notices(conv: &ConversationStore) -> usize {
 fn sandbox_notices_only_for_sandboxed_sessions_and_once() {
     let (store, conv, x, logs) = setup(false);
     let mut x = x.with_platform(true, logs);
-    let yolo = Arc::new(AtomicBool::new(true));
-    x.watch_yolo(yolo.clone());
+    let access = LiveCodexAccess::new(CodexAccess::Full);
+    x.watch_access(access.clone(), true);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let answer = |x: &mut Extras, rx: &mut mpsc::UnboundedReceiver<Value>, status: &str| {
         x.startup(&tx);
@@ -162,7 +163,7 @@ fn sandbox_notices_only_for_sandboxed_sessions_and_once() {
     let warn = json!({"method":"windows/worldWritableWarning","params":{"samplePaths":["C:\\\\T"],"extraCount":0,"failedScan":false}});
     x.observe(&warn, &store, &conv, &tx, None, false);
     assert_eq!(notices(&conv), 0);
-    yolo.store(false, Ordering::Relaxed);
+    access.set(CodexAccess::Ask);
     store.set_windows_sandbox("s", None);
     answer(&mut x, &mut rx, "notConfigured");
     assert_eq!(notices(&conv), 1);
@@ -240,4 +241,65 @@ fn a_session_s_logs_are_capped_in_total() {
     assert_eq!(std::fs::read(&log).unwrap(), b"0123");
     drop(x);
     let _ = std::fs::remove_dir_all(logs.parent().unwrap());
+}
+
+/// Codex starts a goal's turns itself, at whatever the thread was last told.
+#[test]
+fn a_goal_or_review_waits_for_a_lower_level_to_reach_the_thread() {
+    let (store, conv, mut x, _) = setup(false);
+    let access = LiveCodexAccess::new(CodexAccess::Full);
+    x.watch_access(access.clone(), true);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let goal = json!({"method":"thread/goal/updated","params":{"threadId":"t",
+        "goal":{"objective":"ship","status":"active"}}});
+    x.observe(&goal, &store, &conv, &tx, Some("t"), false);
+    assert!(rx.try_recv().is_err());
+    access.set(CodexAccess::ReadOnly);
+    x.hold_goal(&conv, &tx, Some("t"));
+    let sent = rx.try_recv().unwrap();
+    assert_eq!(sent["method"], "thread/goal/set");
+    assert_eq!(sent["params"]["status"], "paused");
+    assert_eq!(notices(&conv), 1);
+    let mut ask = |x: &mut Extras, op: CodexOp| {
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        x.control(CodexControl { op, reply }, &tx, Some("t"));
+        (rx.try_recv().ok(), answer.try_recv().ok())
+    };
+    let set = |status: &str| CodexOp::SetGoal {
+        objective: None,
+        status: Some(status.into()),
+        token_budget: None,
+    };
+    let (sent, answer) = ask(&mut x, set("active"));
+    assert!(
+        sent.is_none()
+            && answer
+                .unwrap()
+                .unwrap_err()
+                .contains("send a message first")
+    );
+    assert!(ask(&mut x, set("paused")).0.is_some());
+    // The next `turn/start` told the thread.
+    access.told(CodexAccess::ReadOnly);
+    assert!(ask(&mut x, set("active")).0.is_some());
+}
+
+#[test]
+fn extra_folders_of_the_users_configuration_are_told_at_own_folder_only() {
+    let (store, conv, mut x, _) = setup(false);
+    let access = LiveCodexAccess::new(CodexAccess::Ask);
+    x.watch_access(access.clone(), true);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    x.check_extra_folders(&tx);
+    assert!(rx.try_recv().is_err(), "only at that level");
+    access.set(CodexAccess::Workspace);
+    for (roots, told) in [(json!([]), 0), (json!(["/srv"]), 1)] {
+        x.check_extra_folders(&tx);
+        let sent = rx.try_recv().unwrap();
+        assert_eq!(sent["method"], "config/read");
+        let answer = json!({"id":sent["id"],"result":{"config":
+            {"sandbox_workspace_write":{"writable_roots":roots}}}});
+        assert!(x.intercept(&answer, &store, &conv, &tx, Some("t")));
+        assert_eq!(notices(&conv), told);
+    }
 }

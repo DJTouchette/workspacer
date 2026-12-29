@@ -127,6 +127,19 @@ pub fn installed<C: FromIterator<(String, bool)>>(rows: &Value) -> Option<C> {
     )
 }
 
+/// The Codex access levels a `launch.providers` answer lists on its Codex row
+/// (`codexAccess`). Empty from a hub that knows only `ask` and full access.
+pub fn codex_access(rows: &Value) -> Vec<String> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["provider"] == "codex")
+        .filter_map(|row| row["codexAccess"].as_array())
+        .flatten()
+        .filter_map(|level| level.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// The configured ACP agents in a `launch.providers` answer, in the hub's
 /// order: rows `{provider:"acp", acpAgent, name, found, problem?}`. A row
 /// without an id is skipped; `None` unless an array.

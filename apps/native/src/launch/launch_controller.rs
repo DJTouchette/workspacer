@@ -1408,14 +1408,16 @@ impl ControllerLoop {
     pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {
         self.installed_pending = false;
         // A failed check keeps the last answer; unknown never nags.
-        if let Some((installed, agents)) = result.ok().and_then(|rows| {
+        if let Some((installed, agents, codex_access)) = result.ok().and_then(|rows| {
             Some((
                 crate::wire::dto::launch::installed(&rows)?,
                 crate::wire::dto::launch::acp_agents(&rows)?,
+                crate::wire::dto::launch::codex_access(&rows),
             ))
         }) {
             self.view.launch.installed = installed;
             self.view.launch.acp_agents = agents;
+            self.view.launch.codex_access = codex_access;
             self.dirty = true;
         }
         true

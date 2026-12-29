@@ -12,7 +12,7 @@ pub mod state;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
-use crate::kernel::Provider;
+use crate::kernel::{CodexAccess, Provider};
 
 /// The built-in providers native launches offer, in picker order. Configured
 /// ACP agents ([`Provider::Acp`], one row each) follow them.
@@ -56,6 +56,10 @@ impl LaunchProvider for Provider {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
+    /// Codex only: [`CodexAccess::ReadOnly`].
+    ReadOnly,
+    /// Codex only: [`CodexAccess::Workspace`].
+    Workspace,
     #[default]
     Ask,
     AcceptEdits,
@@ -64,10 +68,24 @@ pub enum Permission {
     FullAccess,
 }
 
+impl From<CodexAccess> for Permission {
+    fn from(level: CodexAccess) -> Self {
+        match level {
+            CodexAccess::ReadOnly => Self::ReadOnly,
+            CodexAccess::Workspace => Self::Workspace,
+            CodexAccess::Ask => Self::Ask,
+            CodexAccess::Full => Self::FullAccess,
+        }
+    }
+}
+
 impl Permission {
+    /// Every mode `provider` has, which is what a running session can be
+    /// switched between. A new one may be offered fewer: [`Self::offered`].
     pub fn choices(provider: &Provider) -> &'static [Self] {
-        match provider.claude_permissions() {
-            true => &[
+        match provider {
+            Provider::Codex => &[Self::ReadOnly, Self::Workspace, Self::Ask, Self::FullAccess],
+            provider if provider.claude_permissions() => &[
                 Self::Ask,
                 Self::AcceptEdits,
                 Self::Auto,
@@ -78,8 +96,36 @@ impl Permission {
         }
     }
 
+    /// What a new `provider` session can start with on a hub that lists
+    /// `codex_access` (`launch.providers`' Codex row). An older hub lists
+    /// nothing and would start a sandboxed level at Ask, so it is not offered
+    /// one.
+    pub fn offered(provider: &Provider, codex_access: &[String]) -> Vec<Self> {
+        Self::choices(provider)
+            .iter()
+            .copied()
+            .filter(|choice| {
+                choice
+                    .sandboxed()
+                    .is_none_or(|level| codex_access.iter().any(|l| l == level.as_str()))
+            })
+            .collect()
+    }
+
+    /// The Codex level this is, if it is one of the two that state their own
+    /// sandbox. Neither is full access, and only Codex has them.
+    pub fn sandboxed(self) -> Option<CodexAccess> {
+        match self {
+            Self::ReadOnly => Some(CodexAccess::ReadOnly),
+            Self::Workspace => Some(CodexAccess::Workspace),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::ReadOnly => "Read only",
+            Self::Workspace => "Own folder only",
             Self::Ask => "Ask to approve",
             Self::AcceptEdits => "Accept edits",
             Self::Auto => "Auto",
@@ -90,6 +136,12 @@ impl Permission {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::ReadOnly => {
+                "Reads files and runs commands that change nothing. Asks before it changes a file or goes online."
+            }
+            Self::Workspace => {
+                "Never asks. Can read everything and change files in its own folder and the temp folder. Changes elsewhere, git commits and going online are refused."
+            }
             Self::Ask => "The agent asks when a tool needs approval.",
             Self::AcceptEdits => "Allow file edits; other tools may still need approval.",
             Self::Auto => "Approve edits and safe commands; ask before irreversible actions.",
@@ -99,8 +151,14 @@ impl Permission {
     }
 
     /// The choice a session's reported mode (`livePermissionMode` or its
-    /// launch setting) names, if it is one this client offers.
+    /// launch setting) names, if it is one this client offers. A Codex level
+    /// from a newer release reads as the least access; `None` for Codex means
+    /// only that nothing was reported.
     pub fn from_wire(provider: &Provider, mode: &str) -> Option<Self> {
+        if *provider == Provider::Codex {
+            let mode = mode.trim();
+            return (!mode.is_empty()).then(|| CodexAccess::read(mode).into());
+        }
         let normalized = match mode {
             "accept-edits" => "acceptEdits",
             other => other,
@@ -124,6 +182,8 @@ impl Permission {
             (_, Self::AcceptEdits) => "acceptEdits",
             (_, Self::Auto) => "auto",
             (_, Self::Plan) => "plan",
+            (_, Self::ReadOnly) => CodexAccess::ReadOnly.as_str(),
+            (_, Self::Workspace) => CodexAccess::Workspace.as_str(),
         })
     }
 }
@@ -604,12 +664,19 @@ mod tests {
         // The hub's rows: built-ins by provider, agents by id.
         let rows = serde_json::json!([
             {"provider":"claude","found":true},
+            {"provider":"codex","codexAccess":["read-only",7,"workspace"]},
             {"provider":"acp","acpAgent":"gem","name":"Gemini","found":true},
             {"provider":"acp","acpAgent":"rel","found":false,"problem":"relative"},
             {"provider":"acp","name":"no id","found":true}
         ]);
         let installed: Vec<(String, bool)> = crate::wire::dto::launch::installed(&rows).unwrap();
         assert_eq!(installed, [("claude".to_owned(), true)]);
+        assert_eq!(
+            crate::wire::dto::launch::codex_access(&rows),
+            ["read-only", "workspace"]
+        );
+        let older = serde_json::json!([{"provider":"codex","found":true}]);
+        assert!(crate::wire::dto::launch::codex_access(&older).is_empty());
         let agents = crate::wire::dto::launch::acp_agents(&rows).unwrap();
         assert_eq!(agents.len(), 2);
         assert_eq!(agents[0].name, "Gemini");
@@ -850,6 +917,13 @@ mod tests {
         use crate::controller::NewSession;
         for provider in ["claude", "codex"] {
             for &permission in Permission::choices(&Provider::from(provider)) {
+                assert_eq!(
+                    Permission::from_wire(
+                        &Provider::from(provider),
+                        permission.wire(&Provider::from(provider)).unwrap()
+                    ),
+                    Some(permission)
+                );
                 let request = NewSession {
                     provider: provider.into(),
                     cwd: "/project".into(),
@@ -909,6 +983,53 @@ mod tests {
             Permission::from_wire(&Provider::Antigravity, "auto"),
             Some(Permission::Auto)
         );
+    }
+
+    #[test]
+    fn the_sandboxed_levels_are_codexs_and_only_where_the_hub_lists_them() {
+        use Permission::{Ask, FullAccess, ReadOnly, Workspace};
+        assert_eq!(
+            Permission::choices(&Provider::Codex),
+            [ReadOnly, Workspace, Ask, FullAccess]
+        );
+        assert_eq!(ReadOnly.wire(&Provider::Codex).unwrap(), "read-only");
+        assert_eq!(Workspace.wire(&Provider::Codex).unwrap(), "workspace");
+        for provider in [
+            Provider::Claude,
+            Provider::Antigravity,
+            Provider::Acp,
+            Provider::Copilot,
+        ] {
+            assert!(
+                Permission::choices(&provider)
+                    .iter()
+                    .all(|p| p.sandboxed().is_none())
+            );
+            assert!(Workspace.wire(&provider).is_err());
+            assert_eq!(Permission::from_wire(&provider, "workspace"), None);
+        }
+        let levels: Vec<String> = CodexAccess::ALL.map(|l| l.as_str().to_owned()).into();
+        assert_eq!(
+            Permission::offered(&Provider::Codex, &levels),
+            Permission::choices(&Provider::Codex)
+        );
+        assert_eq!(
+            Permission::offered(&Provider::Codex, &[]),
+            [Ask, FullAccess],
+            "an older hub"
+        );
+        assert_eq!(
+            Permission::offered(&Provider::Claude, &[]),
+            Permission::choices(&Provider::Claude)
+        );
+    }
+
+    #[test]
+    fn a_codex_level_nobody_here_knows_is_the_least_one() {
+        let read = |mode| Permission::from_wire(&Provider::Codex, mode);
+        assert_eq!(read("network"), Some(Permission::ReadOnly));
+        assert_eq!(read("acceptEdits"), Some(Permission::Ask));
+        assert_eq!(read(""), None, "not reported yet");
     }
 
     #[test]

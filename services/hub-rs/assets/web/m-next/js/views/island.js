@@ -99,7 +99,7 @@ export function openMenu(s, { go }) {
       <div class="group menu">
         ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(accessOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(accessOf(cur), provider))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
@@ -138,8 +138,9 @@ export function openMenu(s, { go }) {
     if (b.hasAttribute('data-access')) {
       close();
       const modes = act.modesFor(providerOf(cur));
+      const now = providerOf(cur) === 'codex' ? act.accessWire('codex', accessOf(cur)) : accessOf(cur);
       const v = await pick('Access', modes.map((m) => ({
-        value: m.id, label: m.label, detail: m.detail, on: accessOf(cur) === m.id,
+        value: m.id, label: m.label, detail: m.detail, on: now === m.id,
         disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
       if (v) act.setAccess(id, v);
@@ -368,7 +369,7 @@ export async function openDiff(s, path, file, back) {
 }
 
 // ── Continue with… / Start fresh from a summary ─────────────────────────
-const RANK = { default: 0, ask: 0, plan: 0, acceptEdits: 1, bypassPermissions: 2, yolo: 2 };
+const RANK = { 'read-only': -2, workspace: -1, default: 0, ask: 0, plan: 0, acceptEdits: 1, bypassPermissions: 2, yolo: 2 };
 
 export async function openHandoff(s, { fresh, go }) {
   const source = providerOf(s) === 'codex' ? 'codex' : 'claude';
@@ -378,9 +379,12 @@ export async function openHandoff(s, { fresh, go }) {
   const st = { target: fresh ? source : other, brief: limited ? 'mechanical' : fresh || !isLive(s) ? 'summary' : 'agent', model: null, effort: '', mode: '', models: null, busy: false };
   const sourceMode = act.accessWire(source, permissionOf(s));
   const accessFor = (target) => {
-    const modes = act.modesFor(target === 'claude' ? 'claude' : 'other');
+    const modes = act.modesFor(target);
     // Never wider than the source; full access also needs this token's grant.
-    return modes.filter((m) => RANK[m.id] <= RANK[sourceMode] && (!act.fullAccess(m.id) || bus.scope.fullAccess));
+    // Only Codex has levels below asking: another agent asks in their place,
+    // and they are offered to go on from one of them only.
+    const most = target === 'codex' ? RANK[sourceMode] : Math.max(RANK[sourceMode], 0);
+    return modes.filter((m) => RANK[m.id] <= most && (!act.sandboxed(m.id) || act.sandboxed(sourceMode)) && (!act.fullAccess(m.id) || bus.scope.fullAccess));
   };
   const carry = (target) => {
     const ok = accessFor(target).map((m) => m.id);
@@ -417,7 +421,7 @@ export async function openHandoff(s, { fresh, go }) {
       <label class="select"><select data-model aria-label="Model">${st.models === null ? '<option>Loading…</option>' : `<option value="">Provider default</option>${st.models.map((m, i) => `<option value="${i}"${st.model === m ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}`}</select>${ic('chevron-down', 's16 muted')}</label>
       <label class="select"><select data-effort aria-label="Effort"${efforts.length ? '' : ' disabled'}><option value="">Default</option>${efforts.map((e) => `<option${st.effort === e ? ' selected' : ''}>${e}</option>`).join('')}</select>${ic('chevron-down', 's16 muted')}</label>
     </div>
-    <label class="select">${ic('shield-check', 's16 muted')}<select data-mode aria-label="Access">${access.map((m) => `<option value="${m.id}"${st.mode === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select><span class="muted small">${st.mode === act.accessWire(st.target, sourceMode) ? 'same as this session' : 'narrower than this session'}</span></label>
+    <label class="select">${ic('shield-check', 's16 muted')}<select data-mode aria-label="Access">${access.map((m) => `<option value="${m.id}"${st.mode === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select><span class="muted small">${st.target !== source && act.sandboxed(sourceMode) ? `this session: ${esc(act.accessLabel(sourceMode))}` : st.mode === act.accessWire(st.target, sourceMode) ? 'same as this session' : 'narrower than this session'}</span></label>
     <div class="glabel">Brief</div>
     <div class="seg wide col" role="radiogroup">
       <button class="${st.brief === 'agent' ? 'on' : ''}" data-brief="agent"${isLive(s) ? '' : ' disabled'}>Written by ${esc(sourceName)}</button>

@@ -1,6 +1,7 @@
 //! Concrete local spawn orchestration. Network adapters must apply the shared
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
+use super::codex_access;
 use crate::services::{
     accounts::profiles::{Profile, Profiles},
     launch::agent_lifecycle::Lifecycle,
@@ -387,6 +388,8 @@ impl SpawnCoordinator {
                 "" | "bypassPermissions" | "yolo" => "default",
                 mode => mode,
             });
+        } else {
+            codex_access::hold_to(&mut spawn, &source.metadata);
         }
         let selection = &source.metadata["launchSelection"];
         for (key, value) in [
@@ -1017,6 +1020,9 @@ impl SpawnCoordinator {
                 }
             }
             resume_selection(&mut params, &previous.metadata);
+            if previous.provider == "codex" {
+                codex_access::hold_to(&mut params, &previous.metadata);
+            }
         }
         // The session a provider switch continues here. Its schema and its job
         // describe the work, which goes on; a resume only repeats the link.
@@ -1031,6 +1037,20 @@ impl SpawnCoordinator {
                 let value = &source.metadata[key];
                 if params.get(key).is_none_or(Value::is_null) && !value.is_null() {
                     params[key] = value.clone();
+                }
+            }
+        }
+        // A handoff or a respawn: the source's sandboxed level goes with the
+        // work, so a client that could not read it does not widen it. A
+        // resumed session has its own, whatever it once went on from.
+        if previous.is_none() && params["provider"] == "codex" {
+            for key in ["accountFrom", "continuesFrom"] {
+                if let Some(source) = self
+                    .lifecycle
+                    .record(text(&params, key))
+                    .filter(|source| source.provider == "codex")
+                {
+                    codex_access::hold_to(&mut params, &source.metadata);
                 }
             }
         }
@@ -1690,7 +1710,11 @@ fn resume_selection(params: &mut Value, previous: &Value) {
         {
             params["permissionMode"] = json!(mode);
         }
-        if let Some(skip) = settings["bypassAvailable"].as_bool() {
+        // `bypassAvailable` is what it was launched with. Claude needs it to
+        // switch back; the others' own mode says what they run with now.
+        if matches!(text(settings, "permissionMode"), "ask" | "yolo") {
+            params["skipPermissions"] = json!(text(settings, "permissionMode") == "yolo");
+        } else if let Some(skip) = settings["bypassAvailable"].as_bool() {
             params["skipPermissions"] = json!(skip);
         }
     }

@@ -3032,7 +3032,7 @@ impl Workspace {
                 self.model_choice.clone()
             },
             context_window: self.context_window,
-            permission: self.permission,
+            permission: self.launch_access(),
             effort: self.effort.clone(),
             message: self.launch_message(cx),
             resume_session_id: self.extras.resume.clone(),

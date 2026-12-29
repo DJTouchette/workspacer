@@ -531,6 +531,14 @@ fn codex_plan_mode_sits_beside_approvals_and_shows_on_the_title(cx: &mut TestApp
     tap(&mut visual, "live-plan-mode");
     assert!(matches!(acts(&mut commands).as_slice(),
         [Action::SetPlanMode { plan: false, posture }] if posture == "yolo"));
+    // A sandboxed session leaves plan mode at its own level, as the CLI
+    // reports it.
+    let mut sandboxed = codex("plan");
+    Arc::make_mut(&mut sandboxed.sessions.roster)[0].observed_permission_mode = "workspace".into();
+    show(&workspace, &mut visual, sandboxed);
+    tap(&mut visual, "live-plan-mode");
+    assert!(matches!(acts(&mut commands).as_slice(),
+        [Action::SetPlanMode { plan: false, posture }] if posture == "workspace"));
     show(&workspace, &mut visual, codex("default"));
     tap(&mut visual, "live-plan-mode");
     let sent = acts(&mut commands);

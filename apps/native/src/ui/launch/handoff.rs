@@ -124,7 +124,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reset_model_picker(window, cx);
         self.reconcile_effort(window, cx);
-        self.permission = handoff::carry_permission(&target, handoff::source_mode(source));
+        self.permission = handoff::carried_access(source, &target);
         // Starting fresh exists to leave the source's context alone, and an
         // ended agent cannot write its own brief: both default to the summary.
         // At a usage limit neither the agent nor a model on its account answers.
@@ -315,7 +315,7 @@ impl Workspace {
                 cwd: self.successor_folder(&source),
                 model,
                 context_window: self.context_window,
-                permission: self.permission,
+                permission: self.launch_access(),
                 effort: self.effort.clone(),
                 account_from: Some(source.id.to_string()),
                 ..Default::default()
@@ -1001,6 +1001,37 @@ mod tests {
             next_effect(&mut commands).is_none(),
             "nothing is sent for the user"
         );
+    }
+
+    #[gpui::test]
+    fn a_sandboxed_codex_session_starts_fresh_at_its_level_or_less(cx: &mut TestAppContext) {
+        let (workspace, mut visual, mut commands) = fixture(cx);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings.default_codex_access = Permission::FullAccess;
+                let mut codex = source("codex");
+                codex.permission_mode = "workspace".into();
+                this.update_view(Arc::new(view(vec![codex.clone()])), window, cx);
+                this.open_feature(Screen::Handoff, window, cx);
+                assert_eq!(this.provider, "claude");
+                assert_eq!(this.launch_access(), Permission::Ask);
+                this.start_summary_handoff(&codex, window, cx);
+                assert_eq!(this.provider, "codex");
+                assert_eq!(
+                    this.access_choices(),
+                    [Permission::ReadOnly, Permission::Workspace]
+                );
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("access-Full access").is_none());
+        click(&mut visual, "access-Read only");
+        click(&mut visual, "handoff-continue");
+        let Some(Command::Handoff(request)) = next_effect(&mut commands) else {
+            panic!("Start fresh must request one handoff");
+        };
+        assert_eq!(request.successor.permission, Permission::ReadOnly);
     }
 
     #[gpui::test]

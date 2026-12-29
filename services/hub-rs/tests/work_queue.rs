@@ -441,6 +441,46 @@ async fn two_hubs_advertising(cwds: Option<Value>) -> TwoHubs {
     }
 }
 
+/// An older hub drops an access level it does not know and starts the agent
+/// asking, so this one does not send it there.
+#[tokio::test]
+async fn a_codex_level_is_not_sent_to_a_hub_that_does_not_know_it() {
+    let hubs = two_hubs_advertising(Some(
+        json!([{"path":"/srv/app","source":"project","git":true}]),
+    ))
+    .await;
+    let spawn = |mode: &str| json!({"cwd":"/srv/app","prompt":"go","provider":"codex","permissionMode":mode});
+    for level in ["read-only", "workspace"] {
+        let error = hubs
+            .owner
+            .call(
+                "queue.submit",
+                json!({"kind":"spawn","host":"box","spawn":spawn(level)}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("too old"), "{level}: {error}");
+    }
+    let queued = hubs
+        .remote_owner
+        .call("queue.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(queued["items"].as_array().map(Vec::len), Some(0));
+    // The levels every hub knows reach the peer, which has no such folder.
+    let error = hubs
+        .owner
+        .call(
+            "queue.submit",
+            json!({"kind":"spawn","host":"box","spawn":spawn("ask")}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("peer box refused"), "{error}");
+}
+
 #[tokio::test]
 async fn shell_work_lands_on_a_host_token_peer_and_runs_there() {
     let hubs = two_hubs().await;

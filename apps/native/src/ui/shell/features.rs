@@ -187,6 +187,8 @@ pub(in crate::ui) struct Extras {
     pub group_folder: Entity<InputState>,
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
+    /// The sandboxed Codex level [`Self::resume`] keeps to, if it has one.
+    pub resume_access: Option<wks_native::kernel::CodexAccess>,
     pub local_paths: bool,
     /// This install's hub runs as a service, not in this process.
     pub hub_service: bool,
@@ -545,6 +547,7 @@ impl Extras {
                 .new(|cx| InputState::new(window, cx).placeholder("/path/to/another/repository")),
             confirm_end: None,
             resume: None,
+            resume_access: None,
             local_paths: false,
             hub_service: false,
             start_local: None,
@@ -1595,7 +1598,12 @@ impl Workspace {
             picker.set_selected_value(&self.model_choice, window, cx)
         });
         self.context_window = session.context_window;
-        self.permission = Permission::Ask;
+        // More than asking is picked again; less is kept.
+        self.extras.resume_access = wks_native::launch::handoff::sandboxed(session);
+        self.permission = self
+            .extras
+            .resume_access
+            .map_or(Permission::Ask, Into::into);
         self.load_models(true, cx);
     }
     /// The hub's answer to this window's rename: a refusal says, in one
@@ -2792,8 +2800,13 @@ impl Workspace {
             (true, _) => ("Switching…".to_owned(), chrome::Tone::Loading),
             (false, Some(current)) => (
                 format!(
-                    "{} Changes apply at once; nothing restarts.",
-                    current.description()
+                    "{} {}",
+                    current.description(),
+                    if provider == Provider::Codex {
+                        "Changes apply from the next turn; nothing restarts."
+                    } else {
+                        "Changes apply at once; nothing restarts."
+                    }
                 ),
                 if current == Permission::FullAccess {
                     chrome::Tone::Warning
@@ -2833,11 +2846,12 @@ impl Workspace {
             // offered only once the session reports it is available.
             .when(session.plan_mode_available(), |d| {
                 let plan = session.in_plan_mode();
-                let posture = match session.permission_mode.as_str() {
-                    "yolo" => "yolo",
-                    _ => "ask",
-                }
-                .to_owned();
+                // Leaving plan mode names the level to go on at: its own.
+                let posture = current
+                    .unwrap_or(Permission::Ask)
+                    .wire(&session.provider)
+                    .unwrap_or("ask")
+                    .to_owned();
                 let enabled = !busy;
                 d.child(
                     action_row(

@@ -335,6 +335,7 @@ impl Paired {
             "modelIdentity",
             "contextWindow",
             "effort",
+            "permissionMode",
             "role",
             "exactModel",
             "toolScope",
