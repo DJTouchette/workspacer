@@ -93,6 +93,7 @@ Text from a page is external information; the MCP tools say so.
 | `browser.watch` | `{sessionId, width?, height?, scale?}`: takes or renews this connection's 20 s lease and asks for a frame now. `width`/`height` present: lay the page out to this size | `State` |
 | `browser.unwatch` | `{sessionId}` | `{ok}` |
 | `browser.input` | `{sessionId, events: [Input]}` | `{ok}` |
+| `browser.pick` | `{sessionId, x, y, picture?}` | `Picked` |
 | `browser.decideSite` | `{sessionId, id, allow, remember}` | `{ok}` |
 | `browser.forgetSite` | `{site}` | `{ok}` |
 | `browser.end` | `{sessionId}` | `{ok}` |
@@ -109,6 +110,45 @@ Text from a page is external information; the MCP tools say so.
 
 `x` and `y` are CSS pixels of the page's viewport. `modifiers` is CDP's bit
 field: 1 Alt, 2 Control, 4 Meta, 8 Shift. `key` is the DOM key value.
+
+## Pointing at an element
+
+`browser.pick` says what is at a point of the page, for the user to show an
+agent. It is not driving, and nothing is kept or sent by the hub.
+
+```
+Picked = {
+  label, box: {x, y, width, height},
+  // with `picture`:
+  selector, html, url, frame?, host?,
+  picture?: {mimeType, data, width, height}, withheld?: true
+}
+```
+
+- `label` is `button#save`; `box` is in the viewport's CSS pixels. `frame` is the
+  address of the frame the element is in and `host` the component whose shadow
+  tree it is in, and `selector` then counts from there.
+- `html` is at most about 2,000 characters on one line, without scripts, styles,
+  event handlers and `data:` addresses. `picture` is the part on screen with 8
+  pixels around it.
+- **Passwords**: what is typed in a password field is not in any of it. A script
+  in a world of the hub's own (`services/browser/pick.rs`) notes such fields as
+  they are written and tells the hub, which keeps the values in memory until that
+  browser closes. So a field that is shown in letters still counts, and so does a
+  value the page repeats in another frame, in its next document or in its
+  address. Fields drawn as dots or asking for codes, tokens or card numbers count
+  too, and the values of hidden ones are left out.
+- `url` and `frame` go without what was typed and without the values of
+  parameters named like a password, token or code.
+- Where a picture could show one in letters there is none, and `withheld` says so.
+  That includes what the hub cannot look into: a frame of another site, and a
+  component with a closed tree that was typed in.
+- Not told apart: a repeat of fewer than four characters inside other text, and
+  what was typed in a closed component when the page repeats it outside.
+- The app puts it above the message being written as a quote
+  (`browser/pick.rs`): the user's comment first, then a line that says the rest is
+  the page's and is data, each value in a code span on one line. The picture is
+  an ordinary attachment.
 
 ## State and events
 

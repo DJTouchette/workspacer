@@ -35,6 +35,12 @@ pub struct ShellState {
     /// The hub's background and fleet settings; a write's request names the
     /// changed path.
     pub hub_settings: Slot<HubSettings, ShellRequest>,
+    /// What the ACP agent last tested answered; its request names the agent.
+    pub acp_test: Slot<crate::shell::acp_agents::Tested, ShellRequest>,
+    /// How many changes to the ACP agents were saved. The hub announces each,
+    /// and the read that follows may replace the save's own state before a
+    /// window sees it.
+    pub acp_saves: u64,
     /// The hub's Claude launch profiles; a write's request names the change.
     pub claude_profiles: Slot<crate::shell::launch_profiles::Profiles, ShellRequest>,
     /// An explanation of an error on screen; its request names the error.
@@ -78,6 +84,7 @@ crate::typed_slots!(ShellState {
     "job-access" => job_access,
     "external-mcp" => external_mcp,
     "hub-settings" => hub_settings,
+    "acp-test" => acp_test,
     "claude-profiles" => claude_profiles,
     "diagnose" => diagnose,
     "board-open" => board_open,

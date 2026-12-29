@@ -102,6 +102,142 @@ async fn send(
     )
 }
 
+/// A log can be long and the storage it comes from slow.
+const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+/// Past this a log is not read to its end.
+const LOG_LIMIT: usize = 256 * 1024 * 1024;
+
+/// The end of a text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tail {
+    /// Whole lines.
+    pub text: String,
+    /// Lines there were before them.
+    pub skipped: usize,
+}
+
+/// The last `keep` bytes, more or less, of a log. Providers redirect to a
+/// file storage for it, where the credentials do not go along (reqwest drops
+/// them when the host changes).
+pub(crate) async fn tail(
+    credentials: &Credentials,
+    kind: Kind,
+    host: &str,
+    request: impl Fn() -> reqwest::RequestBuilder + Send + Sync,
+    keep: usize,
+) -> Result<Tail> {
+    Box::pin(async move {
+        for attempt in 0..2 {
+            let auth = credentials.get(kind, host).await?;
+            let mut response = request()
+                .header("Authorization", auth.header())
+                .timeout(LOG_TIMEOUT)
+                .send()
+                .await
+                // Without the address: a storage's carries a signature.
+                .map_err(|error| anyhow!("the log was not read: {}", error.without_url()))?;
+            let status = response.status();
+            if (status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::NON_AUTHORITATIVE_INFORMATION)
+                && attempt == 0
+            {
+                credentials.forget(kind, host);
+                continue;
+            }
+            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+                bail!("{} has no log of it (any more)", kind.label());
+            }
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                bail!("{} returned {status}: {}", kind.label(), message(&text));
+            }
+            let mut end = End::new(keep);
+            let mut read = 0;
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| anyhow!("the log was not read: {}", error.without_url()))?
+            {
+                read += chunk.len();
+                if read > LOG_LIMIT {
+                    bail!("the log is too long to read here");
+                }
+                end.push(&chunk);
+            }
+            return Ok(end.finish());
+        }
+        bail!(
+            "{} refused the credentials from `{}`; sign in again",
+            kind.label(),
+            super::credentials::cli(kind)
+        )
+    })
+    .await
+}
+
+/// Keeps the end of what is pushed, and counts the lines it lets go.
+struct End {
+    keep: usize,
+    bytes: Vec<u8>,
+    skipped: usize,
+    /// In a line too long to hold, which is left out to its end.
+    overlong: bool,
+}
+
+impl End {
+    fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            bytes: Vec::new(),
+            skipped: 0,
+            overlong: false,
+        }
+    }
+
+    fn push(&mut self, mut chunk: &[u8]) {
+        if self.overlong {
+            let Some(end) = chunk.iter().position(|b| *b == b'\n') else {
+                return;
+            };
+            chunk = &chunk[end + 1..];
+            self.skipped += 1;
+            self.overlong = false;
+        }
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > 2 * self.keep {
+            self.cut();
+        }
+    }
+
+    /// Lets go of whole lines only. A line cut in half could hold half a
+    /// secret, which nothing would recognise.
+    fn cut(&mut self) {
+        let from = self.bytes.len() - self.keep;
+        let from = match self.bytes[from - 1..].iter().position(|b| *b == b'\n') {
+            Some(at) => from + at,
+            None if self.bytes.len() < 4 * self.keep => return,
+            None => {
+                self.skipped += self.bytes.iter().filter(|b| **b == b'\n').count();
+                self.bytes.clear();
+                self.overlong = true;
+                return;
+            }
+        };
+        self.skipped += self.bytes[..from].iter().filter(|b| **b == b'\n').count();
+        self.bytes.drain(..from);
+    }
+
+    fn finish(mut self) -> Tail {
+        if self.bytes.len() > self.keep {
+            self.cut();
+        }
+        Tail {
+            text: String::from_utf8_lossy(&self.bytes).into_owned(),
+            skipped: self.skipped,
+        }
+    }
+}
+
 /// The provider's own error message when it sent one, else a short excerpt.
 pub(crate) fn message(text: &str) -> String {
     serde_json::from_str::<Value>(text)
@@ -127,6 +263,41 @@ fn said(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_log_is_whole_lines_and_counts_the_rest() {
+        let all: String = (1..=1_000).map(|n| format!("line {n}\n")).collect();
+        for chunk in [1, 7, 4_096] {
+            let mut end = End::new(100);
+            all.as_bytes().chunks(chunk).for_each(|c| end.push(c));
+            let tail = end.finish();
+            assert!(tail.text.len() <= 100 && tail.text.ends_with("line 1000\n"));
+            let first = format!("line {}\n", tail.skipped + 1);
+            assert!(tail.text.starts_with(&first), "{tail:?}");
+        }
+        // One line without an end is not held whole, nor is a part of it kept.
+        let mut long = End::new(100);
+        long.push(b"first\n");
+        (0..50).for_each(|_| long.push(&[b'x'; 30]));
+        assert!(long.bytes.len() < 500);
+        long.push(b"xx\nlast\n");
+        assert_eq!(
+            long.finish(),
+            Tail {
+                text: "last\n".into(),
+                skipped: 2
+            }
+        );
+        let mut short = End::new(100);
+        short.push(b"one\ntwo");
+        assert_eq!(
+            short.finish(),
+            Tail {
+                text: "one\ntwo".into(),
+                skipped: 0
+            }
+        );
+    }
 
     #[test]
     fn a_providers_message_is_read_in_each_of_its_shapes() {

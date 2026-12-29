@@ -66,7 +66,13 @@ pub fn merge(mut row: Value, update: &Value) -> Value {
                         sub[key] = activity[key].clone();
                     }
                 }
-                for key in ["tokens", "costUSD", "toolCalls", "lastToolSummary"] {
+                for key in [
+                    "tokens",
+                    "costUSD",
+                    "unpricedTokens",
+                    "toolCalls",
+                    "lastToolSummary",
+                ] {
                     if let Some(v) = activity.get(key) {
                         sub[key] = v.clone();
                     }

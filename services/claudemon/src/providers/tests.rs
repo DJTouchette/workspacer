@@ -255,6 +255,36 @@ fn status_line_estimates_cost_only_when_opted_in() {
     assert_eq!(acc.status_line().cost_usd, Some(2.0));
 }
 
+/// Moving to a model with a price does not price what an unpriced one used.
+#[test]
+fn an_unpriced_model_leaves_the_session_without_an_estimate() {
+    let mut acc = UsageAcc::new();
+    acc.estimate_costs();
+    let mut turn = |model: &str, input| {
+        acc.merge(
+            Some(model.into()),
+            Some(input),
+            Some(0),
+            None,
+            None,
+            None,
+            None,
+        );
+        acc.status_line().cost_usd
+    };
+    assert!(turn("gpt-5-codex", 1_000_000).is_some());
+    assert_eq!(turn("gpt-5.6", 2_000_000), None);
+    assert_eq!(turn("gpt-5-codex", 3_000_000), None);
+
+    // Nor does resuming it on one, whose totals include that use.
+    let mut resumed = UsageAcc::new();
+    resumed.estimate_costs();
+    resumed.counted_under(["gpt-5-codex".into(), "gpt-5.6".into()]);
+    let (model, input) = (Some("gpt-5-codex".into()), Some(3_000_000));
+    resumed.merge(model, input, Some(0), None, None, None, None);
+    assert_eq!(resumed.status_line().cost_usd, None);
+}
+
 #[test]
 fn status_line_synthesizes_rate_limit_warning_from_windows() {
     // Providers that never send an explicit warning (Codex) get one

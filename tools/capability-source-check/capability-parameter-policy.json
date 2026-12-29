@@ -193,6 +193,8 @@
     "pr.detect": "cwd is an ambient host path: pull_requests::cwd requires it absolute, canonicalizes it once with paths::canonicalize and requires a directory before git runs only fixed read-only commands there (remote, remote get-url, symbolic-ref). The same authenticated ambient path authority as git.status; nothing is written",
     "pr.forBranch": "cwd is canonicalized exactly as for pr.detect before git runs only fixed read-only commands; the detected remote then selects one read-only GitHub/Azure DevOps query for the branch's open pull request, with the user's own CLI credentials sent only to that remote's host. The same ambient path authority as git.status; nothing is written",
     "pr.get": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the provider API on that host is read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. On Azure DevOps the project's policy evaluations and the last commit's statuses are read too, by ids the provider returned. Read-only at the provider; the hub refreshes the stored details of sessions already linked to that pull request and republishes their snapshots",
+    "pr.checkLog": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); check is an id or name only matched against the failed checks of the pull request's last commit, before and lines are bounded numbers. The end of that check's log is read as the signed-in user, masked and cut; the user's own gh/az CLI credentials are sent only to the host parsed from that URL (and dropped on the redirect to the provider's log storage). Read-only",
+    "pr.rerunCheck": "an external action as the signed-in user (comparable to git.push, which starts the same checks): url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); check is an id or name only matched against the failed checks of the pull request's last commit, at most three times for each check and commit; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.threads": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the pull request's comment threads are read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. Read-only",
     "pr.search": "cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it to find the repository; query is reduced by PrQuery::parse to a number or title words with no provider search qualifiers, limit is 1-50; the provider API on the repository's own host is read as the signed-in user with the user's own gh/az CLI credentials for that host alone. Read-only",
     "pr.inbox": "projects is a list of absolute folder strings (non-absolute ones are ignored, at most 300 together with config.yaml's own projects); each only selects a directory in which git runs pr.detect's fixed read-only commands, the same ambient path authority as git.status. The provider queries are hub-built for the signed-in user and hits outside those folders' repositories are dropped; the user's own gh/az CLI credentials are sent only to those remotes' hosts. Read-only",
@@ -255,6 +257,7 @@
     "browser.watch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; takes a lease for the calling connection, width/height/scale are bounded numbers",
     "browser.unwatch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; ends the calling connection's lease",
     "browser.input": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input",
+    "browser.pick": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; x and y are finite numbers, picture a strict boolean; reads the element there with a script of the hub's own, in a world the page's scripts cannot reach, and answers bounded text without what password fields hold",
     "browser.decideSite": "the server owner's in person (bus owner gate, auth::PERSONAL_METHODS), and besides that only a paired device's the owner has given the right to answer for sites (auth::Record::decides, read from the stored record for each call; off for every device until remote.setSiteApprovals), which may not remember an answer nor answer for the owner's own browser: sessionId selects a browser the hub holds in memory; id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded",
     "browser.forgetSite": "the server owner's alone (bus owner gate): site is only compared with the stored answers and removed",
     "browser.end": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it",
@@ -1249,6 +1252,18 @@
         "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
       }
     },
+    "pr.checkLog": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "pr.rerunCheck": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
     "pr.threads": {
       "url": {
         "kind": "url",
@@ -1422,6 +1437,10 @@
       }
     },
     "launch.models": {
+      "test": {
+        "kind": "inert",
+        "reason": "starts the configured ACP agent acpAgent names now instead of answering from the cache, and quotes its stderr when it does not answer. Refused to anyone but the hub's owner; the command, arguments and environment still come from the config"
+      },
       "profileId": {
         "kind": "id",
         "reason": "names a stored launch profile whose account's model list to read. An unknown id lists the default login's models; the reply carries model ids and names, never the profile's folder, arguments or environment"
@@ -1550,6 +1569,12 @@
       }
     },
     "browser.input": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.pick": {
       "sessionId": {
         "kind": "id",
         "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"

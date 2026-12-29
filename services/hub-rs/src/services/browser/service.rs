@@ -2,7 +2,7 @@
 //! Chromium reports, live frames, and who watches.
 use super::{
     cdp::{self, Cdp},
-    chromium, recordings,
+    chromium, pick, recordings,
     sites::{self, Own, Verdict},
     world::{Admission, Browser, Held, Running, Tab, Viewport, World, YOU, refusal},
 };
@@ -94,6 +94,8 @@ struct Shot {
 pub struct Browsers {
     pub(super) host: Host,
     pub(super) sites: sites::Store,
+    /// The boards this hub shows, set once it has opened them.
+    pub(super) boards: std::sync::OnceLock<Arc<crate::services::boards::Boards>>,
     world: Mutex<World>,
     /// What no page may reach, as Chromium was last started with.
     own: Mutex<Option<Arc<Own>>>,
@@ -133,6 +135,7 @@ impl Browsers {
             .map(|directory| directory.join("browser-sites.json"));
         Arc::new(Self {
             sites: sites::Store::open(path),
+            boards: Default::default(),
             host,
             world: Mutex::new(World::default()),
             own: Mutex::new(None),
@@ -713,6 +716,7 @@ impl Browsers {
             let mut world = self.world();
             let browser = world.browsers.get_mut(key)?;
             let context = browser.context.take();
+            browser.typed = Default::default();
             if context.is_some() {
                 browser.reset();
             }
@@ -819,6 +823,8 @@ impl Browsers {
                 json!({"enabled": true})
             ),
             on("Emulation.setDeviceMetricsOverride", metrics(viewport)),
+            on("Runtime.addBinding", pick::listen()),
+            on("Page.addScriptToEvaluateOnNewDocument", pick::remember()),
             on("Runtime.runIfWaitingForDebugger", json!({})),
         )?;
         if popup {
@@ -1178,6 +1184,12 @@ impl Browsers {
                 if let Some(entry) = super::page::console_entry(&method, &params) {
                     tab.console.push(entry);
                 }
+                return;
+            }
+            "Runtime.bindingCalled" if params["name"] == pick::TYPED => {
+                browser
+                    .typed
+                    .hear(params["payload"].as_str().unwrap_or_default());
                 return;
             }
             "Network.requestWillBeSent" => {

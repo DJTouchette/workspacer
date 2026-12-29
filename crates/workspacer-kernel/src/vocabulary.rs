@@ -232,6 +232,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FEDERATION_RESUME_PEER,
     methods::FS_COMPARE_WRITE,
     methods::PR_COMMENT,
+    methods::PR_RERUN_CHECK,
     methods::SESSIONS_LINK_PULL_REQUEST,
     methods::SESSIONS_REFERENCES,
     methods::SESSIONS_ATTACH_REFERENCE,
@@ -249,6 +250,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PR_PROVIDERS,
     methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
+    methods::PR_CHECK_LOG,
     methods::PR_SEARCH,
     methods::PR_INBOX,
     methods::PR_SUBMIT_REVIEW,
@@ -290,6 +292,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BROWSER_WATCH,
     methods::BROWSER_UNWATCH,
     methods::BROWSER_INPUT,
+    methods::BROWSER_PICK,
     methods::BROWSER_DECIDE_SITE,
     methods::BROWSER_FORGET_SITE,
     methods::BROWSER_END,
@@ -813,6 +816,8 @@ pub mod methods {
     pub const FS_COMPARE_WRITE: &str = "fs.compareWrite";
     /// `pr.comment`
     pub const PR_COMMENT: &str = "pr.comment";
+    /// `pr.rerunCheck`
+    pub const PR_RERUN_CHECK: &str = "pr.rerunCheck";
     /// `sessions.linkPullRequest`
     pub const SESSIONS_LINK_PULL_REQUEST: &str = "sessions.linkPullRequest";
     /// `sessions.references`
@@ -847,6 +852,8 @@ pub mod methods {
     pub const SESSIONS_PULL_REQUEST: &str = "sessions.pullRequest";
     /// `pr.threads`
     pub const PR_THREADS: &str = "pr.threads";
+    /// `pr.checkLog`
+    pub const PR_CHECK_LOG: &str = "pr.checkLog";
     /// `pr.search`
     pub const PR_SEARCH: &str = "pr.search";
     /// `pr.inbox`
@@ -929,6 +936,8 @@ pub mod methods {
     pub const BROWSER_UNWATCH: &str = "browser.unwatch";
     /// `browser.input`
     pub const BROWSER_INPUT: &str = "browser.input";
+    /// `browser.pick`
+    pub const BROWSER_PICK: &str = "browser.pick";
     /// `browser.decideSite`
     pub const BROWSER_DECIDE_SITE: &str = "browser.decideSite";
     /// `browser.forgetSite`

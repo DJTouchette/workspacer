@@ -455,7 +455,6 @@ pub(crate) struct ControllerLoop {
     pub(crate) browsers: crate::browser::browser_controller::Browsers,
     pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
-    pub(crate) retired_shells: BTreeSet<String>,
     pub(crate) shell_generation: u64,
     /// When this connection came up, and which first replies since then have
     /// been logged, so the native log shows how long the window waited.
@@ -551,7 +550,6 @@ impl ControllerLoop {
             transcript_epoch: 0,
             browsers: Default::default(),
             shells: BTreeMap::new(),
-            retired_shells: BTreeSet::new(),
             shell_generation: 0,
             connected_at: Instant::now(),
             first_replies: BTreeSet::new(),
@@ -1571,11 +1569,19 @@ impl ControllerLoop {
                     error: error.as_deref(),
                 };
                 let follow_up = request.apply(&settled, &mut self.view);
+                let agents_saved = settled.error.is_none()
+                    && matches!(&request, crate::requests::ContextRequest::Shell(
+                        ShellRequest::HubSettings { set: Some(change) }) if change.acp.is_some());
                 if let Some(slot) = self.view.slot_mut(key) {
                     slot.finish(number, request, &value, error);
                 }
                 if key == "claude-profiles" {
                     self.default_account_read();
+                }
+                // The model menu lists the hub's ACP agents.
+                if agents_saved {
+                    self.view.shell.acp_saves += 1;
+                    self.fetch_installed();
                 }
                 // A read about a launch confirmed meanwhile waited for this.
                 if self
