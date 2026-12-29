@@ -588,6 +588,19 @@ body.kb .transcript.has-nav { padding-bottom: calc(var(--dock-h, 160px) + 12px);
 .diff { font-family: var(--wks-font-mono); font-size: 12px; line-height: 1.55; background: var(--wks-code-block); border: 1px solid var(--wks-border); border-radius: 12px; padding: 8px 0; max-height: 70vh; white-space: pre; overflow: auto; }
 .diff > div { padding: 0 12px; } .diff .add { background: color-mix(in srgb, var(--wks-success) 14%, transparent); color: var(--wks-text); }
 .diff .del { background: color-mix(in srgb, var(--wks-error) 14%, transparent); color: var(--wks-text); } .diff .hunk { color: var(--wks-accent); }
+/* Changes a phone with Full control may stage and commit (views/commit.js). */
+.sheet .chglist { max-height: 40vh; flex-shrink: 1; min-height: 108px; }
+.tasklist .tk.chg { padding: 0; gap: 0; }
+.chg .stagebox { width: 48px; min-height: 52px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.chg .stagebox i { width: 22px; height: 22px; border-radius: 7px; border: 2px solid var(--wks-muted); display: flex; align-items: center; justify-content: center; color: var(--wks-on-primary); }
+.chg .stagebox[aria-checked="true"] i, .chg .stagebox[aria-checked="mixed"] i { background: var(--wks-primary); border-color: var(--wks-primary); }
+.chg .stagebox[aria-checked="mixed"] i::after { content: ""; width: 10px; height: 2px; border-radius: 1px; background: var(--wks-on-primary); }
+.chg .stagebox:disabled { opacity: .45; }
+.chg .chgfile { flex: 1; min-width: 0; min-height: 52px; padding: 9px 12px 9px 0; display: flex; align-items: center; gap: 10px; }
+.chgbulk { display: flex; align-items: center; gap: 8px; }
+.chgbulk:empty { display: none; }
+.chgdo { display: flex; flex-direction: column; gap: 8px; }
+.says { overflow-wrap: anywhere; white-space: pre-wrap; }
 /* The expanded island = the session menu (spring SHAPE ≈ 0.36/0.72). */
 .islandx { position: absolute; top: calc(var(--safe-t) + 6px); left: 12px; right: 12px; z-index: 2; border-radius: 26px; background: var(--wks-surface); border: 1px solid var(--wks-border);
   padding: 12px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 18px 48px color-mix(in srgb, var(--wks-shadow) calc(var(--wks-shadow-opacity) * 160%), transparent);
@@ -716,3 +729,26 @@ textarea.input { height: auto; padding: 10px 14px; line-height: 1.4; resize: non
 .tk-banner { display: flex; align-items: center; gap: 10px; margin: 0 16px 8px; padding: 0 12px; min-height: 44px; border: 1px solid var(--wks-border); border-radius: 12px; background: var(--wks-base); font-size: 14px; font-weight: 500; text-align: left; }
 .tk-banner[hidden] { display: none; }
 .tk-banner span { flex: 1; min-width: 0; }
+
+/* ── a pull request (js/views/pull.js, newpull.js) ─────────────────────── */
+.page > [data-head], .page > [data-reviews], .page > [data-threads], .page > [data-say], .page > [data-form], .page > [data-state], .page [data-left] { display: flex; flex-direction: column; gap: 12px; }
+.page a.btn { text-decoration: none; }
+.page > div:empty, .page [data-left]:empty, .page [data-note]:empty, .page [data-form][hidden] { display: none; }
+.ptitle h1.prtitle { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
+.prcard { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.prchecks { border-top: 1px solid var(--wks-border); margin: 0 -14px -12px; }
+.prchecks .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 6px 14px; font-size: 14px; text-align: left; }
+.prchecks .mi + .mi { border-top: 1px solid var(--wks-border); }
+.prchecks .tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prfold { display: flex; justify-content: space-between; align-items: center; min-height: 32px; font-weight: 600; font-size: 14px; }
+.prtext { font-size: 14px; }
+.prthread.done { opacity: .75; }
+.prsaid { display: flex; flex-direction: column; gap: 4px; }
+.prsaid + .prsaid { border-top: 1px solid var(--wks-border); padding-top: 10px; }
+.prby { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.prby .r { margin-left: auto; font-size: 12px; flex-shrink: 0; }
+.prplace { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--wks-muted); }
+.prdo { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.prline { display: flex; align-items: center; gap: 8px; }
+.prlogbox { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.prlog { flex: 1; min-height: 120px; overflow: auto; white-space: pre; }

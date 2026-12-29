@@ -30,6 +30,9 @@ export function popped() {
   if (closeTop) closeTop(); else history.back();
 }
 
+/** Go to a screen, for what is opened without the router's `ctx`. */
+export const nav = { go() {} };
+
 let sheetSeq = 0;
 let openSheet = null;
 /** Present a bottom sheet. `html` is its content (after the grab handle);
