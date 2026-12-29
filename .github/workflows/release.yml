@@ -786,7 +786,7 @@ jobs:
           # Its hub as a launch agent of the runner's.
           export SHELL=/bin/zsh
           echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a "$HOME/.zprofile" >>"$HOME/.bash_profile"
-          REQUIRE_AGENT=1 scripts/test-hub-service.sh "$bin/workspacer"
+          REQUIRE_AGENT=1 "$GITHUB_WORKSPACE"/scripts/test-hub-service.sh "$bin/workspacer"
       - name: Remove the signing keychain
         if: always() && needs.gate.outputs.macos_signing == 'developer-id'
         shell: bash
@@ -872,7 +872,7 @@ jobs:
           export SHELL=/bin/bash
           mkdir -p "$HOME/.local/bin"
           echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$HOME/.profile"
-          REQUIRE_AGENT=1 scripts/test-hub-service.sh "$work/prefix/bin/workspacer"
+          REQUIRE_AGENT=1 "$GITHUB_WORKSPACE"/scripts/test-hub-service.sh "$work/prefix/bin/workspacer"
           "$work/prefix/bin/wks-native-uninstall"
           test ! -e "$work/prefix/lib/workspacer-native"
           test ! -e "$work/prefix/bin/workspacer"
