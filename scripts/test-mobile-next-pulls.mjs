@@ -174,6 +174,10 @@ check('what was written since is kept', drafts.get(rkey) === 'Second thoughts' &
 drafts.delete(rkey); replies.set('pr.submitReview', () => ({ status: 'submitted' })); r.verdict = 'approve'; calls.length = 0;
 fin.reviewOf(m); await fin.submitReview(m); await fin.submitReview(m);
 check('one more tap is not a second approval', of('pr.submitReview').length === 1 && r.verdict === 'comment' && !fin.maySubmit(m), of('pr.submitReview'));
+r.verdict = 'approve'; replies.set('pr.submitReview', () => { throw new Error('timeout'); });
+const pinned = r.commit; await fin.submitReview(m);
+whole.headCommit = 'e'.repeat(40); await pulls.load(m); fin.settledByUser(m, true); r.verdict = 'approve';
+check('commits that came meanwhile are looked at first', r.commit === pinned && fin.movedTo(m) === 'e'.repeat(40) && !fin.maySubmit(m), r);
 replies.set('pr.merge', () => ({ status: 'scheduled' })); await fin.finish(m, { ...fin.mergeNow(m), action: 'when-ready' });
 check('what came of an order is said', !!fin.finishOf(m).note);
 await pulls.load(m);

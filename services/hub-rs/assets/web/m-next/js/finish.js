@@ -135,12 +135,13 @@ export async function checkReview(p) {
   if (id && !reviewOf(p).busy) await settle(p, 'check', { verdict: 'comment', body: '', commit: '', requestId: id, check: true });
 }
 /** It is there: its words go, unless the user wrote others since, and the next
- *  review starts anew, so that one more tap is not a second approval. */
+ *  review is a comment again, so that one more tap is not a second approval.
+ *  The commit stays: a newer one is still to be looked at first. */
 function arrived(p) {
   const key = reviewDraft(p), sent = readSent()[keyOf(p.url)] || {};
   if ((drafts.get(key) || '').trim() === (sent.body || '')) drafts.delete(key);
   remember(p, '');
-  Object.assign(p.review, { verdict: 'comment', commit: '', head: '', ask: false });
+  Object.assign(p.review, { verdict: 'comment', ask: false });
 }
 /** The user looked: it is `there`, or it is not and may be sent again. */
 export function settledByUser(p, there) {
