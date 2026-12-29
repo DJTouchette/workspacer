@@ -398,6 +398,13 @@ request service or a ticket service.
   side in the `auth.rs` test. The head is read right before posting and the
   commit is pinned in the request; a lost answer is `uncertain` and nothing
   retries. There is no MCP tool.
+- `pr.merge` and `pr.markReady` (`pull_requests/merge.rs`) follow the same
+  rules through the shared `pull_requests/once.rs`; put a new write that speaks
+  for the user there too. GitHub's `mergePullRequest` lets an administrator
+  past branch protection without a word, so the hub reads `mergeStateStatus`
+  first and refuses anything but a clean (or, once shown, unstable) state.
+  `enablePullRequestAutoMerge` also enters a merge queue. After a lost answer
+  the state is read again, never the request sent again.
 - `launch.spawn {reviewPullRequest:{url,provider?}}` checks out the head
   (`refs/pull/N/head`; the source branch, or the fork's, on Azure DevOps)
   under a dedicated ref and a `wks/` branch. The link with the role `review`

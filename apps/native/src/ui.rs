@@ -740,6 +740,7 @@ pub struct Workspace {
     pr: pull_request::PrUi,
     pr_diff: pr_diff::PrDiffUi,
     reviews: workspace::pr_inbox::ReviewsUi,
+    merges: workspace::pr_merge::MergeUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
     /// Session details' Tickets & links card.
@@ -1315,6 +1316,7 @@ impl Workspace {
             pr_diff: Default::default(),
             session_refs,
             reviews,
+            merges: Default::default(),
             tickets: Default::default(),
             refs: Default::default(),
             omni,

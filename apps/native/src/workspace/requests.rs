@@ -9,6 +9,7 @@ use crate::wire::backend::Backend;
 use crate::wire::dto::decode::Ack;
 use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
 use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::pr_merge::Order;
 use crate::workspace::pr_review::Submit;
 use crate::workspace::pull_requests::Target;
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
@@ -232,6 +233,9 @@ pub enum Request {
     /// Send the user's review (`pr.submitReview`). Never superseded, and
     /// never sent twice: a lost answer is reported as one.
     PrSubmitReview(Submit),
+    /// Merge it or end its draft (`pr.merge`, `pr.markReady`), as the user;
+    /// sent like a review.
+    PrMerge(Order),
     /// The open pull request for the branch checked out in `cwd`
     /// (`pr.forBranch`): what the Pull request page offers to link.
     PrForBranch {
@@ -501,6 +505,7 @@ impl Policy for Request {
             | Self::PrDiff(_)
             | Self::PrInbox { .. }
             | Self::PrSubmitReview(_)
+            | Self::PrMerge(_)
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
@@ -562,6 +567,7 @@ impl Policy for Request {
             Self::PrDiff(_) => "pr-diff",
             Self::PrInbox { .. } => "pr-inbox",
             Self::PrSubmitReview(_) => "pr-submit-review",
+            Self::PrMerge(_) => "pr-merge",
             Self::PrForBranch { .. } => "pr-branch",
             Self::PrLink { .. } => "pr-link",
             Self::AttachReference { .. } => "reference-attach",
@@ -627,6 +633,7 @@ impl Policy for Request {
                 | Self::SetReferenceNotify { .. }
                 | Self::PrAction(_)
                 | Self::PrSubmitReview(_)
+                | Self::PrMerge(_)
                 | Self::PrCreate(_)
                 | Self::Git(_)
                 | Self::WorktreeRestore { .. }
@@ -652,6 +659,7 @@ impl Policy for Request {
             Self::PrDiff(_) => Some(methods::PR_DIFF),
             Self::PrInbox { .. } => Some(methods::PR_INBOX),
             Self::PrSubmitReview(_) => Some(methods::PR_SUBMIT_REVIEW),
+            Self::PrMerge(order) => Some(order.method()),
             Self::PrForBranch { .. } | Self::ReviewPrBranch { .. } => Some(methods::PR_FOR_BRANCH),
             Self::PrDraft { .. } | Self::PrWrite { .. } => Some(methods::PR_DRAFT),
             Self::PrCreate(_) => Some(methods::PR_CREATE),
@@ -877,7 +885,12 @@ impl Request {
                     .call(methods::PR_INBOX, json!({"projects":projects}))
                     .await
             }
-            Self::PrSubmitReview(review) => backend.submit_review(review.params()).await,
+            Self::PrSubmitReview(review) => {
+                backend
+                    .send_as_user(methods::PR_SUBMIT_REVIEW, review.params())
+                    .await
+            }
+            Self::PrMerge(order) => backend.send_as_user(order.method(), order.params()).await,
             Self::PrDraft { cwd } => backend.call(methods::PR_DRAFT, json!({"cwd":cwd})).await,
             Self::PrWrite { cwd, base } => {
                 let mut params = json!({"cwd":cwd,"generate":true});

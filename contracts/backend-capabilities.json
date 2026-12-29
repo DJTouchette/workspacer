@@ -230,6 +230,8 @@
     "pr.search",
     "pr.inbox",
     "pr.submitReview",
+    "pr.merge",
+    "pr.markReady",
     "tickets.providers",
     "tickets.mine",
     "tickets.search",
@@ -594,6 +596,14 @@
     "pr.submitReview": {
       "authority": "app.diagnose",
       "reason": "Rust pull-request review, owner only: an approval can let a change through, so it is in desktop-service-methods.json's ownerMethods and the handler checks the caller again (authenticated host, trusted, operator scope, no plugin); session tokens, plugins, jobs and paired devices are refused. url is parsed into host/owner/repository/number, verdict is the closed enum approve|request-changes|comment, body is inert text of at most 65536 characters, commit is a full object id compared with the pull request's current head before anything is sent, requestId deduplicates. Sent once and never retried after it may have been carried out. Credentials come from the user's own gh/az CLI sign-in and are sent only to that host."
+    },
+    "pr.merge": {
+      "authority": "app.diagnose",
+      "reason": "Rust pull-request merge, owner only: it is in desktop-service-methods.json's ownerMethods and the handler checks the caller again (authenticated host, trusted, operator scope, no plugin); session tokens, plugins, jobs and paired devices are refused. url is parsed into host/owner/repository/number, commit is a full object id compared with the pull request's current head before anything is sent, requestId deduplicates. Sent once and never retried after it may have been carried out. Credentials come from the user's own gh/az CLI sign-in and are sent only to that host. action is the closed enum now|when-ready|cancel, method the closed enum merge|squash|rebase and one the repository and the target branch allow, overChecks a boolean, target a branch name only compared with the one the pull request goes into. A merge the branch's rules do not allow yet is refused even where the user could bypass them."
+    },
+    "pr.markReady": {
+      "authority": "app.diagnose",
+      "reason": "Rust pull-request draft made ready for review, owner only: it is in desktop-service-methods.json's ownerMethods and the handler checks the caller again (authenticated host, trusted, operator scope, no plugin); session tokens, plugins, jobs and paired devices are refused. url is parsed into host/owner/repository/number, commit is a full object id compared with the pull request's current head before anything is sent, requestId deduplicates. Sent once and never retried after it may have been carried out. Credentials come from the user's own gh/az CLI sign-in and are sent only to that host."
     },
     "tickets.providers": {
       "authority": "launch.providers",
