@@ -91,6 +91,8 @@ pub struct SessionsState {
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `roster`.
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
+    /// Shells that ended or were replaced. Ids are never used again.
+    pub ended_shells: Arc<std::collections::BTreeSet<String>>,
     /// Shell output waiting for the window (shared, not snapshotted).
     pub terminal_feed: Arc<terminal::Feed>,
     /// The latest "hide ended sessions": which sessions the hub hid.

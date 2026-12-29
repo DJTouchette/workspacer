@@ -37,6 +37,8 @@ on:
       - 'packaging/**'
       - 'scripts/smoke-server-bundle.py'
       - 'scripts/test-aur-package.sh'
+      - 'scripts/test-hub-service.sh'
+      - 'services/hub-rs/src/cli/service/**'
       - 'scripts/write-build-stamp.sh'
       - 'services/claudemon/Cargo.toml'
       - 'services/hub-rs/Cargo.toml'
@@ -781,6 +783,10 @@ jobs:
           bin=$(mktemp -d)
           "$app/Contents/MacOS/workspacer" install-cli --dir "$bin"
           test "$("$bin/workspacer" --version)" = "workspacer $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$app/Contents/Resources/build-stamp.json")"
+          # Its hub as a launch agent of the runner's.
+          export SHELL=/bin/zsh
+          echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a "$HOME/.zprofile" >>"$HOME/.bash_profile"
+          REQUIRE_AGENT=1 "$GITHUB_WORKSPACE"/scripts/test-hub-service.sh "$bin/workspacer"
       - name: Remove the signing keychain
         if: always() && needs.gate.outputs.macos_signing == 'developer-id'
         shell: bash
@@ -860,6 +866,13 @@ jobs:
           test "$("$work/prefix/bin/workspacer" --version)" = "workspacer $version"
           bash -n "$work/prefix/share/bash-completion/completions/workspacer"
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['platform']=='linux-${{ matrix.arch }}', d; print(d)" "$work/prefix/lib/workspacer-native/build-stamp.json"
+          # Its hub as a service of the runner's own systemd.
+          sudo loginctl enable-linger "$USER"
+          for _ in $(seq 20); do [ ! -S "/run/user/$(id -u)/systemd/private" ] || break; sleep 1; done
+          export SHELL=/bin/bash
+          mkdir -p "$HOME/.local/bin"
+          echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$HOME/.profile"
+          REQUIRE_AGENT=1 "$GITHUB_WORKSPACE"/scripts/test-hub-service.sh "$work/prefix/bin/workspacer"
           "$work/prefix/bin/wks-native-uninstall"
           test ! -e "$work/prefix/lib/workspacer-native"
           test ! -e "$work/prefix/bin/workspacer"

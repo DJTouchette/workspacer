@@ -224,6 +224,8 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("launch.handoffSummaryBrief", 150),
         ("app.diagnose", 120),
         ("pr.submitReview", 120),
+        ("pr.merge", 120),
+        ("pr.markReady", 120),
         ("pr.inbox", 60),
         ("pr.create", 420),
         ("pr.draft", 90),

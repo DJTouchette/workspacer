@@ -58,6 +58,7 @@ session, under the agent's own credential.
 | `resume AGENT [TEXT…]` | Start a paused or ended agent again on its own settings; `--wait` prints the reply |
 | `serve --detach` / `shutdown` | Start and stop the background hub |
 | `link-app` | Show the background hub's agents in the desktop app |
+| `service install\|start\|stop\|restart\|status\|remove` | Keep the desktop app's own hub running with the app closed. See [hub-service.md](hub-service.md) |
 
 `wait` is separate from `run --wait` because parallel work starts first and is
 waited for later. `deny` is a command rather than a flag so that a mistyped
@@ -73,7 +74,7 @@ One rule decides, and every command uses it, `status`, `jobs`, `fleet`, `token` 
    the hub's `https`, `http`, `wss` or `ws` address; `/bus` may be left out.
 2. Inside an agent's session: the hub that runs that session.
 3. The hub on `127.0.0.1:7895`, with the credential in the Workspacer config folder.
-4. The desktop app's hub, if the app is running. If a background hub was started and
+4. The desktop app's hub, if the app is running or `workspacer service` runs it. If a background hub was started and
    has stopped answering, the CLI says so on stderr and names the command that starts
    it, because the app's agents are other ones.
 5. Otherwise there is none.
@@ -111,8 +112,9 @@ starting a hub there would drop every paired device. `serve`, `serve --detach` a
 accepts a new identity. The files the desktop app and `wks-tui` keep in the same
 folder, such as their window settings, are no sign of a lost hub.
 
-For a hub that survives reboots, let the service manager own `serve` in the
-foreground:
+With the desktop app on the machine, [`workspacer service install`](hub-service.md) keeps
+the app's own hub running, through reboots too. For a hub that survives reboots on a
+machine without the app, let the service manager own `serve` in the foreground:
 
 ```ini
 # ~/.config/systemd/user/workspacer.service
@@ -137,6 +139,10 @@ line.
 ### With the desktop app
 
 The app runs its own hub, and stops its agents when it quits.
+
+- **With `workspacer service install`.** The app's hub is a service: `run` uses it,
+  the agent is in the app, and quitting the app stops nothing. The rest of this
+  section is about doing without it.
 
 - **App open, no other hub.** `run` uses the app's hub, so the agent appears in the
   app at once. The CLI warns that quitting the app pauses it.
@@ -293,4 +299,5 @@ option; `workspacer run --worktree` from cron or a systemd timer does.
 - Attaching a terminal to a session (`wks-tui` does this).
 - Agents on linked machines: `ps` lists one hub; use `--hub`.
 - Images, references and reviews of pull requests, which the apps offer.
-- Generating the systemd unit: paths and `PATH` differ too much to guess.
+- Generating a systemd unit for `serve`: paths and `PATH` differ too much to guess.
+  `workspacer service` writes one for the desktop app's hub, whose paths are known.

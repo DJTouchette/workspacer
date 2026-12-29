@@ -33,6 +33,10 @@ const START_BUDGET: Duration = Duration::from_secs(60);
 /// `serve` gives its agents time to stop in order.
 const STOP_BUDGET: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
+/// What a stop request says when the agents are to be left running.
+const KEEP_AGENTS: &str = "keep-agents";
+/// And when the service manager is to start the next hub.
+const RESTART: &str = "restart";
 
 fn file(config: &Path, kind: &str) -> PathBuf {
     config.join(format!("background-hub.{kind}"))
@@ -53,6 +57,12 @@ fn open_lock(path: &Path) -> Result<File> {
 pub(super) struct Recorded {
     pub pid: u32,
     pub bus_url: String,
+    /// The release it is, and the program (with what goes before the
+    /// subcommand) that starts what is installed there now.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub program: Vec<PathBuf>,
 }
 impl Recorded {
     /// The background hub of `config`, only while it runs.
@@ -105,6 +115,8 @@ impl Presence {
         let recorded = Recorded {
             pid: std::process::id(),
             bus_url,
+            version: crate::version::current().to_owned(),
+            program: super::install::program()?,
         };
         atomic_json(&file(config, "json"), &json!(recorded), true)?;
         Ok(Self {
@@ -112,13 +124,19 @@ impl Presence {
             _lock: lock,
         })
     }
-    /// Resolves when `shutdown` asks.
-    pub async fn asked_to_stop(&self) {
+    /// Resolves when `shutdown` asks. A restart asks for the agents to be left
+    /// running, for the next hub to pick up.
+    /// Returns whether it is to be started again.
+    pub async fn asked_to_stop(&self) -> bool {
         let request = file(&self.config, "stop");
         loop {
             tokio::time::sleep(POLL * 2).await;
-            if request.exists() {
-                return;
+            if let Ok(asked) = std::fs::read_to_string(&request) {
+                let again = asked == RESTART;
+                if again || asked == KEEP_AGENTS {
+                    claudemon::agent_shim::set_detach_on_shutdown(true);
+                }
+                return again;
             }
         }
     }
@@ -355,10 +373,26 @@ pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Writ
             },
         ));
     };
+    ask_to_stop(&config, &hub, args.credential()?, force).await?;
+    if args.json {
+        super::print_json(out, &json!({"ok":true,"pid":hub.pid}))?;
+    } else {
+        writeln!(out, "Background hub stopped")?;
+    }
+    Ok(0)
+}
+
+/// Stop `hub` and its agents, unless some are working and it is not `force`d.
+pub(super) async fn ask_to_stop(
+    config: &Path,
+    hub: &Recorded,
+    token: String,
+    force: bool,
+) -> Result<()> {
     if !force {
         let target = Target {
             url: hub.bus_url.clone(),
-            token: args.credential()?,
+            token,
             kind: Kind::Machine,
             session: None,
         };
@@ -376,9 +410,21 @@ pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Writ
             ));
         }
     }
-    std::fs::write(file(&config, "stop"), hub.pid.to_string())?;
+    request_stop(config, hub, &hub.pid.to_string()).await
+}
+/// Stop `hub` and leave its agents running for the hub that comes next.
+pub(super) async fn stop_keeping_agents(config: &Path, hub: &Recorded) -> Result<()> {
+    request_stop(config, hub, KEEP_AGENTS).await
+}
+/// The same, and have the service manager start the next one, whatever becomes
+/// of whoever asks.
+pub(super) async fn restart(config: &Path, hub: &Recorded) -> Result<()> {
+    request_stop(config, hub, RESTART).await
+}
+async fn request_stop(config: &Path, hub: &Recorded, request: &str) -> Result<()> {
+    crate::services::platform::atomic_bytes(&file(config, "stop"), request.as_bytes(), true)?;
     let deadline = Instant::now() + STOP_BUDGET;
-    while Recorded::read(&config).is_some_and(|now| now.pid == hub.pid) {
+    while Recorded::read(config).is_some_and(|now| now.pid == hub.pid) {
         anyhow::ensure!(
             Instant::now() < deadline,
             "the background hub (pid {}) was asked to stop but is still running",
@@ -386,12 +432,7 @@ pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Writ
         );
         tokio::time::sleep(POLL).await;
     }
-    if args.json {
-        super::print_json(out, &json!({"ok":true,"pid":hub.pid}))?;
-    } else {
-        writeln!(out, "Background hub stopped")?;
-    }
-    Ok(0)
+    Ok(())
 }
 
 /// The name the desktop app lists this machine's background hub under.

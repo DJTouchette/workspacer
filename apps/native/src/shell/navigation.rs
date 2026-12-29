@@ -84,7 +84,7 @@ pub fn portrait_dock_share(share: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Device-local typography; empty families select the platform default.

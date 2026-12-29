@@ -259,7 +259,12 @@ impl SettingsSection {
             group(
                 "SESSIONS",
                 HUB,
-                &["keep-awake", "prewarm-resume", "artifact-cleanup"],
+                &[
+                    "idle-pause",
+                    "keep-awake",
+                    "prewarm-resume",
+                    "artifact-cleanup",
+                ],
             ),
             group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
         ];
@@ -411,6 +416,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.open_setting(section, title, window, cx)
+        }) {
+            return;
+        }
         self.enter_settings_section(section, cx);
         self.show_screen(Screen::Settings, window, cx);
         self.settings_search
@@ -901,7 +911,11 @@ impl Workspace {
             S::General,
             "keep-running",
             "Keep running when closed",
-            "Minimize to the taskbar or Dock. Use Quit to stop the local backend.",
+            if self.extras.hub_service {
+                "Minimize to the taskbar or Dock. The hub is a service and runs either way."
+            } else {
+                "Minimize to the taskbar or Dock. Use Quit to stop the local backend."
+            },
             "background tray minimize close quit",
             Layout::Row,
             Switch::new("settings-background")
@@ -1099,6 +1113,15 @@ impl Workspace {
             "artifact cleanup worktree disk space node_modules target build dist delete reclaim prune cleanup-agents",
             Layout::Block,
             self.render_artifact_cleanup(cx),
+        ));
+        entries.push(Entry::new(
+            S::Background,
+            "idle-pause",
+            "Pause quiet sessions after",
+            "A Claude or Codex session nothing happens in stops its process to free memory, and continues with your next message. A cloud server that sleeps may pause it sooner.",
+            "idle pause shutdown minutes sleep stop quiet sessions memory never off idleShutdownMinutes",
+            Layout::Block,
+            self.render_idle_pause(cx),
         ));
         entries.push(Entry::new(
             S::Background,

@@ -18,6 +18,7 @@ const REMOTE_DESCRIPTION: &str =
     "Work the hub runs on a schedule, even while this window is closed.";
 // This app is the hub: what closing the window does decides what jobs do.
 const KEPT_DESCRIPTION: &str = "Work Workspacer runs on a schedule. Closing this window minimizes it and jobs keep running, until you quit.";
+const SERVICE_DESCRIPTION: &str = "Work Workspacer runs on a schedule. Its hub is a service, so jobs run while you are logged in, with this app open or closed.";
 const CLOSES_DESCRIPTION: &str = "Work Workspacer runs on a schedule while it is open. Closing this window stops jobs; one that came due meanwhile runs once when you open it again.";
 const JOBS_FOOTER: &str = "To add or change a job, ask any agent. What it proposes waits here, switched off, until you approve it.";
 const NO_JOBS_TITLE: &str = "No jobs yet";
@@ -38,6 +39,9 @@ impl Workspace {
     /// The newest list the hub returned, from a read or from a write (which
     /// answers with the refreshed list).
     pub(in crate::ui) fn jobs_description(&self) -> &'static str {
+        if self.extras.hub_service {
+            return SERVICE_DESCRIPTION;
+        }
         match (self.extras.local_paths, self.settings.keep_running) {
             (false, _) => REMOTE_DESCRIPTION,
             (true, true) => KEPT_DESCRIPTION,
@@ -64,7 +68,7 @@ impl Workspace {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !self.extras.local_paths {
+        if !self.extras.local_paths || self.extras.hub_service {
             return None;
         }
         let p = self.palette();

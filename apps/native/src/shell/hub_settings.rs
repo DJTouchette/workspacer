@@ -148,6 +148,7 @@ pub fn hub_settings(config: &Value) -> Value {
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
+        "idlePauseMinutes": idle_pause_minutes(config),
         // Off unless exactly true, like the hub's `prewarm_resume`.
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
         // Likewise, like the hub's `keep_awake::enabled`.
@@ -222,6 +223,25 @@ pub fn hub_settings(config: &Value) -> Value {
     })
 }
 
+/// Idle times after which a quiet session is paused, as Settings offers them
+/// (`sessions.idleShutdownMinutes`, 0 being off), and the hub's default.
+pub const IDLE_PAUSE_MINUTES: [u64; 6] = [0, 5, 15, 30, 60, 240];
+pub const DEFAULT_IDLE_PAUSE_MINUTES: u64 = 30;
+
+/// Read as the hub's `idle_shutdown_after` does.
+fn idle_pause_minutes(config: &Value) -> u64 {
+    let minutes = &config["sessions"]["idleShutdownMinutes"];
+    minutes
+        .as_u64()
+        .or_else(|| {
+            minutes
+                .as_f64()
+                .filter(|m| *m >= 0.)
+                .map(|m| m.round() as u64)
+        })
+        .unwrap_or(DEFAULT_IDLE_PAUSE_MINUTES)
+}
+
 /// How long recordings may be kept, as Settings offers it.
 pub const BROWSER_KEEP_DAYS: [u64; 4] = [1, 7, 30, 90];
 
@@ -246,6 +266,9 @@ pub struct HubSettings {
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
+    /// `sessions.idleShutdownMinutes`: how long a quiet session keeps its
+    /// process (0: until it is stopped).
+    pub idle_pause_minutes: u64,
     /// `sessions.prewarmResume`: opening a paused Claude session starts its
     /// CLI ahead of the message that resumes it.
     pub prewarm_resume: bool,
@@ -420,6 +443,7 @@ mod tests {
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
+                "idlePauseMinutes": 30,
                 "prewarmResume": false,
                 "keepAwake": false,
                 "promptSuggestions": false,
@@ -541,6 +565,15 @@ mod tests {
         for (value, on) in [(json!(true), true), (json!("true"), false)] {
             let read = hub_settings(&json!({"browser": {"allowAllSites": value}}));
             assert_eq!(read["browserAllowAllSites"], on);
+        }
+        for (value, minutes) in [
+            (json!(0), 0),
+            (json!(12.6), 13),
+            (json!(-3), 30),
+            (json!("soon"), 30),
+        ] {
+            let read = hub_settings(&json!({"sessions": {"idleShutdownMinutes": value}}));
+            assert_eq!(read["idlePauseMinutes"], minutes);
         }
         for (value, on) in [(json!(true), true), (json!("true"), false)] {
             let read = hub_settings(&json!({"agents": {"keepAwake": value}}));

@@ -10,7 +10,10 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::Value;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// The desktop app's data folders (`apps/native/src/shell/data_dir.rs`), the
 /// current name first.
@@ -58,6 +61,8 @@ pub(super) enum Kind {
     Machine,
     /// The desktop app's own hub: it stops its agents when the app quits.
     Desktop,
+    /// The desktop app's hub, run by `workspacer service`: it outlives the app.
+    Service,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +196,13 @@ pub(super) fn named(args: &CommandLine) -> Result<Option<String>> {
         .then(|| format!("ws://{}/bus", args.authority(args.hub_port))))
 }
 
+/// The desktop app's data folder, by its current name.
+pub(super) fn desktop_folder() -> Option<PathBuf> {
+    let base = directories::BaseDirs::new()?;
+    let folder = base.data_local_dir().join(DESKTOP_FOLDERS[0]);
+    // As the app names it.
+    Some(folder.canonicalize().unwrap_or(folder))
+}
 /// The desktop app's config folder, when the app has run on this machine.
 pub(super) fn desktop_config() -> Option<PathBuf> {
     let base = directories::BaseDirs::new()?;
@@ -199,18 +211,39 @@ pub(super) fn desktop_config() -> Option<PathBuf> {
         .map(|folder| base.data_local_dir().join(folder).join("config"))
         .find(|config| config.join("remote-token").is_file())
 }
+/// Where the open app's hub listens, which may be a stand-in for its own
+/// `hub-port`. Believed only while the app's window port answers: a stand-in
+/// is soon somebody else's, who must not be sent the credential.
+fn running_port(config: &Path) -> Option<u16> {
+    let port = |file: PathBuf, key: &str| {
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        u16::try_from(record[key].as_u64()?).ok()
+    };
+    let window = port(config.parent()?.join("instance.json"), "port")?;
+    std::net::TcpStream::connect_timeout(
+        &(std::net::Ipv4Addr::LOCALHOST, window).into(),
+        std::time::Duration::from_millis(500),
+    )
+    .ok()?;
+    port(config.join("running-ports.json"), "hub")
+}
 /// The running desktop app's hub: the port and credential it recorded, if
 /// they still answer.
 pub(super) async fn desktop() -> Option<Target> {
     let config = desktop_config()?;
     let read = |name: &str| std::fs::read_to_string(config.join(name)).ok();
-    let port: u16 = read("hub-port")?.trim().parse().ok()?;
     let token = read("remote-token")?.trim().to_owned();
-    let url = format!("ws://{DEFAULT_HOST}:{port}/bus");
+    let (url, kind) = match super::background::Recorded::read(&config) {
+        Some(service) => (service.bus_url, Kind::Service),
+        None => {
+            let port = running_port(&config).or_else(|| read("hub-port")?.trim().parse().ok())?;
+            (format!("ws://{DEFAULT_HOST}:{port}/bus"), Kind::Desktop)
+        }
+    };
     (probe(&url, &token).await == Answer::Ready).then_some(Target {
         url,
         token,
-        kind: Kind::Desktop,
+        kind,
         session: None,
     })
 }

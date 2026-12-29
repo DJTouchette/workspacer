@@ -595,7 +595,7 @@ pub(super) async fn run(
             None => std::future::pending().await,
         }
     };
-    tokio::select! {result=&mut shutdown_signal=>result,result=&mut parent_signal=>result,result=ended=>result,result=watch=>result,()=asked=>Ok(())}
+    tokio::select! {result=&mut shutdown_signal=>result,result=&mut parent_signal=>result,result=ended=>result,result=watch=>result,_=asked=>Ok(())}
     }.await;
     let cleanup =
         tokio::select! {result=backend.shutdown()=>result,_=signal()=>std::process::exit(130)};
@@ -605,7 +605,7 @@ pub(super) async fn run(
     result.and(cleanup)?;
     Ok(0)
 }
-async fn signal() -> Result<()> {
+pub(super) async fn signal() -> Result<()> {
     #[cfg(unix)]
     {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

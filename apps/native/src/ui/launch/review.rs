@@ -53,6 +53,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = (item.clone(), details.cloned());
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.start_pr_review(&asked.0, asked.1.as_ref(), window, cx)
+        }) {
+            return;
+        }
         if !self.can_start_review() {
             return;
         }

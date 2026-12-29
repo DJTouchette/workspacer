@@ -458,6 +458,11 @@ impl Workspace {
 
     /// The Tickets page at its list, where every proposal is.
     pub(in crate::ui) fn show_proposals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.show_proposals(window, cx)
+        }) {
+            return;
+        }
         self.tickets.selected = None;
         self.tickets.back.clear();
         if let Some(form) = &mut self.tickets.writes.create {
