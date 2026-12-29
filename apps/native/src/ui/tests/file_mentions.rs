@@ -253,12 +253,15 @@ fn files_are_found_where_the_session_runs(cx: &mut TestAppContext) {
         asked(&mut commands),
         [(Some("studio".into()), "/there".into(), "m".into(), false)]
     );
-    // The palette offers none: they could not be opened here.
+    // The palette finds them there too, and opens one read-only.
     visual.simulate_keystrokes("ctrl-k");
     refresh(&mut visual);
     visual.simulate_input("main");
     pause(&mut visual);
-    assert!(asked(&mut commands).is_empty());
+    assert_eq!(
+        asked(&mut commands),
+        [(None, "hub:studio//there".into(), "main".into(), true)]
+    );
     visual.simulate_keystrokes("escape");
 
     let mut view = state("a");

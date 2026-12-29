@@ -1306,9 +1306,9 @@ impl Workspace {
             .gap(px(2.))
             .flex_shrink_0()
             .children((fits > 0 && !counted).then(|| {
-                self.icon_button("open-changes", here("Changes"), IconName::Replace, local)
+                self.icon_button("open-changes", "Changes", IconName::Replace, selected)
                     .debug_selector(|| "open-changes".into())
-                    .when(local, |d| {
+                    .when(selected, |d| {
                         d.on_click(cx.listener(move |this, event, window, cx| {
                             if !(floating || this.title_action_allowed(event)) {
                                 return;
@@ -1320,12 +1320,12 @@ impl Workspace {
             .children((fits > 1).then(|| {
                 self.icon_button(
                     "open-editor",
-                    here("Files and editor (Ctrl+Shift+E)"),
+                    "Files and editor (Ctrl+Shift+E)",
                     IconName::FolderOpen,
-                    local,
+                    selected,
                 )
                 .debug_selector(|| "open-editor".into())
-                .when(local, |d| {
+                .when(selected, |d| {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.open_selected_editor(window, cx)
