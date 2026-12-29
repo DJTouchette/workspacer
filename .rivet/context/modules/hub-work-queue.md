@@ -12,6 +12,7 @@ related_paths:
   - "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
   - "services/hub-rs/src/services/scheduling/work_queue/tests.rs"
   - "services/hub-rs/src/services/scheduling/host_resources.rs"
+  - "services/hub-rs/src/services/scheduling/overload.rs"
   - "services/hub-rs/src/services/scheduling/jobs.rs"
   - "services/hub-rs/src/federation.rs"
   - "services/hub-rs/src/mcp/hosts.rs"
@@ -90,6 +91,14 @@ need an always-open gate set.
 `sessions {live, working}` in `hosts.resources` counts every session on the
 host: read whole at start and every 60 s, kept current from
 `sessions.snapshot`. It is reported, never scored.
+
+`overload.rs` decides when the machine is overloaded and which sessions are the
+heaviest; both go out in `hosts.resources`. Its limits are fixed and apart from
+the gate's: an owner who sets `queue.maxCpuUsage` to 40 wants work to wait, not
+a warning. It only informs; nothing may stop or refuse a session because of it.
+What each session uses comes from the engine (`GET /sessions/load`, see
+`session-load`) at every sample, with a 2 s budget because admission waits
+behind it.
 
 ## When an item is finished
 

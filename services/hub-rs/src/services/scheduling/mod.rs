@@ -1,7 +1,8 @@
 //! Scheduling: when and where queued work runs.
 //!
 //! Owns **Jobs** and their **Runs**, the **Work queue** with its placement and
-//! host-resource admission gate (`host_resources`).
+//! host-resource admission gate (`host_resources`), and when a machine is
+//! overloaded (`overload`).
 //!
 //! Decision: the project-link store (`work_queue::project_links`) stays
 //! inside the work queue for now: the queue opens it beside its state.
@@ -12,6 +13,7 @@
 //! queue's host-resource sample answers Topology's `hosts.resources`.
 pub mod host_resources;
 pub mod jobs;
+pub(crate) mod overload;
 pub mod work_queue;
 
 use crate::{

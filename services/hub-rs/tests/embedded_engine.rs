@@ -27,6 +27,7 @@ async fn session_service_uses_owned_engine_without_a_go_process_or_loopback_clie
     let mut options = Options::default();
     options.engine = Some(engine_client.clone());
     options.data_dir = Some(dir.path().join("hub"));
+    options.work_queue_file = Some(dir.path().join("queue.json"));
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
     options.home_dir = Some(home);
@@ -91,6 +92,21 @@ async fn session_service_uses_owned_engine_without_a_go_process_or_loopback_clie
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The engine's word on what each session uses is in the host's resources:
+    // this session runs no process here, so none is listed.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let resources = client.call("hosts.resources", json!({})).await.unwrap();
+            assert!(resources["overload"].is_null() || resources["overload"]["since"].is_i64());
+            if resources["sessions"]["heaviest"] == json!([]) {
+                assert_eq!(resources["sessions"]["uses"]["memoryMb"], 0);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
     .await
