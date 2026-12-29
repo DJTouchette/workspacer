@@ -370,6 +370,13 @@ impl Session {
         crate::topology::federation::read_only_lookout(self.id.as_str(), self.lookout)
     }
 
+    /// The folder it runs in, keyed to its machine: what requests about its
+    /// files name ([`crate::topology::federation::place`]). `cwd` is the path
+    /// as that machine writes it, for showing.
+    pub fn folder(&self) -> String {
+        crate::topology::federation::place(self.id.as_str(), self.cwd.as_str())
+    }
+
     /// Why this session is read-only here ([`Self::read_only_here`]).
     pub fn read_only_notice(&self) -> Option<String> {
         let host = crate::topology::federation::host_of(self.id.as_str())?;

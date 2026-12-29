@@ -262,7 +262,7 @@ impl Workspace {
                         .iter()
                         .any(|was| was.id == now.id && was.working())
             })
-            .map(|session| session.cwd.to_string())
+            .map(|session| session.folder())
             .collect();
         for cwd in ended {
             self.reread_explorer(&cwd, cx);

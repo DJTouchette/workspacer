@@ -938,13 +938,9 @@ impl Workspace {
         if self.new_session && screen == Screen::Setup {
             self.extras.return_launch = true;
         }
-        // Review, handoff and pull requests work on the session's checkout,
-        // which for a linked machine's session is on that machine.
-        if matches!(
-            screen,
-            Screen::Changes | Screen::Handoff | Screen::PullRequest
-        ) && self.refuse_remote(cx)
-        {
+        // Handoff and pull requests work on the session's checkout, which for
+        // a linked machine's session is on that machine. Review reads it there.
+        if matches!(screen, Screen::Handoff | Screen::PullRequest) && self.refuse_remote(cx) {
             return;
         }
         self.show_screen(screen, window, cx);
@@ -963,7 +959,7 @@ impl Workspace {
             Screen::Hosts => self.open_hosts(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    let cwd = s.cwd.to_string();
+                    let cwd = s.folder();
                     self.open_review(&cwd, cx);
                 }
                 self.refresh_pr_lookup(cx);

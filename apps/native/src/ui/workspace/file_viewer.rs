@@ -10,6 +10,7 @@
 //! explorer beside the source lists the session's folder. Unsaved edits are
 //! never dropped silently: opening another file, closing, or a new chat link
 //! asks first, and a save refuses to overwrite a file that changed on disk.
+//! A linked machine's files are read there and never edited from here.
 use super::portrait::Dock;
 use super::workspace::project_search::{self, ProjectSearch};
 use super::*;
@@ -22,6 +23,7 @@ use wks_native::{
     conversation::links::{self, DocumentLink, FileKind, FileTarget, Link},
     requests::Slot,
     requests::WorkspaceRequest,
+    topology::federation as fed,
     workspace::files::{FilePreview, Pictures as DocumentPictures, SaveOutcome},
 };
 
@@ -266,6 +268,14 @@ impl PreviewPane {
     /// A pane with no file yet: the editor opened on its explorer.
     fn folder_only(&self) -> bool {
         self.state.number == 0
+    }
+
+    /// The linked machine the file or folder shown is on: only read here.
+    fn elsewhere(&self) -> Option<&str> {
+        fed::machine_of(
+            self.target()
+                .map_or(self.explorer.root.as_str(), |t| t.path.as_str()),
+        )
     }
 
     pub(in crate::ui) fn dirty(&self) -> bool {
@@ -813,7 +823,10 @@ impl PreviewPane {
         let (Some(editor), Some(target)) = (self.editor.clone(), self.target().cloned()) else {
             return;
         };
-        if self.saving.is_some() || (!self.dirty() && !force && self.conflict.is_none()) {
+        if self.elsewhere().is_some()
+            || self.saving.is_some()
+            || (!self.dirty() && !force && self.conflict.is_none())
+        {
             return;
         }
         let text = editor.read(cx).value().to_string();
@@ -1037,7 +1050,7 @@ impl PreviewPane {
                     .roster
                     .iter()
                     .find(|s| s.id == session)
-                    .map(|s| s.cwd.to_string())
+                    .map(|s| s.folder())
             })
             .filter(|cwd| !cwd.is_empty())
             .or_else(|| self.target().map(|t| links::parent(&t.path)))
@@ -1331,7 +1344,12 @@ impl PreviewPane {
             .bg(rgb(p.code_block))
             .text_size(px(text_size - 1.))
             .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
-            .child(Input::new(editor).appearance(false).h_full())
+            .child(
+                Input::new(editor)
+                    .appearance(false)
+                    .disabled(self.elsewhere().is_some())
+                    .h_full(),
+            )
             .into_any_element()
     }
 
@@ -1424,7 +1442,9 @@ impl Render for PreviewPane {
             && self.state.error.is_none()
             && self.state.number == self.shown;
         let pane = cx.entity().downgrade();
-        let editable = self.editor.is_some() && self.shown == self.state.number;
+        let elsewhere = self.elsewhere().map(str::to_owned);
+        let loaded = self.editor.is_some() && self.shown == self.state.number;
+        let editable = loaded && elsewhere.is_none();
         let dirty = self.dirty();
         let saving = self.saving.is_some();
         let window_pane = self.presentation == Presentation::Window;
@@ -1562,7 +1582,10 @@ impl Render for PreviewPane {
             conflict,
         } = buttons;
         let target = self.target().cloned();
-        let mut details = vec![];
+        let mut details: Vec<String> = elsewhere
+            .iter()
+            .map(|machine| format!("On {machine}"))
+            .collect();
         if let Some(target) = &target {
             let asked = target.line.map(|line| (line, target.column));
             if let Some((line, column)) = self.moved.or(asked) {
@@ -1577,7 +1600,7 @@ impl Render for PreviewPane {
                 details.push(format!("{width} × {height}"));
             }
             // The editor's size is what was loaded or last saved.
-            let size = if editable {
+            let size = if loaded {
                 Some(self.base.len() as u64)
             } else {
                 self.state
@@ -1589,7 +1612,7 @@ impl Render for PreviewPane {
             if let Some(size) = size {
                 details.push(links::size(size));
             }
-            if self.image.is_some() {
+            if self.image.is_some() || (loaded && !editable) {
                 details.push("Read-only".into());
             } else if saving {
                 details.push("Saving…".into());
@@ -1600,11 +1623,10 @@ impl Render for PreviewPane {
         let (title, subtitle, icon) = match &target {
             Some(target) => (
                 target.name().to_owned(),
-                if details.is_empty() {
-                    target.path.clone()
-                } else {
-                    format!("{} · {}", target.path, details.join(" · "))
-                },
+                std::iter::once(fed::there(&target.path))
+                    .chain(details.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 match (&target.kind, target.markdown()) {
                     (FileKind::Image, _) => IconName::GalleryVerticalEnd,
                     (FileKind::Text, true) => IconName::BookOpen,
@@ -1613,14 +1635,19 @@ impl Render for PreviewPane {
             ),
             None => (
                 chrome::project_label(&self.explorer.root).to_owned(),
-                self.explorer.root.clone(),
+                std::iter::once(fed::there(&self.explorer.root))
+                    .chain(details.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 IconName::FolderOpen,
             ),
         };
-        let path = target
-            .as_ref()
-            .map(|t| t.path.clone())
-            .unwrap_or_else(|| self.explorer.root.clone());
+        let path = fed::there(
+            target
+                .as_ref()
+                .map_or(self.explorer.root.as_str(), |t| t.path.as_str()),
+        )
+        .to_owned();
         let modes = self.render_modes(p, cx);
         let back = (!self.history.is_empty())
             .then(|| back.on_click(cx.listener(|this, _, _, cx| this.back_guarded(cx))));
@@ -2347,9 +2374,6 @@ impl Workspace {
                 if self.view.selected_id() != Some(owner) {
                     return;
                 }
-                if self.refuse_remote(cx) {
-                    return;
-                }
                 if let Err(message) = self.request_preview(owner, target, cx) {
                     self.extras.notice = message;
                     cx.notify();
@@ -2427,8 +2451,9 @@ impl Workspace {
         )
     }
 
-    /// Ask the connected hub to read a file of `owner`'s session. The
-    /// result arrives as a `file-preview` request state.
+    /// Ask the connected hub to read a file of `owner`'s session, on that
+    /// session's machine. The result arrives as a `file-preview` request
+    /// state.
     pub(in crate::ui) fn request_preview(
         &mut self,
         owner: &str,
@@ -2437,6 +2462,13 @@ impl Workspace {
     ) -> Result<(), String> {
         if !self.view.shell.connected {
             return Err("Reconnect to the hub to open files.".into());
+        }
+        let target = FileTarget {
+            path: fed::place(owner, &target.path),
+            ..target
+        };
+        if !fed::same_machine(owner, &target.path) {
+            return Err("That file is on another machine than this session.".into());
         }
         self.request(
             WorkspaceRequest::FilePreview {

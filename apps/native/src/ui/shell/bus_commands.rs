@@ -178,19 +178,16 @@ impl Workspace {
                     });
                 }
                 Effect::Changes(cwd) => {
-                    // The selected session's path is on a linked machine
-                    // when it is a peer's: git here must not read it.
-                    if cwd.is_empty() && self.refuse_remote(cx) {
-                        continue;
-                    }
-                    let cwd = if cwd.is_empty() {
+                    // The selected session's folder is on its own machine. One
+                    // asked for by path is always here.
+                    let (cwd, path) = if cwd.is_empty() {
                         self.selected_session()
-                            .map(|s| s.cwd.to_string())
+                            .map(|s| (s.folder(), s.cwd.to_string()))
                             .unwrap_or_default()
                     } else {
-                        cwd
+                        (cwd.clone(), cwd)
                     };
-                    if !wks_native::launch::absolute_directory(cwd.as_str()) {
+                    if !wks_native::launch::absolute_directory(&path) {
                         self.ui_bus.notice =
                             "Changes requires an absolute project directory on the connected hub."
                                 .into();

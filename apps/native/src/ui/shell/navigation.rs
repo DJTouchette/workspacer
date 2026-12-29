@@ -1130,10 +1130,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if self.refuse_remote(cx) {
-            return;
-        }
-        self.open_editor(session.id.as_str(), session.cwd.as_str(), window, cx);
+        self.open_editor(session.id.as_str(), &session.folder(), window, cx);
     }
 
     pub(in crate::ui) fn render_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {

@@ -14,6 +14,12 @@
 //! `hub:<peer>/<method>` with the bare id, and a call that is not one a
 //! peer's session can take is refused rather than sent to the local hub with
 //! an id it does not own.
+//!
+//! Folders and files are keyed the same way ([`place`]): `/studio/repo` in a
+//! session on `studio` is `hub:studio//studio/repo` to every request, cache
+//! and comparison here. The same path on two machines is two places, and a
+//! request that names a peer's place only ever goes there, to be read
+//! ([`reads_a_place`]).
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, bail};
@@ -27,6 +33,159 @@ const PREFIX: &str = "hub:";
 /// terminal and its repository are there, not here.
 pub const REMOTE_ONLY_THERE: &str =
     "Runs on the session's own machine: not available for a session on another machine";
+
+/// `path` as a session (its key) names it: its own machine's path for a
+/// session here, a key on its machine for a peer's. One that already is a
+/// key stays as it is; whoever asks for it checks it is the session's
+/// ([`same_machine`]).
+pub fn place(session: &str, path: &str) -> String {
+    match host_of(session) {
+        Some(host) if !path.is_empty() => place_on(host, path),
+        _ => path.to_owned(),
+    }
+}
+
+/// `path` keyed to peer `host`, unless it is a key already.
+pub fn place_on(host: &str, path: &str) -> String {
+    match split_place(path) {
+        (Some(_), _) => path.to_owned(),
+        (None, path) => format!("{PREFIX}{host}/{path}"),
+    }
+}
+
+/// The peer a path's key names, if it is one, and the path as that machine
+/// knows it. Only a full path is ever a key, so a file named `hub:x/y` in a
+/// repository here is still that file.
+pub fn split_place(path: &str) -> (Option<&str>, &str) {
+    match split(path) {
+        Some((host, there)) if crate::conversation::presentation::absolute(there) => {
+            (Some(host), there)
+        }
+        _ => (None, path),
+    }
+}
+
+/// A path as the machine it is on knows it: what is shown and copied.
+pub fn there(path: &str) -> &str {
+    split_place(path).1
+}
+
+/// The peer the file or folder at `path` is on; `None` for this machine's.
+pub fn machine_of(path: &str) -> Option<&str> {
+    split_place(path).0
+}
+
+/// Whether `path` is on the machine the session keyed `session` runs on.
+pub fn same_machine(session: &str, path: &str) -> bool {
+    machine_of(path) == host_of(session)
+}
+
+/// The methods that read a folder or file and change nothing: what a place on
+/// a peer can be asked for. The peer checks each against what the link may do.
+pub fn reads_a_place(method: &str) -> bool {
+    matches!(
+        method,
+        methods::GIT_STATUS
+            | methods::GIT_DIFF
+            | methods::GIT_NUMSTAT
+            | methods::GIT_LOG
+            | methods::GIT_COMMIT_DIFF
+            | methods::GIT_BRANCH_CHANGES
+            | methods::GIT_BRANCH_DIFF
+            | methods::FS_READ
+            | methods::FS_READ_IMAGE
+            | methods::FS_LIST_ENTRIES
+            | methods::SEARCH_FILES
+            | methods::SEARCH_PROJECT
+    )
+}
+
+/// The request keys that can name a folder or a file.
+const PLACE_KEYS: [&str; 9] = [
+    "cwd",
+    "path",
+    "oldPath",
+    "root",
+    "dir",
+    "file",
+    "target",
+    "localPath",
+    "peerPath",
+];
+
+/// The peer whose place `params` names. An error for places on two machines,
+/// or a peer's folder with a full path that is not on it.
+fn place_named(params: &Value) -> Result<Option<String>> {
+    let Some(object) = params.as_object() else {
+        return Ok(None);
+    };
+    let paths = || {
+        PLACE_KEYS
+            .iter()
+            .filter_map(|key| object.get(*key).and_then(Value::as_str))
+    };
+    let Some(host) = paths().find_map(machine_of) else {
+        return Ok(None);
+    };
+    if paths().any(|path| {
+        machine_of(path) != Some(host) && crate::conversation::presentation::absolute(path)
+    }) || paths().any(|path| machine_of(path).is_some_and(|other| other != host))
+    {
+        bail!("One request cannot name files on different machines; nothing was sent");
+    }
+    Ok(Some(host.to_owned()))
+}
+
+/// What to say when the peer refuses a read because of how it is linked.
+/// `error` is the hub's: ours names the qualified method, the peer's the bare
+/// one, so it is clear whose access has to change.
+pub fn explain_refusal(host: &str, error: &str) -> Option<String> {
+    if !error.contains("not authorized: method ") {
+        return None;
+    }
+    Some(if error.contains(&format!("\"{PREFIX}{host}/")) {
+        format!("This connection may not read files on {host}. It needs Full control of the hub.")
+    } else {
+        format!(
+            "{host} does not let this hub read its files. Link it again with a token that has Full control there."
+        )
+    })
+}
+
+/// A peer's answer about a place, with the full paths in it keyed to `host`.
+/// A path the peer spells as a key itself is left out: it is not its own.
+fn keyed_places(host: &str, method: &str, mut reply: Value) -> Value {
+    let key = |value: &mut Value, name: &str| {
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        let Some(Value::String(path)) = object.get_mut(name) else {
+            return;
+        };
+        if path.starts_with(PREFIX) {
+            object.remove(name);
+        } else if crate::conversation::presentation::absolute(path) {
+            *path = place_on(host, path);
+        }
+    };
+    let rows = |value: &mut Value, list: &str, name: &str| {
+        for row in value
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            key(row, name);
+        }
+    };
+    match method {
+        methods::GIT_STATUS | methods::GIT_BRANCH_CHANGES => key(&mut reply, "root"),
+        methods::FS_LIST_ENTRIES => rows(&mut reply, "entries", "path"),
+        methods::SEARCH_PROJECT => rows(&mut reply, "results", "file"),
+        _ => {}
+    }
+    reply
+}
 
 /// Why a linked machine's assistant (its Lookout, `name` when its row names
 /// it) is read-only here: its hub refuses every control that arrives over
@@ -156,6 +315,39 @@ pub struct Routed {
     pub params: Value,
     /// The peer it goes to, when it names a peer's session.
     pub host: Option<String>,
+    /// It reads a place on that peer; the method there, to read its answer by.
+    place: Option<String>,
+}
+
+impl Routed {
+    /// It goes to the connected hub as it is.
+    fn here(method: &str, params: Value) -> Self {
+        Self {
+            method: method.to_owned(),
+            params,
+            host: None,
+            place: None,
+        }
+    }
+
+    /// The answer as this client names things.
+    pub fn answered(self, reply: Value) -> Value {
+        match (self.host, self.place) {
+            (Some(host), Some(method)) => keyed_places(&host, &method, reply),
+            (Some(host), None) => requalify(&host, reply),
+            (None, _) => reply,
+        }
+    }
+
+    /// Why it failed, saying what to change when a peer's files may not be
+    /// read.
+    pub fn failed(self, error: anyhow::Error) -> anyhow::Error {
+        let explained = self
+            .place
+            .and(self.host)
+            .and_then(|host| explain_refusal(&host, &error.to_string()));
+        explained.map_or(error, |text| anyhow!(text))
+    }
 }
 
 /// Where `method` with `params` must go. A call naming one peer's sessions
@@ -163,6 +355,10 @@ pub struct Routed {
 /// as it is. Refused: sessions of two machines in one call, a call already
 /// addressed to a peer that names a key, and a method a peer's session cannot
 /// take (see [`remote_method`]; resuming it is the one launch it can).
+///
+/// One naming a peer's place goes to that peer with the bare path, and only to
+/// read it: anything that would write there, or run on this machine with a
+/// path that is not its own, is refused.
 pub fn route(method: &str, mut params: Value) -> Result<Routed> {
     // Where the reader is in a chat is kept by the hub they are connected to,
     // under the key it goes by here: it never goes to the session's machine.
@@ -170,11 +366,10 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
         method,
         methods::SESSION_READ_GET | methods::SESSION_READ_MARK
     ) {
-        return Ok(Routed {
-            method: method.to_owned(),
-            params,
-            host: None,
-        });
+        return Ok(Routed::here(method, params));
+    }
+    if let Some(host) = place_named(&params)? {
+        return route_place(method, params, host);
     }
     let mut hosts = BTreeSet::new();
     let mut local = false;
@@ -199,11 +394,7 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
         }
     }
     let Some(host) = hosts.first().cloned() else {
-        return Ok(Routed {
-            method: method.to_owned(),
-            params,
-            host: None,
-        });
+        return Ok(Routed::here(method, params));
     };
     if hosts.len() > 1 || local {
         bail!("One request cannot name sessions on different machines; nothing was sent");
@@ -235,6 +426,30 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
         method: format!("{PREFIX}{host}/{method}"),
         params,
         host: Some(host),
+        place: None,
+    })
+}
+
+/// [`route`] for a call naming a place on `host`.
+fn route_place(method: &str, mut params: Value, host: String) -> Result<Routed> {
+    if !reads_a_place(method) {
+        bail!("Files on {host} can only be read from here; nothing was sent");
+    }
+    if let Some(object) = params.as_object_mut() {
+        if SESSION_KEYS.iter().any(|key| object.contains_key(*key)) {
+            bail!("A call about files on {host} cannot also name a session; nothing was sent");
+        }
+        for key in PLACE_KEYS {
+            if let Some(Value::String(path)) = object.get_mut(key) {
+                *path = there(path).to_owned();
+            }
+        }
+    }
+    Ok(Routed {
+        method: format!("{PREFIX}{host}/{method}"),
+        params,
+        host: Some(host),
+        place: Some(method.to_owned()),
     })
 }
 
@@ -637,6 +852,150 @@ mod tests {
         ] {
             assert!(route(method, params.clone()).is_err(), "{method} {params}");
         }
+    }
+
+    #[test]
+    fn a_path_is_keyed_to_its_sessions_machine() {
+        assert_eq!(place("s-1", "/w/shop"), "/w/shop");
+        assert_eq!(place("hub:studio/s-1", ""), "");
+        for path in ["/w/shop", r"C:\w\shop", r"\\nas\w"] {
+            let key = place("hub:studio/s-1", path);
+            assert_eq!(key, format!("hub:studio/{path}"));
+            assert_eq!(split_place(&key), (Some("studio"), path));
+            assert_eq!(there(&key), path);
+            assert_eq!(place("hub:studio/s-1", &key), key, "keyed once");
+            assert!(same_machine("hub:studio/s-2", &key));
+            assert!(!same_machine("hub:other/s-2", &key));
+            assert!(!same_machine("s-1", &key));
+            assert!(!same_machine("hub:studio/s-1", path));
+        }
+        // A file of a repository here with an odd name is still that file.
+        assert_eq!(
+            split_place("hub:studio/notes.md"),
+            (None, "hub:studio/notes.md")
+        );
+    }
+
+    #[test]
+    fn reading_a_peers_place_goes_to_that_peer_with_the_bare_path() {
+        for (method, params, bare) in [
+            (
+                methods::GIT_STATUS,
+                json!({"cwd":"hub:studio//w/shop"}),
+                json!({"cwd":"/w/shop"}),
+            ),
+            (
+                methods::GIT_DIFF,
+                json!({"cwd":"hub:studio//w/shop","path":"src/a.rs","oldPath":"b.rs","staged":true}),
+                json!({"cwd":"/w/shop","path":"src/a.rs","oldPath":"b.rs","staged":true}),
+            ),
+            (
+                methods::FS_READ,
+                json!({"path":r"hub:studio/C:\w\a.rs"}),
+                json!({"path":r"C:\w\a.rs"}),
+            ),
+        ] {
+            let routed = route(method, params).unwrap();
+            assert_eq!(routed.method, format!("hub:studio/{method}"));
+            assert_eq!(routed.params, bare);
+            assert_eq!(routed.host.as_deref(), Some("studio"));
+        }
+        let here = route(
+            methods::GIT_STAGE,
+            json!({"cwd":"/w","path":"hub:studio/notes.md"}),
+        )
+        .unwrap();
+        assert_eq!((here.method.as_str(), here.host), ("git.stage", None));
+    }
+
+    /// Nothing that writes, and nothing that would run on this machine, is
+    /// sent anywhere with a peer's path in it.
+    #[test]
+    fn a_peers_place_is_only_ever_read() {
+        for method in [
+            methods::GIT_STAGE,
+            methods::GIT_UNSTAGE,
+            methods::GIT_DISCARD,
+            methods::GIT_COMMIT,
+            methods::GIT_PUSH,
+            methods::GIT_PULL,
+            methods::GIT_FETCH,
+            methods::GIT_INIT,
+            methods::GIT_APPLY_LINES,
+            methods::GIT_UNDO_DISCARD,
+            methods::GIT_UPDATE_DEFAULT,
+            methods::FS_COMPARE_WRITE,
+            methods::PR_DRAFT,
+            methods::PR_CREATE,
+            methods::PR_FOR_BRANCH,
+            methods::WORKTREES_LIST,
+            methods::LAUNCH_SPAWN,
+        ] {
+            for key in ["cwd", "path"] {
+                let refused = route(method, json!({ key: "hub:studio//w/shop" }));
+                assert!(refused.is_err(), "{method} {key}");
+            }
+        }
+        for params in [
+            json!({"cwd":"hub:a//w","path":"hub:b//w/x"}),
+            json!({"cwd":"hub:a//w","path":"/w/x"}),
+            json!({"cwd":"hub:a//w","sessionId":"hub:a/s"}),
+            json!({"cwd":"hub:a//w","sessionId":"s"}),
+        ] {
+            assert!(
+                route(methods::GIT_DIFF, params.clone()).is_err(),
+                "{params}"
+            );
+        }
+        // One hop: a call already addressed to a peer takes no key.
+        assert!(route("hub:b/git.status", json!({"cwd":"hub:a//w"})).is_err());
+    }
+
+    #[test]
+    fn full_paths_in_a_peers_answer_are_keyed_to_it() {
+        let answered = |method: &str, reply: Value| {
+            route(method, json!({"cwd":"hub:studio//w"}))
+                .unwrap()
+                .answered(reply)
+        };
+        assert_eq!(
+            answered(
+                methods::GIT_STATUS,
+                json!({"root":"/w","files":[{"path":"a.rs"}]})
+            ),
+            json!({"root":"hub:studio//w","files":[{"path":"a.rs"}]})
+        );
+        assert_eq!(
+            answered(
+                methods::FS_LIST_ENTRIES,
+                json!({"entries":[{"name":"a","path":"/w/a"},{"name":"b","path":"hub:pc//w/b"}]})
+            ),
+            json!({"entries":[{"name":"a","path":"hub:studio//w/a"},{"name":"b"}]}),
+            "a peer cannot name another machine's file"
+        );
+        assert_eq!(
+            answered(
+                methods::SEARCH_PROJECT,
+                json!({"results":[{"file":"/w/a","path":"a"}]})
+            ),
+            json!({"results":[{"file":"hub:studio//w/a","path":"a"}]})
+        );
+        let text = json!({"diff":"--- /w/a"});
+        assert_eq!(answered(methods::GIT_DIFF, text.clone()), text);
+    }
+
+    #[test]
+    fn a_refused_read_says_whose_access_to_change() {
+        let refused = |method: &str| {
+            explain_refusal(
+                "studio",
+                &format!("not authorized: method \"{method}\" is outside this token's \"triage\" scope (mint a broader token)"),
+            )
+            .unwrap()
+        };
+        assert!(refused("hub:studio/git.status").starts_with("This connection may not"));
+        assert!(refused("git.status").starts_with("studio does not let this hub"));
+        assert_eq!(explain_refusal("studio", "not a git repository"), None);
     }
 
     #[test]
