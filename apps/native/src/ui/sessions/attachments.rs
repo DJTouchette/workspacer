@@ -43,6 +43,7 @@ impl Workspace {
             let owner = owner.filter(|owner| !owner.is_empty());
             if let (Some(session), Some(error)) = (&owner, &state.error) {
                 self.refuse_file(session, error.clone());
+                self.unsent_changed(session, None, window, cx);
             } else if let Some(session) = &owner
                 && let Some(file) = state.value.as_deref()
                 && let Some(name) = &file.name
@@ -53,6 +54,7 @@ impl Workspace {
                     size: file.size,
                 };
                 self.hold_files(session, &[file]);
+                self.unsent_changed(session, None, window, cx);
                 self.keep_drafts_soon(cx);
             }
         }
@@ -157,15 +159,14 @@ impl Workspace {
 
     /// Attach files the hub already has to `session`'s draft.
     pub(in crate::ui) fn hold_files(&mut self, session: &str, files: &[KeptFile]) {
+        let mut unsent = self.unsent_mut();
         for file in files {
             let KeptFile { name, path, size } = file;
             if let Some(size) = size {
-                self.extras.attachment_sizes.insert(path.clone(), *size);
+                unsent.attachment_sizes.insert(path.clone(), *size);
             }
-            self.extras
-                .attachment_names
-                .insert(path.clone(), name.clone());
-            let held = self.extras.attachments.entry(session.to_owned());
+            unsent.attachment_names.insert(path.clone(), name.clone());
+            let held = unsent.attachments.entry(session.to_owned());
             let held = held.or_default();
             if !held.iter().any(|(_, kept)| kept == path) {
                 held.push((name.clone(), path.clone()));
@@ -175,19 +176,20 @@ impl Workspace {
 
     /// The files attached to `session`'s draft, to keep on disk.
     pub(in crate::ui) fn held_files(&self, session: &str) -> Vec<KeptFile> {
-        let held = self.extras.attachments.get(session);
-        let held = held.into_iter().flatten();
+        let unsent = self.unsent();
+        let held = unsent.attachments.get(session).into_iter().flatten();
         held.map(|(name, path)| KeptFile {
             name: name.clone(),
             path: path.clone(),
-            size: self.extras.attachment_sizes.get(path).copied(),
+            size: unsent.attachment_sizes.get(path).copied(),
         })
         .collect()
     }
 
     /// Say beside `session`'s attachments why a file is not one of them.
     fn refuse_file(&mut self, session: &str, why: String) {
-        let refused = self.extras.attach_refusals.entry(session.to_owned());
+        let mut unsent = self.unsent_mut();
+        let refused = unsent.attach_refusals.entry(session.to_owned());
         refused.or_default().push(why);
     }
 
@@ -238,7 +240,7 @@ impl Workspace {
         let waiting = self.extras.uploads.iter();
         let waiting = waiting.filter(|(other, _)| *other == session).count();
         if waiting == 0 {
-            self.extras.attach_refusals.remove(&session);
+            self.unsent_mut().attach_refusals.remove(&session);
         }
         if let Some(why) = self.no_files_now() {
             if !why.is_empty() {
@@ -246,7 +248,7 @@ impl Workspace {
             }
             return;
         }
-        let held = self.extras.attachments.get(&session).map_or(0, Vec::len);
+        let held = self.unsent().attachments.get(&session).map_or(0, Vec::len);
         let room = MAX_ATTACHMENTS.saturating_sub(held + waiting);
         let over = sources.len().saturating_sub(room);
         if over > 0 {
@@ -405,7 +407,7 @@ impl Workspace {
     /// Loading and failure fall back to an icon.
     pub(in crate::ui) fn draft_files(&mut self, cx: &mut Context<Self>) -> Vec<DraftFile> {
         let held = self.attach_key();
-        let held = held.and_then(|key| self.extras.attachments.get(&key).cloned());
+        let held = held.and_then(|key| self.unsent().attachments.get(&key).cloned());
         let held = held.unwrap_or_default().into_iter();
         held.map(|(name, path)| {
             let preview = match AttachmentKind::of(&name) {
@@ -430,7 +432,8 @@ impl Workspace {
         let p = self.palette();
         let uploading = self.uploading();
         let key = self.attach_key()?;
-        let refused = self.extras.attach_refusals.get(&key);
+        let unsent = self.unsent();
+        let refused = unsent.attach_refusals.get(&key);
         let refused = refused.map_or(&[][..], Vec::as_slice);
         if files.is_empty() && !uploading && refused.is_empty() {
             return None;
@@ -495,7 +498,7 @@ impl Workspace {
                                 .size(px(24.))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.extras.attach_refusals.remove(&key);
+                                        this.unsent_mut().attach_refusals.remove(&key);
                                         cx.notify();
                                     },
                                 )),
@@ -521,8 +524,8 @@ impl Workspace {
         } else {
             self.composer_held()
         };
-        let size = self.extras.attachment_sizes.get(&path);
-        let size = size.map(|size| wks_native::conversation::links::size(*size));
+        let size = self.unsent().attachment_sizes.get(&path).copied();
+        let size = size.map(wks_native::conversation::links::size);
         let tip = SharedString::from(name.clone());
         let tile = px(28.);
         let shown = matches!(preview, Some(Some(_)));
@@ -611,10 +614,12 @@ impl Workspace {
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         let files = this.attach_key();
-                        let files = files.and_then(|key| this.extras.attachments.get_mut(&key));
+                        let mut unsent = this.unsent_mut();
+                        let files = files.and_then(|key| unsent.attachments.get_mut(&key));
                         if let Some(files) = files {
                             files.retain(|(_, held)| *held != path);
                         }
+                        drop(unsent);
                         this.keep_drafts_soon(cx);
                         cx.notify();
                     }))
@@ -663,6 +668,7 @@ impl Workspace {
     /// [`Self::launch_message`] taken apart: `message` without the files it
     /// starts with, and those files.
     pub(in crate::ui) fn launch_files(&self, message: &str) -> (String, Vec<KeptFile>) {
+        let unsent = self.unsent();
         let (mut rest, mut files) = (message, vec![]);
         loop {
             let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
@@ -670,14 +676,14 @@ impl Workspace {
                 .strip_suffix(']')
                 .and_then(|line| line.split_once(": "));
             let Some((path, name)) =
-                path.and_then(|(_, path)| self.extras.attachment_names.get_key_value(path))
+                path.and_then(|(_, path)| unsent.attachment_names.get_key_value(path))
             else {
                 break;
             };
             files.push(KeptFile {
                 name: name.clone(),
                 path: path.clone(),
-                size: self.extras.attachment_sizes.get(path).copied(),
+                size: unsent.attachment_sizes.get(path).copied(),
             });
             rest = after;
         }
@@ -703,13 +709,13 @@ impl Workspace {
         if !takes {
             return Vec::new();
         }
-        self.extras
+        self.unsent()
             .attachments
             .get(id)
             .into_iter()
             .flatten()
             .filter_map(|(name, path)| {
-                let size = *self.extras.attachment_sizes.get(path)?;
+                let size = *self.unsent().attachment_sizes.get(path)?;
                 (AttachmentKind::of(name) == AttachmentKind::Image
                     && size <= wks_native::sessions::attachments::MAX_IMAGE_BYTES)
                     .then_some((path, size))
@@ -729,7 +735,8 @@ impl Workspace {
 
     /// The text a send carries: the draft's review comments
     /// ([`wks_native::workspace::line_comments::message`]), its quotes
-    /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft. A
+    /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft
+    /// and a line for each session it names ([`Self::with_session_notes`]). A
     /// real image ([`Self::attachment_images`]) is only named, so the
     /// transcript shows it was attached; anything else is a path marker the
     /// agent reads the file by.
@@ -747,10 +754,10 @@ impl Workspace {
     ) -> String {
         let mut result =
             wks_native::workspace::line_comments::message::write(&self.draft_comments(id));
-        if let Some(quotes) = self.extras.quotes.get(id) {
+        if let Some(quotes) = self.unsent().quotes.get(id) {
             result.push_str(&wks_native::conversation::quotes::prefix(quotes));
         }
-        for (name, path) in self.extras.attachments.get(id).into_iter().flatten() {
+        for (name, path) in self.unsent().attachments.get(id).into_iter().flatten() {
             if images.contains(path) {
                 result.push_str(&format!("[Image attached: {name}]\n"));
                 continue;
@@ -758,7 +765,7 @@ impl Workspace {
             let kind = AttachmentKind::of(name).marker();
             result.push_str(&format!("[{kind}: {path}]\n"));
         }
-        result.push_str(text);
+        result.push_str(&self.with_session_notes(id, text));
         result
     }
 }

@@ -41,8 +41,6 @@ pub(in crate::ui) struct CommentsUi {
     /// The session Changes was opened on. An agent that moves to another
     /// folder meanwhile keeps its comments.
     opened: Option<SessionId>,
-    /// The comments attached to each session's next message, by id.
-    attached: HashMap<String, Vec<String>>,
     /// The comment being written in each place.
     writing: HashMap<String, Writing>,
     /// The marks of the diff on screen, and what they were made for.
@@ -313,7 +311,7 @@ impl Workspace {
 
     /// `session` was deleted for good: so are its comments.
     pub(in crate::ui) fn forget_review_comments(&mut self, session: &str) {
-        self.review.comments.attached.remove(session);
+        self.unsent_mut().comments.remove(session);
         self.review.comments.writing.remove(session);
         if self.review.comments.all.contains_key(session) {
             self.change_comments(session, Vec::clear);
@@ -324,9 +322,6 @@ impl Workspace {
     /// attached to its next message, and the one being written.
     pub(in crate::ui) fn carry_comments(&mut self, from: &str, to: &str) {
         let ui = &mut self.review.comments;
-        if let Some(ids) = ui.attached.remove(from) {
-            ui.attached.entry(to.to_owned()).or_default().extend(ids);
-        }
         if !ui.writing.contains_key(to)
             && let Some(writing) = ui.writing.remove(from)
         {
@@ -931,7 +926,7 @@ impl Workspace {
         self.sync_review_comments();
         let waiting = self.comments_here().iter().filter(|c| c.sent_at.is_none());
         let ids = waiting.map(|c| c.id.clone()).collect();
-        self.review.comments.attached.insert(place, ids);
+        self.unsent_mut().comments.insert(place, ids);
         self.show_screen(Screen::Conversation, window, cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
@@ -953,12 +948,12 @@ impl Workspace {
 
     /// The comments `session`'s next message carries, in the order it does.
     pub(in crate::ui) fn draft_comments(&self, session: &str) -> Vec<LineComment> {
-        let ui = &self.review.comments;
-        let Some(ids) = ui.attached.get(session) else {
+        let unsent = self.unsent();
+        let Some(ids) = unsent.comments.get(session) else {
             return Vec::new();
         };
-        ui.all
-            .get(session)
+        let all = &self.review.comments.all;
+        all.get(session)
             .into_iter()
             .flatten()
             .filter(|c| c.sent_at.is_none() && ids.contains(&c.id))
@@ -971,7 +966,7 @@ impl Workspace {
         if sent.is_empty() {
             return;
         }
-        if let Some(ids) = self.review.comments.attached.get_mut(session) {
+        if let Some(ids) = self.unsent_mut().comments.get_mut(session) {
             ids.retain(|id| !sent.iter().any(|c| c.id == *id));
         }
         self.change_comments(session, |all| notes::mark_sent(all, sent, now_ms()));
@@ -984,12 +979,8 @@ impl Workspace {
             return;
         }
         self.change_comments(session, |all| notes::mark_unsent(all, sent));
-        let ids = self
-            .review
-            .comments
-            .attached
-            .entry(session.to_owned())
-            .or_default();
+        let mut unsent = self.unsent_mut();
+        let ids = unsent.comments.entry(session.to_owned()).or_default();
         for comment in sent {
             if !ids.contains(&comment.id) {
                 ids.push(comment.id.clone());
@@ -1020,7 +1011,7 @@ impl Workspace {
     /// Take comments off `session`'s next message: one, or all of them. They
     /// stay in Changes.
     pub(super) fn detach_comments(&mut self, session: &str, one: Option<&str>) {
-        if let Some(ids) = self.review.comments.attached.get_mut(session) {
+        if let Some(ids) = self.unsent_mut().comments.get_mut(session) {
             ids.retain(|id| one.is_some_and(|one| one != id));
         }
     }

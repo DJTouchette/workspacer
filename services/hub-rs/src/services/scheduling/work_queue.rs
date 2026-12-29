@@ -35,6 +35,7 @@ mod spawn_watch;
 #[cfg(test)]
 mod tests;
 
+use crate::services::launch::codex_access::named;
 use crate::services::scheduling::host_resources::{self, Monitor};
 use crate::{
     Caller, Handle, Options, client::Client, federation::Routes, protocol::Event,
@@ -900,8 +901,11 @@ fn spawn_params(item: &Item) -> Value {
     let mut params = json!({"cwd": spec.cwd, "label": item.label, "message": spec.prompt});
     // `fullAccess` is the job scheduler's `agents.jobFullAccess`, mapped the
     // way an inline spawn job maps it: the provider's own approval policy
-    // instead of the item's permission mode.
-    if spec.full_access {
+    // instead of the item's permission mode. A sandboxed Codex level the item
+    // names still wins.
+    let level = named(&spec.provider, &spec.permission_mode).ok().flatten();
+    let full_access = spec.full_access && level.is_none();
+    if full_access {
         params["skipPermissions"] = json!(true);
     }
     if spec.worktree {
@@ -917,7 +921,7 @@ fn spawn_params(item: &Item) -> Value {
         ("effort", &spec.effort),
         ("permissionMode", &spec.permission_mode),
     ] {
-        if !value.is_empty() && !(key == "permissionMode" && spec.full_access) {
+        if !value.is_empty() && !(key == "permissionMode" && full_access) {
             params[key] = json!(value);
         }
     }

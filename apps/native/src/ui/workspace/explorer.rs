@@ -289,6 +289,7 @@ impl Workspace {
     /// Adopt a finished listing and start the next queued one.
     pub(in crate::ui) fn sync_explorer(&mut self, next: &View, cx: &mut Context<Self>) {
         self.reread_explorer_after_turn(next, cx);
+        self.sync_project_search(next, cx);
         let tree = &next.workspace.file_tree;
         if let Some(state) = tree.status()
             && !state.loading

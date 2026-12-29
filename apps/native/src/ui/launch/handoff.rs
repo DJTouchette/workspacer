@@ -7,6 +7,7 @@
 use super::*;
 use crate::ui::workspace::projects;
 use gpui::AnyElement;
+use wks_native::workspace::{references::ChoiceKind, session_mentions};
 use wks_native::{
     kernel::Provider,
     launch::handoff::{self, Brief, Stage},
@@ -123,7 +124,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reset_model_picker(window, cx);
         self.reconcile_effort(window, cx);
-        self.permission = handoff::carry_permission(&target, handoff::source_mode(source));
+        self.permission = handoff::carried_access(source, &target);
         // Starting fresh exists to leave the source's context alone, and an
         // ended agent cannot write its own brief: both default to the summary.
         // At a usage limit neither the agent nor a model on its account answers.
@@ -195,7 +196,7 @@ impl Workspace {
         sent.is_ok()
     }
 
-    /// A provider switch took: what was typed, quoted and attached for the earlier
+    /// A provider switch took: what was typed, quoted, picked and attached for the earlier
     /// session, and not sent, is the new one's.
     pub(in crate::ui) fn carry_draft(
         &mut self,
@@ -218,7 +219,7 @@ impl Workspace {
         if !receipt.switched {
             return;
         }
-        let held = self.drafts.remove(from).unwrap_or_default();
+        let held = self.unsent_mut().drafts.remove(from).unwrap_or_default();
         let mut typed = held;
         if self.view.is_selected(from) {
             typed = self.composer.read(cx).value().to_string();
@@ -230,7 +231,11 @@ impl Workspace {
             let since = if open {
                 self.composer.read(cx).value().to_string()
             } else {
-                self.drafts.get(to.as_str()).cloned().unwrap_or_default()
+                self.unsent()
+                    .drafts
+                    .get(to.as_str())
+                    .cloned()
+                    .unwrap_or_default()
             };
             if !since.trim().is_empty() {
                 typed = format!("{typed}\n{since}");
@@ -239,18 +244,21 @@ impl Workspace {
                 self.composer
                     .update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
             }
-            self.drafts.insert(to.to_string(), typed);
+            self.unsent_mut().drafts.insert(to.to_string(), typed);
         }
-        if let Some(files) = self.extras.attachments.remove(from) {
-            let kept = self.extras.attachments.entry(to.to_string()).or_default();
-            kept.extend(files);
-        }
+        self.unsent_mut().carry(from, to.as_str());
         self.move_uploads(from, Some(to.as_str()));
-        if let Some(mut quotes) = self.extras.quotes.remove(from) {
-            let kept = self.extras.quotes.entry(to.to_string()).or_default();
-            kept.retain(|quote| !quotes.contains(quote));
-            quotes.append(kept);
-            *kept = quotes;
+        let picked = self.unsent_mut().picked.remove(from);
+        if let Some(mut picked) = picked {
+            // A session is only named to an agent that could read it.
+            let reads = view.sessions.roster.iter().find(|s| s.id == *to);
+            if reads.is_some_and(|s| !session_mentions::has_hub_tools(s)) {
+                picked.retain(|c| !matches!(c.kind, ChoiceKind::Session { .. }));
+            }
+            let mut unsent = self.unsent_mut();
+            let kept = unsent.picked.entry(to.to_string()).or_default();
+            kept.retain(|item| !picked.iter().any(|p| p.id() == item.id()));
+            kept.extend(picked);
         }
         self.carry_comments(from, to.as_str());
         self.keep_drafts_soon(cx);
@@ -307,7 +315,7 @@ impl Workspace {
                 cwd: self.successor_folder(&source),
                 model,
                 context_window: self.context_window,
-                permission: self.permission,
+                permission: self.launch_access(),
                 effort: self.effort.clone(),
                 account_from: Some(source.id.to_string()),
                 ..Default::default()
@@ -984,7 +992,7 @@ mod tests {
             assert_eq!(this.screen, Screen::Conversation);
             assert_eq!(this.composer.read(cx).value().as_ref(), prompt);
             assert_eq!(
-                this.drafts.get("a").map(String::as_str),
+                this.unsent().drafts.get("a").map(String::as_str),
                 Some("source draft")
             );
             assert!(!this.handoff_busy());
@@ -993,6 +1001,37 @@ mod tests {
             next_effect(&mut commands).is_none(),
             "nothing is sent for the user"
         );
+    }
+
+    #[gpui::test]
+    fn a_sandboxed_codex_session_starts_fresh_at_its_level_or_less(cx: &mut TestAppContext) {
+        let (workspace, mut visual, mut commands) = fixture(cx);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings.default_codex_access = Permission::FullAccess;
+                let mut codex = source("codex");
+                codex.permission_mode = "workspace".into();
+                this.update_view(Arc::new(view(vec![codex.clone()])), window, cx);
+                this.open_feature(Screen::Handoff, window, cx);
+                assert_eq!(this.provider, "claude");
+                assert_eq!(this.launch_access(), Permission::Ask);
+                this.start_summary_handoff(&codex, window, cx);
+                assert_eq!(this.provider, "codex");
+                assert_eq!(
+                    this.access_choices(),
+                    [Permission::ReadOnly, Permission::Workspace]
+                );
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("access-Full access").is_none());
+        click(&mut visual, "access-Read only");
+        click(&mut visual, "handoff-continue");
+        let Some(Command::Handoff(request)) = next_effect(&mut commands) else {
+            panic!("Start fresh must request one handoff");
+        };
+        assert_eq!(request.successor.permission, Permission::ReadOnly);
     }
 
     #[gpui::test]
@@ -1294,7 +1333,7 @@ mod tests {
                 this.composer
                     .update(cx, |c, cx| c.set_value("half a thought", window, cx));
                 let file = ("plan.png".to_owned(), "/work/plan.png".to_owned());
-                this.extras
+                this.unsent_mut()
                     .attachments
                     .entry("a".into())
                     .or_default()
@@ -1305,9 +1344,9 @@ mod tests {
         visual.run_until_parked();
         workspace.read_with(&visual, |this, cx| {
             assert_eq!(this.composer.read(cx).value().as_ref(), "half a thought");
-            assert!(this.drafts.get("a").is_none_or(String::is_empty));
-            assert!(!this.extras.attachments.contains_key("a"));
-            assert!(this.extras.attachments.contains_key("c"));
+            assert!(this.unsent().drafts.get("a").is_none_or(String::is_empty));
+            assert!(!this.unsent().attachments.contains_key("a"));
+            assert!(this.unsent().attachments.contains_key("c"));
         });
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
@@ -1320,7 +1359,7 @@ mod tests {
         workspace.read_with(&visual, |this, cx| {
             assert_eq!(this.composer.read(cx).value().as_ref(), "later");
             assert_eq!(
-                this.drafts.get("c").map(String::as_str),
+                this.unsent().drafts.get("c").map(String::as_str),
                 Some("half a thought")
             );
         });

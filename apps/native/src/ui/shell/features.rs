@@ -187,6 +187,8 @@ pub(in crate::ui) struct Extras {
     pub group_folder: Entity<InputState>,
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
+    /// The sandboxed Codex level [`Self::resume`] keeps to, if it has one.
+    pub resume_access: Option<wks_native::kernel::CodexAccess>,
     pub local_paths: bool,
     /// This install's hub runs as a service, not in this process.
     pub hub_service: bool,
@@ -206,14 +208,6 @@ pub(in crate::ui) struct Extras {
     pub uploads:
         std::collections::VecDeque<(String, wks_native::sessions::attachments::AttachmentSource)>,
     pub upload_out: bool,
-    pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
-    /// Uploaded size by hub path, from each `files.upload` result: decides
-    /// whether an image is small enough to send as real image input.
-    pub attachment_sizes: HashMap<String, u64>,
-    /// The name each uploaded file had, by hub path.
-    pub attachment_names: HashMap<String, String>,
-    /// Why files could not be attached to a session's draft, said beside it.
-    pub attach_refusals: HashMap<String, Vec<String>>,
     /// The composer's `/` menu: the highlighted row, and the draft the user
     /// dismissed it for with Esc (it stays shut until the draft changes),
     /// each keyed by (session, draft).
@@ -234,9 +228,6 @@ pub(in crate::ui) struct Extras {
     /// (UTF-16): where the next change to it begins.
     pub composer_from: usize,
     pub answer_watches: Vec<gpui::Subscription>,
-    /// Passages quoted from the chat for each session's next message,
-    /// and the selection Quote would take.
-    pub quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
     /// Lines picked in a diff, in Changes or on a turn's card.
     pub diff_pick: Option<crate::ui::workspace::diff_pick::DiffPick>,
@@ -382,6 +373,8 @@ pub(in crate::ui) struct Extras {
     /// whether it was seen at rest since: shown stopped meanwhile
     /// ([`Workspace::end_refused`]).
     pub refused_live: std::collections::BTreeMap<String, bool>,
+    /// The session and text this chat last put in the window's store.
+    pub put_away: Option<(String, String)>,
     /// The resume this window has out (one launch at a time): its session,
     /// and the draft it took until its receipt.
     pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
@@ -554,6 +547,7 @@ impl Extras {
                 .new(|cx| InputState::new(window, cx).placeholder("/path/to/another/repository")),
             confirm_end: None,
             resume: None,
+            resume_access: None,
             local_paths: false,
             hub_service: false,
             start_local: None,
@@ -564,10 +558,6 @@ impl Extras {
             upload_receipt: 0,
             uploads: Default::default(),
             upload_out: false,
-            attachments: HashMap::new(),
-            attachment_sizes: HashMap::new(),
-            attachment_names: HashMap::new(),
-            attach_refusals: HashMap::new(),
             slash_cursor: None,
             slash_dismissed: None,
             slash_scroll: gpui::ScrollHandle::new(),
@@ -577,7 +567,6 @@ impl Extras {
             sent_drafts: HashMap::new(),
             composer_from: 0,
             answer_watches: Vec::new(),
-            quotes: HashMap::new(),
             quote_pick: None,
             diff_pick: None,
             history_page: 0,
@@ -666,6 +655,7 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             refused_live: Default::default(),
+            put_away: None,
             resume_out: None,
             background: Default::default(),
             resumed: Default::default(),
@@ -1608,7 +1598,12 @@ impl Workspace {
             picker.set_selected_value(&self.model_choice, window, cx)
         });
         self.context_window = session.context_window;
-        self.permission = Permission::Ask;
+        // More than asking is picked again; less is kept.
+        self.extras.resume_access = wks_native::launch::handoff::sandboxed(session);
+        self.permission = self
+            .extras
+            .resume_access
+            .map_or(Permission::Ask, Into::into);
         self.load_models(true, cx);
     }
     /// The hub's answer to this window's rename: a refusal says, in one
@@ -2805,8 +2800,13 @@ impl Workspace {
             (true, _) => ("Switching…".to_owned(), chrome::Tone::Loading),
             (false, Some(current)) => (
                 format!(
-                    "{} Changes apply at once; nothing restarts.",
-                    current.description()
+                    "{} {}",
+                    current.description(),
+                    if provider == Provider::Codex {
+                        "Changes apply from the next turn; nothing restarts."
+                    } else {
+                        "Changes apply at once; nothing restarts."
+                    }
                 ),
                 if current == Permission::FullAccess {
                     chrome::Tone::Warning
@@ -2846,11 +2846,12 @@ impl Workspace {
             // offered only once the session reports it is available.
             .when(session.plan_mode_available(), |d| {
                 let plan = session.in_plan_mode();
-                let posture = match session.permission_mode.as_str() {
-                    "yolo" => "yolo",
-                    _ => "ask",
-                }
-                .to_owned();
+                // Leaving plan mode names the level to go on at: its own.
+                let posture = current
+                    .unwrap_or(Permission::Ask)
+                    .wire(&session.provider)
+                    .unwrap_or("ask")
+                    .to_owned();
                 let enabled = !busy;
                 d.child(
                     action_row(

@@ -178,7 +178,8 @@ proved containment was real and specifically bypassed. Same shape in
 then `fs.listEntries` — git executes it. `fs.write` a `.claude/settings.json`, then
 `launch.spawn` runs its hooks. `fs.write` a `.opencode/plugin/*.js`, then
 `launch.models` executes it. `fs.write` a ripgrep `.ignore`, then
-`search.project` returns `.git/config`. In every case both calls were correctly
+`search.project` returns `.git/config` (it now skips `.git` whatever an ignore
+file says). In every case both calls were correctly
 confined.
 
 **The dangerous value is not a path.** `config.save` writes

@@ -361,6 +361,7 @@ pub fn parse_submit(params: &Value) -> Result<Item> {
             if !absolute(&spec.cwd) {
                 bail!("spawn.cwd must be an absolute path");
             }
+            crate::services::launch::codex_access::named(&spec.provider, &spec.permission_mode)?;
             if label.is_empty() {
                 label = first_line(&spec.prompt, 80);
             }

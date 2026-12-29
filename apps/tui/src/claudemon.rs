@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use workspacer_kernel::methods;
+use workspacer_kernel::{methods, CodexAccess};
 
 use crate::types::{Agent, SessionId, SessionMode};
 
@@ -321,6 +321,8 @@ impl Claudemon {
 
     /// Spawn a *managed* (adapter-driven) session — Codex / OpenCode / Pi
     /// (`POST /sessions/spawn-managed`). Returns the assigned session id.
+    /// `access` is sent only where it names one of Codex's sandboxed levels.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_managed(
         &self,
         provider: &str,
@@ -328,9 +330,13 @@ impl Claudemon {
         model: Option<&str>,
         effort: Option<&str>,
         yolo: bool,
+        access: Option<CodexAccess>,
         session_id: &str,
     ) -> Result<SessionId> {
         let mut body = json!({ "provider": provider, "cwd": cwd, "yolo": yolo });
+        if let Some(level) = access.filter(|level| level.is_sandboxed()) {
+            body["permission_mode"] = json!(level.as_str());
+        }
         if let Some(m) = model {
             add_model_wire_fields(&mut body, provider, m);
         }
@@ -1713,10 +1719,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_managed_names_a_sandboxed_codex_level() {
+        for (level, sent) in [
+            (CodexAccess::ReadOnly, json!("read-only")),
+            (CodexAccess::Ask, Value::Null),
+        ] {
+            let (base, srv) = mock_server(200, "OK", r#"{"session_id":"m1"}"#).await;
+            Claudemon::new(base)
+                .spawn_managed("codex", "/w", None, None, false, Some(level), "")
+                .await
+                .unwrap();
+            let (_, _, body) = srv.await.unwrap();
+            assert_eq!(body["permission_mode"], sent);
+            assert_eq!(body["yolo"], json!(false));
+        }
+    }
+
+    #[tokio::test]
     async fn spawn_managed_returns_session_id_and_sends_fields() {
         let (base, srv) = mock_server(200, "OK", r#"{"session_id":"m1","cwd":"/w"}"#).await;
         let sid = Claudemon::new(base)
-            .spawn_managed("codex", "/w", Some("gpt-5"), Some("high"), true, "pin-1")
+            .spawn_managed(
+                "codex",
+                "/w",
+                Some("gpt-5"),
+                Some("high"),
+                true,
+                None,
+                "pin-1",
+            )
             .await
             .expect("ok");
         assert_eq!(sid, "m1");

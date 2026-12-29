@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use workspacer_kernel::CodexAccess;
 
 use super::*;
 use crate::providers::SpawnExtras;
@@ -29,20 +30,17 @@ pub(super) fn spawn_codex_tui(
     model: Option<&str>,
     effort: Option<&str>,
     context_window: Option<u64>,
-    yolo: bool,
+    access: CodexAccess,
     extras: &SpawnExtras,
     // Under an agent shim, beside the app-server's own.
     shimmed: bool,
 ) -> Option<Arc<pty::PtyHandle>> {
     let mut argv = vec![bin.to_string(), "--remote".to_string(), ws_url.to_string()];
     // Model / reasoning effort are config overrides on the thread's creator;
-    // YOLO bypasses the approval/sandbox prompts so the shared thread doesn't
-    // block on them.
+    // so is the session's access level.
     argv.extend(codex_override_args(model, effort, context_window));
-    if yolo {
-        argv.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-    }
-    argv.extend(extras.extra_args.iter().cloned());
+    argv.extend(access_args(access));
+    argv.extend(args_within(access, &extras.extra_args));
     let record = shimmed.then(|| crate::agent_shim::EngineRecord {
         session_id: session_id.to_string(),
         provider: SHIM_PROVIDER.into(),

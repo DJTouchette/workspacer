@@ -371,6 +371,26 @@ fn model_menu_picks_harness_model_and_access_in_place(cx: &mut TestAppContext) {
         )),
         "picking Codex loads its catalog"
     );
+    // A hub that lists no Codex access levels is offered the older two.
+    assert!(
+        visual
+            .debug_bounds("model-menu-access-Full access")
+            .is_some()
+    );
+    for newer in [
+        "model-menu-access-Read only",
+        "model-menu-access-Own folder only",
+    ] {
+        assert!(visual.debug_bounds(newer).is_none(), "{newer}");
+    }
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
     // Codex's footer holds Codex's modes (it lists `Permission::choices`
     // for the draft's provider, now Codex's).
     for mode in Permission::choices(&wks_native::kernel::Provider::Codex) {
@@ -1185,7 +1205,7 @@ fn text_typed_while_a_launch_starts_moves_to_the_id_the_hub_chose(cx: &mut TestA
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "Hello\nand then");
             assert!(
-                !this.drafts.contains_key("proposed"),
+                !this.unsent().drafts.contains_key("proposed"),
                 "no draft for a session that never was"
             );
         })
@@ -1413,7 +1433,11 @@ fn what_was_typed_and_a_terminal_follow_a_launch_the_user_left(cx: &mut TestAppC
             receipt(&mut confirmed, 1, Some("real"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "and then");
-            assert!(!this.drafts.contains_key("proposed"), "{:?}", this.drafts);
+            assert!(
+                !this.unsent().drafts.contains_key("proposed"),
+                "{:?}",
+                this.unsent().drafts
+            );
         })
     });
     let opened = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
@@ -1440,7 +1464,7 @@ fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut Te
                 .update(cx, |input, cx| input.set_value("typed", window, cx));
             this.update_view(Arc::new(launched("two", "/work/project", true)), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
-            assert!(!this.drafts.contains_key("one"));
+            assert!(!this.unsent().drafts.contains_key("one"));
             // Sent again with no id: what was open before is open again.
             let mut out = state("a");
             out.launch.creating = true;
@@ -1450,7 +1474,11 @@ fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut Te
             receipt(&mut confirmed, 1, Some("real"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
-            assert!(!this.drafts.contains_key("two"), "{:?}", this.drafts);
+            assert!(
+                !this.unsent().drafts.contains_key("two"),
+                "{:?}",
+                this.unsent().drafts
+            );
         })
     });
 }
@@ -1476,8 +1504,11 @@ fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestA
             });
             receipt(&mut next, 1, Some("real"), None);
             this.update_view(Arc::new(next.clone()), window, cx);
-            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
-            assert!(!this.drafts.contains_key("one"));
+            assert_eq!(
+                this.unsent().drafts.get("real").map(String::as_str),
+                Some("first")
+            );
+            assert!(!this.unsent().drafts.contains_key("one"));
             assert_eq!(this.composer.read(cx).value().as_ref(), "", "two's own");
             this.composer
                 .update(cx, |input, cx| input.set_value("second", window, cx));
@@ -1485,7 +1516,10 @@ fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestA
             receipt(&mut confirmed, 2, Some("real2"), None);
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "second");
-            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
+            assert_eq!(
+                this.unsent().drafts.get("real").map(String::as_str),
+                Some("first")
+            );
         })
     });
 }
@@ -1541,7 +1575,7 @@ fn a_launch_settled_unseen_lets_go_of_what_it_held(cx: &mut TestAppContext) {
             // Nothing out, no receipt for it, its id not listed.
             this.update_view(Arc::new(state("a")), window, cx);
             assert!(this.launch_held.is_none());
-            assert!(!this.drafts.contains_key("one"));
+            assert!(!this.unsent().drafts.contains_key("one"));
             assert!(
                 this.prompt.read(cx).value().ends_with("typed"),
                 "{}",
@@ -1571,7 +1605,7 @@ fn what_was_typed_in_a_refused_launch_returns_to_the_form(cx: &mut TestAppContex
             this.update_view(Arc::new(refused), window, cx);
             assert!(this.new_session, "back on the form");
             assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello\nand then");
-            assert!(!this.drafts.contains_key("proposed"));
+            assert!(!this.unsent().drafts.contains_key("proposed"));
         })
     });
 }
@@ -1798,6 +1832,87 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
         request.params().unwrap()["permissionMode"],
         "bypassPermissions"
     );
+}
+
+fn codex_levels() -> Vec<String> {
+    ["read-only", "workspace", "ask", "yolo"]
+        .map(String::from)
+        .into()
+}
+
+/// A sandboxed default reaches the launch where the hub knows it. An older
+/// hub would drop it, so the form says the session asks.
+#[gpui::test]
+fn a_sandboxed_codex_default_starts_only_where_the_hub_lists_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings.default_provider = Provider::Codex;
+            this.settings
+                .set_default_access(&Provider::Codex, Permission::Workspace);
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            assert_eq!(
+                this.launch_access(),
+                Permission::Workspace,
+                "the hub has not said yet"
+            );
+            let mut older = state("a");
+            older.launch.installed.insert("codex".into(), true);
+            this.update_view(Arc::new(older.clone()), window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+            assert_eq!(
+                this.access_choices(),
+                [Permission::Ask, Permission::FullAccess]
+            );
+            this.select_project("/work/api", window, cx);
+            let (_, _, said) = this.launch_status(false, false).unwrap();
+            assert!(said.contains("too old for Own folder only"), "{said}");
+            older.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(older), window, cx);
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            assert_eq!(this.access_choices().len(), 4);
+            assert!(this.launch_status(false, false).is_none());
+            this.choose_provider(Provider::Claude, window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+        });
+    });
+}
+
+/// The form that resumes a sandboxed Codex session keeps its level and
+/// offers nothing wider.
+#[gpui::test]
+fn resuming_a_sandboxed_codex_session_never_widens_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = state("a");
+            view.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(view), window, cx);
+            let mut old = Session {
+                id: "old".into(),
+                provider: "codex".into(),
+                cwd: "/project".into(),
+                permission_mode: "workspace".into(),
+                ..Default::default()
+            };
+            this.resume_session(&old, window, cx);
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            assert_eq!(
+                this.access_choices(),
+                [Permission::ReadOnly, Permission::Workspace]
+            );
+            this.permission = Permission::FullAccess;
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            // One that asked is resumed as before.
+            old.permission_mode = "yolo".into();
+            this.resume_session(&old, window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+            assert_eq!(this.access_choices().len(), 4);
+        });
+    });
 }
 
 /// With a custom ID chosen, the menu still lists the harness's catalog, and
@@ -2613,6 +2728,22 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
     click(&mut visual, "live-access-Full access");
     assert!(matches!(effects(&mut commands).as_slice(),
         [Command::Act { action: Action::SetPermission { mode, .. }, .. }] if mode == "yolo"));
+    // All four, whatever the hub lists: the engine refuses what it lacks.
+    click(&mut visual, "live-access-Own folder only");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetPermission { mode, label }, .. }]
+        if mode == "workspace" && label == "Own folder only"));
+    // A level from a newer release shows as Read only.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            Arc::make_mut(&mut view.sessions.roster)[0].permission_mode = "network".into();
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    click(&mut visual, "live-access-Read only");
+    assert!(effects(&mut commands).is_empty(), "already chosen");
     // Antigravity offers all five modes, including Auto.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

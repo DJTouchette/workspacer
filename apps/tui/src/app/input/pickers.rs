@@ -2,6 +2,8 @@
 //! overlays that change what the *session* is rather than what is on screen.
 
 use super::*;
+use crate::types::Agent;
+use workspacer_kernel::CodexAccess;
 
 impl App {
     /// Open the live model-switch picker for the target session. Managed
@@ -245,6 +247,8 @@ impl App {
             .find(|p| p.is_default)
             .or_else(|| self.profiles.first())
             .cloned();
+        let source = self.all_agents.iter().find(|a| a.session_id == *sid);
+        let held = source.and_then(|agent| handed_on(agent, &target));
         self.set_toast("Building handoff brief…");
         tokio::spawn(async move {
             let brief = match drv.handoff(&sid).await {
@@ -266,7 +270,11 @@ impl App {
                     let _ = tx.send(AppMsg::Toast("no claude profile to hand off to".into()));
                     return;
                 };
-                match drv.spawn(cwd, &profile, None).await {
+                let spawned = match held {
+                    Some(_) => drv.spawn_asking(cwd, &profile).await,
+                    None => drv.spawn(cwd, &profile, None).await,
+                };
+                match spawned {
                     Ok(new_sid) => {
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
                         seed_prompt(&drv.claudemon, &roster, new_sid.as_str(), &prompt).await;
@@ -284,6 +292,7 @@ impl App {
                         None,
                         None,
                         false,
+                        held,
                         None,
                         Some(&prompt),
                     )
@@ -313,9 +322,11 @@ impl App {
     }
 
     /// Cycle the target session's permission mode one step and push it to the
-    /// daemon. Managed sessions cycle ask⇄yolo; PTY (claude) sessions cycle
-    /// default→acceptEdits→plan. A capability cliff (yolo→ask when spawned in
-    /// bypass, opencode/pi) surfaces as a toast rather than crashing.
+    /// daemon. Codex sessions cycle their access levels from the one they
+    /// report ([`next_codex_access`]); other managed ones cycle ask⇄yolo; PTY
+    /// (claude) sessions cycle default→acceptEdits→plan. A capability cliff
+    /// (yolo→ask when spawned in bypass, opencode/pi) surfaces as a toast
+    /// rather than crashing.
     pub(in crate::app) fn cycle_permission_mode(&mut self) {
         let Some(sid) = self.target_session() else {
             self.set_toast("no agent selected");
@@ -329,7 +340,8 @@ impl App {
             self.set_toast("remote session — change its mode on its own machine");
             return;
         }
-        let managed = !self.provider_for(&sid).is_claude();
+        let provider = self.provider_for(&sid);
+        let managed = !provider.is_claude();
         let cycle: &[&str] = if managed {
             &["ask", "yolo"]
         } else {
@@ -341,7 +353,13 @@ impl App {
             .map(String::as_str)
             .unwrap_or(cycle[0]);
         let idx = cycle.iter().position(|m| *m == cur).unwrap_or(0);
-        let next = cycle[(idx + 1) % cycle.len()].to_string();
+        let next = if provider == Provider::Codex {
+            let agent = self.all_agents.iter().find(|a| a.session_id == *sid);
+            let switched = self.perm_modes.get(sid.as_str());
+            next_codex_access(agent, switched.map(String::as_str)).to_string()
+        } else {
+            cycle[(idx + 1) % cycle.len()].to_string()
+        };
         let drv = self.driver();
         let tx = self.tx.clone();
         let sid2 = sid.clone();
@@ -358,5 +376,108 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// The access a handoff to `target` names. A Codex session at one of its two
+/// levels below asking hands on no more than that: Codex keeps the level, and
+/// any other agent, which has no such level, asks. Otherwise the launch's own
+/// defaults decide.
+fn handed_on(source: &Agent, target: &Provider) -> Option<CodexAccess> {
+    let level = source.codex_access().filter(|level| level.is_sandboxed())?;
+    Some(match target {
+        Provider::Codex => level,
+        _ => CodexAccess::Ask,
+    })
+}
+
+/// The level a press moves a Codex session to: one step along
+/// [`CodexAccess::ALL`] from the one it is at, wrapping from full access to the
+/// least. `switched` is the last switch made here, for a row that says nothing.
+///
+/// An engine too old for the two levels below asking does not say a Codex
+/// session's level, so there it is `ask` and full access; with nothing known at
+/// all, the first press asks.
+fn next_codex_access(agent: Option<&Agent>, switched: Option<&str>) -> CodexAccess {
+    let level = agent
+        .and_then(Agent::codex_access)
+        .or_else(|| switched.map(CodexAccess::read));
+    let Some(level) = level else {
+        return CodexAccess::Ask;
+    };
+    let every = agent.is_some_and(|a| a.permission_mode.is_some()) || level.is_sandboxed();
+    let from = CodexAccess::ALL.iter().position(|l| *l == level);
+    match (every, level) {
+        (false, CodexAccess::Full) => CodexAccess::Ask,
+        (false, _) => CodexAccess::Full,
+        (true, _) => CodexAccess::ALL[(from.unwrap_or(0) + 1) % CodexAccess::ALL.len()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn codex(row: serde_json::Value) -> Agent {
+        let mut agent = json!({"session_id":"s1","provider":"codex"});
+        for (key, value) in row.as_object().unwrap() {
+            agent[key] = value.clone();
+        }
+        serde_json::from_value(agent).unwrap()
+    }
+
+    #[test]
+    fn a_codex_press_goes_one_level_on_from_the_reported_one() {
+        for (at, next) in [
+            ("read-only", CodexAccess::Workspace),
+            ("workspace", CodexAccess::Ask),
+            ("ask", CodexAccess::Full),
+            ("yolo", CodexAccess::ReadOnly),
+            // From a newer release: the least there is.
+            ("network", CodexAccess::Workspace),
+        ] {
+            let agent = codex(json!({ "permission_mode": at }));
+            // The row wins over a switch made here earlier.
+            assert_eq!(next_codex_access(Some(&agent), Some("ask")), next, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_handoff_never_gives_more_than_the_source_had() {
+        for (at, codex_gets, claude_gets) in [
+            (
+                "read-only",
+                Some(CodexAccess::ReadOnly),
+                Some(CodexAccess::Ask),
+            ),
+            (
+                "workspace",
+                Some(CodexAccess::Workspace),
+                Some(CodexAccess::Ask),
+            ),
+            (
+                "network",
+                Some(CodexAccess::ReadOnly),
+                Some(CodexAccess::Ask),
+            ),
+            // As before: the launch's own defaults.
+            ("ask", None, None),
+            ("yolo", None, None),
+        ] {
+            let source = codex(json!({ "permission_mode": at }));
+            assert_eq!(handed_on(&source, &Provider::Codex), codex_gets, "{at}");
+            assert_eq!(handed_on(&source, &Provider::Claude), claude_gets, "{at}");
+        }
+    }
+
+    #[test]
+    fn an_older_engine_keeps_ask_and_full_access() {
+        let silent = codex(json!({}));
+        assert_eq!(next_codex_access(Some(&silent), None), CodexAccess::Ask);
+        let asked = next_codex_access(Some(&silent), Some("ask"));
+        assert_eq!(asked, CodexAccess::Full);
+        let full = next_codex_access(Some(&silent), Some("yolo"));
+        assert_eq!(full, CodexAccess::Ask);
     }
 }

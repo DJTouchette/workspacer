@@ -314,6 +314,8 @@ impl Origin {
             let actual=prepared["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||anyhow!("remote preparation returned no cwd"))?;
             if prepared["repo"]!=cwd||prepared["worktree"]!=requested_worktree||(!requested_worktree&&actual!=cwd){bail!("remote preparation changed the selected repository or isolation request")}
             let mut wire=json!({"remoteOrigin":stamp,"cwd":actual,"provider":provider,"transport":"stream","skipPermissions":false});
+            // Checked against what the peer lists as the call goes out.
+            if let Some(level)=crate::services::launch::codex_access::named_in(&params){wire["permissionMode"]=level.as_str().into();}
             for key in ["message","label","model","modelIdentity","contextWindow","effort","role","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}

@@ -135,6 +135,14 @@ pub enum Access {
 impl Access {
     pub fn words(&self) -> String {
         match self {
+            Self::Session(Permission::ReadOnly) => {
+                "Reads files and runs commands that change nothing; will wait for you before it changes a file or goes online"
+                    .into()
+            }
+            Self::Session(Permission::Workspace) => {
+                "Never asks: changes files in its own folder and the temp folder only. Changes elsewhere, git commits and going online are refused"
+                    .into()
+            }
             Self::Session(Permission::Ask) => {
                 "Asks before it runs anything, and will wait for you".into()
             }
@@ -257,12 +265,17 @@ impl Job {
     /// The access the user may pick when approving this proposal. Empty when
     /// the job's own mode does not decide it: no session, a setting that
     /// grants more, or a provider that takes no mode from a job.
-    pub fn access_choices(&self) -> Vec<Permission> {
+    /// `codex_access` is what the hub lists for Codex
+    /// ([`Permission::offered`]).
+    pub fn access_choices(&self, codex_access: &[String]) -> Vec<Permission> {
         let provider = spawn_provider(&self.spec["action"]["spawn"]);
-        if !self.proposal()
-            || matches!(self.access, Access::Direct | Access::Setting)
-            || !provider.claude_permissions()
-        {
+        if !self.proposal() || matches!(self.access, Access::Direct | Access::Setting) {
+            return Vec::new();
+        }
+        if provider == Provider::Codex {
+            return self.codex_choices(codex_access);
+        }
+        if !provider.claude_permissions() {
             return Vec::new();
         }
         // The hub refuses the assistant's own jobs these two.
@@ -274,6 +287,21 @@ impl Job {
             .collect()
     }
 
+    /// A Codex job takes only the sandboxed levels from its spec, never full
+    /// access; without one it asks. One that names a level is not offered Ask:
+    /// that would let a setting give it full access, which only its level
+    /// keeps off.
+    fn codex_choices(&self, codex_access: &[String]) -> Vec<Permission> {
+        let asks = self.access == Access::Session(Permission::Ask);
+        let mut choices = Permission::offered(&Provider::Codex, codex_access);
+        choices.retain(|p| p.sandboxed().is_some() || asks && *p == Permission::Ask);
+        // Ask alone is nothing to choose.
+        if choices.len() < 2 {
+            choices.clear();
+        }
+        choices
+    }
+
     /// This proposal with the access the user picked instead of its own.
     pub fn with_access(&self, permission: Permission) -> Self {
         let mut job = self.clone();
@@ -281,6 +309,12 @@ impl Job {
         if let Ok(mode) = permission.wire(&provider)
             && job.spec["action"]["spawn"].is_object()
         {
+            // A job says asking in Claude's word, whoever runs it.
+            let mode = if permission == Permission::Ask {
+                "default"
+            } else {
+                mode
+            };
             job.spec["action"]["spawn"]["permissionMode"] = json!(mode);
             job.access = Access::Session(permission);
         }
@@ -769,7 +803,7 @@ mod tests {
         let set = spawn("claude", none.clone(), setting);
         assert!(set.access.full() && words(&set).contains("settings"));
         assert!(
-            set.access_choices().is_empty(),
+            set.access_choices(&[]).is_empty(),
             "a mode would change nothing"
         );
         assert!(
@@ -793,7 +827,7 @@ mod tests {
         };
         let mine = proposal("claude", "");
         assert_eq!(
-            mine.access_choices(),
+            mine.access_choices(&[]),
             Permission::choices(&Provider::Claude)
         );
         let picked = mine.with_access(Permission::AcceptEdits);
@@ -802,12 +836,55 @@ mod tests {
         assert_eq!(approval["action"]["spawn"]["permissionMode"], "acceptEdits");
         assert_eq!(approval["action"]["spawn"]["prompt"], "p");
         assert_eq!(approval["enabled"], true);
-        // Codex takes no mode from a job, and the assistant's jobs never
-        // skip approvals.
-        assert!(proposal("codex", "").access_choices().is_empty());
+        // The assistant's jobs never skip approvals.
         assert_eq!(
-            proposal("claude", "lookout").access_choices(),
+            proposal("claude", "lookout").access_choices(&[]),
             [Permission::Ask, Permission::AcceptEdits, Permission::Plan]
+        );
+    }
+
+    #[test]
+    fn a_codex_job_takes_the_sandboxed_levels_and_never_full_access() {
+        use Permission::{Ask, ReadOnly, Workspace};
+        let levels = ["read-only", "workspace", "ask", "yolo"].map(String::from);
+        let proposal = |mode: Value, access: Value| {
+            Job::parse(
+                &json!({"id":"j","name":"J","proposedBy":"helper","trigger":{"kind":"manual"},
+                "access":access,
+                "action":{"kind":"spawn","spawn":{"cwd":"/w","prompt":"p","provider":"codex",
+                    "permissionMode":mode}}}),
+            )
+            .unwrap()
+        };
+        let asks = proposal(Value::Null, json!({"mode":"default","source":"job"}));
+        assert!(asks.access_choices(&[]).is_empty(), "an older hub");
+        assert_eq!(asks.access_choices(&levels), [ReadOnly, Workspace, Ask]);
+        let picked = asks.with_access(Workspace);
+        assert_eq!(
+            picked.approval()["action"]["spawn"]["permissionMode"],
+            "workspace"
+        );
+        assert_eq!(
+            asks.with_access(Ask).approval()["action"]["spawn"]["permissionMode"],
+            "default"
+        );
+        for (mode, access, words) in [
+            ("read-only", ReadOnly, "Reads files"),
+            ("workspace", Workspace, "Never asks"),
+            // From a newer release: the least access.
+            ("network", ReadOnly, "Reads files"),
+        ] {
+            let job = proposal(json!(mode), json!({"mode":mode,"source":"job"}));
+            assert_eq!(job.access, Access::Session(access));
+            assert!(!job.access.full());
+            assert!(job.access.words().starts_with(words));
+            // Asking could turn into full access through a setting.
+            assert_eq!(job.access_choices(&levels), [ReadOnly, Workspace]);
+        }
+        // An older hub says nothing of access and starts the job asking.
+        assert_eq!(
+            proposal(json!("workspace"), Value::Null).access,
+            Access::Session(Ask)
         );
     }
 

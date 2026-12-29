@@ -26,15 +26,18 @@ os_pipe = "1.2"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 futures-util = "0.3"
 if-addrs = "0.13"
-# `search.files` walks a project the way ripgrep does (.gitignore, in parallel).
-# The desktop app already builds it through gpui-component.
-ignore = "0.4"
 flate2 = "1"
 fs2 = "0.4"
 libc = "0.2"
 jsonschema = { version = "0.58", default-features = false }
 tar = "0.4"
 rand = "0.8"
+# `search.files` and `search.project`: ripgrep's own walk and engine, so they
+# need no `rg` installed.
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
 regex = "1"
 regex-syntax = "0.8"
 # Both root sets: the bundled ones work without any system store, and the

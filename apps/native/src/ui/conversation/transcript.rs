@@ -12,6 +12,7 @@ use wks_native::{
     conversation::transcript::Row,
     requests::SessionsRequest,
     requests::WorkspaceRequest,
+    workspace::session_mentions,
 };
 
 #[derive(Default)]
@@ -675,13 +676,21 @@ impl Workspace {
         let from = (!command).then(|| agent_message(&row.text)).flatten();
         let words = from.map_or(row.text.as_str(), |message| message.text);
         let content = if command {
-            vec![self.sent_command(key, row, window, cx)]
+            let (own, sessions) = session_mentions::split_notes(&row.text);
+            let mut content = vec![self.sent_command(key.clone(), own, window, cx)];
+            if !sessions.is_empty() {
+                content.push(self.sent_sessions(&key, &sessions).into_any_element());
+            }
+            content
         } else {
             // What a review comment quotes names no file of this message.
             let (_, own) = line_comments::message::split(words);
             let images = self.sent_images(own);
             self.schedule_previews(cx);
-            self.sent_words(&key, words, &images, true, window, cx)
+            match from {
+                Some(_) => self.sent_words(&key, words, &images, true, window, cx),
+                None => self.own_words(&key, words, &images, true, window, cx),
+            }
         };
         // A live message of yours: what the agent did with it, and the
         // history controls that can name it.
@@ -765,6 +774,25 @@ impl Workspace {
             .into_iter()
             .filter_map(|(_, path)| Some((path.clone(), self.preview(path)?)))
             .collect()
+    }
+
+    /// [`Self::sent_words`] of a message written here, with a chip for each
+    /// session it told the agent of.
+    fn own_words(
+        &self,
+        key: &str,
+        text: &str,
+        images: &BTreeMap<String, Arc<gpui::Image>>,
+        quotable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let (text, sessions) = session_mentions::split_notes(text);
+        let mut parts = self.sent_words(key, text, images, quotable, window, cx);
+        if !sessions.is_empty() {
+            parts.push(self.sent_sessions(key, &sessions).into_any_element());
+        }
+        parts
     }
 
     /// A sent message's own content: its review comments, its quotes, what it carried, and its
@@ -859,18 +887,18 @@ impl Workspace {
     fn sent_command(
         &self,
         key: String,
-        row: &Row,
+        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.palette();
-        let prompt = wks_native::sessions::slash_commands::mcp_prompt_invocation(&row.text);
+        let prompt = wks_native::sessions::slash_commands::mcp_prompt_invocation(text);
         let shown = match &prompt {
             Some((server, prompt, "")) => format!("{server}: {prompt}"),
             Some((server, prompt, args)) => format!("{server}: {prompt} {args}"),
-            None => row.text.clone(),
+            None => text.to_owned(),
         };
-        let raw = SharedString::from(row.text.trim().to_owned());
+        let raw = SharedString::from(text.trim().to_owned());
         div()
             .id(SharedString::from(format!("{key}-command")))
             .flex()
@@ -1780,7 +1808,7 @@ impl Workspace {
             .iter()
             .filter(|p| Some(&p.session) == self.view.sessions.selected.as_ref())
             .map(|pending| {
-                let content = self.sent_words(
+                let content = self.own_words(
                     &format!("pending-{}", pending.number),
                     &pending.text,
                     &BTreeMap::new(),
@@ -1802,7 +1830,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let content = self.sent_words(
+        let content = self.own_words(
             "launching-message",
             text,
             &BTreeMap::new(),

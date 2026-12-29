@@ -399,6 +399,7 @@ impl App {
                 None,
                 None,
                 false,
+                None,
                 Some(&proposed),
                 initial_prompt.as_deref().filter(|_| rides),
             );

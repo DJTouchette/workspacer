@@ -70,6 +70,11 @@ impl Workspace {
                     if ui.answered.len() > 256 {
                         ui.answered.clear();
                     }
+                    // Its draft may be put away already.
+                    if let Some((session, item)) = key.split_once('\0') {
+                        let kept = disk::answers_key(session, item);
+                        self.unsent.borrow_mut().answers.remove(&kept);
+                    }
                     ui.answered.insert(key, answers);
                 }
                 Some(error) => {
@@ -163,6 +168,16 @@ impl Workspace {
             .collect()
     }
 
+    /// Let go of the drafts on the cards drawn here, all but `keep`'s
+    /// session: they are put away, and read back when a card is drawn again.
+    pub(in crate::ui) fn drop_async_drafts(&mut self, keep: Option<&str>) {
+        let kept = |key: &str| keep.is_some() && key.split_once('\0').map(|k| k.0) == keep;
+        let ui = &mut self.async_questions;
+        ui.used.retain(|key, _| kept(key));
+        ui.inputs.retain(|(key, _), _| kept(key));
+        ui.picks.retain(|(key, _), _| kept(key));
+    }
+
     /// Drop the least recently drawn card's drafts (never `keep`'s); false
     /// when there is none to drop.
     fn evict_async_drafts(&mut self, keep: &str) -> bool {
@@ -182,7 +197,7 @@ impl Workspace {
         true
     }
 
-    fn async_input(
+    pub(in crate::ui) fn async_input(
         &mut self,
         key: &str,
         question: usize,
@@ -199,8 +214,10 @@ impl Workspace {
         }
         while self.async_questions.inputs.len() >= MAX_INPUTS && self.evict_async_drafts(key) {}
         let kept = self.kept_async(key);
-        let typed = kept.and_then(|k| k.typed.get(question)).cloned();
-        let pick = kept.and_then(|k| k.picks.get(question)?.first().copied());
+        let typed = kept.as_ref().and_then(|k| k.typed.get(question)).cloned();
+        let pick = kept
+            .as_ref()
+            .and_then(|k| k.picks.get(question)?.first().copied());
         if let Some(pick) = pick {
             self.async_questions
                 .picks

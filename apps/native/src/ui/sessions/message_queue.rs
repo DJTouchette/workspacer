@@ -17,6 +17,7 @@
 use super::*;
 use crate::ui::conversation::transcript;
 use wks_native::sessions::message_queue::{Entry, Op, Queue};
+use wks_native::workspace::session_mentions;
 
 /// Characters of an entry shown before it needs expanding.
 const PREVIEW_CHARS: usize = 140;
@@ -781,7 +782,8 @@ impl Workspace {
         let p = self.palette();
         let id = entry.id.clone();
         let open = self.queue.expanded.contains(&id);
-        let foldable = long(&entry.text);
+        let (words, sessions) = session_mentions::split_notes(&entry.text);
+        let foldable = long(words);
         let number = div()
             .flex_shrink_0()
             .w(px(16.))
@@ -817,10 +819,13 @@ impl Workspace {
                             .occlude()
                             .child(transcript::literal(
                                 format!("queue-literal-{id}"),
-                                &entry.text,
+                                words,
                                 window,
                                 cx,
-                            )),
+                            ))
+                            .when(!sessions.is_empty(), |d| {
+                                d.child(self.sent_sessions(&format!("queue-{id}"), &sessions))
+                            }),
                     )
                 } else {
                     d.truncate().child(

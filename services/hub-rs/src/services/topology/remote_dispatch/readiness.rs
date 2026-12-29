@@ -301,6 +301,7 @@ impl Execution for Native {
             Ok(Capabilities {
                 protocol: PROTOCOL,
                 exact_model: true,
+                codex_access: crate::services::launch::codex_access::levels(),
                 executes: true,
                 scope: "full".into(),
                 providers,

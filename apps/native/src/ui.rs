@@ -498,6 +498,7 @@ actions!(
         FindNewer,
         ViewerSave,
         OpenEditor,
+        SearchProject,
         ToggleTerminal,
         ToggleBrowser,
         SwitchSession,
@@ -692,6 +693,11 @@ pub fn bind_keys(cx: &mut App) {
         // The editor on the selected session's folder, and its terminal.
         KeyBinding::new("ctrl-shift-e", OpenEditor, Some("Workspace")),
         KeyBinding::new("cmd-shift-e", OpenEditor, Some("Workspace")),
+        // Text search in that folder's files, from the chat or the editor.
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-f", SearchProject, Some("FileViewer")),
+        KeyBinding::new("cmd-shift-f", SearchProject, Some("FileViewer")),
         KeyBinding::new("g f", OpenEditor, Some("VimNormal")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("cmd-`", ToggleTerminal, Some("Workspace")),
@@ -994,7 +1000,8 @@ pub struct Workspace {
     /// This workspace's window, for viewer actions from a popped-out window.
     main_window: Option<gpui::AnyWindowHandle>,
     list: ListState,
-    drafts: HashMap<String, String>,
+    /// What is typed and not sent, shared with the window's other chats.
+    unsent: sessions::unsent::Store,
     /// Action receipts not yet acted on, read once per view.
     receipts: ReceiptLog,
     local_notice: String,
@@ -1235,9 +1242,9 @@ impl Workspace {
                 }
             }
         });
-        let timing_saves = match &role {
-            side_chat::Role::Window => timing::SaveQueue::default(),
-            side_chat::Role::SideChat { saves, .. } => saves.clone(),
+        let (timing_saves, unsent) = match &role {
+            side_chat::Role::Window => Default::default(),
+            side_chat::Role::SideChat { saves, unsent, .. } => (saves.clone(), unsent.clone()),
         };
         let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
         let timing_queue = timing_saves.clone();
@@ -1334,8 +1341,23 @@ impl Workspace {
             this.save_kept_drafts(cx);
             std::future::ready(())
         }));
-        focus_watch.push(cx.on_release(|this, cx| {
+        let chat = cx.entity_id();
+        focus_watch.push(cx.on_release(move |this, cx| {
             this.flush_turn_saves();
+            if !this.owns_window() {
+                this.stash_answers(cx);
+                this.put_draft_away(cx);
+                // The quotes of a resume still out went with its message.
+                let mut unsent = this.unsent_mut();
+                if let Some((id, sent)) = unsent.leaving.remove(&chat) {
+                    if let Some(quotes) = unsent.quotes.get_mut(&id) {
+                        quotes.retain(|quote| !sent.quotes.contains(quote));
+                    }
+                    if let Some(files) = unsent.attachments.get_mut(&id) {
+                        files.retain(|(_, path)| !sent.files.contains(path));
+                    }
+                }
+            }
             this.save_kept_drafts(cx);
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
@@ -1509,7 +1531,7 @@ impl Workspace {
             viewer_return: None,
             main_window: Some(window.window_handle()),
             list,
-            drafts: HashMap::new(),
+            unsent,
             receipts: ReceiptLog::default(),
             local_notice: String::new(),
             resuming: None,
@@ -1649,7 +1671,7 @@ impl Workspace {
             let typed = if open {
                 self.composer.read(cx).value().to_string()
             } else {
-                self.drafts.remove(id).unwrap_or_default()
+                self.unsent().drafts.get(id).cloned().unwrap_or_default()
             };
             let words = late.unsent_message.clone().unwrap_or_default();
             let (mut words, files) = self.launch_files(&words);
@@ -1667,12 +1689,14 @@ impl Workspace {
             }
             let Some(error) = &late.error else {
                 if open {
-                    self.composer
-                        .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
+                    self.unsent_mut()
+                        .drafts
+                        .insert(id.to_owned(), words.clone());
                 }
-                self.drafts.insert(id.to_owned(), words);
+                self.set_draft_of(id, words, window, cx);
                 continue;
             };
+            self.unsent_mut().drafts.remove(id);
             if open {
                 // Its row is gone: nothing is saved under the id it had.
                 Arc::make_mut(&mut self.view).sessions.selected = None;
@@ -1775,7 +1799,7 @@ impl Workspace {
             };
             if let Some(to) = to {
                 let open = self.view.sessions.selected.as_ref() == Some(&from);
-                let held = self.drafts.remove(from.as_str());
+                let held = self.unsent_mut().drafts.remove(from.as_str());
                 let typed = if open {
                     self.composer.read(cx).value().to_string()
                 } else {
@@ -1785,9 +1809,9 @@ impl Workspace {
                 match &to {
                     Some(id) => {
                         if typed.trim().is_empty() {
-                            self.drafts.remove(id.as_str());
+                            self.unsent_mut().drafts.remove(id.as_str());
                         } else {
-                            self.drafts.insert(id.to_string(), typed);
+                            self.unsent_mut().drafts.insert(id.to_string(), typed);
                         }
                         launch_landed = !again;
                     }
@@ -1960,11 +1984,18 @@ impl Workspace {
                     self.hold_files(id.as_str(), &files);
                     // Ahead of anything typed since in the conversation the
                     // launch opened early, as a refused resume returns it.
-                    let message = match self.drafts.get(id.as_str()).filter(|_| launch_landed) {
+                    let message = match self
+                        .unsent()
+                        .drafts
+                        .get(id.as_str())
+                        .filter(|_| launch_landed)
+                    {
                         Some(typed) => format!("{message}\n{typed}"),
                         None => message,
                     };
-                    self.drafts.insert(id.to_string(), message.clone());
+                    self.unsent_mut()
+                        .drafts
+                        .insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
                         self.composer
                             .update(cx, |input, cx| input.set_value(message.clone(), window, cx));
@@ -1974,7 +2005,7 @@ impl Workspace {
                 if own_launch {
                     self.prompt
                         .update(cx, |input, cx| input.set_value("", window, cx));
-                    self.extras.attachments.remove(NEW_SESSION);
+                    self.unsent_mut().attachments.remove(NEW_SESSION);
                     self.keep_drafts_soon(cx);
                 }
                 self.composer
@@ -2028,16 +2059,16 @@ impl Workspace {
         {
             self.tool_expansion.clear();
             self.links = Default::default();
-            if let Some(id) = &self.view.sessions.selected {
-                self.drafts
-                    .insert(id.to_string(), self.composer.read(cx).value().to_string());
+            self.leave_unsent(cx);
+            if self.beside_others() {
+                // Those that go with the next message may be another chat's.
+                self.sync_review_comments();
             }
             let draft = view
                 .sessions
                 .selected
                 .as_ref()
-                .and_then(|id| self.drafts.get(id.as_str()))
-                .cloned()
+                .and_then(|id| self.unsent().drafts.get(id.as_str()).cloned())
                 .unwrap_or_default();
             // Unchanged (a launch that landed with what was typed in its
             // composer), it is left as it is: the caret stays put.
@@ -2200,12 +2231,15 @@ impl Workspace {
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
                 } else if self
+                    .unsent()
                     .drafts
                     .get(receipt.session.as_str())
                     .map(String::as_str)
                     == Some(sent)
                 {
-                    self.drafts.remove(receipt.session.as_str());
+                    self.unsent_mut().drafts.remove(receipt.session.as_str());
+                    let words = (sent.clone(), String::new());
+                    self.unsent_changed(receipt.session.as_str(), Some(words), window, cx);
                 }
             }
         }
@@ -2766,11 +2800,11 @@ impl Workspace {
                 if self.resuming.as_deref() == Some(id.as_str()) {
                     // The message shows as the user's bubble from here on;
                     // a refusal puts the draft back.
-                    self.drafts.remove(id.as_str());
+                    self.unsent_mut().drafts.remove(id.as_str());
                     self.composer
                         .update(cx, |input, cx| input.set_value("", window, cx));
                 } else {
-                    self.drafts.insert(id.to_string(), draft);
+                    self.unsent_mut().drafts.insert(id.to_string(), draft);
                 }
                 self.user_sent_to(id.as_str(), cx);
             }
@@ -2926,7 +2960,7 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.prompt
                     .update(cx, |input, cx| input.set_value("", window, cx));
-                self.extras.attachments.remove(NEW_SESSION);
+                self.unsent_mut().attachments.remove(NEW_SESSION);
                 self.move_uploads(NEW_SESSION, None);
             }
             // Start where the user is looking: the filtered project, else the
@@ -2999,7 +3033,7 @@ impl Workspace {
                 self.model_choice.clone()
             },
             context_window: self.context_window,
-            permission: self.permission,
+            permission: self.launch_access(),
             effort: self.effort.clone(),
             message: self.launch_message(cx),
             resume_session_id: self.extras.resume.clone(),

@@ -119,14 +119,15 @@ impl Drafts {
 
     fn held(&mut self, session: &str) -> Vec<String> {
         self.with(|this, _, _| {
-            let files = this.extras.attachments.get(session);
+            let unsent = this.unsent();
+            let files = unsent.attachments.get(session);
             let files = files.into_iter().flatten();
             files.map(|(name, _)| name.clone()).collect()
         })
     }
 
     fn refusals(&mut self, session: &str) -> Vec<String> {
-        let refused = self.with(|this, _, _| this.extras.attach_refusals.get(session).cloned());
+        let refused = self.with(|this, _, _| this.unsent().attach_refusals.get(session).cloned());
         refused.unwrap_or_default()
     }
 
