@@ -1014,6 +1014,8 @@ fn kept_splits_have_no_rows_until_it_is_switched_on(cx: &mut TestAppContext) {
     f.window
         .update(&mut f.visual, |this, _| this.settings.side_by_side = false);
     f.show("a");
+    // The chat that was in use, by itself.
+    f.show("c");
     for collapsed in [false, true] {
         f.window.update(&mut f.visual, |this, _| {
             assert!(!this.kept_splits().is_empty());
@@ -1021,7 +1023,7 @@ fn kept_splits_have_no_rows_until_it_is_switched_on(cx: &mut TestAppContext) {
         });
         assert!(!f.drawn("sidebar-splits") && !f.drawn("split-rail-1"));
     }
-    assert_eq!(marks(&f), [OnScreen::InUse, OnScreen::No, OnScreen::No]);
+    assert_eq!(marks(&f), [OnScreen::No, OnScreen::InUse, OnScreen::No]);
 }
 
 /// In the rail a split has a mark, and its row is in the flyout, which goes
@@ -1643,6 +1645,66 @@ fn with_archive(open: &str, number: i64, archived: &[&str]) -> View {
     view.sessions
         .set_archive(super::archiving::archive_doc(number, archived));
     view
+}
+
+/// Switched off, the chat in use stays on screen by itself; the splits are
+/// kept, and wait in the list when it is on again.
+#[gpui::test]
+fn switching_it_off_keeps_the_chat_in_use(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1900., None);
+    f.open("b");
+    f.open("c");
+    f.close("a");
+    f.open("b");
+    f.selects();
+    let window = f.window.clone();
+    let switch = |f: &mut Fixture, on: bool| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.settings.side_by_side = on;
+                this.sync_split(win, cx)
+            })
+        });
+        f.settle();
+    };
+    switch(&mut f, false);
+    assert!(f.sides().is_empty() && f.beside().is_empty());
+    assert_eq!(f.selects(), ["b"], "not a, which was closed");
+    f.show("b");
+    switch(&mut f, true);
+    assert!(f.split().is_none());
+    window.read_with(&f.visual, |this, _| {
+        assert_eq!(this.kept_splits().all[0].chats, ["b", "c"]);
+    });
+    assert!(f.selects().is_empty());
+    // One that is deleted meanwhile is in none of them.
+    switch(&mut f, false);
+    f.show_view(&window, deleted("b", four("c")));
+    window.read_with(&f.visual, |this, _| assert!(this.kept_splits().is_empty()));
+}
+
+/// The words of a review comment that is being written wait for the chat they
+/// are in, as a file that is being edited does.
+#[gpui::test]
+fn a_half_written_comment_waits_for_its_chat(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let mut comments = wks_native::dev::fixture_hub::review_comments().into_values();
+    let one = comments.next().unwrap().remove(0);
+    let b = f.chat("b");
+    f.visual.update(|window, cx| {
+        b.update(cx, |this, cx| {
+            this.half_write_for_tests("b", one, "half", window, cx)
+        })
+    });
+    let was = b.entity_id();
+    drop(b);
+    f.close("b");
+    assert!(f.split().is_none());
+    f.open("b");
+    let b = f.chat("b");
+    assert_eq!(b.entity_id(), was);
+    b.read_with(&f.visual, |this, cx| assert!(this.half_written_comment(cx)));
 }
 
 /// `view` as it is once `session` was deleted for good here.

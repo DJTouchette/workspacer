@@ -21,6 +21,11 @@ Resting the pointer on the rail opens the full list beside it; Ctrl/Cmd+K opens 
 with the session search focused (Enter opens the match, Esc closes). Settings →
 General → Window layout chooses Auto (follows the window's shape), Wide or Tall.
 
+Chats can stand side by side, up to three where each gets 400 pixels (Settings →
+General → Chats side by side). Ctrl/Cmd-click or middle-click a session, choose Open
+beside in its menu, or press Ctrl/Cmd+\. Each split is a row in the sidebar and is kept
+per hub in `native-splits.json` beside the settings.
+
 ## Windows installer
 
 The release workflow builds `Workspacer-Setup-<version>-x64.exe` (named

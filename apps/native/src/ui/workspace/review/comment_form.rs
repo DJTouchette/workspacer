@@ -95,6 +95,13 @@ impl CommentForm {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    #[cfg(test)]
+    pub fn write_for_tests(&self, words: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.input.update(cx, |input, cx| {
+            input.set_value(words.to_owned(), window, cx)
+        });
+    }
+
     /// Ask before what was written is lost.
     pub fn ask(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
         self.asking = true;

@@ -593,6 +593,30 @@ impl Workspace {
         self.writing_mut().map(|writing| &mut writing.form)
     }
 
+    /// Words that only this chat has are in an editor.
+    pub(in crate::ui) fn half_written_comment(&self, cx: &App) -> bool {
+        let mut writing = self.review.comments.writing.values();
+        writing.any(|writing| writing.form.unsaved(cx))
+    }
+
+    /// Start on a comment on `comment`'s lines, in `session`'s review.
+    #[cfg(test)]
+    pub(in crate::ui) fn half_write_for_tests(
+        &mut self,
+        session: &str,
+        comment: LineComment,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = Point::default();
+        let form = CommentForm::open(at, comment.place(), Vec::new(), None, window, cx);
+        form.write_for_tests(words, window, cx);
+        let about = About::Saved(Box::new(comment));
+        let writing = &mut self.review.comments.writing;
+        writing.insert(session.into(), Writing { form, about });
+    }
+
     /// Something else is to be written where the open editor is. When that
     /// would lose words it asks instead, and the answer is true.
     fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

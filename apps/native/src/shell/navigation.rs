@@ -98,10 +98,8 @@ pub struct Settings {
     /// (`simple_chat`, `merge_turn_tools`) are not read: every save wrote
     /// them, so an "off" there does not say that anyone chose it.
     pub simplified_chat: bool,
-    /// Chats side by side (`shell::splits`). Not offered in Settings while
-    /// it is being built, nor written while off: an "off" in the file is to
-    /// mean that someone chose it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// Chats side by side (`shell::splits`). On unless switched off: builds
+    /// before it was offered never wrote an "off".
     pub side_by_side: bool,
     /// Interface size in percent, on top of the OS display scale.
     pub interface_scale: u16,
@@ -209,7 +207,7 @@ impl Default for Settings {
             text_size: 15,
             twelve_hour_clock: false,
             simplified_chat: true,
-            side_by_side: false,
+            side_by_side: true,
             interface_scale: 100,
             sidebar_width: 304.,
             window_layout: WindowLayout::Auto,

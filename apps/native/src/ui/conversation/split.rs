@@ -560,8 +560,15 @@ impl Workspace {
             taken.was.forget(session);
         }
         let mut chats = self.split.saved.all.iter().flat_map(|split| &split.chats);
-        if self.splits_on() && chats.any(|chat| chat == session) {
+        if !chats.any(|chat| chat == session) {
+            return;
+        }
+        if self.splits_on() {
             self.split.deleted.push(session.to_owned());
+        } else if self.owns_window() && self.requested_session.is_none() {
+            // Switched off, the splits are kept without it.
+            self.split.saved.take_away(session, &[]);
+            self.save_splits();
         }
     }
 
@@ -831,12 +838,17 @@ impl Workspace {
             return;
         }
         if !self.splits_on() {
+            let open = self.split.saved.shown().filter(|_| self.split.restored);
+            let stays = open.and_then(Split::active).map(str::to_owned);
             if !self.split.chats.is_empty() {
                 self.arrange_split(window, cx);
             }
             if !self.settings.side_by_side {
                 // Switched on again, the window stays where it is by then.
                 self.split.saved.open = None;
+                if let Some(stays) = stays {
+                    self.show_alone(&stays, cx);
+                }
             }
             return;
         }
@@ -1088,7 +1100,8 @@ impl Workspace {
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        // Its question card is read back too.
+        // Its question card is read back too, and its review comments.
+        self.sync_review_comments();
         self.forget_question_card();
         let view = self.view.clone();
         self.sync_questions(&view, window, cx);
@@ -1119,7 +1132,8 @@ impl Workspace {
         let windows = self.viewer_popped_out()
             || self.terminal_in_window()
             || self.browser_in_window()
-            || self.has_unsaved_edits(cx);
+            || self.has_unsaved_edits(cx)
+            || self.half_written_comment(cx);
         !(waits || started || windows)
     }
 

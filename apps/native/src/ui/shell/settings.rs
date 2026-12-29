@@ -203,7 +203,7 @@ impl SettingsSection {
             group(
                 "LAYOUT",
                 DEVICE,
-                &["sidebar-view", "window-layout", "tool-rail"],
+                &["sidebar-view", "window-layout", "side-by-side", "tool-rail"],
             ),
             group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
         ];
@@ -803,6 +803,22 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::General,
+            "side-by-side",
+            "Chats side by side",
+            "Up to three chats in one window, where they fit. Ctrl-click a session (⌘-click on a Mac), or choose Open beside in its menu. The sidebar keeps each split. Off, a session always opens by itself, and splits stay for when this is on again.",
+            "split side by side beside two chats columns panes tabs tile layout window",
+            Layout::Row,
+            Switch::new("settings-side-by-side")
+                .checked(self.settings.side_by_side)
+                .tooltip("Chats side by side")
+                .on_click(cx.listener(|this, checked, window, cx| {
+                    this.settings.side_by_side = *checked;
+                    this.save_settings(cx);
+                    this.sync_split(window, cx);
+                })),
+        ));
+        entries.push(Entry::new(
+            S::General,
             "tool-rail",
             "Floating tool rail",
             "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title, along with the task list, line counts, pull request and background tasks. Narrow windows always keep them in the title.",
@@ -1318,6 +1334,18 @@ impl Workspace {
                         "With Send messages with Enter: send / new line in the composer",
                     ),
                     ("Ctrl/Cmd L", "Focus the editor"),
+                    (
+                        "Ctrl/Cmd \\",
+                        "Open a session beside this chat (Ctrl \\ in a terminal or web page goes there)",
+                    ),
+                    (
+                        "Ctrl Alt ← / →",
+                        "The chat on the left / right (above / below in a tall window)",
+                    ),
+                    (
+                        "Ctrl W, then H J K L / Q",
+                        "In Normal mode: move between chats side by side / close this one",
+                    ),
                     (
                         "Ctrl/Cmd Shift B",
                         "Show or hide the browser (g b in Normal mode)",
