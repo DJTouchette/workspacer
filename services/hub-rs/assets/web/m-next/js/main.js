@@ -10,7 +10,7 @@
 //   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
 import { bus, start, on as onBus, machines } from './bus.js';
 import * as others from './machines.js';
-import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online, linkedAs } from './store.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online, linkedAs, hubOf, upToDate } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled, sameMachines } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps, nav } from './ui.js';
@@ -105,7 +105,7 @@ onChange((ids) => { if (view && view.update) view.update(ids); });
 function settled(id) {
   const s = sessions.get(id);
   if (!s) return bus.connected && seeded && !peers.length && !machines.size;
-  return online(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
+  return online(s) && upToDate(hubOf(s)) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
 onChange(() => { if (seeded || machines.size) closeSettled(settled); if (linkedAs.size) sameMachines(linkedAs); });
 // The others are used through this page: not without its own machine's say.
@@ -220,7 +220,7 @@ route();
 if (bus.token) others.start();
 start().then((error) => {
   route();
-  if (bus.token) others.start();
+  if (bus.token) others.start(); else others.stop();
   if (error) document.querySelector('[data-error]')?.replaceChildren(error);
 });
 onBus('open', openPending);

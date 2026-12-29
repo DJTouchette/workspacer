@@ -72,6 +72,7 @@ The retired Go `services/hub/internal/push` is historical only (see
 - `prefs.skipHosts` (this hub's names for linked machines, at most 32): a hub
   observes linked machines' sessions too, so a phone paired with both would be
   told twice. `m-next/js/push.js` names those it has a subscription at itself,
+  and those switched off under Settings → Machines,
   once `store.js` `linkedAs` saw a session come both ways.
 - Another machine the phone is paired with gets a service worker registration
   of its own (`sw.js?m=<key>&n=<name>`, scope `/m-next/machine/<id>/`): one

@@ -338,7 +338,13 @@ async function seedMachine(m) {
   for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h)) forgetRow(id);
   for (const h of [...offlineHubs.keys()]) if (h !== key && machineKey(h) === key && !named.has(h)) offlineHubs.delete(h);
   await Promise.all([...named].map(([hub, p]) => {
-    if (p.connected) { offlineHubs.delete(hub); return toldDirectly(hub) ? null : reseedPeer(hub); }
+    if (p.connected) {
+      offlineHubs.delete(hub);
+      if (!toldDirectly(hub)) return reseedPeer(hub);
+      // Read from itself since: what only the link still tells of is gone.
+      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub) forgetRow(id);
+      return null;
+    }
     if (!offlineHubs.has(hub)) offlineHubs.set(hub, Date.parse(p.lastSeen || '') || 0);
     return null;
   }));
@@ -1592,9 +1598,19 @@ export async function fetchChild(parentId, agentId) {
  *  session, kept on this device for the newest few until sent or signed out. */
 const DRAFTS_KEY = 'wks-drafts', DRAFTS_KEPT = 30, DRAFT_MAX = 20000;
 class Drafts extends Map {
-  set(id, text) {
+  /** Session -> the machine it was on when this was written: its row may be
+   *  gone, or not here yet, when that machine is let go of. */
+  on = new Map();
+  /** The key of the machine `id` was written for, '' for this page's own;
+   *  undefined when nothing says. */
+  machine(id) {
+    const [, about, hub] = /^(commit|prnew|pr):(@[^:]*)?/.exec(id) || [];
+    return about ? machineKey(hub || '') : sessions.has(id) ? machineKey(sessionHub.get(id)) : this.on.get(id);
+  }
+  set(id, text, on = this.machine(id)) {
     super.delete(id);
     if (text && text.trim()) super.set(id, text);
+    if (on !== undefined) this.on.set(id, on);
     this.save();
     return this;
   }
@@ -1603,14 +1619,14 @@ class Drafts extends Map {
   save() {
     if (!this.ready) return;
     try {
-      const kept = [...this].slice(-DRAFTS_KEPT).filter(([, text]) => text.length <= DRAFT_MAX);
+      const kept = [...this].slice(-DRAFTS_KEPT).filter(([, text]) => text.length <= DRAFT_MAX).map(([id, text]) => [id, text, this.machine(id)]);
       if (kept.length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept)); else localStorage.removeItem(DRAFTS_KEY);
     } catch { /* full or blocked: this visit only */ }
   }
 }
 export const drafts = new Drafts();
 try {
-  for (const [id, text] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text);
+  for (const [id, text, on] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text, typeof on === 'string' ? on : undefined);
 } catch { /* none, or not ours */ }
 drafts.ready = true;
 

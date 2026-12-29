@@ -7,14 +7,11 @@ import { clearOutbox } from './outbox.js';
 import { stopPush, dropFor } from './push.js';
 
 /** What was written to the sessions of the machine `key` ('': this page's own
- *  and what is linked to it), and not sent. */
+ *  and what is linked to it), and not sent. A draft nothing says the machine
+ *  of stays, unless no machine does. */
 function forgetWritten(key) {
-  const mine = (id, hub) => machineKey(sessionHub.has(id) ? sessionHub.get(id) : hub) === key;
-  clearOutbox(mine);
-  for (const id of [...drafts.keys()]) {
-    const [, hub] = /^prnew:(@[^:]*)?/.exec(id) || [];
-    if (mine(id, hub || '')) drafts.delete(id);
-  }
+  clearOutbox((id, hub) => machineKey(sessionHub.has(id) ? sessionHub.get(id) : hub) === key);
+  for (const id of [...drafts.keys()]) if (drafts.machine(id) === key) drafts.delete(id);
 }
 /** Leave another machine. Resolves to what is left to do, or ''. */
 export async function leave(m) {
@@ -22,14 +19,15 @@ export async function leave(m) {
   await dropFor(m);
   return remove(m.key);
 }
-/** Leave this page's own machine, and with `all` the others too. Resolves to
- *  why it could not be, or ''. */
+/** Leave this page's own machine, and with `all` the others too, once that
+ *  one is done: none is let go of when it cannot be. `left` says what the
+ *  person still has to do. */
 export async function signOutHere(all) {
-  if (all) for (const m of [...machines.values()]) await leave(m);
   const error = await signOut();
-  if (error) return error;
+  if (error) return { error, left: [] };
   forgetWritten('');
-  if (!machines.size) { drafts.clear(); clearOutbox(); }
   await stopPush();
-  return '';
+  const left = all ? (await Promise.all([...machines.values()].map(leave))).filter(Boolean) : [];
+  if (!machines.size) { drafts.clear(); clearOutbox(); }
+  return { error: '', left };
 }

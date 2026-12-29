@@ -2,8 +2,9 @@
 // the top of the list: what waits, why, and the way to change or cancel it.
 import { linkFor, machineName } from '../bus.js';
 import { sessions, titleOf, hubOf, drafts, upToDate, seeded } from '../store.js';
-import { unsent, heldBy, isBusy, sendNow, take, isStale, repeatable } from '../outbox.js';
+import { unsent, awaits, heldBy, isBusy, sendNow, take, isStale, repeatable } from '../outbox.js';
 import { esc, ic, oneLine, when } from '../util.js';
+import { homeName } from '../machines.js';
 import { notice } from '../ui.js';
 import { askText } from './transcript.js';
 
@@ -31,15 +32,16 @@ export function unsentHtml(s, now = Date.now()) {
     const said = e.state === 'failed' ? `<span class="t-error">Not sent: ${esc(e.why || 'the hub refused it')}</span>`
       : e.state === 'unsure' ? `<span class="t-warning">${e.why ? esc(e.why) + '. ' : ''}It may have arrived: check the conversation first.</span>`
         : e.tried && stale ? `<span class="muted">Written ${esc(when(e.at))}. No answer came to it then.</span>`
+        : awaits(e) ? `<span class="muted">It may have arrived. ${esc(e.hub ? machineName(e.hub) : homeName())} is asked about it once it is back.</span>`
         : e.tried ? `<span class="muted">No answer to it yet.${repeatable(e) ? ' It is asked about again, never said twice.' : ''}</span>` : stale ? `<span class="muted">Written ${esc(when(e.at))}</span>` : '';
     const again = e.state === 'failed' ? 'Try again' : e.state === 'unsure' ? 'Send again' : stale ? 'Send' : '';
     return `<div class="qm"><div class="grow"><div class="qt">${esc(oneLine(askText({ content: e.text }), 300))}</div>${said ? `<div class="small">${said}</div>` : ''}</div>` +
       (isBusy(e.id) ? '' : `${again ? `<button class="btn sm" data-unsent="send" data-id="${esc(e.id)}"${linkFor(s).connected ? '' : ' disabled'}>${again}</button>` : ''}${button('edit', e, 'pencil', 'Edit this message')}${button('cancel', e, 'x', 'Cancel this message')}`) + '</div>';
   }).join('');
-  const waits = list.filter((e) => e.state === 'wait');
+  const waits = list.filter((e) => e.state === 'wait'), going = waits.filter((e) => !awaits(e));
   const head = waits.length === list.length ? ' not sent yet' : list.every((e) => e.state === 'unsure') ? ' may have been sent' : ' not sent';
   return `<div class="note stack queue" data-unsentbox><div class="qh"><div class="grow"><div class="nt">${plural(list.length)}${head}</div>` +
-    `${waits.length ? `<div class="nb">${esc(why(s, waits.filter((e) => !isStale(e, now))))}</div>` : ''}</div></div>${rows}</div>`;
+    `${going.length ? `<div class="nb">${esc(why(s, going.filter((e) => !isStale(e, now))))}</div>` : ''}</div></div>${rows}</div>`;
 }
 /** Do what a button says. `compose(text)`: put it back in the composer. */
 export function unsentClick(b, compose) {

@@ -53,7 +53,7 @@ export function mount(root, ctx) {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.retry) { machines.get(b.dataset.retry)?.retry(); notice('Trying again…'); }
-    else if (b.dataset.push) { const m = machines.get(b.dataset.push); if (m) { await push.setWantsFrom(m, !push.wantsFrom(m)); update(); } }
+    else if (b.dataset.push) { const m = machines.get(b.dataset.push); if (m) { const on = !push.wantsFrom(m), why = await push.setWantsFrom(m, on); if (on && why && why !== 'Notifications on') notice(why, 'warning'); update(); } }
     else if (b.dataset.remove) {
       const m = machines.get(b.dataset.remove);
       if (!m || !await ask({ title: `Remove ${m.name}?`, body: 'This phone loses its access there and stops getting its notifications. Its sessions leave this list, with what you wrote to them and did not send. They keep running.', confirm: 'Remove', danger: true })) return;

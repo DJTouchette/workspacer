@@ -211,7 +211,7 @@ check('push-resubscribe re-sends', calls.filter((c) => c.method === 'push.subscr
 {
   const there = [];
   let record = {};
-  const m = { key: '@0a0b0c0d', name: 'den', connected: true, scope: { name: 'triage', methods: ['push.*'] }, record: () => record, async remember(more) { record = { ...record, ...more }; },
+  const m = { key: '@0a0b0c0d', name: 'den', connected: true, scope: { name: 'triage', methods: ['push.*'] }, record: () => record, async remember(more) { record = { ...record, ...more }; }, async reread() {},
     async call(method, params) { there.push({ method, params }); return method === 'push.key' ? { publicKey: KEY_OLD } : method === 'push.test' ? { results: [{ service: 'x', delivered: true }] } : { ok: true }; } };
   const here = () => calls.filter((c) => c.method === 'push.subscribe').at(-1).params;
   const told = () => there.filter((c) => c.method === 'push.subscribe').at(-1).params;
@@ -232,14 +232,34 @@ check('push-resubscribe re-sends', calls.filter((c) => c.method === 'push.subscr
   check('a test goes to each', /^hub: .*\nden: Sent to x/.test(all), all);
   await push.setWantsFrom(m, false);
   await settle();
-  check('switched off: its registration goes, and the link tells again', !others.has(at) && here().prefs.skipHosts.length === 0);
+  check('switched off: its registration goes, and the link does not tell instead', !others.has(at) && here().prefs.skipHosts.length === 1);
   await push.setWantsFrom(m, true);
   await settle();
   check('switched on again', others.has(at) && here().prefs.skipHosts.length === 1);
+  // A third, linked to it as well: it hears of each change too.
+  const theirs = [];
+  let its = {};
+  const third = { ...m, key: '@0a0b0c0e', name: 'cave', record: () => its, async remember(more) { its = { ...its, ...more }; }, async call(method, params) { theirs.push({ method, params }); return method === 'push.key' ? { publicKey: KEY_OLD } : { ok: true }; } };
+  const its3 = () => theirs.filter((c) => c.method === 'push.subscribe').at(-1).params.prefs.skipHosts.join();
+  bus.machines.set(third.key, third);
+  bus.emit('other-open', third);
+  await settle();
+  push.sameMachines(new Map([['den-pc', m.key], [m.key + ':hub', ''], [third.key + ':den', m.key]]));
+  await settle();
+  check('one linked to it skips it too', its3() === 'den', its3());
+  m.unpaired = true; bus.emit('other', m);
+  await settle();
+  check('it dropped this phone: the links tell again', here().prefs.skipHosts.length === 0 && its3() === '' && !record.subscribed, its3());
+  m.unpaired = false; bus.emit('other-open', m);
+  await settle();
+  check('paired again: they do not', here().prefs.skipHosts.length === 1 && its3() === 'den', its3());
   bus.machines.delete(m.key);
   bus.emit('other', m);
   await settle();
-  check('removed: nothing of it is left', !others.has(at) && here().prefs.skipHosts.length === 0);
+  check('removed: nothing of it is left', !others.has(at) && here().prefs.skipHosts.length === 0 && its3() === '', its3());
+  bus.machines.delete(third.key);
+  bus.emit('other', third);
+  await settle();
 }
 
 // ── the service workers ───────────────────────────────────────────────────
