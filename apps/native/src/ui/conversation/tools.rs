@@ -310,6 +310,23 @@ pub(in crate::ui) fn card(
         .into_any_element()
 }
 
+/// Where the preview of `text` starts: at its start, unless the words found at
+/// `place` would be past its end; then a little before them.
+fn shown_from(text: &str, place: Option<usize>) -> usize {
+    const LINES_BEFORE: usize = 12;
+    const BYTES_BEFORE: usize = 2_000;
+    let Some(place) = place.map(|place| text.floor_char_boundary(place)) else {
+        return 0;
+    };
+    let before = &text[..place];
+    if before.lines().count() <= 140 && before.chars().count() <= 10_000 {
+        return 0;
+    }
+    let line = before.rmatch_indices('\n').nth(LINES_BEFORE);
+    let line = line.map_or(0, |(at, _)| at + 1);
+    text.ceil_char_boundary(line.max(place.saturating_sub(BYTES_BEFORE)))
+}
+
 /// Expanded tool input/output, shared by standalone cards and work-card steps.
 /// File locations in the output open in the viewer, relative to the tool's
 /// own working directory when it reported one.
@@ -326,8 +343,12 @@ pub(in crate::ui) fn details(
     let cwd = preview.working_directory.to_string();
     let (on_hover, on_menu) = super::link_menu::link_events(workspace.clone(), Some(cwd.clone()));
     let on_link = file_viewer::output_link_handler(workspace, cwd);
+    let found = super::find::FoundTool::of(&tool.id, cx);
     let mut body = div()
         .id(SharedString::from(format!("{element_key}-details")))
+        .when_some(found.as_ref(), |d, found| {
+            d.track_scroll(found.scroll()).child(found.edge(false))
+        })
         .debug_selector(|| "tool-details".into())
         .max_h(px(520.))
         .overflow_y_scroll()
@@ -356,9 +377,12 @@ pub(in crate::ui) fn details(
             )
         });
     for (index, block) in preview.blocks.iter().take(16).enumerate() {
-        let text = block.text.lines().take(160).collect::<Vec<_>>().join("\n");
+        let place = found.as_ref().and_then(|found| found.place(&block.text));
+        let from = shown_from(&block.text, place);
+        let rest = &block.text[from..];
+        let text = rest.lines().take(160).collect::<Vec<_>>().join("\n");
         let text: String = text.chars().take(12_000).collect();
-        let clipped = text.len() < block.text.trim_end_matches('\n').len();
+        let clipped = from > 0 || text.len() < rest.trim_end_matches('\n').len();
         body = body.child(
             div()
                 .flex_shrink_0()
@@ -439,5 +463,25 @@ pub(in crate::ui) fn details(
                 )),
         );
     }
+    body = body.children(found.map(|found| found.edge(true)));
     super::smooth_scroll::scroll_zone(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_from;
+
+    #[test]
+    fn a_preview_starts_near_the_words_found() {
+        let text: String = (0..500).map(|n| format!("línea {n}\n")).collect();
+        let at = |n: usize| text.find(&format!("línea {n}\n"));
+        assert_eq!(shown_from(&text, None), 0);
+        assert_eq!(shown_from(&text, at(100)), 0);
+        assert_eq!(Some(shown_from(&text, at(400))), at(388));
+        // One long line is cut inside, at a character.
+        let line = "é".repeat(20_000);
+        let from = shown_from(&line, Some(30_001));
+        assert!(line.is_char_boundary(from) && (27_000..30_001).contains(&from));
+        assert_eq!(shown_from("short", Some(99)), 0);
+    }
 }

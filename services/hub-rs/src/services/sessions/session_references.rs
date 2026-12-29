@@ -30,6 +30,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use workspacer_kernel::search_text::Words;
 
 /// References one session may carry.
 pub const MAX_PER_SESSION: usize = 50;
@@ -192,18 +193,11 @@ impl Reference {
         self.kind == kind && self.key.eq_ignore_ascii_case(key)
     }
 
-    /// Whether `needle` (see `claudemon::daemon::api::needle_of`) matches
-    /// its key, title or URL.
-    pub fn matches(&self, needle: &str) -> bool {
-        let find = claudemon::daemon::api::find_match;
-        [Some(&self.key), self.title.as_ref(), self.url.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|text| {
-                let lower = text.to_lowercase();
-                // `#12` is stored as written; the needle has no `#`.
-                find(&lower, needle).is_some()
-            })
+    /// Whether its key, title and URL hold every one of `words` between them.
+    pub fn matches(&self, words: &Words) -> bool {
+        let own = [Some(&self.key), self.title.as_ref(), self.url.as_ref()];
+        let own: Vec<&str> = own.into_iter().flatten().map(String::as_str).collect();
+        words.all_in(&own.join("\n").to_lowercase())
     }
 
     /// One line describing it: `PROJ-7 · Fix login`.
@@ -617,12 +611,9 @@ impl SessionReferences {
         })
     }
 
-    /// Every session with a reference matching `needle`, each with its
+    /// Every session with a reference matching `words`, each with its
     /// matching references.
-    pub fn search(&self, needle: &str) -> Vec<(String, Vec<Reference>)> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
+    pub fn search(&self, words: &Words) -> Vec<(String, Vec<Reference>)> {
         let mut found: Vec<(String, Vec<Reference>)> = self
             .state
             .lock()
@@ -630,7 +621,7 @@ impl SessionReferences {
             .iter()
             .filter_map(|(id, refs)| {
                 let hits: Vec<Reference> =
-                    refs.iter().filter(|r| r.matches(needle)).cloned().collect();
+                    refs.iter().filter(|r| r.matches(words)).cloned().collect();
                 (!hits.is_empty()).then(|| (id.clone(), hits))
             })
             .collect();
@@ -962,10 +953,11 @@ mod tests {
                 admit(draft(None, Some("#12"), None), Source::User, 2).unwrap(),
             )
             .unwrap();
-        let needle = |q: &str| claudemon::daemon::api::needle_of(q);
+        let needle = Words::new;
         assert!(store.search(&needle("proj-7")).is_empty());
         assert_eq!(store.search(&needle("proj-71"))[0].0, "a");
         assert_eq!(store.search(&needle("login"))[0].0, "a");
+        assert_eq!(store.search(&needle("slow proj-71 login"))[0].0, "a");
         assert_eq!(store.search(&needle("#12"))[0].0, "b");
         assert_eq!(store.search(&needle("12"))[0].0, "b");
         assert!(store.search(&needle("1")).is_empty());
