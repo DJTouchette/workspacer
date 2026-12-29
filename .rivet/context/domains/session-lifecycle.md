@@ -672,14 +672,23 @@ Ask the engine, not the projection, when a decision depends on it
 
 A `working → idle` change says a turn is over, not that it went well. The
 engine records how (`session/state/turn.rs`): a stop the user asked for wins
-over the process going away, that over a reported error, and that over
-finished. `last_turn` is absent while a turn runs and reaches SQLite as
+over the process going away, that over a reported error, that over a
+refused permission, and that over finished. `last_turn` is absent while a turn runs and reaches SQLite as
 `interrupted` meanwhile, so a crash or a kill leaves the truth behind. Read the
 kernel's `TurnEnd` for any new "it finished" (alerts, push, waits, the queue)
 rather than the mode change.
 
 - Claude ends an interrupted turn with `terminal_reason: aborted_streaming`,
   or `aborted_tools` when a tool was running, both with `is_error: true`.
+- Claude says `system/permission_denied` for a call it refuses without asking
+  (Auto mode's safety check, a deny rule), then goes on with the turn, whose
+  `result` reads as a success. The turn is `blocked` until a call the agent
+  made after seeing the refusal works (`claude_stream/translate.rs`,
+  `Refusals`): one made in the same API message can still arrive and succeed
+  after it, and proves nothing. When Auto mode could not check a call at all,
+  that `result` carries `is_error: true` with the agent's own closing words:
+  no error. A terminal (PTY) Claude's refusals are not read; it has a
+  `PermissionDenied` hook for them.
 - A PTY Claude's failed turn fires the `StopFailure` hook and never `Stop`.
 - A usage window past its `resets_at` is empty whatever its last percentage
   says: nothing reads an idle Session's account again (kernel `usage`).
