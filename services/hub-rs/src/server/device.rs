@@ -235,7 +235,7 @@ pub(super) async fn pair(
         &headers,
         auth.behind_proxy,
     );
-    if let Err(wait) = auth.limiter.check(&peer) {
+    if let Err(wait) = auth.device_limiter.check(&peer) {
         let said = format!("too many failed pairing attempts; try again in {wait}s");
         return readable(
             &headers,
@@ -282,7 +282,7 @@ pub(super) async fn pair(
                 .into_response(),
         ),
         Ok(Ok(None)) => {
-            auth.limiter.fail(&peer);
+            auth.device_limiter.fail(&peer);
             let said = "this pairing code is not valid: it may have expired or been used; create a new pairing link";
             readable(&headers, (StatusCode::UNAUTHORIZED, said).into_response())
         }

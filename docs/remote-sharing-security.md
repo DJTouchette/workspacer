@@ -183,8 +183,9 @@ On these routes, and on `/bus` with `device=`, cookies are ignored: machines
 of one tailnet are the same "site" to a browser, so it may send one. Answers
 name the asking origin in `Access-Control-Allow-Origin` and never allow
 credentials. The `Origin` must be `https` (or `http` on loopback) and, once
-paired, exactly the one the key was paired from. Pairing shares the limits of
-`/auth/pair`.
+paired, exactly the one the key was paired from. Failed attempts have the
+limits of `/auth/pair`, counted apart from it: any site a browser shows can
+make them, and must not lock the hub's own page out.
 
 What this costs: the machine that serves the page decides what the page does.
 While the page is open it can act on every machine paired in it, at the access
@@ -232,7 +233,7 @@ setting. Header authentication is never affected by it.
 | `/bus` (WebSocket) | **Yes** | The real security boundary. Bearer header, a device session cookie from this exact origin, or a paired page's signed challenge. |
 | `/remote` | **Yes** | Served to an operator only (bearer header, or an operator device session cookie on a same-origin navigation). Anyone else gets a small "Pair this browser" page with a `401`. |
 | `/auth/pair` | Rate limited | POST redeems a pairing code (or a bearer a page still holds) for a cookie; same origin only for browsers. GET reports this browser's own session. DELETE signs this browser out: same origin only, it revokes the session its cookie names and clears the cookie. |
-| `/auth/device`, `/auth/device/forget` | Code or signature | POST redeems a pairing code for a page's key (rate limited with `/auth/pair`). GET answers a challenge for a paired id to the page it was paired from. `forget` revokes with a signature. Readable by the asking HTTPS page, never with credentials; cookies are ignored. |
+| `/auth/device`, `/auth/device/forget` | Code or signature | POST redeems a pairing code for a page's key (rate limited, counted apart from `/auth/pair`). GET answers a challenge for a paired id to the page it was paired from. `forget` revokes with a signature. Readable by the asking HTTPS page, never with credentials; cookies are ignored. |
 | `/plugins/remove`, `/inspect`, `/updates`, `/setEnabled`, `/settings`, `/plugins/tokens`, `/plugins/pane-token[/revoke]` | **Yes** | Mutating / sensitive plugin routes (bearer header). |
 | `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | **Yes — the HOST token specifically** | These run code on the hub's machine, so an operator-tier scoped token is not enough. |
 | `/m`, `/m-next/` | No | An installed PWA launches with no credential; the HTML carries no secrets and pairs by cookie. |

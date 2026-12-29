@@ -256,13 +256,46 @@ async fn pairing_a_key_needs_a_live_code_and_a_page_that_can_keep_one() {
     assert_eq!(first.status(), 200);
     let again = ask_to_pair(&running, &code, &key, Some(PAGE)).await;
     assert_eq!(again.status(), 401);
-    // Guesses run into the same limit as the page's own pairing.
+    // Guesses are limited, and leave this hub's own page its attempts.
     let mut last = 0;
     for _ in 0..12 {
         let guess = ask_to_pair(&running, "wrong", &key, Some(PAGE)).await;
         last = guess.status().as_u16();
     }
     assert_eq!(last, 429);
+    let own = client()
+        .post(format!("{}/auth/pair", running.base()))
+        .header("origin", running.origin())
+        .json(&json!({"code":"wrong"}));
+    assert_eq!(own.send().await.unwrap().status(), 401);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn an_expired_device_is_refused_and_one_in_use_is_kept() {
+    let running = Running::start(LegacyLinks::Accept, None).await;
+    let phone = Phone::pair(&running, Scope::View).await;
+    let expires = |at: chrono::DateTime<chrono::Utc>| {
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&running.tokens).unwrap()).unwrap();
+        for record in store.as_array_mut().unwrap() {
+            if record["tokenHash"] == phone.id.as_str() {
+                record["expires"] = json!(at.to_rfc3339());
+            }
+        }
+        std::fs::write(&running.tokens, store.to_string()).unwrap();
+    };
+    let now = chrono::Utc::now();
+    let soon = now + chrono::Duration::days(3);
+    expires(soon);
+    let kept = auth::refresh_keyed(&running.tokens, &phone.id).unwrap();
+    let kept = chrono::DateTime::parse_from_rfc3339(&kept.unwrap().expires).unwrap();
+    assert!(kept > soon + chrono::Duration::days(20));
+    assert_eq!(phone.connect(&running).await, Ok("view".into()));
+    expires(now - chrono::Duration::minutes(1));
+    assert_eq!(phone.challenge(&running, PAGE).await, Err(401));
+    let refreshed = auth::refresh_keyed(&running.tokens, &phone.id);
+    assert!(refreshed.unwrap().is_none());
     running.stop().await;
 }
 

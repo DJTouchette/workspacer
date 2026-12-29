@@ -423,6 +423,7 @@ pub(crate) async fn serve(
         behind_proxy: listen.behind_proxy,
         limiter: Default::default(),
         challenges: Default::default(),
+        device_limiter: Default::default(),
     };
     let assets = web::router(auth.clone())?;
     let idle = listen.idle;

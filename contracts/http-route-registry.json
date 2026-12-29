@@ -955,7 +955,7 @@
         "POST": "device-key"
       },
       "disposition": "tiered-payload",
-      "reason": "a phone page another hub served, pairing a key. POST redeems a single-use pairing code for a hashed, expiring device session that answers only to the public key sent with it, from the page origin that sent it; failures share the limiter of /auth/pair and no secret is echoed. GET answers a one-minute challenge to the page a live device was paired from, and nothing else. Neither reads a cookie, and the CORS answer never allows credentials"
+      "reason": "a phone page another hub served, pairing a key. POST redeems a single-use pairing code for a hashed, expiring device session that answers only to the public key sent with it, from the page origin that sent it; failures are rate limited, counted apart from /auth/pair, and no secret is echoed. GET answers a one-minute challenge to the page a live device was paired from, and nothing else. Neither reads a cookie, and the CORS answer never allows credentials"
     },
     {
       "server": "hub",

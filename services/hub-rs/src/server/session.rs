@@ -106,6 +106,9 @@ pub(crate) struct Auth {
     pub limiter: Arc<crate::pairing::Limiter>,
     /// For devices that prove who they are with a key (`server::device`).
     pub challenges: Arc<super::device::Challenges>,
+    /// Failed device pairings, counted apart: any page may try one, and must
+    /// not use up what this hub's own page has.
+    pub device_limiter: Arc<crate::pairing::Limiter>,
 }
 
 /// Where a request's credential came from.
