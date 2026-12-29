@@ -1144,6 +1144,7 @@ impl Workspace {
                     ),
                 )
             })
+            .children(self.render_overload_rail(cx))
             .children(self.render_lookout_rail(cx))
             .children(self.render_split_rail(cx))
             .child(
@@ -1423,6 +1424,7 @@ impl Workspace {
                         ),
                 ),
             )
+            .children(self.render_overload_banner(cx))
             .children(self.render_cleanup_banner(cx))
             .when(self.view.shell.power_paused, |d| {
                 d.child(

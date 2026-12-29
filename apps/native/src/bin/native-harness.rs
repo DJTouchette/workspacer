@@ -96,6 +96,10 @@ enum Command {
         /// those project folders.
         #[arg(long)]
         catalog: bool,
+        /// With --catalog: this machine is overloaded (the sidebar's warning
+        /// and the heaviest agents).
+        #[arg(long)]
+        overloaded: bool,
         /// Stagger live sessions' creation and activity times and mix their
         /// states (approval, question, working, idle, ended), for sidebar
         /// grouping captures. `--demo` always does this.
@@ -242,6 +246,7 @@ async fn main() -> Result<()> {
             plan_and_limit,
             decisions,
             catalog,
+            overloaded,
             sidebar_mix,
             browser,
             task_list,
@@ -261,6 +266,7 @@ async fn main() -> Result<()> {
                     plan_and_limit,
                     decisions,
                     catalog,
+                    overloaded,
                     sidebar_mix,
                     browser,
                     task_list,

@@ -202,6 +202,78 @@ pub struct Gate {
     pub reasons: Vec<String>,
 }
 
+/// The machine is short of something, by its hub's word.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overload {
+    /// When it started; what a dismissal of the warning is about.
+    pub since: i64,
+    pub cpu: bool,
+    pub memory: bool,
+}
+
+/// One agent and what it uses, its builds and everything else it started
+/// included. CPU is a share of the whole machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentUse {
+    /// The id its own hub knows it by.
+    pub session: String,
+    pub cpu_pct: Option<f64>,
+    pub memory_mb: Option<f64>,
+    pub processes: Option<u64>,
+    /// Its heaviest programs and how many of each run.
+    pub programs: Vec<(String, u64)>,
+}
+
+impl AgentUse {
+    fn parse(value: &Value) -> Option<Self> {
+        let session = text(value, "sessionId");
+        (!session.is_empty()).then(|| Self {
+            session,
+            cpu_pct: num(&value["cpuPct"]),
+            memory_mb: num(&value["memoryMb"]),
+            processes: value["processes"].as_u64(),
+            programs: value["programs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|program| {
+                    let count = program["count"].as_u64().unwrap_or(1);
+                    (text(program, "name"), count)
+                })
+                .filter(|(name, _)| !name.is_empty())
+                .collect(),
+        })
+    }
+
+    /// `"62% CPU · 6.1 GB"`; unknown parts are left out.
+    pub fn use_line(&self) -> String {
+        [
+            self.cpu_pct.map(|v| format!("{} CPU", pct(Some(v)))),
+            self.memory_mb.map(|mb| megabytes(Some(mb))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// `"8 rustc, cargo, claude"`.
+    pub fn programs_line(&self) -> String {
+        self.programs
+            .iter()
+            .map(|(name, count)| match count {
+                0 | 1 => name.clone(),
+                n => format!("{n} {name}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// An agent using less than this, in percent of the machine, of both CPU and
+/// memory is not what weighs on it.
+const WEIGHS: f64 = 5.;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resources {
     /// The hub's own name for itself.
@@ -230,6 +302,12 @@ pub struct Resources {
     /// Every live session on the host, and those mid-turn.
     pub sessions_live: Option<u64>,
     pub sessions_working: Option<u64>,
+    /// What all its agents use together, CPU as a share of the machine.
+    pub agents_cpu_pct: Option<f64>,
+    pub agents_memory_mb: Option<f64>,
+    /// The agents that use most, heaviest first. `None` when unknown.
+    pub heaviest: Option<Vec<AgentUse>>,
+    pub overload: Option<Overload>,
     pub shell_slots: Option<u64>,
     pub shell_running: Option<u64>,
     pub queued: Option<u64>,
@@ -278,6 +356,20 @@ impl Resources {
             uptime_sec: int(&system["uptimeSec"]).filter(|&s| s > 0),
             sessions_live: count(&sessions["live"]),
             sessions_working: count(&sessions["working"]),
+            agents_cpu_pct: num(&sessions["uses"]["cpuPct"]),
+            agents_memory_mb: num(&sessions["uses"]["memoryMb"]),
+            heaviest: sessions["heaviest"]
+                .as_array()
+                .map(|rows| rows.iter().filter_map(AgentUse::parse).collect()),
+            overload: int(&value["overload"]["since"]).map(|since| {
+                let causes = strings(&value["overload"]["causes"]);
+                let has = |cause: &str| causes.iter().any(|c| c == cause);
+                Overload {
+                    since,
+                    cpu: has("cpu"),
+                    memory: has("memory"),
+                }
+            }),
             shell_slots: count(&queue["shellSlots"]),
             shell_running: count(&queue["shellRunning"]),
             queued: count(&queue["queued"]),
@@ -397,6 +489,63 @@ impl Resources {
         Some(match self.shell_slots {
             Some(slots) => format!("{running} of {} running", plural(slots, "script")),
             None => format!("{} running", plural(running, "script")),
+        })
+    }
+
+    /// The agents that weigh on the machine, heaviest first.
+    pub fn weighing(&self) -> Vec<&AgentUse> {
+        let memory = |mb: Option<f64>| Some(100. * mb? / self.memory_total_mb.filter(|t| *t > 0.)?);
+        self.heaviest
+            .iter()
+            .flatten()
+            .filter(|agent| {
+                agent.cpu_pct.is_some_and(|v| v >= WEIGHS)
+                    || memory(agent.memory_mb).is_some_and(|v| v >= WEIGHS)
+            })
+            .collect()
+    }
+
+    /// What the machine is short of: `"CPU 97% over a minute · memory 95%
+    /// used"`.
+    pub fn overload_line(&self) -> String {
+        let overload = self.overload.clone().unwrap_or_default();
+        [
+            overload.cpu.then(|| match self.cpu_avg_pct {
+                Some(avg) => format!("CPU {} over a minute", pct(Some(avg))),
+                None => "CPU busy".into(),
+            }),
+            overload.memory.then(|| match self.memory_pct() {
+                Some(used) => format!("memory {} used", pct(Some(used))),
+                None => "memory short".into(),
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// Said when stopping agents would not help much: what the machine is
+    /// short of is mostly used by something else. `None` when it is agents,
+    /// or not known.
+    pub fn elsewhere_line(&self) -> Option<String> {
+        let overload = self.overload.as_ref()?;
+        self.heaviest.as_ref()?;
+        let (what, agents, all) = if overload.cpu {
+            ("CPU", self.agents_cpu_pct?, self.cpu_avg_pct?)
+        } else {
+            let total = self.memory_total_mb.filter(|&mb| mb > 0.)?;
+            (
+                "memory",
+                100. * self.agents_memory_mb? / total,
+                self.memory_pct()?,
+            )
+        };
+        (agents < all / 2.).then(|| {
+            format!(
+                "Agents use {} of the {what}. The rest is something else on this machine.",
+                pct(Some(agents))
+            )
         })
     }
 
@@ -2265,5 +2414,59 @@ mod tests {
             "Best fit chose this machine: started as q_4."
         );
         assert!(parse_submitted(&json!({"host": "x"})).is_none());
+    }
+
+    #[test]
+    fn an_overload_says_whose_use_it_is() {
+        let sample = |agents: f64, overload: Value, heaviest: Value| {
+            Resources::parse(&json!({
+                "cpu": {"usageAvgPct": 96.0},
+                "memory": {"totalMb": 32_000, "availableMb": 1_600},
+                "overload": overload,
+                "sessions": {"live": 1, "working": 1,
+                    "uses": {"cpuPct": agents, "memoryMb": 3_200}, "heaviest": heaviest}}))
+            .unwrap()
+        };
+        let agents = json!([
+            {"sessionId": "a", "cpuPct": 61.5, "memoryMb": 6_246, "processes": 9,
+             "programs": [{"name": "rustc", "count": 8}, {"name": "cargo", "count": 1}]},
+            {"sessionId": "big", "cpuPct": null, "memoryMb": 1_600},
+            {"sessionId": "idle", "cpuPct": 1.0, "memoryMb": 300}]);
+        let cpu = json!({"since": 1, "causes": ["cpu"]});
+        let own = sample(70., cpu.clone(), agents.clone());
+        assert_eq!(own.overload_line(), "CPU 96% over a minute");
+        assert_eq!(own.elsewhere_line(), None);
+        let listed = own.weighing();
+        assert_eq!(listed.len(), 2, "the idle one is left out");
+        assert_eq!(listed[0].use_line(), "62% CPU · 6.1 GB");
+        assert_eq!(listed[0].programs_line(), "8 rustc, cargo");
+        assert_eq!(listed[1].use_line(), "1.6 GB");
+        let other = sample(20., cpu.clone(), agents.clone());
+        assert!(
+            other
+                .elsewhere_line()
+                .unwrap()
+                .starts_with("Agents use 20% of the CPU.")
+        );
+        let both = json!({"since": 1, "causes": ["cpu", "memory"]});
+        let both = sample(70., both, agents.clone());
+        assert_eq!(
+            both.overload_line(),
+            "CPU 96% over a minute · memory 95% used"
+        );
+        let memory = sample(70., json!({"since": 1, "causes": ["memory"]}), agents);
+        assert!(
+            memory
+                .elsewhere_line()
+                .unwrap()
+                .starts_with("Agents use 10% of the memory.")
+        );
+        // An older hub, or an engine that did not answer: unknown is not none.
+        let unknown = sample(0., cpu, Value::Null);
+        assert_eq!(
+            (unknown.heaviest.is_none(), unknown.elsewhere_line()),
+            (true, None)
+        );
+        assert_eq!(Resources::parse(&json!({})).unwrap().overload, None);
     }
 }

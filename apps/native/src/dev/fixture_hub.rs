@@ -134,6 +134,9 @@ pub struct Options {
     /// under fixture paths (`/home/dev/...`), with the live sessions running
     /// in those folders. Off: the fixture is unchanged.
     pub catalog: bool,
+    /// With `catalog`: this machine is overloaded, by the first two live
+    /// sessions most. Stop on one takes it off the list.
+    pub overloaded: bool,
     /// Live sessions carry staggered creation and activity times and a mix
     /// of states (approval, question, working, idle, ended), so the
     /// sidebar's groups and ordering show. Off: every session idles untimed.
@@ -274,7 +277,13 @@ impl Fixture {
             finish_at: Instant::now() + Duration::from_secs(4),
             finished_parent: None,
             switched: BTreeMap::new(),
-            catalog: options.catalog.then(|| catalog::Catalog::new(now)),
+            catalog: options.catalog.then(|| {
+                let mut catalog = catalog::Catalog::new(now);
+                if options.overloaded {
+                    catalog.overload(now);
+                }
+                catalog
+            }),
             browser: options.browser.then(browser::Browser::new),
         }
     }
@@ -289,6 +298,8 @@ impl Fixture {
         let mut replay = interval(Duration::from_millis(1500));
         let mut browsing = interval(Duration::from_millis(200));
         browsing.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut measured = interval(Duration::from_secs(2));
+        measured.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = replay.tick(), if self.options.child_lifecycle => self.replay_finished(socket).await?,
@@ -296,6 +307,15 @@ impl Fixture {
                 _ = browsing.tick(), if self.browser.is_some() => {
                     let said = self.browser.as_mut().map(|b| b.tick()).unwrap_or_default();
                     self.browser_said(socket, said).await?;
+                }
+                _ = measured.tick(), if self.options.overloaded
+                    && self.topics.contains(events::HOSTS_RESOURCES) =>
+                {
+                    let sample = self.catalog.as_mut()
+                        .and_then(|c| c.call(methods::HOSTS_RESOURCES, &json!({}), &[]));
+                    if let Some(sample) = sample {
+                        send(socket, event(events::HOSTS_RESOURCES, sample)).await?;
+                    }
                 }
                 _ = stream.tick(), if self.streaming => self.stream_fragment(socket).await?,
                 message = socket.next() => {
@@ -946,6 +966,9 @@ impl Fixture {
             }
             methods::SESSIONS_SIGNAL => {
                 self.streaming = false;
+                if let Some(catalog) = self.catalog.as_mut() {
+                    catalog.heaviest.retain(|agent| agent["sessionId"] != id);
+                }
                 json!({"ok": true})
             }
             methods::SESSIONS_ANSWER => {

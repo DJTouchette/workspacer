@@ -1,16 +1,21 @@
 //! The Topology slice of the published view: Hosts, the work queue's
 //! placement and remote access.
+use crate::kernel::events;
 use crate::requests::{Slot, TopologyRequest};
 use crate::topology::federation::{Links, PeerConfig};
-use crate::topology::hosts::{Item, Live, Snapshot, Targets};
+use crate::topology::hosts::{Item, LOCAL, Live, Resources, Snapshot, Targets};
 use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
+use serde_json::Value;
 
 #[derive(Clone, Debug, Default)]
 pub struct TopologyState {
     /// `hosts.resources` and `queue.changed` events since the last Hosts
     /// snapshot, local and forwarded from peers; see [`Live`].
     pub hosts_live: Live,
+    /// The connected hub's latest sample while its machine is overloaded, for
+    /// the sidebar's warning. Kept on every page, not only on Hosts.
+    pub overloaded: Option<Box<Resources>>,
     /// The Hosts snapshot (`Request::Hosts`).
     pub hosts: Slot<Snapshot, TopologyRequest>,
     /// A Hosts write (cancel, limits), answered with a fresh snapshot.
@@ -51,6 +56,22 @@ crate::typed_slots!(TopologyState {
 });
 
 impl TopologyState {
+    /// Take a `hosts.resources` event of the connected hub itself. Returns
+    /// whether the view changed: a machine that is not overloaded has nothing
+    /// to show, so its samples cost no redraw.
+    pub fn note_overload(&mut self, topic: &str, hub: Option<&str>, data: &Value) -> bool {
+        let peer = hub.or_else(|| data["hub"].as_str()).unwrap_or_default();
+        if topic != events::HOSTS_RESOURCES || !["", LOCAL].contains(&peer) {
+            return false;
+        }
+        let next = Resources::parse(data).filter(|sample| sample.overload.is_some());
+        if next.is_none() && self.overloaded.is_none() {
+            return false;
+        }
+        self.overloaded = next.map(Box::new);
+        true
+    }
+
     /// The newest snapshot the hub returned, from a read or a write.
     pub fn host_snapshot(&self) -> Option<&Snapshot> {
         newest([&self.hosts, &self.host_action])
@@ -117,6 +138,25 @@ mod reread_tests {
 
     /// The Hosts page re-reads every ten seconds: blanking it for each one
     /// loses the page and where it was scrolled to.
+    #[test]
+    fn only_the_connected_machines_overload_is_kept_and_only_while_it_lasts() {
+        let mut state = TopologyState::default();
+        let topic = events::HOSTS_RESOURCES;
+        let calm = json!({"sampledAt": 1, "overload": null});
+        let busy = json!({"sampledAt": 2, "overload": {"since": 7, "causes": ["memory"]}});
+        assert!(!state.note_overload(topic, None, &calm), "no redraw");
+        assert!(!state.note_overload(topic, Some("gpu-box"), &busy));
+        assert!(!state.note_overload(events::QUEUE_CHANGED, None, &busy));
+        assert!(state.note_overload(topic, Some(""), &busy));
+        let overload = state.overloaded.clone().unwrap().overload.unwrap();
+        assert_eq!(
+            (overload.since, overload.cpu, overload.memory),
+            (7, false, true)
+        );
+        assert!(state.note_overload(topic, None, &calm));
+        assert!(state.overloaded.is_none());
+    }
+
     #[test]
     fn hosts_stay_on_screen_through_a_reread_and_a_later_write_wins() {
         let read = || ContextRequest::Topology(TopologyRequest::Hosts);

@@ -3865,6 +3865,7 @@ mod federation_tests {
         assert!(ctl.view.sessions.pending_messages.is_empty());
         ctl.request(SessionsRequest::EndSession {
             session: look.to_string(),
+            processes: true,
         });
         assert!(ctl.in_flight.is_empty(), "nothing was sent");
         let ended = ctl.view.status("session-end").unwrap();

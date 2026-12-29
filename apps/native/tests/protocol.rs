@@ -1150,6 +1150,7 @@ async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
         .command(Command::Request(ContextRequest::Sessions(
             SessionsRequest::EndSession {
                 session: "a".into(),
+                processes: false,
             },
         )))
         .unwrap();

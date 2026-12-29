@@ -1310,6 +1310,7 @@ impl ControllerLoop {
                     {
                         self.request(crate::sessions::requests::Request::EndSession {
                             session: handoff.source.to_string(),
+                            processes: false,
                         });
                     }
                     let switch = handoff.switch;

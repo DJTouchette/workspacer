@@ -163,6 +163,8 @@ pub enum Request {
     /// superseded: ending two sessions quickly ends both.
     EndSession {
         session: String,
+        /// Also end the builds and servers the agent leaves running.
+        processes: bool,
     },
     /// Claude stream: restore files to how they were at a user message
     /// (`sessions.rewindFiles`). `preview` is the dry run that says what would
@@ -380,7 +382,7 @@ impl Policy for Request {
             | Self::Read { session }
             | Self::MarkRead { session, .. }
             | Self::SetArchive { session, .. }
-            | Self::EndSession { session }
+            | Self::EndSession { session, .. }
             | Self::RewindFiles { session, .. }
             | Self::Checkpoints { session }
             | Self::TurnDiff { session, .. }
@@ -740,13 +742,12 @@ impl Request {
                 );
                 Ok(document)
             }
-            Self::EndSession { session } => {
-                backend
-                    .call(
-                        methods::SESSIONS_SIGNAL,
-                        json!({"sessionId":session,"signal":"SIGTERM"}),
-                    )
-                    .await
+            Self::EndSession { session, processes } => {
+                let mut params = json!({"sessionId":session,"signal":"SIGTERM"});
+                if *processes {
+                    params["processes"] = true.into();
+                }
+                backend.call(methods::SESSIONS_SIGNAL, params).await
             }
             Self::RewindFiles {
                 session,
@@ -1253,6 +1254,7 @@ mod tests {
     fn ending_a_session_is_the_hubs_signal_and_never_superseded_by_another() {
         let end = Request::EndSession {
             session: "s1".into(),
+            processes: false,
         };
         assert_eq!(end.key(), "session-end");
         // Gated on the same bus method as "End session".

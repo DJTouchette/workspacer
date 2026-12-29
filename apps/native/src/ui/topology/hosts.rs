@@ -397,8 +397,17 @@ impl Workspace {
                         )
                         .debug_selector(move || format!("host-holding-{ix}"))
                     }))
+                    .children(r.overload.as_ref().map(|_| {
+                        chrome::notice_line(
+                            format!("Overloaded: {}.", r.overload_line()),
+                            chrome::Tone::Warning,
+                            p,
+                        )
+                        .debug_selector(move || format!("host-overloaded-{ix}"))
+                    }))
                     .child(stat_tiles(ix, r, &card.history, limits, p))
-                    .child(facts(ix, r, now, p));
+                    .child(facts(ix, r, now, p))
+                    .children(self.render_host_agents(ix, &card.host, r, cx));
             }
             None if card.offline() => {}
             None => {

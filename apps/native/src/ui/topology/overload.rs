@@ -1,0 +1,326 @@
+//! The overload warning: a card in the sidebar while the machine the app is
+//! connected to is short of CPU or memory, with the agents that use most and
+//! Stop for each. The Hosts page lists the same rows on every machine's card.
+//!
+//! It informs and offers. Nothing is stopped unless its button was clicked
+//! and then confirmed, and nothing limits how many agents run.
+use super::*;
+use crate::ui::shell::portrait;
+use std::collections::BTreeMap;
+use wks_native::conversation::timing::now_ms;
+use wks_native::requests::{ContextRequest, SessionsRequest};
+use wks_native::topology::federation;
+use wks_native::topology::hosts::{self, AgentUse, Resources};
+
+const TITLE: &str = "This machine is overloaded";
+/// Agents the sidebar's card lists; the Hosts page has the rest.
+const LISTED: usize = 3;
+/// A stopped agent's processes have eight seconds to end and the next
+/// reading comes within fifteen. Listed longer than that, it can be stopped
+/// again.
+const STOPPING_MS: i64 = 30_000;
+
+#[derive(Default)]
+pub(in crate::ui) struct OverloadUi {
+    /// The start of the overload whose warning was closed.
+    dismissed: Option<i64>,
+    /// The agent whose Stop was clicked once, by session key.
+    confirm: Option<String>,
+    /// Agents told to stop, and when.
+    stopping: BTreeMap<String, i64>,
+    seen_end: u64,
+}
+
+impl Workspace {
+    /// The machine's latest reading while the sidebar warns about it.
+    pub(in crate::ui) fn overload_warning(&self) -> Option<&Resources> {
+        if self.demo || !self.view.shell.connected {
+            return None;
+        }
+        let machine = self.view.topology.overloaded.as_deref()?;
+        let since = machine.overload.as_ref()?.since;
+        (self.overload.dismissed != Some(since)).then_some(machine)
+    }
+
+    /// A stop the hub refused says so, and can be tried again.
+    pub(in crate::ui) fn sync_overload(&mut self, view: &View) {
+        let state = &view.sessions.end;
+        if !state.loading && state.number > self.overload.seen_end {
+            self.overload.seen_end = state.number;
+            if let (Some(error), Some(SessionsRequest::EndSession { session, .. })) =
+                (&state.error, &state.request)
+                && self.overload.stopping.remove(session).is_some()
+            {
+                self.extras.notice = format!("Could not stop the agent: {error}");
+            }
+        }
+        if view.topology.overloaded.is_none() {
+            // Nothing in the sidebar to confirm on any more; a new overload
+            // starts from its first click.
+            if self.screen != Screen::Hosts {
+                self.overload.confirm = None;
+            }
+        }
+    }
+
+    fn agent_title(&self, key: &str) -> Option<String> {
+        let session = self.view.sessions.roster.iter().find(|s| s.id == key)?;
+        Some(session.title().to_owned())
+    }
+
+    fn stop_agent(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.overload.confirm = None;
+        match self
+            .controller
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::EndSession {
+                    session: key.to_owned(),
+                    processes: true,
+                },
+            ))) {
+            Ok(()) => {
+                self.overload.stopping.insert(key.to_owned(), now_ms());
+            }
+            Err(error) => self.extras.notice = format!("Could not stop the agent: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// One agent: its name with Stop, what it uses, and its programs. `at`
+    /// tells apart the places that list it; `peer` is the linked machine it
+    /// runs on.
+    pub(in crate::ui) fn render_agent_use(
+        &self,
+        at: &str,
+        ix: usize,
+        peer: Option<&str>,
+        agent: &AgentUse,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let key = match peer {
+            Some(peer) => federation::qualify(peer, &agent.session).to_string(),
+            None => agent.session.clone(),
+        };
+        let title = self.agent_title(&key);
+        let known = title.is_some();
+        let stopping = self
+            .overload
+            .stopping
+            .get(&key)
+            .is_some_and(|at| now_ms() - at < STOPPING_MS);
+        let confirming = !stopping && self.overload.confirm.as_deref() == Some(&key);
+        let can_stop = self.view.shell.connected
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::SESSIONS_SIGNAL);
+        let caption = |text: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let id = |what: &str| format!("{at}-{what}-{ix}");
+        let selector = |what: &str| {
+            let id = id(what);
+            move || id
+        };
+        let open = key.clone();
+        let name = div()
+            .id(SharedString::from(id("open")))
+            .debug_selector(selector("open"))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(chrome::scale::META))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.text))
+            .when(known, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.command(Command::Select(open.as_str().into()), cx)
+                    }))
+            })
+            .child(title.unwrap_or_else(|| "An agent not listed here".into()));
+        let ask = key.clone();
+        let row = div()
+            .debug_selector(selector("agent"))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(name)
+                    .when(stopping, |d| {
+                        d.child(caption("Stopping…".into()).flex_shrink_0())
+                    })
+                    .when(can_stop && !stopping && !confirming, |d| {
+                        d.child(
+                            self.quiet_button(id("stop"), "Stop", IconName::CircleX, true)
+                                .debug_selector(selector("stop"))
+                                .py_1()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.overload.confirm = Some(ask.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(caption(agent.use_line()))
+            .child(caption(agent.programs_line()).font_family(mono_font()));
+        if !(confirming && can_stop) {
+            return row;
+        }
+        row.child(
+            div()
+                .debug_selector(selector("confirm"))
+                .pt_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(chrome::notice_line(
+                    "Its current work stops, and so does everything it started: builds, servers, tests. You can resume its conversation later.",
+                    chrome::Tone::Warning,
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            self.danger_button(id("stop-confirm"), "Stop agent", true)
+                                .debug_selector(selector("stop-confirm"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stop_agent(&key, cx)),
+                                ),
+                        )
+                        .child(
+                            self.button(id("stop-cancel"), "Keep running", true)
+                                .debug_selector(selector("stop-cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.overload.confirm = None;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    /// The warning below the sidebar's search.
+    pub(in crate::ui) fn render_overload_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette();
+        let machine = self.overload_warning()?;
+        let since = machine.overload.as_ref()?.since;
+        let agents = machine.weighing();
+        let caption = |text: String| {
+            div()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let note = match (&machine.heaviest, agents.is_empty()) {
+            (None, _) => Some("Which agents use it is not known yet.".to_owned()),
+            (Some(_), true) => {
+                Some("No agent uses much of it. It is something else on this machine.".to_owned())
+            }
+            (Some(_), false) => machine.elsewhere_line(),
+        };
+        let mut card = div()
+            .debug_selector(|| "overload-banner".into())
+            .mx_3()
+            .mb_3()
+            .px_3()
+            .py_2()
+            .rounded(px(p.control_radius))
+            .border_1()
+            .border_color(rgb(p.warning))
+            .bg(rgb(p.surface))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(chrome::notice_line(TITLE, chrome::Tone::Warning, p))
+            .child(caption(machine.overload_line()));
+        for (ix, agent) in agents.into_iter().take(LISTED).enumerate() {
+            card = card.child(self.render_agent_use("overload", ix, None, agent, cx));
+        }
+        Some(
+            card.children(note.map(caption)).child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        self.quiet_button("overload-hosts", "Show host", IconName::ChartPie, true)
+                            .debug_selector(|| "overload-hosts".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_feature(Screen::Hosts, window, cx)
+                            })),
+                    )
+                    .child(
+                        self.quiet_button("overload-dismiss", "Not now", IconName::Close, true)
+                            .debug_selector(|| "overload-dismiss".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.overload.dismissed = Some(since);
+                                this.overload.confirm = None;
+                                cx.notify();
+                            })),
+                    ),
+            ),
+        )
+    }
+
+    /// The narrow rail's mark for it; clicking shows the sidebar with the
+    /// warning.
+    pub(in crate::ui) fn render_overload_rail(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.overload_warning()?;
+        Some(
+            self.icon_button("overload-rail", TITLE, IconName::TriangleAlert, true)
+                .debug_selector(|| "overload-rail".into())
+                .text_color(rgb(self.palette().warning))
+                .on_click(cx.listener(|this, _, _, cx| this.open_peek(portrait::Peek::Pinned, cx))),
+        )
+    }
+
+    /// A host card's agents, heaviest first. Only those that use enough to
+    /// matter.
+    pub(in crate::ui) fn render_host_agents(
+        &self,
+        card: usize,
+        host: &str,
+        machine: &Resources,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let p = self.palette();
+        let agents = machine.weighing();
+        if agents.is_empty() {
+            return None;
+        }
+        let peer = (host != hosts::LOCAL).then_some(host);
+        let at = format!("host-{card}");
+        let mut list = div()
+            .debug_selector(move || format!("host-heaviest-{card}"))
+            .pt_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::ui::fleet::jobs::group_label(
+                "Agents that use most",
+                p.muted,
+            ));
+        for (ix, agent) in agents.into_iter().enumerate() {
+            list = list.child(self.render_agent_use(&at, ix, peer, agent, cx));
+        }
+        Some(list)
+    }
+}
