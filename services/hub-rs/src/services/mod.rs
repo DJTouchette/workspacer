@@ -464,6 +464,10 @@ impl Services {
         if let (Some(jobs), Some(config)) = (&jobs, &config) {
             jobs.service.attach_config(config.clone());
         }
+        if let Some(jobs) = &jobs {
+            jobs.service
+                .attach_providers(pull_requests.clone(), tickets.clone());
+        }
 
         Ok(Self {
             host: Arc::new(host),
