@@ -230,7 +230,7 @@ impl Finder {
         if !roots.contains_key(folder) && roots.len() >= MAX_ROOTS {
             let oldest = roots
                 .iter()
-                .min_by_key(|(_, root)| *root.used.lock().unwrap())
+                .min_by_key(|(_, root)| (root.stuck(), *root.used.lock().unwrap()))
                 .map(|(path, _)| path.clone());
             oldest.and_then(|path| roots.remove(&path));
         }
@@ -319,7 +319,8 @@ impl Finder {
 }
 
 fn forget_unused(roots: &mut HashMap<PathBuf, Arc<Root>>) {
-    roots.retain(|_, root| root.used.lock().unwrap().elapsed() < KEEP);
+    // A stuck one is kept: walking its folder again would hang more threads.
+    roots.retain(|_, root| root.stuck() || root.used.lock().unwrap().elapsed() < KEEP);
 }
 
 /// Drop the folders longest unused, never `keep`, until the rest hold at most
@@ -443,6 +444,9 @@ async fn list(
 #[derive(Default)]
 struct Found {
     lists: Mutex<Vec<Arc<Mutex<Vec<File>>>>>,
+    /// Links, looked into after the walk: each into a dead mount would hold
+    /// one of its threads.
+    links: Mutex<Vec<PathBuf>>,
     count: AtomicUsize,
     /// A limit cut the walk short.
     truncated: AtomicBool,
@@ -478,7 +482,7 @@ fn walk(
     found: &Found,
 ) {
     let deadline = Instant::now() + time;
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
     let mut builder = WalkBuilder::new(folder);
     builder
         .threads(threads)
@@ -496,9 +500,22 @@ fn walk(
             };
             !HIDDEN.contains(&name) && (in_repository || !GENERATED.contains(&name))
         });
+    // Whether there is room for more.
+    let add = |folder: &Path, path: &Path, modified, own: &Mutex<Vec<File>>| {
+        let Some(path) = path.strip_prefix(folder).ok().and_then(relative) else {
+            return true;
+        };
+        if found.count.fetch_add(1, Ordering::Relaxed) >= max_files {
+            found.truncated.store(true, Ordering::Relaxed);
+            return false;
+        }
+        own.lock().unwrap().push(File::new(path, modified));
+        true
+    };
+    let add = &add;
     builder.build_parallel().run(|| {
         let own = found.list();
-        let (count, truncated) = (&found.count, &found.truncated);
+        let truncated = &found.truncated;
         Box::new(move |entry| {
             if stop.load(Ordering::Relaxed) {
                 return WalkState::Quit;
@@ -510,31 +527,48 @@ fn walk(
             let Ok(entry) = entry else {
                 return WalkState::Continue;
             };
-            let Some(modified) = entry
-                .file_type()
-                .filter(|kind| kind.is_file() || kind.is_symlink())
-                .and_then(|kind| {
-                    let metadata = if kind.is_symlink() {
-                        std::fs::metadata(entry.path()).ok()?
-                    } else {
-                        entry.metadata().ok()?
-                    };
-                    file_time(&metadata)
-                })
-            else {
+            let Some(kind) = entry.file_type() else {
                 return WalkState::Continue;
             };
-            let Some(path) = entry.path().strip_prefix(folder).ok().and_then(relative) else {
+            if kind.is_symlink() {
+                let mut links = found.links.lock().unwrap();
+                if links.len() < max_files {
+                    links.push(entry.into_path());
+                } else {
+                    truncated.store(true, Ordering::Relaxed);
+                }
                 return WalkState::Continue;
-            };
-            if count.fetch_add(1, Ordering::Relaxed) >= max_files {
-                truncated.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
             }
-            own.lock().unwrap().push(File::new(path, modified));
-            WalkState::Continue
+            if !kind.is_file() {
+                return WalkState::Continue;
+            }
+            let Some(modified) = entry.metadata().ok().and_then(|data| file_time(&data)) else {
+                return WalkState::Continue;
+            };
+            if add(folder, entry.path(), modified, &own) {
+                WalkState::Continue
+            } else {
+                WalkState::Quit
+            }
         })
     });
+    let own = found.list();
+    let links = std::mem::take(&mut *found.links.lock().unwrap());
+    for link in links {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if Instant::now() > deadline {
+            found.truncated.store(true, Ordering::Relaxed);
+            return;
+        }
+        let modified = std::fs::metadata(&link).ok();
+        if let Some(modified) = modified.and_then(|data| file_time(&data))
+            && !add(folder, &link, modified, &own)
+        {
+            return;
+        }
+    }
 }
 
 /// When a regular file last changed; `None` for anything else.
@@ -751,6 +785,9 @@ mod tests {
 
         let root = finder.root(&paths::canonicalize(folder.path()).unwrap());
         assert!(root.stuck());
+        *root.used.lock().unwrap() = Instant::now() - KEEP * 2;
+        forget_unused(&mut finder.shared.roots.lock().unwrap());
+        assert!(!finder.shared.roots.lock().unwrap().is_empty());
         root.listing.send_modify(|listing| {
             let held = Arc::get_mut(listing.as_mut().unwrap()).unwrap();
             held.made = Instant::now() - Duration::from_secs(60);

@@ -587,6 +587,24 @@ fn a_pick_leaves_the_text_after_it(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("tab");
     assert_eq!(draft(&workspace, &visual), "look at @src/main.rs this file");
     clear(&workspace, &mut visual);
+    // Nor after a space was typed and taken back.
+    visual.simulate_input("look at this file");
+    visual.simulate_keystrokes("left left left left left left left left left");
+    visual.simulate_input("@mai");
+    visual.simulate_input(" ");
+    visual.simulate_keystrokes("backspace");
+    answer(&workspace, &mut visual, 23, "mai", &["src/main.rs"]);
+    // Edits less than a second apart are undone together.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "look at @src/main.rs this file");
+    // Nor after the pick was undone.
+    visual.simulate_keystrokes("ctrl-z");
+    assert_eq!(draft(&workspace, &visual), "look at @maithis file");
+    answer(&workspace, &mut visual, 24, "mai", &["src/mail.rs"]);
+    visual.simulate_keystrokes("tab");
+    assert_eq!(draft(&workspace, &visual), "look at @src/mail.rs this file");
+    clear(&workspace, &mut visual);
     visual.simulate_input("see  now");
     visual.simulate_keystrokes("left left left left");
     visual.simulate_input("@ma");

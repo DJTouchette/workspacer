@@ -211,8 +211,8 @@ impl Workspace {
             Some(token) if self.mentions.draft.get(..=token.start) != draft.get(..=token.start) => {
                 self.mentions.begun = Some((token.start, draft[cursor..].to_owned()));
             }
-            Some(_) => {}
-            None => self.mentions.begun = None,
+            // Kept without a token too: undo or a backspace can bring it back.
+            _ => {}
         }
         self.mentions.draft = draft.to_string();
         if self
@@ -420,7 +420,7 @@ impl Workspace {
         };
         // One space after it, the one already there if any; none before the
         // punctuation that follows.
-        let closed = rest.starts_with([',', ';', ':', '!', '?', ')', ']']);
+        let closed = rest.starts_with([',', ';', ':', '!', '?', ')', ']', '.', '"', '\'', '`']);
         if !closed {
             text.push(' ');
             end += usize::from(rest.starts_with(' '));
