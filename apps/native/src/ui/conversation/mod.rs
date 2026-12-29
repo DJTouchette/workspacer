@@ -1704,7 +1704,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .children(self.render_cold_note(cx))
+            // Clear of the tab, which would cover the note's buttons.
+            .children(
+                self.render_cold_note(cx).map(|note| {
+                    note.when(notch.is_some(), |d| d.mb(px(notch_height(compact) - 4.)))
+                }),
+            )
             // The tab paints after the composer: GPUI draws a div's border
             // over its own children, so only a sibling can open it.
             .child(div().relative().child(composer).children(notch))
