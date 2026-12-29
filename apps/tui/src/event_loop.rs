@@ -206,6 +206,7 @@ pub async fn run<B: Backend>(
             ev = keys.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
+                    Some(Ok(Event::Paste(text))) => app.handle_paste(&text),
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,
                 }
@@ -455,6 +456,23 @@ mod tests {
             app.keys.send(Ok(Event::Resize(90, 30))).unwrap();
             ms(1).await;
             assert_eq!(app.draws(), before + 3, "a resize");
+        });
+    }
+
+    #[test]
+    fn a_paste_is_one_event_drawn_at_once() {
+        on_a_paused_clock(async {
+            let app = Running::start();
+            ms(500).await;
+            app.key(KeyCode::Char(':'));
+            ms(1).await;
+            let before = app.draws();
+            let paste = Event::Paste("q\rpasted".into());
+            app.keys.send(Ok(paste)).unwrap();
+            ms(1).await;
+            assert_eq!(app.draws(), before + 1);
+            assert!(app.shown().contains(":q pasted"), "{}", app.shown());
+            assert!(!app.ended.is_finished());
         });
     }
 
