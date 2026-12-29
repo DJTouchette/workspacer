@@ -141,7 +141,6 @@ had is listed under [What is not here](#what-is-not-here).
 
 ## What is not here
 
-- Merging a pull request on GitLab, Gitea or Azure DevOps.
 - Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
   and Gitea (so not Linear, GitHub Issues or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.
