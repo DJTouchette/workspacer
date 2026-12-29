@@ -9,7 +9,7 @@
 // A message keeps its id (`messageUuid`) for as long as its text. A hub that
 // says `sendsOnce` delivers an id once, so one whose answer was lost is sent
 // again; any other hub might say it twice, so the person decides.
-import { on, can, linkFor, machineKey } from './bus.js';
+import { on, can, linkFor, machineKey, machines } from './bus.js';
 import { sessions, hubOf, hubDown, isBlocked, siteAsk, isLive, turnsOf, upToDate, changed, onChange } from './store.js';
 import { send } from './actions.js';
 import { notice } from './ui.js';
@@ -133,6 +133,9 @@ function next(id) {
   const s = sessions.get(id);
   // A linked machine's rows come after this hub's.
   if (!s && e.hub) return null;
+  // One that may have arrived is told apart only by the machine that got it.
+  // While another tells of its session, it waits for that one to be back.
+  if (e.tried && e.once && hubOf(s) !== (e.hub || '') && machineKey(e.hub) === (e.hub || '') && (!e.hub || machines.has(e.hub)) && Date.now() - e.tried < REMEMBERED_MS) return null;
   const held = heldBy(s);
   if (held === 'asks' && e.now && e.over) return e;
   if (!held) return e;

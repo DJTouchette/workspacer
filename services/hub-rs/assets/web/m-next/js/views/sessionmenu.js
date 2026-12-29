@@ -36,7 +36,7 @@ export function menuGroups(id, only = () => true) {
   for (const item of row.menu) {
     const w = words[item];
     if (!w || !offered(item, row) || !only(item, w)) continue;
-    (groups[w.group] ||= []).push(`<button class="mi${w.danger ? ' danger' : ''}" data-item="${esc(item)}">${ic(w.icon)}${esc(w.label)}</button>`);
+    (groups[w.group] ||= []).push(`<button class="mi${w.danger ? ' danger' : ''}" data-item="${esc(item)}">${ic(esc(w.icon))}${esc(w.label)}</button>`);
   }
   // This phone's own: the hub's other clients keep theirs.
   if (push.permission() === 'granted') {

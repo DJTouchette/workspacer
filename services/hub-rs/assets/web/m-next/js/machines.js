@@ -33,6 +33,13 @@ function stored(mode, fn) {
     };
   });
 }
+/** Change what is kept of a machine, unless another page of this browser
+ *  removed it or paired it anew meanwhile: then it is not this one's. */
+const amend = ({ id, device }, more) => stored('readwrite', (s) => {
+  const asked = s.get(id);
+  asked.onsuccess = () => { if (asked.result && asked.result.device === device) s.put({ ...asked.result, ...more }); };
+  return asked;
+});
 const keep = (rec) => stored('readwrite', (s) => s.put(rec));
 
 // ── proof ─────────────────────────────────────────────────────────────────
@@ -76,7 +83,7 @@ function nameAll() {
 let running = false;
 const hidden = () => document.visibilityState === 'hidden';
 function connection(rec) {
-  let ws = null, dialing = null, turn = 0, timer = null, probing = null, backoff = 1000, dialledAt = 0, seq = 0;
+  let ws = null, dialing = null, turn = 0, timer = null, probing = null, proving = false, backoff = 1000, dialledAt = 0, seq = 0;
   let over = false, heard = 0, told = 0, queue = Promise.resolve(), waiting = 0;
   const pending = new Map();
   const m = {
@@ -89,7 +96,7 @@ function connection(rec) {
     call, dial, drop, wake, tick, retry, record: () => rec, remember,
   };
   const changed = () => emit('other', m);
-  function remember(more) { if (over) return; rec = { ...rec, ...more }; keep(rec).catch(() => { /* this visit only */ }); }
+  function remember(more) { if (over) return; rec = { ...rec, ...more }; return amend(rec, more).catch(() => { /* this visit only */ }); }
   function call(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!m.connected) { reject(new Error('offline')); return; }
@@ -107,7 +114,7 @@ function connection(rec) {
   function drop() {
     turn++;
     clearTimeout(timer); clearTimeout(probing);
-    timer = probing = null;
+    timer = probing = null; proving = false;
     for (const sock of [ws, dialing]) {
       if (!sock) continue;
       sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
@@ -133,7 +140,7 @@ function connection(rec) {
     if (!running || m.unpaired || m.stopped || hidden()) return;
     drop();
     const mine = turn;
-    dialledAt = Date.now();
+    dialledAt = Date.now(); proving = true;
     let said;
     try { said = await proof(rec, 'bus'); }
     catch (e) {
@@ -145,6 +152,7 @@ function connection(rec) {
       return;
     }
     if (mine !== turn) return;
+    proving = false;
     const query = new URLSearchParams({ rows: 'fleet', ...(canInflate ? { z: 'deflate' } : {}), device: rec.device, ...said });
     const sock = dialing = new WebSocket(`${rec.url.replace(/^http/, 'ws')}/bus?${query}`);
     sock.binaryType = 'arraybuffer';
@@ -209,7 +217,7 @@ function connection(rec) {
   function wake() {
     if (m.connected) { if (Date.now() - heard >= FRESH_MS) probe(); return; }
     // These come in bursts, and one dial at a time is enough.
-    if (Date.now() - dialledAt < 1000) return;
+    if ((proving || dialing) && Date.now() - dialledAt < 1000) return;
     backoff = 1000;
     dial();
   }
@@ -221,7 +229,7 @@ function connection(rec) {
     changed();
   }
   function tick() {
-    if (!m.connected) return;
+    if (!m.connected) { if (!timer && !dialing && !proving) dial(); return; }
     if (Date.now() - heard > STALE_MS) probe();
     emit('other-reconcile', m);
   }
