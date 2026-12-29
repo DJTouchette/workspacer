@@ -133,30 +133,46 @@ export async function endSession(id) {
 
 /** Send to a session. A paused one picks up where it left off with the
  *  message: the hub resumes it (`resumePaused`, as native sends), so that
- *  needs no right to start agents. Resolves true when the hub took it, or the
- *  id of the session it went to instead: a message to the assistant whose
- *  conversation the hub started afresh (idle, a new folder, or one a reset
- *  replaced) goes to the new conversation (`redirected`). */
-export async function send(id, text) {
-  if (offline(id)) return false;
+ *  needs no right to start agents. `uuid`: the message's own id (outbox.js);
+ *  `fresh`: the person just sent it, so a session that ended may be started
+ *  again for it, `onResume` just before: from there on the hub cannot tell
+ *  it by its id. Resolves to one of
+ *    {ok, to?, duplicate?}  taken; `to`: the session it went to instead, as a
+ *                           message to the assistant whose conversation the hub
+ *                           started afresh does (`redirected`);
+ *    {refused}              why it was not;
+ *    {lost}                 it never left this phone;
+ *    {unknown, final?, why?}  nobody can say; `final`: nor will the hub ever;
+ *                           `why`: what the hub said went wrong. */
+export async function send(id, text, { uuid, fresh = false, onResume } = {}) {
+  if (readOnlyLookout(sessions.get(id))) return { refused: readOnlyLine(sessions.get(id)) };
+  if (hubGone(id)) return { lost: true };
   const before = sessions.get(id), paused = isPaused(before);
   try {
-    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text, resumePaused: true }, SEND_ANSWER_MS);
+    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text, resumePaused: true, messageUuid: uuid }, SEND_ANSWER_MS);
     const moved = redirectedTo(id, sent);
     broughtBack(moved || id);
     if (paused && !moved) { notice('Picking up where it left off', 'success'); seed(); }
-    return moved || true;
+    return { ok: true, to: moved, duplicate: !!(sent && sent.duplicate) };
   } catch (e) {
-    if (sendUnknown(e)) notice(SEND_UNKNOWN, 'warning');
+    if (sendUnknown(e)) {
+      const final = /was sent before and may have arrived/i.test(errText(e));
+      return { unknown: true, final, why: /resuming the paused session failed/i.test(errText(e)) ? errText(e) : '' };
+    }
+    if (errText(e) === 'offline') return { lost: true };
     // The hub would not bring it back itself (it stopped some other way):
     // it is resumed from here, as native does, where this phone may. Never the
     // assistant or a manager: the hub decides where their messages go.
-    else if (before && !isLive(before) && endedRefusal(e)) {
+    if (fresh && before && !isLive(before) && endedRefusal(e)) {
       const why = before.lookout === true || before.isWakeTarget ? 'This session has ended.' : cannotResume(before);
-      if (!why) return resumeWith(id, text);
-      notice('Not sent. ' + why, 'warning');
-    } else notice('Not sent: ' + plainError(e), 'error');
-    return false;
+      if (why) return { refused: why };
+      if (onResume) onResume();
+      const said = {}, to = await resumeWith(id, text, said);
+      if (to === null || said.unknown) return { unknown: true, final: true };
+      if (said.refused) return { refused: said.refused };
+      return to ? { ok: true, to: to === id ? '' : to } : { refused: 'the session could not be resumed. Check it before trying again.' };
+    }
+    return { refused: plainError(e) };
   }
 }
 /** The hub refused a message because its session has ended or is no longer
@@ -191,7 +207,6 @@ export function sendUnknown(e) {
   const text = errText(e);
   return text === 'timeout' || /outcome is unknown/i.test(text);
 }
-export const SEND_UNKNOWN = 'No answer from the hub: the message may have been sent. Check the conversation before sending it again.';
 /** The session a send went to instead of `id`, from its reply; '' if none. */
 export function redirectedTo(id, sent) {
   const to = sent && sent.redirected === true && typeof sent.sessionId === 'string' ? sent.sessionId : '';
@@ -229,8 +244,10 @@ export const fullAccess = (mode) => mode === 'bypassPermissions' || mode === 'yo
 
 /** Resume a stopped session with `text` as its next message: the same
  *  session (same id and conversation) on its provider, folder, model, effort
- *  and access — native kept.rs `resume_with`. */
-export async function resumeWith(id, text) {
+ *  and access — native kept.rs `resume_with`. Resolves to its id, false when
+ *  it was not resumed, null when nobody can say. `said` learns when the
+ *  session resumed and `text` did not reach it: `refused` (why) or `unknown`. */
+export async function resumeWith(id, text, said = {}) {
   const s = sessions.get(id);
   if (!s || offline(id)) return false;
   const why = cannotResume(s);
@@ -249,6 +266,7 @@ export async function resumeWith(id, text) {
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
       try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }, SEND_ANSWER_MS); }
       catch (e) {
+        if (sendUnknown(e)) said.unknown = true; else said.refused = plainError(e);
         notice(sendUnknown(e)
           ? 'Resumed, but no answer to the message in time: check the conversation before sending it again.'
           : 'Resumed, but the message was not sent: ' + errText(e), 'warning');
@@ -260,7 +278,8 @@ export async function resumeWith(id, text) {
     return (r && r.sessionId) || id;
   } catch (e) {
     if (sendUnknown(e)) notice('No answer from the hub: the session may have resumed' + (text ? ' with your message' : '') + '. Check before trying again.', 'warning');
-    else notice('Could not resume this session: ' + errText(e), 'error');
+    if (sendUnknown(e)) return null;
+    notice('Could not resume this session: ' + errText(e), 'error');
     return false;
   }
 }

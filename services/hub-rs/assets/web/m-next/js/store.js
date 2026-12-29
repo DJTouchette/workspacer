@@ -137,7 +137,35 @@ let lastSeedAt = 0, lastEventAt = 0;
  *  pushed: the reconcile only has missed events to repair, so it runs this
  *  often instead of every 25s. */
 const BUSY_RECONCILE_MS = 120000;
+/** The list has been read since this connection opened: what it says of a
+ *  session is not from before. */
+let seededFor = -1;
+// A linked machine's rows are read apart from this hub's, and again whenever
+// its link comes back: the connection and link each was last read on.
+const linkOf = new Map(), readOn = new Map();
+const linked = (name) => `${opens}:${linkOf.get(name) || 0}`;
+const linkChanged = (name) => linkOf.set(name, (linkOf.get(name) || 0) + 1);
+// A list that could not be read is asked for again soon: the reconcile may be
+// two minutes off. '' is this hub's own; LINKS, which machines are linked.
+const LINKS = '?links';
+let linksRead = true;
+const RETRY_MS = 3000, RETRY_MAX_MS = 60000;
+const retries = new Map();   // hub -> {timer, ms}
+function readAgain(hub) {
+  const r = retries.get(hub) || { timer: 0, ms: RETRY_MS };
+  if (r.timer || !bus.connected) return;
+  r.timer = setTimeout(() => {
+    r.timer = 0;
+    if (!bus.connected || (hub === LINKS ? linksRead : upToDate(hub) || (hub && offlineHubs.has(hub)))) return;
+    if (hub && hub !== LINKS) reseedPeer(hub); else seed();
+  }, r.ms);
+  r.ms = Math.min(r.ms * 2, RETRY_MAX_MS);
+  retries.set(hub, r);
+}
+function wasRead(hub) { clearTimeout(retries.get(hub)?.timer); retries.delete(hub); }
+export const upToDate = (hub = '') => bus.connected && (hub ? readOn.get(hub) === linked(hub) : seededFor === opens);
 export async function seed() {
+  const asked = opens;
   try {
     lastSeedAt = Date.now();
     // The peer fleets and the sidebar set do not depend on the local roster:
@@ -148,6 +176,9 @@ export async function seed() {
     const local = await readFleet('');
     const seen = new Set();
     applyFleet(local, '', seen);
+    // What this hub says of its own sessions waits for no linked machine.
+    if (asked === opens) wasRead('');
+    if (seededFor !== asked) { seededFor = asked; changed(); }
     settleConversation();
     // This hub's own sessions do not wait for the linked machines: one that
     // is slow to answer would hold back the whole first list.
@@ -166,7 +197,7 @@ export async function seed() {
     pruneConv();
     seeded = true;
     changed();
-  } catch { /* the hub line shows offline */ }
+  } catch { if (!upToDate()) readAgain(''); /* the hub line shows offline */ }
 }
 function reconcile() {
   if (Date.now() - lastEventAt < 25000 && Date.now() - lastSeedAt < BUSY_RECONCILE_MS) return;
@@ -185,19 +216,28 @@ export async function refresh() {
 }
 
 /** The peer list and each connected peer's fleet. Reads only (never rejects):
- *  null when the list could not be read, null rows for a peer that did not
+ *  `failed` when the list could not be read, null rows for a peer that did not
  *  answer. */
 async function readPeers() {
   let list;
   // A reconnect knows the links it had: their fleets need not wait for the list.
   const early = new Map(peers.filter((p) => p.connected).map((p) => [p.name, readFleet(p.name).catch(() => null)]));
-  try { list = (await call('federation.peers', {})) || []; } catch { return null; }
+  try { list = (await call('federation.peers', {})) || []; }
+  catch (e) { return { failed: true, none: /no provider|unknown method|not authorized/i.test(errText(e)) }; }
   const named = list.filter((p) => p && p.name);
+  const on = new Map(named.map((p) => [p.name, linked(p.name)]));
   const rows = await Promise.all(named.map((p) => (p.connected ? early.get(p.name) || readFleet(p.name).catch(() => null) : null)));
-  return { named, rows };
+  return { named, rows, on };
 }
 function applyPeers(read, seen) {
-  if (!read) { peers = []; return; }
+  if (read.none) { peers = []; return; }
+  if (read.failed) {
+    // Not told: the machines known stay as they are.
+    for (const [id, h] of sessionHub) if (h) seen.add(id);
+    linksRead = false; readAgain(LINKS);
+    return;
+  }
+  linksRead = true; wasRead(LINKS);
   peers = read.named;
   const names = new Set();
   for (const p of peers) {
@@ -210,23 +250,31 @@ function applyPeers(read, seen) {
   peers.forEach((p, i) => {
     if (!p.connected) return;
     const fleet = read.rows[i];
-    if (!fleet) {
+    // Read before its link came back, and read again since: older than what is held.
+    const old = read.on.get(p.name) !== linked(p.name);
+    if (!fleet || old) {
+      if (!upToDate(p.name)) readAgain(p.name);
       // A blip on a nominally-connected link must not wipe the peer's rows.
       for (const [id, h] of sessionHub) if (h === p.name) seen.add(id);
       return;
     }
     applyFleet(fleet, p.name, seen);
+    readOn.set(p.name, read.on.get(p.name)); wasRead(p.name);
   });
 }
 /** A peer's link came back: replace its fleet wholesale. */
 async function reseedPeer(name) {
   try {
-    const seen = new Set();
-    applyFleet(await readFleet(name), name, seen);
+    const seen = new Set(), on = linked(name);
+    const fleet = await readFleet(name);
+    if (on !== linked(name)) return;   // linked again since: a newer read is on its way
+    applyFleet(fleet, name, seen);
+    readOn.set(name, on);
+    if (upToDate(name)) wasRead(name);
     for (const [id, h] of [...sessionHub]) {
       if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
     }
-  } catch { /* the 25s reconcile retries */ }
+  } catch { if (!upToDate(name)) readAgain(name); }
   changed();
 }
 
@@ -1559,10 +1607,10 @@ onBus('event', (ev) => {
     if (watching === snap.sessionId) scheduleConv(snap.sessionId, true);
   } else if (t === 'hub.peer.disconnected') {
     const d = ev.data || {};
-    if (d.peer) { offlineHubs.set(d.peer, Date.parse(d.lastSeen || '') || Date.now()); changed(); }
+    if (d.peer) { linkChanged(d.peer); offlineHubs.set(d.peer, Date.parse(d.lastSeen || '') || Date.now()); changed(); }
   } else if (t === 'hub.peer.connected') {
     const d = ev.data || {};
-    if (d.peer) { offlineHubs.delete(d.peer); reseedPeer(d.peer); }
+    if (d.peer) { linkChanged(d.peer); offlineHubs.delete(d.peer); reseedPeer(d.peer); }
   } else if (t === 'node.state_changed') {
     applyNodeState((ev.data || {}).node);
   } else if (t === 'sessionOpen.changed' && !peer) {
