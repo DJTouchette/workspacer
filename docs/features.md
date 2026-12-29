@@ -141,7 +141,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 ## What is not here
 
-- Staging part of a file, and merging a pull request outside GitHub.
+- Staging part of a file.
 - Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
   and Gitea (so not Linear, GitHub Issues or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.
