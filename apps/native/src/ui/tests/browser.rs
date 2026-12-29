@@ -7,8 +7,10 @@ use wks_native::browser::{
     Recordings, SiteAsk, Step, Tab,
     frame::RawFrame,
     input::{Button, Input, MouseKind},
+    pick::{Area, Picked, Shot},
 };
 use wks_native::conversation::transcript::Row;
+use wks_native::sessions::attachments::AttachmentSource;
 
 const CSS: (f32, f32) = (400., 250.);
 
@@ -464,6 +466,238 @@ fn a_focused_page_takes_the_keys_but_not_the_apps(cx: &mut TestAppContext) {
 }
 
 /// Text an input method composed arrives whole.
+fn element() -> Picked {
+    Picked {
+        label: "button#save".into(),
+        area: Area {
+            x: 20.,
+            y: 40.,
+            width: 80.,
+            height: 30.,
+        },
+        selector: "#save".into(),
+        html: "<button id=\"save\">Save</button>".into(),
+        url: "http://localhost:3000/".into(),
+        shot: Some(Shot {
+            name: "Element.png".into(),
+            bytes: Arc::new(vec![1, 2, 3]),
+        }),
+        ..Default::default()
+    }
+}
+
+type Reply = async_channel::Sender<Result<Picked, String>>;
+
+impl Pane {
+    /// The points asked about, whether in full, and where the answers go.
+    fn asked(&mut self) -> Vec<(f32, f32, bool, Reply)> {
+        self.sent()
+            .into_iter()
+            .filter_map(|command| match command {
+                B::Pick {
+                    at, full, reply, ..
+                } => Some((at.0, at.1, full, reply)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hover(&mut self, x: f32, y: f32) {
+        let at = self.at(x, y);
+        self.visual.simulate_mouse_move(at, None, Modifiers::none());
+    }
+
+    /// Click the page at `x`, `y` and answer with `picked`.
+    fn pick(&mut self, x: f32, y: f32, picked: Picked) {
+        let at = self.at(x, y);
+        self.asked();
+        self.visual.simulate_click(at, Modifiers::none());
+        let asked = self.asked();
+        let full = asked
+            .iter()
+            .find(|ask| ask.2)
+            .expect("a click asks for all");
+        full.3.try_send(Ok(picked)).unwrap();
+        self.visual.run_until_parked();
+    }
+
+    fn uploads(&mut self) -> Vec<(String, String)> {
+        effects(&mut self.commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Request(ContextRequest::Sessions(SessionsRequest::Upload {
+                    session,
+                    source: AttachmentSource::Image { name, .. },
+                })) => Some((session, name)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The user points at an element, says what about it, and the composer has
+/// it: nothing reached the page and nothing was sent.
+#[gpui::test]
+fn an_element_is_picked_for_the_message(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.browser(open("a"));
+    pane.toggle();
+    pane.show_frame("a", 1);
+    pane.click("browser-pick");
+    assert!(pane.on_screen("browser-pick-hint"));
+    pane.sent();
+
+    // One question at a time, and then only about the newest place.
+    pane.hover(30., 50.);
+    pane.hover(31., 50.);
+    pane.hover(60., 60.);
+    let asked = pane.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(near(asked[0].0, 30.) && !asked[0].2);
+    asked[0].3.try_send(Ok(element())).unwrap();
+    pane.visual.run_until_parked();
+    let next = pane.asked();
+    assert!(next.len() == 1 && near(next[0].0, 60.), "{}", next.len());
+    let corner = pane.at(20., 40.);
+    let outline = bounds_of(&mut pane.visual, "browser-pick-outline");
+    assert!(
+        near(outline.left().into(), corner.x.into()) && near(outline.top().into(), corner.y.into())
+    );
+
+    pane.pick(60., 60., element());
+    // A late answer about pointing changes nothing.
+    let _ = next[0].3.try_send(Err("gone".into()));
+    pane.visual.run_until_parked();
+    assert!(pane.on_screen("browser-pick-card"));
+    assert!(pane.input("a").is_empty(), "the page heard none of it");
+    pane.visual.simulate_input("make it bigger");
+    press(&mut pane.visual, "enter");
+    assert!(!pane.on_screen("browser-pick-card"));
+    pane.workspace.read_with(&pane.visual, |ws, cx| {
+        let quotes = ws.draft_quotes();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(
+            browser::pick::read(&quotes[0]),
+            Some(("button#save", "make it bigger"))
+        );
+        assert!(quotes[0].contains("Picture: the image attached for it, if there is one"));
+        assert!(ws.uploading());
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    assert_eq!(pane.uploads(), [("a".to_owned(), "Element.png".to_owned())]);
+    assert!(pane.on_screen("draft-quote-0"));
+    pane.visual.simulate_input("typed next");
+    pane.workspace.read_with(&pane.visual, |ws, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "typed next");
+    });
+}
+
+#[gpui::test]
+fn picking_stops_with_escape_and_says_what_failed(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.browser(open("a"));
+    pane.toggle();
+    pane.show_frame("a", 1);
+    pane.click("browser-page");
+    pane.input("a");
+    press(&mut pane.visual, "ctrl-shift-c");
+    assert!(pane.on_screen("browser-pick-hint"));
+    let at = pane.at(60., 60.);
+    pane.asked();
+    pane.visual.simulate_click(at, Modifiers::none());
+    let asked = pane.asked();
+    let full = asked.iter().find(|ask| ask.2).unwrap();
+    full.3
+        .try_send(Err("There is nothing to pick there.".into()))
+        .unwrap();
+    pane.visual.run_until_parked();
+    assert!(pane.on_screen("browser-pick-hint"), "it can be tried again");
+    let elsewhere = pane.at(90., 90.);
+    pane.visual
+        .simulate_mouse_move(elsewhere, None, Modifiers::none());
+    assert!(
+        pane.asked().iter().any(|ask| !ask.2),
+        "the outline follows the pointer again"
+    );
+    pane.pick(60., 60., element());
+    press(&mut pane.visual, "escape");
+    assert!(!pane.on_screen("browser-pick-card"));
+    press(&mut pane.visual, "ctrl-shift-c");
+    press(&mut pane.visual, "escape");
+    assert!(!pane.on_screen("browser-pick-hint"));
+    assert!(pane.input("a").is_empty(), "nor did the page get the keys");
+    pane.workspace
+        .read_with(&pane.visual, |ws, _| assert!(ws.draft_quotes().is_empty()));
+}
+
+/// The user's own browser is for the chat beside it; without one there is
+/// nobody to tell.
+#[gpui::test]
+fn an_element_of_ones_own_page_goes_to_the_open_chat(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.browser(open(OWN));
+    let workspace = pane.workspace.clone();
+    pane.visual
+        .update(|window, cx| workspace.update(cx, |ws, cx| ws.show_own_browser(window, cx)));
+    pane.show_frame(OWN, 1);
+    pane.click("browser-pick");
+    let withheld = Picked {
+        shot: None,
+        withheld: true,
+        ..element()
+    };
+    pane.pick(60., 60., withheld);
+    pane.click("browser-pick-add");
+    pane.workspace.read_with(&pane.visual, |ws, _| {
+        assert_eq!(ws.extras.quotes["a"].len(), 1);
+        assert!(ws.extras.quotes["a"][0].ends_with("Picture: none, it could show a password"));
+        assert!(!ws.uploading());
+    });
+
+    pane.view.sessions.selected = None;
+    pane.say(|_| {});
+    pane.show_frame(OWN, 2);
+    pane.click("browser-pick");
+    assert!(!pane.on_screen("browser-pick-hint"));
+}
+
+/// Two pictures one after the other: the second waits for the first.
+#[gpui::test]
+fn uploads_wait_for_each_other(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let image = |name: &str| AttachmentSource::Image {
+        name: name.into(),
+        bytes: Arc::new(vec![1]),
+    };
+    let workspace = pane.workspace.clone();
+    pane.visual.update(|_, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.upload("a".into(), image("one.png"), cx);
+            ws.upload("a".into(), image("two.png"), cx);
+        })
+    });
+    assert_eq!(pane.uploads(), [("a".to_owned(), "one.png".to_owned())]);
+    for (number, name, next) in [(1, "one.png", Some("two.png")), (2, "two.png", None)] {
+        request_state(
+            &workspace,
+            &mut pane.visual,
+            ContextRequest::Sessions(SessionsRequest::Upload {
+                session: "a".into(),
+                source: image(name),
+            }),
+            number,
+            serde_json::json!({"name": name, "path": format!("/up/{name}"), "size": 1}),
+        );
+        pane.visual.run_until_parked();
+        let sent: Vec<_> = pane.uploads().into_iter().map(|(_, name)| name).collect();
+        assert_eq!(sent.first().map(String::as_str), next);
+    }
+    workspace.read_with(&pane.visual, |ws, _| {
+        assert!(!ws.uploading());
+        assert_eq!(ws.extras.attachments["a"].len(), 2);
+    });
+}
+
 #[gpui::test]
 fn composed_text_reaches_the_page(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);

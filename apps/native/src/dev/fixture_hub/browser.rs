@@ -332,6 +332,27 @@ impl Browser {
                 let drawn = page.marks.len() > marks;
                 (ok, self.tell(session, drawn))
             }
+            methods::BROWSER_PICK => {
+                let Some(page) = self.pages.get(session) else {
+                    return Some((json!({}), Vec::new()));
+                };
+                let at = |side: &str| (params[side].as_f64().unwrap_or_default() / 80.).floor();
+                let mut picked = json!({
+                    "label": "button.buy",
+                    "box": {"x": at("x") * 80., "y": at("y") * 80., "width": 80, "height": 80},
+                });
+                if params["picture"] == true {
+                    let picture = page.picture();
+                    picked["selector"] = json!("main > button.buy");
+                    picked["html"] = json!("<button class=\"buy\">Buy now</button>");
+                    picked["url"] = json!(page.tabs[page.active].1);
+                    picked["picture"] = json!({
+                        "mimeType": "image/jpeg",
+                        "data": base64::engine::general_purpose::STANDARD.encode(picture),
+                    });
+                }
+                (picked, Vec::new())
+            }
             methods::BROWSER_DECIDE_SITE => {
                 if let Some(page) = self.pages.get_mut(session)
                     && let Some(ask) = page.ask.take()

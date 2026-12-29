@@ -19,6 +19,7 @@
     "browser.logs",
     "browser.navigate",
     "browser.open",
+    "browser.pick",
     "browser.recording",
     "browser.recordings",
     "browser.screenshot",

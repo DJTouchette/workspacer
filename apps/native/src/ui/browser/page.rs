@@ -121,7 +121,7 @@ pub(super) fn agent_pointer(
 }
 
 impl BrowserPane {
-    fn placement(&self) -> Option<Placement> {
+    pub(super) fn placement(&self) -> Option<Placement> {
         let room = self.room.size;
         Placement::fit(
             (room.width.into(), room.height.into()),
@@ -143,6 +143,12 @@ impl BrowserPane {
         window.focus(&self.focus);
         cx.stop_propagation();
         cx.notify();
+        if self.pointing() {
+            if event.button == MouseButton::Left {
+                self.take_element(event.position, window, cx);
+            }
+            return;
+        }
         let Some(button) = button(event.button) else {
             let go = match event.button {
                 MouseButton::Navigate(gpui::NavigationDirection::Back) => Go::Back,
@@ -188,7 +194,11 @@ impl BrowserPane {
     /// The pointer over an agent's page is passed on only once the user has
     /// clicked into it. Otherwise crossing the pane would count as driving,
     /// and stop the recording.
-    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.pointing() {
+            self.point_at(event, window, cx);
+            return;
+        }
         if self.pressed.is_none() && !self.own() && !self.page_has_focus(window) {
             return;
         }
@@ -249,6 +259,20 @@ impl BrowserPane {
             || (command && m.shift && matches!(key, "q" | "e" | "b"))
         {
             return false;
+        }
+        if key == "escape" && self.pointing() {
+            self.stop_picking();
+            cx.notify();
+            return true;
+        }
+        if command && m.shift && key == "c" {
+            // The workspace hands on this key while it is being changed, and
+            // it knows whom an element is for.
+            let pane = cx.entity();
+            window.defer(cx, move |window, cx| {
+                pane.update(cx, |pane, cx| pane.toggle_picking(window, cx))
+            });
+            return true;
         }
         // What a browser window does itself, and a page alone cannot.
         if command && !m.shift && !m.alt {
@@ -389,12 +413,16 @@ impl BrowserPane {
                 )
                 .size_full(),
             )
-            .on_mouse_move(cx.listener(|this, event, window, _| this.mouse_move(event, window)))
+            .on_mouse_move(
+                cx.listener(|this, event, window, cx| this.mouse_move(event, window, cx)),
+            )
             .child(self.drag_watch(cx))
             .children(pointer)
+            .children(self.pick_outline(p))
             .children(composing);
         let ws = workspace.read(cx);
         let ask = self.ask_card(ws, cx);
+        let pick = self.pick_card(ws, cx);
         let message = self.message(ws, has_shot, cx);
         div()
             .absolute()
@@ -403,6 +431,7 @@ impl BrowserPane {
             .size_full()
             .child(page)
             .children(message)
+            .children(pick)
             .children(ask)
             // Which half of the window the keys go to.
             .when(focused, |d| {
@@ -430,10 +459,10 @@ impl BrowserPane {
                 let moving = entity.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() {
-                        let _ = moving.update(cx, |this, _| {
+                        let _ = moving.update(cx, |this, cx| {
                             // Over the page its own handler hears it.
                             if this.pressed.is_some() && !bounds.contains(&event.position) {
-                                this.mouse_move(event, window);
+                                this.mouse_move(event, window, cx);
                             }
                         });
                     }

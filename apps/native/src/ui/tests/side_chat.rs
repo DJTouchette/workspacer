@@ -165,6 +165,7 @@ const ELSEWHERE: &[&str] = &[
     "ViewerToggleSource",
     "ViewerFind",
     "ViewerSave",
+    "PickCancel",
     "Quit",
 ];
 
