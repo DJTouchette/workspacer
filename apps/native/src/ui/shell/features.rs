@@ -941,13 +941,9 @@ impl Workspace {
         if self.new_session && screen == Screen::Setup {
             self.extras.return_launch = true;
         }
-        // Review, handoff and pull requests work on the session's checkout,
-        // which for a linked machine's session is on that machine.
-        if matches!(
-            screen,
-            Screen::Changes | Screen::Handoff | Screen::PullRequest
-        ) && self.refuse_remote(cx)
-        {
+        // Handoff and pull requests work on the session's checkout, which for
+        // a linked machine's session is on that machine. Review reads it there.
+        if matches!(screen, Screen::Handoff | Screen::PullRequest) && self.refuse_remote(cx) {
             return;
         }
         self.show_screen(screen, window, cx);
@@ -967,7 +963,7 @@ impl Workspace {
             Screen::Servers => self.read_servers(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    let cwd = s.cwd.to_string();
+                    let cwd = s.folder();
                     self.open_review(&cwd, cx);
                 }
                 self.refresh_pr_lookup(cx);
@@ -1011,7 +1007,7 @@ impl Workspace {
                 if let Some(s) = self.selected_session().cloned() {
                     self.choose_provider(wks_native::launch::handoff::same(&s), window, cx);
                     // The catalog is scoped to the session's own folder.
-                    self.projects.cwd = s.cwd.to_string();
+                    self.projects.cwd = s.folder_here().unwrap_or_default();
                     self.model_choice = "__custom".into();
                     self.model_picker.update(cx, |picker, cx| {
                         picker.set_selected_value(&String::from("__custom"), window, cx)

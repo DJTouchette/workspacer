@@ -10,6 +10,7 @@
 //! explorer beside the source lists the session's folder. Unsaved edits are
 //! never dropped silently: opening another file, closing, or a new chat link
 //! asks first, and a save refuses to overwrite a file that changed on disk.
+//! A linked machine's files are read there and never edited from here.
 use super::portrait::Dock;
 use super::workspace::project_search::{self, ProjectSearch};
 use super::*;
@@ -22,6 +23,7 @@ use wks_native::{
     conversation::links::{self, DocumentLink, FileKind, FileTarget, Link},
     requests::Slot,
     requests::WorkspaceRequest,
+    topology::federation as fed,
     workspace::files::{FilePreview, Pictures as DocumentPictures, SaveOutcome},
 };
 
@@ -193,6 +195,9 @@ pub(in crate::ui) struct ExplorerState {
     pub open: bool,
     pub root: String,
     pub expanded: BTreeSet<String>,
+    /// The session whose folder it was last opened on: the pane's own when
+    /// empty.
+    session: String,
 }
 
 /// Everything a pane carries when it moves between windows.
@@ -266,6 +271,14 @@ impl PreviewPane {
     /// A pane with no file yet: the editor opened on its explorer.
     fn folder_only(&self) -> bool {
         self.state.number == 0
+    }
+
+    /// The linked machine the file or folder shown is on: only read here.
+    fn elsewhere(&self) -> Option<&str> {
+        fed::machine_of(
+            self.target()
+                .map_or(self.explorer.root.as_str(), |t| t.path.as_str()),
+        )
     }
 
     pub(in crate::ui) fn dirty(&self) -> bool {
@@ -743,7 +756,13 @@ impl PreviewPane {
 
     /// Read another file from the same session through the workspace.
     fn open(&mut self, target: FileTarget, navigation: Navigation, cx: &mut Context<Self>) {
-        let session = self.session().to_owned();
+        // The tree may be another session's than the file shown beside it, and
+        // that session's machine is where its files are.
+        let session = [self.session(), self.explorer.session.as_str()]
+            .into_iter()
+            .find(|session| fed::same_machine(session, &target.path))
+            .unwrap_or(self.session())
+            .to_owned();
         let result = self
             .workspace
             .update(cx, |ws, cx| ws.request_preview(&session, target, cx))
@@ -813,7 +832,10 @@ impl PreviewPane {
         let (Some(editor), Some(target)) = (self.editor.clone(), self.target().cloned()) else {
             return;
         };
-        if self.saving.is_some() || (!self.dirty() && !force && self.conflict.is_none()) {
+        if self.elsewhere().is_some()
+            || self.saving.is_some()
+            || (!self.dirty() && !force && self.conflict.is_none())
+        {
             return;
         }
         let text = editor.read(cx).value().to_string();
@@ -997,7 +1019,10 @@ impl PreviewPane {
         let root = root
             .filter(|r| !r.is_empty())
             .or_else(|| (!self.explorer.root.is_empty()).then(|| self.explorer.root.clone()))
-            .unwrap_or_else(|| self.default_root(cx));
+            .unwrap_or_else(|| {
+                self.explorer.session = self.session().to_owned();
+                self.default_root(cx)
+            });
         if root != self.explorer.root {
             self.explorer.expanded.clear();
             // Reveal the open file's folders.
@@ -1037,7 +1062,7 @@ impl PreviewPane {
                     .roster
                     .iter()
                     .find(|s| s.id == session)
-                    .map(|s| s.cwd.to_string())
+                    .map(|s| s.folder())
             })
             .filter(|cwd| !cwd.is_empty())
             .or_else(|| self.target().map(|t| links::parent(&t.path)))
@@ -1331,7 +1356,12 @@ impl PreviewPane {
             .bg(rgb(p.code_block))
             .text_size(px(text_size - 1.))
             .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
-            .child(Input::new(editor).appearance(false).h_full())
+            .child(
+                Input::new(editor)
+                    .appearance(false)
+                    .disabled(self.elsewhere().is_some())
+                    .h_full(),
+            )
             .into_any_element()
     }
 
@@ -1424,7 +1454,9 @@ impl Render for PreviewPane {
             && self.state.error.is_none()
             && self.state.number == self.shown;
         let pane = cx.entity().downgrade();
-        let editable = self.editor.is_some() && self.shown == self.state.number;
+        let elsewhere = self.elsewhere().map(str::to_owned);
+        let loaded = self.editor.is_some() && self.shown == self.state.number;
+        let editable = loaded && elsewhere.is_none();
         let dirty = self.dirty();
         let saving = self.saving.is_some();
         let window_pane = self.presentation == Presentation::Window;
@@ -1562,7 +1594,10 @@ impl Render for PreviewPane {
             conflict,
         } = buttons;
         let target = self.target().cloned();
-        let mut details = vec![];
+        let mut details: Vec<String> = elsewhere
+            .iter()
+            .map(|machine| format!("On {machine}"))
+            .collect();
         if let Some(target) = &target {
             let asked = target.line.map(|line| (line, target.column));
             if let Some((line, column)) = self.moved.or(asked) {
@@ -1577,7 +1612,7 @@ impl Render for PreviewPane {
                 details.push(format!("{width} × {height}"));
             }
             // The editor's size is what was loaded or last saved.
-            let size = if editable {
+            let size = if loaded {
                 Some(self.base.len() as u64)
             } else {
                 self.state
@@ -1589,7 +1624,7 @@ impl Render for PreviewPane {
             if let Some(size) = size {
                 details.push(links::size(size));
             }
-            if self.image.is_some() {
+            if self.image.is_some() || (loaded && !editable) {
                 details.push("Read-only".into());
             } else if saving {
                 details.push("Saving…".into());
@@ -1600,11 +1635,10 @@ impl Render for PreviewPane {
         let (title, subtitle, icon) = match &target {
             Some(target) => (
                 target.name().to_owned(),
-                if details.is_empty() {
-                    target.path.clone()
-                } else {
-                    format!("{} · {}", target.path, details.join(" · "))
-                },
+                std::iter::once(fed::there(&target.path))
+                    .chain(details.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 match (&target.kind, target.markdown()) {
                     (FileKind::Image, _) => IconName::GalleryVerticalEnd,
                     (FileKind::Text, true) => IconName::BookOpen,
@@ -1613,14 +1647,19 @@ impl Render for PreviewPane {
             ),
             None => (
                 chrome::project_label(&self.explorer.root).to_owned(),
-                self.explorer.root.clone(),
+                std::iter::once(fed::there(&self.explorer.root))
+                    .chain(details.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 IconName::FolderOpen,
             ),
         };
-        let path = target
-            .as_ref()
-            .map(|t| t.path.clone())
-            .unwrap_or_else(|| self.explorer.root.clone());
+        let path = fed::there(
+            target
+                .as_ref()
+                .map_or(self.explorer.root.as_str(), |t| t.path.as_str()),
+        )
+        .to_owned();
         let modes = self.render_modes(p, cx);
         let back = (!self.history.is_empty())
             .then(|| back.on_click(cx.listener(|this, _, _, cx| this.back_guarded(cx))));
@@ -2218,16 +2257,21 @@ impl Workspace {
             return;
         }
         let root = root.to_owned();
+        let owner = session.to_owned();
         if let Some(popout) = &self.chat.viewer.popout {
             let (handle, pane) = (popout.window, popout.pane.clone());
             let _ = handle.update(cx, |_, window, cx| {
-                pane.update(cx, |pane, cx| pane.show_explorer(Some(root), cx));
+                pane.update(cx, |pane, cx| {
+                    pane.explorer.session = owner;
+                    pane.show_explorer(Some(root), cx)
+                });
                 window.activate_window();
             });
             return;
         }
         if let Some(pane) = self.chat.viewer.pane.clone() {
             pane.update(cx, |pane, cx| {
+                pane.explorer.session = owner;
                 pane.show_explorer(Some(root), cx);
                 pane.wants_focus = true;
             });
@@ -2255,6 +2299,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let pane = cx.new(|cx| {
             let mut pane = PreviewPane::new(workspace, presentation, &state, window, cx);
+            pane.explorer.session = owner;
             pane.show_explorer(Some(root), cx);
             pane
         });
@@ -2347,9 +2392,11 @@ impl Workspace {
                 if self.view.selected_id() != Some(owner) {
                     return;
                 }
-                if self.refuse_remote(cx) {
-                    return;
-                }
+                // As the chat writes it: a path on its own machine.
+                let target = FileTarget {
+                    path: fed::place(owner, &target.path),
+                    ..target
+                };
                 if let Err(message) = self.request_preview(owner, target, cx) {
                     self.extras.notice = message;
                     cx.notify();
@@ -2407,7 +2454,8 @@ impl Workspace {
         {
             return Some(url);
         }
-        let cwd = session.cwd.to_string();
+        // Its folder there says nothing about a repository here.
+        let cwd = session.folder_here()?;
         let workspace = &self.view.workspace;
         let searched = workspace.pr_search.ready().filter(|_| {
             matches!(&workspace.pr_search.request,
@@ -2427,7 +2475,9 @@ impl Workspace {
         )
     }
 
-    /// Ask the connected hub to read a file of `owner`'s session. The
+    /// Ask the connected hub to read a file of `owner`'s session, on that
+    /// session's machine. `target` says which machine that is
+    /// ([`fed::place`]); a bare path is a file here, never one there. The
     /// result arrives as a `file-preview` request state.
     pub(in crate::ui) fn request_preview(
         &mut self,
@@ -2437,6 +2487,9 @@ impl Workspace {
     ) -> Result<(), String> {
         if !self.view.shell.connected {
             return Err("Reconnect to the hub to open files.".into());
+        }
+        if !fed::same_machine(owner, &target.path) {
+            return Err("That file is on another machine than this session.".into());
         }
         self.request(
             WorkspaceRequest::FilePreview {
@@ -3068,6 +3121,9 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-tests"))]
 impl PreviewPane {
+    pub(in crate::ui) fn open_from_tree(&mut self, target: FileTarget, cx: &mut Context<Self>) {
+        self.open(target, Navigation::Forward, cx);
+    }
     pub(in crate::ui) fn state(&self) -> &PreviewState {
         &self.state
     }
