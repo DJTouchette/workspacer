@@ -16,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::{events, methods, CodexAccess};
 
 use crate::claudemon::{Claudemon, PtyChunk};
+use crate::composer::Composer;
 use crate::config::Config;
 use crate::keys::{Chord, Keymap};
 use crate::library::LibraryItem;
@@ -346,7 +347,7 @@ pub struct App {
     pub chat_follow: bool,
     /// True when the composer is capturing keystrokes (vim insert mode).
     pub insert_mode: bool,
-    pub input: String,
+    pub input: Composer,
     /// Optimistic local echo of the last sent chat message: rendered as a
     /// pending user turn until a refold's trailing user message matches it
     /// (or the send fails, which restores the composer).
@@ -460,7 +461,7 @@ impl App {
             chat_scroll: 0,
             chat_follow: false,
             insert_mode: false,
-            input: String::new(),
+            input: Composer::default(),
             pending_echo: None,
             question_flow: None,
             pending_keys: Vec::new(),
