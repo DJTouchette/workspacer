@@ -55,6 +55,7 @@ mod palette;
 mod phone_notifications;
 mod portrait;
 mod pr_inbox;
+mod pr_merge;
 mod preferences;
 mod prewarm;
 mod project_groups;

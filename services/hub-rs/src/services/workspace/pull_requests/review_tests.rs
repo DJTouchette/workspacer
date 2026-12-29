@@ -275,13 +275,7 @@ async fn an_azure_comment_without_its_vote_says_so() {
 async fn two_reviews_of_one_pull_request_are_not_sent_at_once() {
     let (service, _) = fake(Arc::new(|_| (200, target(HEAD)))).await;
     let service = Arc::new(service);
-    service
-        .submissions
-        .0
-        .lock()
-        .unwrap()
-        .sending
-        .push(GITHUB.into());
+    service.submissions.begin(GITHUB);
     let error = submit(
         service.clone(),
         caller(),
