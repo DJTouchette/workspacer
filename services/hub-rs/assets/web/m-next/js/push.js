@@ -30,18 +30,53 @@ export const FINISHED_CHOICES = [
   { sec: 300, label: 'Over 5 min' },
   { sec: 900, label: 'Over 15 min' },
 ];
+// Kept apart from the shared ones: /m writes those back whole as it knows
+// them, and would drop these.
+const OWN_KEY = 'pushPrefsNext', OWN = ['sound', 'muted', 'quiet'];
 function load() {
-  try { return JSON.parse(localStorage.getItem(PUSH_PREF_KEY)) || {}; } catch { return {}; }
+  const read = (key) => JSON.parse(localStorage.getItem(key)) || {};
+  try { return { ...read(PUSH_PREF_KEY), ...read(OWN_KEY) }; } catch { return {}; }
 }
 export let prefs = load();
+// Another page of this browser (the installed app, a tab) changed them: this
+// one must not send the hub what they were.
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('storage', (e) => { if (e.key === PUSH_PREF_KEY || e.key === OWN_KEY) prefs = load(); });
+}
 /** Absent = on (the hub's default) — except checkpoints, which default off. */
 export const prefOn = (k) => (k === 'checkpoints' ? prefs.checkpoints === true : prefs[k] !== false);
 export const finishedAfter = () => (typeof prefs.finishedAfterSec === 'number' ? prefs.finishedAfterSec : 60);
 export function savePrefs(next) {
   prefs = next;
-  try { localStorage.setItem(PUSH_PREF_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+  const pick = (own) => JSON.stringify(Object.fromEntries(Object.entries(next).filter(([k]) => OWN.includes(k) === own)));
+  try {
+    localStorage.setItem(PUSH_PREF_KEY, pick(false));
+    localStorage.setItem(OWN_KEY, pick(true));
+  } catch { /* private mode */ }
   // Re-send now, so turning off an annoying notification takes effect now.
   if (pushOk && Notification.permission === 'granted') ensurePush(true);
+}
+/** Quiet hours as this phone keeps them: `on`, and `from`/`to` as HH:MM. */
+export function quietHours() {
+  const q = prefs.quiet || {}, time = (t, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : d);
+  return { on: q.on === true, from: time(q.from, '22:00'), to: time(q.to, '07:00') };
+}
+const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+/** …and as the hub keeps them, on this phone's clock. The same times: never. */
+function quietForHub() {
+  const q = quietHours();
+  if (!q.on) return { from: 0, to: 0 };
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* the offset has to do */ }
+  return { from: minutes(q.from), to: minutes(q.to), tz, offsetMin: -new Date().getTimezoneOffset() };
+}
+const MUTED_MAX = 200; // as many as the hub keeps
+export const mutedSessions = () => (Array.isArray(prefs.muted) ? prefs.muted : []);
+export const isMuted = (id) => mutedSessions().includes(id);
+/** Mute or unmute a session's notifications on this phone. */
+export function setMuted(id, on) {
+  const rest = mutedSessions().filter((other) => other !== id);
+  savePrefs({ ...prefs, muted: on ? [...rest, id].slice(-MUTED_MAX) : rest });
 }
 export const permission = () => (pushOk ? Notification.permission : 'unsupported');
 
@@ -126,6 +161,9 @@ export async function ensurePush(silent) {
         preview: prefOn('preview'),
         checkpoints: prefOn('checkpoints'),
         tickets: prefOn('tickets'),
+        sound: prefOn('sound'),
+        muted: mutedSessions(),
+        quiet: quietForHub(),
       },
     }));
     return silent ? '' : 'Notifications on';

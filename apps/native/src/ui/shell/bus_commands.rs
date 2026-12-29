@@ -2,6 +2,7 @@
 //! panes remain explicit; an event never substitutes an invisible backend job.
 use super::*;
 use wks_native::kernel::SessionId;
+use wks_native::sessions::session::AlertKind;
 use wks_native::shell::navigation::SessionSection;
 use wks_native::shell::ui_requests::{Effect, Intent, TerminalRequest, effect};
 #[derive(Default)]
@@ -101,7 +102,10 @@ impl Workspace {
                     };
                     // The window already shows it while it has the user's
                     // attention; an OS notification is for when it does not.
-                    if !quiet && !window.is_window_active() {
+                    if !quiet
+                        && !window.is_window_active()
+                        && self.alerts(AlertKind::Messages, &session)
+                    {
                         super::features::post_attention_alerts(
                             vec![super::features::Alert {
                                 title,
@@ -112,6 +116,7 @@ impl Workspace {
                                     super::features::AlertTarget::Session(session)
                                 },
                                 settled: None,
+                                sound: self.settings.alert_sound,
                             }],
                             self.extras.alert_clicks.clone(),
                             cx,

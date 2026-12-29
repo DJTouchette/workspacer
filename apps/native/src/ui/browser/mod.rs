@@ -24,6 +24,7 @@ use crate::ui::{
     features::{Alert, AlertTarget},
     portrait::Dock,
 };
+use wks_native::sessions::session::AlertKind;
 
 pub(in crate::ui) const ROTATE: &str = "lucide/rotate-cw.svg";
 pub(in crate::ui) const PLAY: &str = "lucide/play.svg";
@@ -270,7 +271,7 @@ impl Workspace {
                 let key = (session.clone(), ask.id.clone());
                 waiting.insert(key.clone());
                 if !self.browser.announced.insert(key.clone())
-                    || !self.settings.notifications
+                    || !self.alerts(AlertKind::Requests, session)
                     || (window.is_window_active() && self.browser_on_screen(session, cx))
                 {
                     continue;
@@ -289,6 +290,7 @@ impl Workspace {
                     body: name,
                     opens: AlertTarget::Browser(session.clone()),
                     settled: Some(settled),
+                    sound: self.settings.alert_sound,
                 });
             }
         }

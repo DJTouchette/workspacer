@@ -844,6 +844,55 @@ fn background_turn_end_alerts_once_without_posting_a_real_toast(cx: &mut TestApp
     );
 }
 
+// A muted session, or a kind of alert that is off, raises none; the session's
+// details mute it, and Settings lists it.
+#[gpui::test]
+fn alerts_leave_out_muted_sessions_and_kinds_switched_off(cx: &mut TestAppContext) {
+    use wks_native::sessions::session::AlertKind;
+    features::POSTED_ALERTS.take();
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1600.)));
+    let turn_ends = |visual: &mut VisualTestContext| {
+        for mode in ["responding", "input"] {
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| {
+                    let mut next = state("a");
+                    Arc::make_mut(&mut next.sessions.roster)[0].mode = Some(mode.into());
+                    this.update_view(Arc::new(next), window, cx);
+                })
+            });
+            visual.run_until_parked();
+        }
+        features::POSTED_ALERTS.take().len()
+    };
+    let show = |visual: &mut VisualTestContext, screen| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.show_screen(screen, window, cx));
+            window.clear_debug_bounds();
+        });
+        visual.run_until_parked();
+    };
+    turn_ends(&mut visual);
+    assert_eq!(turn_ends(&mut visual), 1);
+    show(&mut visual, Screen::Session);
+    click(&mut visual, "mute-session");
+    assert_eq!(turn_ends(&mut visual), 0, "muted");
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.enter_settings_section(settings::SettingsSection::General, cx)
+        })
+    });
+    show(&mut visual, Screen::Settings);
+    click(&mut visual, "unmute-a");
+    assert_eq!(turn_ends(&mut visual), 1, "unmuted");
+    for (kind, alerts) in [(AlertKind::Requests, 1), (AlertKind::Finished, 0)] {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, _| this.settings.alerts_off = [kind].into())
+        });
+        assert_eq!(turn_ends(&mut visual), alerts, "{kind:?} off");
+    }
+}
+
 // Clicking an alert opens its session, even from another screen; a window
 // pinned to a different session is only brought forward.
 #[gpui::test]

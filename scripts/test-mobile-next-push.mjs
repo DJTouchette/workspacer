@@ -152,6 +152,34 @@ await settle();
 check('a current subscription is kept', unsubscribed === 1);
 check('the device id is stable', calls.filter((c) => c.method === 'push.subscribe').at(-1).params.device === device);
 
+// 3b. Sound, a muted session and quiet hours ride along, the hours on this
+//     phone's clock; switched off again, the hub is told so.
+{
+  const last = async () => { await settle(); return calls.filter((c) => c.method === 'push.subscribe').at(-1).params.prefs; };
+  check('nothing is muted at first', sent.prefs.sound === true && sent.prefs.muted.length === 0 && sent.prefs.quiet.from === sent.prefs.quiet.to);
+  push.setMuted('s1', true); push.setMuted('s2', true); push.setMuted('s1', true);
+  check('a session is muted once', JSON.stringify((await last()).muted) === '["s2","s1"]');
+  push.setMuted('s2', false);
+  push.savePrefs({ ...push.prefs, sound: false, quiet: { on: true, from: '22:30', to: '07:00' } });
+  const p = await last();
+  check('unmuted', JSON.stringify(p.muted) === '["s1"]' && push.isMuted('s1') && !push.isMuted('s2'));
+  check('sound off', p.sound === false);
+  check('quiet hours in minutes, with the time zone', p.quiet.from === 1350 && p.quiet.to === 420
+    && p.quiet.tz === Intl.DateTimeFormat().resolvedOptions().timeZone && p.quiet.offsetMin === -new Date().getTimezoneOffset(), JSON.stringify(p.quiet));
+  push.savePrefs({ ...push.prefs, quiet: { ...push.quietHours(), on: false } });
+  const off = (await last()).quiet;
+  check('quiet hours off', off.from === off.to);
+  check('the times are kept for the next time', push.quietHours().from === '22:30');
+  // /m writes the shared preferences back without them, and another page of
+  // this phone changes them.
+  const own = JSON.parse(store.get('pushPrefsNext'));
+  check('kept apart from what /m writes', own.muted[0] === 's1' && !('muted' in JSON.parse(store.get('pushPrefs'))));
+  store.set('pushPrefs', JSON.stringify({ needs: false }));
+  store.set('pushPrefsNext', JSON.stringify({ ...own, muted: ['s9'] }));
+  for (const fn of handlers.get('storage') || []) fn({ key: 'pushPrefsNext' });
+  check('a change made in another page is followed', push.isMuted('s9') && !push.prefOn('needs') && !push.prefOn('sound'));
+}
+
 // 4. The test names this device and reports the reason.
 const message = await push.testPush();
 const test = calls.filter((c) => c.method === 'push.test').at(-1);
@@ -263,6 +291,15 @@ for (const [file, scope, home] of [['sw.js', 'https://hub.example/', '/m'], ['m-
   await w.change({ oldSubscription: null });
   check(`${file}: re-subscribes with the saved key`, w.reg.pushManager.sub && w.reg.pushManager.sub.key === KEY_NEW);
   check(`${file}: asks pages to re-send`, open.messages.some((m) => m.type === 'push-resubscribe'));
+}
+
+// Sound off on this phone.
+{
+  const w = worker('m-next/sw.js', 'https://hub.example/m-next/');
+  await w.push({ title: 'x', body: 'y', sessionId: 's1', kind: 'needs', at: 1, silent: true });
+  await w.push({ title: 'x', body: 'y', sessionId: 's2', kind: 'needs', at: 1 });
+  check('sound off is silent', w.shown.find((n) => n.tag === 's1').options.silent === true);
+  check('sound on is not', w.shown.find((n) => n.tag === 's2').options.silent === undefined);
 }
 
 // /m's deep link: an /m-next window is not /m.

@@ -9,6 +9,7 @@ use chrome::ControlTextStyle;
 use gpui::AnyElement;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::requests::ShellRequest;
+use wks_native::sessions::session::AlertKind;
 use wks_native::shell::hub_settings::GitServer;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -192,7 +193,12 @@ impl SettingsSection {
             group(
                 "WINDOW & ALERTS",
                 DEVICE,
-                &["notifications", "keep-running"],
+                &[
+                    "notifications",
+                    "alert-events",
+                    "alert-sound",
+                    "keep-running",
+                ],
             ),
             group(
                 "LAYOUT",
@@ -935,6 +941,31 @@ impl Workspace {
                 .tooltip("Notifications")
                 .on_click(cx.listener(|this, checked, _, cx| {
                     this.settings.notifications = *checked;
+                    this.save_settings(cx);
+                })),
+        ));
+        entries.push(Entry::new(
+            S::General,
+            "alert-events",
+            "What alerts",
+            "On this device. Mute one session from its details.",
+            "alerts notifications events approvals questions finished failures limits pull requests messages mute muted session unmute",
+            Layout::Block,
+            self.render_alert_events(cx),
+        ));
+        entries.push(Entry::new(
+            S::General,
+            "alert-sound",
+            "Alert sound",
+            "Play the system's notification sound with an alert, where the desktop has one.",
+            "alerts notifications sound silent quiet",
+            Layout::Row,
+            Switch::new("settings-alert-sound")
+                .checked(self.settings.alert_sound)
+                .disabled(!self.settings.notifications)
+                .tooltip("Alert sound")
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.settings.alert_sound = *checked;
                     this.save_settings(cx);
                 })),
         ));
@@ -1824,6 +1855,56 @@ impl Workspace {
             Layout::Block,
             self.render_launch_profiles(cx),
         )
+    }
+
+    /// A switch for each kind of alert, and the muted sessions.
+    fn render_alert_events(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.settings.notifications;
+        let row = |label: SharedString, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().min_w_0().truncate().child(label))
+                .child(control)
+        };
+        let kinds = AlertKind::ALL.into_iter().enumerate().map(|(at, kind)| {
+            let switch = Switch::new(("alert-kind", at))
+                .checked(on && !self.settings.alerts_off.contains(&kind))
+                .disabled(!on)
+                .tooltip(kind.label())
+                .on_click(cx.listener(move |this, checked, _, cx| {
+                    if *checked {
+                        this.settings.alerts_off.remove(&kind);
+                    } else {
+                        this.settings.alerts_off.insert(kind);
+                    }
+                    this.save_settings(cx);
+                }));
+            let switch = div()
+                .debug_selector(move || format!("alert-kind-{at}"))
+                .child(switch);
+            row(kind.label().into(), switch.into_any_element())
+        });
+        let muted = self.view.sessions.roster.iter();
+        let muted = muted.filter(|s| self.muted(s.id.as_str())).map(|s| {
+            let id = s.id.to_string();
+            let named = format!("unmute-{id}");
+            let unmute = self
+                .button(SharedString::from(named.clone()), "Unmute", true)
+                .debug_selector(move || named)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_muted(&id, false, cx)));
+            let label = format!("Muted: {}", self.session_title(s));
+            row(label.into(), unmute.into_any_element())
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(scale::BODY))
+            .children(kinds)
+            .children(muted)
     }
 
     fn acp_agents_entry(&self, cx: &mut Context<Self>) -> Entry {
