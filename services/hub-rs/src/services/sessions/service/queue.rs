@@ -213,6 +213,7 @@ impl Sessions {
                 bail!("unknown session");
             }
             let entry = self.queue.add(&id, required(&params.text, "text")?).await?;
+            self.user_wrote(&id).await;
             Ok(json!({"id": entry}))
         })
         .await
@@ -378,6 +379,7 @@ impl Sessions {
         delivery: SendDelivery,
         wake: bool,
     ) -> Delivery {
+        self.user_wrote(id).await;
         classify(
             // A queued entry never carries images (sessions.queueAdd refuses
             // them), only its own attempt uuid.

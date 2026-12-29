@@ -552,6 +552,8 @@ relist();
     relist({ rows: { ...rows, tpin: { ...rows.tpin, status: word, tone: 'warning' } } });
     check(`the chat says ${word} too`, S.status(S.sessions.get('tpin')).label === word, S.status(S.sessions.get('tpin')).label);
   }
+  relist({ rows: { ...rows, tpin: { ...rows.tpin, merged: true, why: 'Moved to Done: its pull request was merged' } } });
+  check('a root its merge moved to Done is tagged so', /data-open="tpin"[^>]*aria-label="[^"]*its pull request was merged[^"]*"[^]*?<span class="tag">Merged<\/span>/.test((await render()).html));
   relist();
 }
 socket.onclose({ code: 1006 });

@@ -116,17 +116,24 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
             async move { call?.await }
         },
     );
-    route(
-        registrar,
+    let approves = service.clone();
+    registrar.handler(
         methods::SESSIONS_APPROVE,
-        service,
-        Sessions::approve,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_APPROVE, &mut raw)
+                .and_then(|()| parse::<Approve>(raw))
+                .map(|params| approves.clone().approve(caller, params));
+            async move { call?.await }
+        },
     );
-    route(
-        registrar,
+    let answers = service.clone();
+    registrar.handler(
         methods::SESSIONS_ANSWER,
-        service,
-        Sessions::answer,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_ANSWER, &mut raw)
+                .map(|()| answers.clone().answer(caller, raw));
+            async move { call?.await }
+        },
     );
     let signals = service.clone();
     registrar.handler(
@@ -1221,6 +1228,9 @@ impl Sessions {
         wake_paused: bool,
         mut claim: Option<(sent::Claim, Option<String>)>,
     ) -> Result<Value> {
+        if user {
+            self.user_wrote(&id).await;
+        }
         let mut delivered = None;
         if user
             && let Some(lookout) = self.fleet.lookout()
@@ -1340,7 +1350,11 @@ impl Sessions {
         Ok(json!({"ok":true,"emoji":reply["emoji"],"previous":reply["previous"]}))
     }
 
-    async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
+    async fn approve(
+        self: Arc<Self>,
+        caller: crate::runtime::Caller,
+        params: Approve,
+    ) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let decision = non_empty(&params.decision).ok_or_else(|| {
             anyhow!("sessions.approve requires {{ sessionId, decision: 'yes'|'no'|'always' }}")
@@ -1365,6 +1379,10 @@ impl Sessions {
         }
         self.request("POST", format!("{root}/approve"), Some(payload))
             .await?;
+        // A bare yes or no says nothing; what comes with one does.
+        if non_empty(&params.reason).is_some() {
+            self.answered(caller, session(&params.session_id)?).await;
+        }
         Ok(json!({"ok":true}))
     }
 
@@ -1546,7 +1564,15 @@ impl Sessions {
             .await
     }
 
-    async fn answer(self: Arc<Self>, raw: Value) -> Result<Value> {
+    /// `caller` put words of their own into `id` with an answer: the user's,
+    /// unless an agent or the hub gave it.
+    async fn answered(&self, caller: crate::runtime::Caller, id: &str) {
+        if !caller.hub_service && !self.is_agent(caller.token_id).await {
+            self.user_wrote(id).await;
+        }
+    }
+
+    async fn answer(self: Arc<Self>, caller: crate::runtime::Caller, raw: Value) -> Result<Value> {
         let params: Answer = parse(raw.clone())?;
         let root = root(session(&params.session_id)?);
         let answers = params.answers.as_ref();
@@ -1606,6 +1632,7 @@ impl Sessions {
                 .await?;
             }
         }
+        self.answered(caller, session(&params.session_id)?).await;
         Ok(json!({"ok":true}))
     }
 }
@@ -2074,6 +2101,7 @@ mod tests {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         })
     }
 

@@ -101,6 +101,7 @@ impl Rig {
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),
+            finishing: Default::default(),
         });
         Ok(Self {
             sessions,
@@ -132,10 +133,25 @@ impl Rig {
         event: &str,
         session: &str,
     ) -> Result<()> {
+        self.hook_with(event, session, json!({})).await
+    }
+
+    /// The same, with `more` in the hook's payload.
+    pub(in crate::services::sessions::service) async fn hook_with(
+        &mut self,
+        event: &str,
+        session: &str,
+        more: Value,
+    ) -> Result<()> {
+        let mut payload = json!({"hook_event_name": event, "session_id": session,
+            "cwd": "/nowhere"});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            payload[key] = value.clone();
+        }
         let hooks = self.engine.ready().await?.hook_addr;
         reqwest::Client::new()
             .post(format!("http://{hooks}/hook"))
-            .json(&json!({"hook_event_name": event, "session_id": session, "cwd": "/nowhere"}))
+            .json(&payload)
             .send()
             .await?
             .error_for_status()?;
@@ -671,6 +687,8 @@ async fn the_end_is_told_once_and_waits_for_an_idle_agent() -> Result<()> {
     mode("input");
     let text = story.told().await.unwrap();
     assert!(text.contains("- Merged (event merged)") && text.contains("(1 new)"));
+    let merged = story.service.links.merged();
+    assert_eq!(merged.len(), 1, "to move to Done: {merged:?}");
     assert!(text.ends_with("do not start new work because of it."));
     assert_eq!(story.told().await, None);
     assert_eq!(every(), SETTLED_EVERY);

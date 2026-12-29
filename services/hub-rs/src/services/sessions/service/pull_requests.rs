@@ -159,6 +159,12 @@ impl Sessions {
             link.unresolved = existing.unresolved;
             // Already read once: what the agent has not been told is news.
             link.checked_at = existing.checked_at;
+            // Merged since it was last read, or still open.
+            link.merged = existing.merged;
+            let read = std::mem::replace(&mut link.pull_request, existing.pull_request);
+            if let Some(read) = read {
+                link.read(&read);
+            }
         }
         let wire = link.wire();
         service.links.set(id, link)?;
