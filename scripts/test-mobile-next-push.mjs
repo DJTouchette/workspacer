@@ -253,10 +253,24 @@ check('push-resubscribe re-sends', calls.filter((c) => c.method === 'push.subscr
   m.unpaired = false; bus.emit('other-open', m);
   await settle();
   check('paired again: they do not', here().prefs.skipHosts.length === 1 && its3() === 'den', its3());
+  // The third's link of that name leads to another machine now: a session
+  // comes through it alone, though the one it was answers.
+  const st = await import(pathToFileURL(path.join(WEB, 'm-next/js/store.js')).href);
+  push.sameMachines(new Map([[third.key + ':hub', '']]));
+  await settle();
+  check('skipped before that', its3() === 'den,hub' && st.upToDate(m.key), its3());
+  st.sessionHub.set('x1', third.key + ':den');
+  const asked = theirs.length;
+  for (let i = 0; i < 5; i++) { push.sameMachines(new Map([[third.key + ':hub', '']])); await settle(); }
+  check('its news is let through', its3() === 'hub', its3());
+  check('and that is said once', theirs.slice(asked).filter((c) => c.method === 'push.subscribe').length === 1);
+  st.sessionHub.delete('x1');
+  push.sameMachines(new Map([[third.key + ':den', m.key]]));
+  await settle();
   bus.machines.delete(m.key);
   bus.emit('other', m);
   await settle();
-  check('removed: nothing of it is left', !others.has(at) && here().prefs.skipHosts.length === 0 && its3() === '', its3());
+  check('removed: nothing of it is left', !others.has(at) && here().prefs.skipHosts.length === 0 && its3() === 'hub', its3());
   bus.machines.delete(third.key);
   bus.emit('other', third);
   await settle();

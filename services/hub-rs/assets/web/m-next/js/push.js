@@ -181,6 +181,7 @@ function retell(key, among = links) {
 /** The names under which `m` (null: this page's own hub) knows machines whose
  *  news it need not tell: they send it themselves, or are switched off here. */
 const links = new Map();   // "<key>:<name>", or a name here -> the machine's key, '' for this page's
+let linksRead = false;
 function skippedBy(m) {
   const names = [], key = m ? m.key : '';
   for (const [name, near] of links) {
@@ -196,8 +197,10 @@ export function sameMachines(found) {
   // through it alone, though the one it was answers.
   for (const [name, near] of links) if (!found.has(name) && machines.has(near) && upToDate(near) && [...sessionHub.values()].includes(name)) {
     links.delete(name);
-    keepLinks(machines.get(near));
     const by = machines.get(machineKey(name)) || null;
+    // Both keep it.
+    keepLinks(machines.get(near));
+    if (by) keepLinks(by);
     if (allowed() && (by || !machineKey(name))) subscribe(by, true);
   }
   for (const [name, near] of found) {
@@ -219,7 +222,9 @@ const awake = (reg) => (reg.active || !reg.installing && !reg.waiting ? reg : ne
 async function subscribe(m, silent) {
   await known();
   if (m) await m.reread();
-  for (const o of machines.values()) for (const [name, near] of o.record().links || []) if (!links.has(name)) links.set(name, near);
+  // Once: one dropped since does not come back from a record.
+  if (!linksRead) for (const o of machines.values()) for (const [name, near] of o.record().links || []) if (!links.has(name)) links.set(name, near);
+  linksRead = true;
   if (m && !m.connected) return silent ? '' : `${m.name} is not answering. It is asked once it does.`;
   if (m && (!wantsFrom(m) || !can('push.subscribe', m.key))) return '';
   const ask = m ? m.call : call;
