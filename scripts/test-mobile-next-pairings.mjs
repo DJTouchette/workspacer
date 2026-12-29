@@ -80,6 +80,13 @@ function fakeBus({ source, scope, methods }) {
   // The folder of 'code', as git would answer about it.
   const code = w.__code = { branch: 'fix/uploads', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0, files: [
     { path: 'src/upload.js', staged: 'M', unstaged: 'M' }, { path: 'src/retry.js', staged: ' ', unstaged: 'M' }, { path: 'docs/uploads.md', staged: '?', unstaged: '?' }] };
+  w.__left = 1; w.__createLost = true;
+  w.__threads = [
+    { id: 't1', path: 'src/page.js', line: 12, resolvable: true, resolved: false, outdated: true, comments: [{ id: 'c1', author: 'sam', body: 'This **leaks** <img src=x onerror=alert(1)>, see [notes](notes.md).<!-- bot -->', createdAt: '2026-10-02T10:00:00Z' }] },
+    { id: 't2', path: 'src/old.js', line: null, resolvable: true, resolved: true, outdated: false, comments: [{ id: 'c2', author: 'ana', body: 'Fixed already' }] }];
+  const prs = new Map([['https://github.com/o/app/pull/7', { url: 'https://github.com/o/app/pull/7', provider: 'github', repo: 'o/app', number: 7, title: 'Draw the page', state: 'open', author: 'dj', sourceBranch: 'draw', targetBranch: 'main', headCommit: 'c'.repeat(40),
+    body: 'Draws it.\n\n- [x] tested', reviewDecision: 'changes-requested', mergeable: 'conflicts', checks: { commit: 'c'.repeat(40), state: 'failing', total: 3, pending: 0, failed: 2, failing: [{ id: '9', name: 'test', url: 'https://github.com/o/app/runs/9' }, { name: 'other service', url: 'https://ci.example/1' }], truncated: false },
+    reviews: [{ id: 'r1', author: 'sam', verdict: 'changes-requested', body: 'One leak.' }], reviewsTruncated: false }]]);
   const staging = (p, on) => { for (const f of code.files) if (p.path === '/w/code' || p.path === f.path) { if (on) Object.assign(f, { staged: f.staged === '?' ? 'A' : 'M', unstaged: ' ' }); else Object.assign(f, f.staged === 'A' ? { staged: '?', unstaged: '?' } : { staged: ' ', unstaged: 'M' }); } return { ok: true }; };
   const asShown = (p, what) => { if (p.branch !== code.branch || p.head !== code.head) throw new Error(`The branch has moved since you looked. Nothing was ${what}.`); };
   const may = (m) => methods.includes('*') || methods.includes(m);
@@ -134,7 +141,21 @@ function fakeBus({ source, scope, methods }) {
         setTimeout(() => w.__event('sessions.snapshot', { ...s }), 0);
         return { ok: true };
       }
-      case 'pr.get': return { url: p.url };
+      case 'pr.get': return { ...prs.get(p.url) };
+      case 'pr.threads': return JSON.parse(JSON.stringify({ threads: w.__threads, truncated: false }));
+      case 'pr.reply': w.__threads.find((t) => t.id === p.threadId).comments.push({ id: 'c' + now, author: 'me', body: p.body }); return { ok: true };
+      case 'pr.resolve': w.__threads.find((t) => t.id === p.threadId).resolved = p.resolved; return { ok: true };
+      case 'pr.comment': w.__threads.push({ id: 't' + w.__threads.length, resolvable: false, comments: [{ id: 'x', author: 'me', body: p.body }] }); return { ok: true };
+      case 'pr.checkLog': return { check: 'test', failedStep: 'cargo test', from: p.before ? 1 : 41, to: p.before ? 40 : 80, total: 80, earlier: !p.before, text: p.before ? 'the start <b>' : 'assertion failed: 1 == 2' };
+      case 'pr.draft': return { branch: code.branch, base: 'main', defaultBranch: 'main', remote: 'origin', provider: 'github', repo: 'o/app', ahead: 2, problem: null, uncommitted: w.__left, generated: !!p.generate,
+        title: p.generate ? 'Retry failed uploads' : 'Retry an upload', body: p.generate ? 'Uploads are tried three times.' : '- one' };
+      case 'pr.forBranch': return { branch: code.branch, pullRequest: null, problem: null };
+      case 'pr.create': {
+        if (w.__createLost) { w.__createLost = false; throw new Error('Push was rejected: the remote has other commits.'); }
+        const made = { url: 'https://github.com/o/app/pull/31', provider: 'github', repo: 'o/app', number: 31, title: p.title, state: p.draft ? 'draft' : 'open', sourceBranch: code.branch, targetBranch: 'main', body: p.body };
+        prs.set(made.url, made); w.__threads = [];
+        return { created: true, number: 31, url: made.url, title: made.title, state: made.state, pullRequest: made, pushed: true, published: true };
+      }
       case 'jobs.list': return { jobs };
       case 'jobs.history': return { runs: [{ jobId: p.id, status: 'error', startedAt: now - 7200000, finishedAt: now - 7140000, detail: 'exit status 2' }] };
       case 'jobs.upsert': { const j = jobs.find((x) => x.id === p.id); j.enabled = p.enabled; return j; }
@@ -404,11 +425,72 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
 
   // ── its pull request ────────────────────────────────────────────────────
   await it.tap('[data-island]'); await page.waitForSelector('[data-pr]');
-  const prs = await page.$$eval('[data-pr]', (els) => els.map((a) => [a.innerText.replace(/\s+/g, ' ').trim(), a.href, a.target, a.rel]));
-  say(prs.length === 2 && prs[0][0] === 'Pull request #7, open, checks failing Draw the page' && prs[0][1] === 'https://github.com/o/app/pull/7' && prs[0][2] === '_blank' && /noopener/.test(prs[0][3]) && /^Pull request #12/.test(prs[1][0]), 'the menu opens its pull request', JSON.stringify(prs));
+  const prRows = await page.$$eval('[data-pr]', (els) => els.map((a) => [a.innerText.replace(/\s+/g, ' ').trim(), a.dataset.pr, a.href || '', a.target || '', a.rel || '']));
+  say(prRows.length === 2 && prRows[0][0] === 'Pull request #7, open, checks failing Draw the page' && /^Pull request #12/.test(prRows[1][0]), 'the menu lists its pull requests', JSON.stringify(prRows));
+  say(full ? /^#\/pr\?u=https%3A%2F%2Fgithub.com%2Fo%2Fapp%2Fpull%2F7&p=github&s=hands$/.test(prRows[0][1]) && !prRows[0][2]
+    : prRows[0][2] === 'https://github.com/o/app/pull/7' && prRows[0][3] === '_blank' && /noopener/.test(prRows[0][4]), full ? 'which open here' : 'which open on the web', JSON.stringify(prRows));
   await it.shot('pull-request');
   say((await it.calls('pr.get')).length === (full ? 1 : 0), 'which only Full control has read again');
   await it.quiet('what an agent hands over');
+  if (full) {
+    await it.tap('[data-pr]'); await page.waitForSelector('[data-reply]');
+    const head = await it.text('[data-head]');
+    say(/GitHub · o\/app/i.test(head) && /#7 Draw the page/.test(head) && /dj · draw → main/.test(head) && /2 of 3 checks failed/.test(head) && /Changes requested/.test(head) && /Conflicts with main/.test(head), 'its page says how it stands', head);
+    const said = await it.text('[data-threads]');
+    say(/1 unresolved · 1 resolved/i.test(said) && /src\/page.js:12/.test(said) && /<img src=x/.test(said) && !/bot/.test(said) && !/Fixed already/.test(said), 'and what is still open on it, as text', said);
+    say(!await it.has('[data-threads] img') && await page.evaluate(() => getComputedStyle(document.querySelector('[data-threads] .flink')).pointerEvents) === 'none', 'which draws and opens nothing by itself');
+    await it.shot('pull');
+    await it.tap('[data-check="0"]'); await page.waitForSelector('[data-lines]');
+    say(/Failed in cargo test/.test(await it.text('.sheet')) && /assertion failed/.test(await it.text('[data-lines]')), 'a failed check shows the end of its log');
+    await it.shot('pull-log');
+    await it.tap('[data-earlier]'); await sleep(150);
+    say(/^the start <b>\nassertion/.test(await it.text('[data-lines]')) && (await it.calls('pr.checkLog')).at(-1).before === 41 && !await it.has('[data-earlier]'), 'and the lines before it', await it.text('[data-lines]'));
+    await it.tap('.sheet [data-close]');
+    await it.tap('[data-show-resolved]');
+    say(/Fixed already/.test(await it.text('[data-threads]')), 'resolved ones can be shown');
+    await it.tap('[data-reply="t1"]'); await page.fill('.sheet textarea', 'Good catch'); await it.tap('.sheet [data-close]');
+    say(/Finish reply/.test(await it.text('[data-reply="t1"]')), 'a reply put away is kept');
+    await it.tap('[data-reply="t1"]');
+    say(await page.inputValue('.sheet textarea') === 'Good catch', 'and found again');
+    await it.shot('pull-reply');
+    await it.tap('[data-post]'); await sleep(200);
+    say(JSON.stringify((await it.calls('pr.reply')).at(-1)) === JSON.stringify({ url: 'https://github.com/o/app/pull/7', provider: 'github', threadId: 't1', body: 'Good catch' }) && /Good catch/.test(await it.text('[data-threads]')) && /^Reply$/.test(await it.text('[data-reply="t1"]')), 'posted once, it is there');
+    await it.tap('[data-resolve="t1"]'); await sleep(200);
+    say((await it.calls('pr.resolve')).at(-1).resolved === true && /0 unresolved · 2 resolved/i.test(await it.text('[data-threads]')), 'a thread can be resolved', await it.text('[data-threads]'));
+    await it.tap('[data-comment]'); await page.fill('.sheet textarea', 'Ready again'); await it.tap('[data-post]'); await sleep(200);
+    say((await it.calls('pr.comment')).length === 1 && /Ready again/.test(await it.text('[data-threads]')), 'and the whole commented on');
+    await it.tap('[data-ask="checks"]'); await page.waitForSelector('[data-input], textarea');
+    const box = await page.evaluate(() => document.querySelector('textarea').value);
+    say(await page.evaluate(() => location.hash) === '#/s/hands' && /^Checks are failing on pull request #7 \(Draw the page\)/.test(box) && /- test: https/.test(box) && !(await it.calls('sessions.send')).length, 'its agent is asked in the message box, not behind your back', box);
+
+    // Opening one.
+    await it.open('#/s/code', '[data-island]');
+    await it.tap('[data-island]'); await it.tap('.qa [data-changes]'); await page.waitForSelector('.sheet [data-view="branch"]');
+    if (await page.getAttribute('[data-view="branch"]', 'aria-selected') !== 'true') await it.tap('[data-view="branch"]');
+    await it.tap('[data-pull-page]'); await page.waitForSelector('[data-create]');
+    say(await page.inputValue('[data-title]') === 'Retry an upload' && /From fix\/uploads, 2 commits, on o\/app/.test(await it.text('[data-from]')) && /1 uncommitted file will not/.test(await it.text('[data-left]')), 'a pull request starts from the branch’s commits', await it.text('.page'));
+    await it.tap('[data-write]'); await sleep(200);
+    say(await page.inputValue('[data-title]') === 'Retry failed uploads' && await it.has('[data-undo]'), 'AI can write it');
+    await it.tap('[data-undo]');
+    say(await page.inputValue('[data-title]') === 'Retry an upload' && !await it.has('[data-undo]'), 'and be undone');
+    await page.fill('[data-title]', 'Retry uploads');
+    await it.tap('[data-draft]');
+    await it.shot('pull-new');
+    await it.tap('[data-create]'); await sleep(200);
+    say(/Push was rejected/.test(await it.text('[data-note]')) && await page.inputValue('[data-title]') === 'Retry uploads', 'a refusal keeps what was written', await it.text('[data-note]'));
+    await it.tap('[data-create]'); await sleep(300);
+    const asked = (await it.calls('pr.create')).at(-1);
+    say(JSON.stringify(asked) === JSON.stringify({ cwd: '/w/code', branch: 'fix/uploads', title: 'Retry uploads', body: '- one', draft: true, sessionId: 'code' }), 'it names the branch it is for', JSON.stringify(asked));
+    await page.waitForFunction(() => /#31/.test((document.querySelector('[data-head]') || {}).innerText || ''));
+    say(/Draft/.test(await it.text('[data-head]')), 'and its page opens');
+    await it.quiet('pull requests');
+  } else {
+    await it.open('#/pr?u=https%3A%2F%2Fgithub.com%2Fo%2Fapp%2Fpull%2F7', '.empty');
+    say(/need Full control/.test(await it.text('.page')) && !(await it.calls('pr.get')).length, 'its page asks for nothing');
+    await it.open('#/pr/new?s=code', '.empty');
+    say(/needs Full control/.test(await it.text('.page')) && !(await it.calls('pr.draft')).length, 'nor does opening one', await it.text('.page'));
+    await it.quiet('pull requests');
+  }
 
   // ── a session that switched provider ────────────────────────────────────
   await it.open('#/s/moved', '.divider');

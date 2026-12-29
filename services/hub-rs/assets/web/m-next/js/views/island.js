@@ -17,6 +17,7 @@ import { filePatch } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
 import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork, isAt } from '../work.js';
 import { workSheet, remoteBar } from './commit.js';
+import * as pulls from '../pulls.js';
 
 /** What the session's menu in the list offers and this one does not have in
  *  its own words. */
@@ -32,19 +33,23 @@ function prText(pr) {
   return [PR_STATE[pr.state], ...(over ? [] : [checks, review, pr.mergeable === 'conflicts' && 'conflicts'])].filter(Boolean).join(', ');
 }
 /** The session's pull requests: the one the hub watches, then others that were
- *  attached to it. Each opens on the web. */
+ *  attached to it. Each opens here, or on the web where this phone may not
+ *  read it. */
 export function prRows(s) {
   const web = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
   const same = (u) => web(u).toLowerCase().replace(/\/+$/, '');
   const pr = s.pullRequest && web(s.pullRequest.url) ? s.pullRequest : null;
-  const rows = pr ? [{ url: pr.url, name: `Pull request${pr.number ? ` ${['azure-devops', 'gitlab'].includes(pr.provider) ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
+  const rows = pr ? [{ url: pr.url, provider: pr.provider, name: `Pull request${pr.number ? ` ${['azure-devops', 'gitlab'].includes(pr.provider) ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
   for (const r of Array.isArray(s.references) ? s.references : []) {
     if (!r || r.kind !== 'pullRequest' || !web(r.url) || rows.some((x) => same(x.url) === same(r.url))) continue;
     const n = (/(\d+)$/.exec(String(r.key || '')) || /\/(\d+)\/?$/.exec(r.url) || [])[1];
     rows.push({ url: r.url, name: `Pull request${n ? ` #${n}` : ''}`, text: '', title: r.title });
   }
-  return rows.slice(0, 5).map((r) => `<a class="mi" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" data-pr>${ic('git-pull-request', r.bad ? 't-error' : '')}` +
-    `<span class="tx">${esc([r.name, r.text].filter(Boolean).join(', '))}${r.title ? `<span class="s">${esc(r.title)}</span>` : ''}</span><span class="v">${ic('external-link', 's14')}</span></a>`).join('');
+  const here = pulls.mayRead();
+  return rows.slice(0, 5).map((r) => {
+    const text = `${ic('git-pull-request', r.bad ? 't-error' : '')}<span class="tx">${esc([r.name, r.text].filter(Boolean).join(', '))}${r.title ? `<span class="s">${esc(r.title)}</span>` : ''}</span><span class="v">${ic(here ? 'chevron-right' : 'external-link', 's14')}</span>`;
+    return here ? `<button class="mi" data-pr="${esc(pulls.pageOf(r, s.sessionId))}">${text}</button>` : `<a class="mi" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" data-pr>${text}</a>`;
+  }).join('');
 }
 const prRead = new Map();   // session id -> when its pull request was last asked for
 /** Have the hub look at the pull request now, not at its next round; the
@@ -126,6 +131,7 @@ export function openMenu(s, { go }) {
     if (b.hasAttribute('data-tasks')) { close(); openTasks(cur, { go }); return; }
     if (b.hasAttribute('data-refresh')) { close(); refreshConversation(id); refresh(); loadTickets(); return; }
     if (b.hasAttribute('data-children')) { close(); openChildren(cur, go); return; }
+    if (b.dataset.pr) { close(); go(b.dataset.pr); return; }
     if (b.hasAttribute('data-changes')) { close(); openChanges(cur); return; }
     if (b.hasAttribute('data-interrupt')) { close(); act.interrupt(id); return; }
     if (b.hasAttribute('data-copy-path')) { close(); try { await navigator.clipboard.writeText(cur.cwd || ''); notice('Copied'); } catch { notice('Copy failed', 'error'); } return; }
@@ -286,7 +292,8 @@ const picked = new Map();
 /** Changes: what is not committed (git.status) and what the branch changes
  *  against its base, committed or not (git.branchChanges), where this phone
  *  may read them; else the transcript's estimate for one turn. */
-export async function openChanges(s, estimate, base) {
+export async function openChanges(s, estimate, base, tab) {
+  if (tab) picked.set(s.cwd, tab);
   const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
   if (estimate) {
     filesSheet({ source: 'Estimated from the tools this turn used', rows: [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })),
