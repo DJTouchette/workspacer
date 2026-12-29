@@ -467,7 +467,7 @@ impl Workspace {
         let interactive = enabled && !sent && self.extras.answer_submission.is_none();
         let failed = self.extras.answer_error.clone();
         let pad = px(if compact { 8. } else { 12. });
-        let body_max = window.viewport_size().height * if compact { 0.4 } else { 0.46 };
+        let body_max = self.chat_size(window).height * if compact { 0.4 } else { 0.46 };
         let elicitation =
             wks_native::sessions::elicitation::detect(&list, session.elicitation_server.as_deref());
         let header = div()
