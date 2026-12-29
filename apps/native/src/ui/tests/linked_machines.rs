@@ -200,20 +200,18 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     show(&workspace, &mut visual, linked(REMOTE, true));
     reveal_title(&workspace, &mut visual);
-    for selector in ["attach-file"] {
-        if let Some(bounds) = visual.debug_bounds(selector) {
-            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
-            visual.run_until_parked();
-        }
-        let sent = effects(&mut commands);
-        assert!(
-            !sent.iter().any(|c| matches!(
-                c,
-                Command::Request(_) | Command::Terminal(_) | Command::Act { .. }
-            )),
-            "{selector} did something for a session on another machine"
-        );
+    if let Some(bounds) = visual.debug_bounds("attach-file") {
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
     }
+    let sent = effects(&mut commands);
+    assert!(
+        !sent.iter().any(|c| matches!(
+            c,
+            Command::Request(_) | Command::Terminal(_) | Command::Act { .. }
+        )),
+        "attaching did something for a session on another machine"
+    );
     // Shortcuts and features refuse with a reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
