@@ -117,7 +117,8 @@ async fn a_shallow_clone_only_where_its_history_is_needed() {
     let shallow = f.out.with_file_name("shallow");
     let url = format!("file://{}", f.source.display());
     let path = shallow.to_str().unwrap();
-    git(&f.source, &["clone", "-q", "--depth=1", &url, path]);
+    let ends = "core.autocrlf=false";
+    git(&f.source, &["clone", "-qc", ends, "--depth=1", &url, path]);
     f.source = shallow;
     f.commit("four");
     let have = have(&f.target).await.unwrap();

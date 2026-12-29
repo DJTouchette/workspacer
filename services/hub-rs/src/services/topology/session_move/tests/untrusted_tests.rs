@@ -221,7 +221,8 @@ async fn a_manifest_that_does_not_say_what_is_in_the_data() {
     // A name that git or a shell could trip over only names the new branch.
     let odd = change(&|m| m.branch = Some("--force; $(x) ../..".into()));
     let arrived = f.unpack(&odd, "move-1").await.unwrap();
-    assert!(arrived.path.starts_with(&f.trees), "{arrived:?}");
+    let trees = paths::canonicalize(&f.trees).unwrap();
+    assert!(arrived.path.starts_with(trees), "{arrived:?}");
     assert!(arrived.branch.starts_with("wks/"), "{arrived:?}");
 }
 
