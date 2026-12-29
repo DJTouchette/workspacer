@@ -9,7 +9,8 @@
 //!
 //! ```text
 //! meta       blob  Meta, as JSON
-//! restored   tree  a restore's safety snapshot only: the tree it put back
+//! restored   tree  another tree the metadata names: the one a restore put
+//!                  back, or what a turn is compared with when it pulled
 //! snapshot   tree  the work tree
 //! untracked  blob  Untracked, as JSON (snapshots a restore can go back to)
 //! ```
@@ -132,10 +133,29 @@ pub(crate) struct Meta {
     /// the turn: the snapshot holds what they changed too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_with: Vec<String>,
+    /// `end`: the tree the turn is compared with, when that is not its start:
+    /// the start with the code pulled during the turn on it, so the turn's
+    /// changes are its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_tree: Option<String>,
+    /// `end`: files the turn pulled (left out), and files in which
+    /// the two cannot be told apart (counted whole).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pulled_files: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mixed_files: u64,
+    /// `end`: HEAD moved and pulled code could not be told apart, so it is
+    /// counted too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pulled_unknown: bool,
     /// `restore`: the tree the restore put back, so its Undo can tell what
     /// changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_tree: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Meta {
@@ -486,8 +506,9 @@ pub(crate) struct Save<'a> {
     pub meta: &'a str,
     /// The blob holding [`Untracked`] as JSON.
     pub untracked: Option<&'a str>,
-    /// Another tree to keep for as long as this checkpoint is.
-    pub restored: Option<&'a str>,
+    /// Another tree to keep for as long as this checkpoint is: the one its
+    /// metadata names ([`Meta::restored_tree`], [`Meta::before_tree`]).
+    pub keep: Option<&'a str>,
     /// Write only if the ref still points at this.
     pub replaces: Option<&'a str>,
 }
@@ -1613,8 +1634,8 @@ impl Repo {
         if let Some(untracked) = save.untracked {
             entries.push_str(&format!("100644 blob {untracked}\t{UNTRACKED}\0"));
         }
-        if let Some(restored) = save.restored {
-            entries.push_str(&format!("040000 tree {restored}\t{RESTORED}\0"));
+        if let Some(keep) = save.keep {
+            entries.push_str(&format!("040000 tree {keep}\t{KEPT}\0"));
         }
         let wrapper = finish(mktree, Some(entries.into_bytes()), deadline, SMALL)
             .await?
@@ -1688,7 +1709,7 @@ impl Repo {
                 tree,
                 meta,
                 untracked: untracked.as_deref(),
-                restored: None,
+                keep: None,
                 replaces: Some(&stored.id),
             },
             deadline,
@@ -2190,7 +2211,7 @@ impl Drop for Scratch {
 const META: &str = "meta";
 const SNAPSHOT: &str = "snapshot";
 const UNTRACKED: &str = "untracked";
-const RESTORED: &str = "restored";
+const KEPT: &str = "restored";
 
 /// What [`Repo::wrappers`] reads of one.
 #[derive(Default)]

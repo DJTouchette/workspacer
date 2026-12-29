@@ -91,6 +91,13 @@ pub struct CheckpointTurn {
     pub deletions: u64,
     /// HEAD moved during the turn (a commit, a checkout).
     pub head_moved: bool,
+    /// Files the turn pulled: left out of its changes.
+    pub pulled_files: u64,
+    /// Files in which its changes and pulled ones cannot be told apart:
+    /// counted whole.
+    pub mixed_files: u64,
+    /// The engine could not tell pulled code apart, so it is counted.
+    pub pulled_unknown: bool,
     /// The other sessions at work in the same folder during the turn: its
     /// changes may be theirs.
     pub shared_with: Vec<String>,
@@ -109,9 +116,39 @@ impl CheckpointTurn {
             insertions: value["insertions"].as_u64().unwrap_or(0),
             deletions: value["deletions"].as_u64().unwrap_or(0),
             head_moved: value["headMoved"].as_bool().unwrap_or(false),
+            pulled_files: value["pulledFiles"].as_u64().unwrap_or(0),
+            mixed_files: value["mixedFiles"].as_u64().unwrap_or(0),
+            pulled_unknown: value["pulledUnknown"].as_bool().unwrap_or(false),
             shared_with: session_ids(&value["sharedWith"]),
             complete: value["complete"].as_bool().unwrap_or(false),
         })
+    }
+
+    /// What to know about these changes when commits came or went during the
+    /// turn, and whether it is a warning.
+    pub fn head_note(&self) -> Option<(String, bool)> {
+        let files = |n: u64| format!("{n} file{}", if n == 1 { "" } else { "s" });
+        let left_out = (self.pulled_files > 0).then(|| {
+            format!(
+                "Code pulled during this turn is left out ({}).",
+                files(self.pulled_files)
+            )
+        });
+        let warning = if self.pulled_unknown {
+            "Any code pulled during this turn could not be told apart, so it is counted here too."
+                .into()
+        } else if self.mixed_files > 0 {
+            format!(
+                "In {}, pulled code cannot be told apart, so all of it is shown.",
+                files(self.mixed_files)
+            )
+        } else if left_out.is_some() || !self.head_moved {
+            return left_out.map(|text| (text, false));
+        } else {
+            "HEAD moved during this turn (a commit or a checkout). This shows how the files changed, not the commits.".into()
+        };
+        let parts: Vec<String> = left_out.into_iter().chain([warning]).collect();
+        Some((parts.join(" "), true))
     }
 }
 
@@ -537,6 +574,35 @@ mod tests {
                 "Turn changes are not being recorded for this chat: the last 4 captures were skipped (a merge is in progress)."
             )
         );
+    }
+
+    #[test]
+    fn a_turn_says_what_became_of_the_code_it_pulled() {
+        let note = |value: Value| {
+            let mut whole = json!({"turn": 1, "complete": true, "files": 1, "headMoved": true});
+            let all = whole.as_object_mut().unwrap();
+            all.extend(value.as_object().unwrap().clone());
+            CheckpointTurn::parse(&whole).unwrap().head_note()
+        };
+        // An older engine only says that HEAD moved.
+        let (text, warns) = note(json!({})).unwrap();
+        assert!(text.starts_with("HEAD moved") && warns);
+        assert_eq!(note(json!({"headMoved": false})), None);
+        assert_eq!(
+            note(json!({"pulledFiles": 1})).unwrap(),
+            (
+                "Code pulled during this turn is left out (1 file).".into(),
+                false
+            )
+        );
+        let (text, warns) = note(json!({"pulledFiles": 2, "mixedFiles": 1})).unwrap();
+        assert_eq!(
+            text,
+            "Code pulled during this turn is left out (2 files). In 1 file, pulled code cannot be told apart, so all of it is shown."
+        );
+        assert!(warns);
+        let (text, warns) = note(json!({"pulledUnknown": true})).unwrap();
+        assert!(text.contains("could not be told apart") && warns);
     }
 
     #[test]
