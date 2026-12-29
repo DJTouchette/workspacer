@@ -107,7 +107,7 @@ function settled(id) {
   if (!s) return bus.connected && seeded && !peers.length && !machines.size;
   return online(s) && upToDate(hubOf(s)) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
-onChange(() => { if (seeded || machines.size) closeSettled(settled); if (linkedAs.size) sameMachines(linkedAs); });
+onChange(() => { if (seeded || machines.size) closeSettled(settled); if (machines.size) sameMachines(linkedAs); });
 // The others are used through this page: not without its own machine's say.
 onBus('unauthorized', () => { others.stop(); route(); });
 onBus('hello', () => others.start());
