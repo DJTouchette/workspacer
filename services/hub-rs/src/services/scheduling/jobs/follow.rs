@@ -43,6 +43,12 @@ pub(super) struct Followed {
     /// It waits for the user: `approval` or `question`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub waits: String,
+    /// Since when it does, with this request (`asks`): it may have worked
+    /// between two of them, which no look saw.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub waits_since: i64,
+    #[serde(skip)]
+    pub asks: String,
     /// Since when nothing answers for it.
     #[serde(skip_serializing_if = "is_zero")]
     pub missing_since: i64,
@@ -165,7 +171,7 @@ fn rows(list: &Value) -> &[Value] {
 }
 
 /// The agent's last words, for the run's output.
-async fn last_reply(client: &impl Runner, run: &Followed) -> Option<String> {
+pub(super) async fn last_reply(client: &impl Runner, run: &Followed) -> Option<String> {
     let read = read(
         client,
         &run.peer,
@@ -205,9 +211,22 @@ impl Followed {
         self.missing_since = 0;
         self.waits.clear();
         let turn = match look(&row, self.started_at, now) {
-            Look::Working => return None,
+            Look::Working => {
+                self.waits_since = 0;
+                return None;
+            }
             Look::Waits(what) => {
                 self.waits = what.into();
+                let asks = json!([
+                    row["pendingRequestId"],
+                    row["pendingApproval"],
+                    row["pendingQuestions"]
+                ]);
+                let asks = asks.to_string();
+                if self.waits_since == 0 || self.asks != asks {
+                    self.waits_since = now;
+                    self.asks = asks;
+                }
                 return None;
             }
             Look::Over(turn) => Some(turn),
@@ -303,10 +322,12 @@ impl Followed {
                 .await
                 .unwrap_or_default();
             let started = |row: &Value| {
-                row["startedAt"].as_i64().or_else(|| {
-                    DateTime::parse_from_rfc3339(row["startedAt"].as_str()?)
-                        .ok()
-                        .map(|at| at.timestamp_millis())
+                let at = [&row["started_at"], &row["startedAt"]];
+                at.into_iter().find_map(|at| {
+                    at.as_i64().or_else(|| {
+                        let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+                        Some(at.timestamp_millis())
+                    })
                 })
             };
             let own = rows(&list).iter().find(|row| {
@@ -475,6 +496,26 @@ mod tests {
         fn submit(&self, _: Value) -> BoxFuture<'_, Result<(String, String)>> {
             Box::pin(async { Ok(("local".into(), "q1".into())) })
         }
+    }
+
+    #[tokio::test]
+    async fn a_wait_counts_from_the_request_that_is_open_now() {
+        let world = World::default();
+        let mut run = Followed {
+            started_at: 1,
+            session: "s1".into(),
+            ..Default::default()
+        };
+        let mut since = async |now: i64, mode: &str, request: &str| {
+            world.set(json!({"sessionId":"s1","mode":mode,"pendingRequestId":request}));
+            assert!(run.step("tidy", &world, now).await.is_none());
+            run.waits_since
+        };
+        assert_eq!(since(1_000, "approval", "a").await, 1_000);
+        assert_eq!(since(4_000, "approval", "a").await, 1_000);
+        // The user allowed the first, and the next was asked at once.
+        assert_eq!(since(90_000, "approval", "b").await, 90_000);
+        assert_eq!(since(93_000, "responding", "").await, 0);
     }
 
     struct Fixture {

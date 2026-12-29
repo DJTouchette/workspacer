@@ -447,7 +447,8 @@ impl Workspace {
             if let Some(details) = details {
                 page = page
                     .children(self.render_pr_description(link, &details, window, cx))
-                    .children(self.render_pr_reviews(link, &details, window, cx));
+                    .children(self.render_pr_reviews(link, &details, window, cx))
+                    .children(self.render_merge_card(link, &details, cx));
                 if link.review {
                     page = page.children(self.render_review_card(link, &details, window, cx));
                 }

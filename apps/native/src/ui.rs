@@ -731,6 +731,7 @@ pub struct Workspace {
     turn_changes: turn_changes::TurnChangesUi,
     pr: pull_request::PrUi,
     reviews: workspace::pr_inbox::ReviewsUi,
+    merges: workspace::pr_merge::MergeUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
     /// Session details' Tickets & links card.
@@ -901,6 +902,11 @@ pub struct Workspace {
     /// The conversation pane's width last frame: the tool rail floats only
     /// where it clears the chat column.
     chat_width: gpui::Pixels,
+    /// The part of the window this chat was given, when it shares the window
+    /// with other chats (see `chat_room.rs`): in window coordinates, with
+    /// the chat's own docked terminal and without the panels docked beside
+    /// or below it. `None` has the window to itself.
+    chat_room: Option<gpui::Bounds<gpui::Pixels>>,
     tool_expansion: HashMap<String, bool>,
     turn_clocks: HashMap<String, TurnClock>,
     duration_labels: HashMap<u64, String>,
@@ -1300,6 +1306,7 @@ impl Workspace {
             pr,
             session_refs,
             reviews,
+            merges: Default::default(),
             tickets: Default::default(),
             refs: Default::default(),
             omni,
@@ -1394,6 +1401,7 @@ impl Workspace {
             cleanup: Default::default(),
             header_bounds: Default::default(),
             chat_width: Default::default(),
+            chat_room: None,
             tool_expansion: HashMap::new(),
             turn_clocks: HashMap::new(),
             duration_labels: HashMap::new(),
@@ -3044,7 +3052,12 @@ impl Workspace {
     fn fit_composer_rows(&self, window: &Window, cx: &mut Context<Self>) {
         // A panel docked below takes its height from the conversation; a
         // tall window's conversation has room for a longer draft.
-        let height = window.viewport_size().height - px(self.dock_below_height(window));
+        let below = px(self.dock_below_height(window));
+        let height = match self.chat_room {
+            // Measured without the panel already.
+            Some(room) => room.size.height,
+            None => window.viewport_size().height - below,
+        };
         let share = if unzoom(height) < 300. { 0.10 } else { 0.14 };
         let most = if self.portrait(window) { 8. } else { 4. };
         let rows = (f32::from(height) * share / (f32::from(window.rem_size()) * 1.25))
@@ -3054,6 +3067,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_auto_grow_rows(1, rows, cx));
         // New Agent's first message starts taller and has the page to grow
         // into: up to a third of the window, the rest scrolls inside it.
+        let height = window.viewport_size().height - below;
         let most =
             (f32::from(height) * 0.33 / (f32::from(window.rem_size()) * 1.25)).floor() as usize;
         self.prompt.update(cx, |input, cx| {
@@ -3097,16 +3111,7 @@ impl Workspace {
         self.sync_suggestion(window, cx);
         self.settle_model_menu();
         let portrait = self.portrait(window);
-        // A tall window's conversation is about as wide as the window (the
-        // sidebar is a rail), so it is narrow by the room the conversation
-        // gets, matching a wide window's 900px less its default sidebar.
-        let narrow = if portrait {
-            let width = unzoom(window.viewport_size().width);
-            width - self.sidebar_footprint(width) < 900. - 312.
-        } else {
-            window.viewport_size().width < px(900.)
-        };
-        let compact = window.viewport_size().height < px(620.);
+        let (narrow, compact) = self.window_fit(window);
         // Inset so the panel floats with the same rounding as cards and the composer.
         let sidebar = div()
             .h_full()
@@ -3133,9 +3138,11 @@ impl Workspace {
                 Screen::Projects => self.render_projects(window, cx).into_any_element(),
                 Screen::Settings => self.render_settings(window, cx).into_any_element(),
                 Screen::DesignSystem => self.render_design_system(window, cx).into_any_element(),
-                Screen::Conversation => self
-                    .render_conversation(narrow, compact, window, cx)
-                    .into_any_element(),
+                Screen::Conversation => {
+                    let (narrow, compact) = self.chat_fit(window);
+                    self.render_conversation(narrow, compact, window, cx)
+                        .into_any_element()
+                }
             }
         };
         let content = self.render_browser_in_place(window, cx).unwrap_or(content);

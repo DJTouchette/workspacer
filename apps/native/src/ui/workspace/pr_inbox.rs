@@ -732,16 +732,7 @@ impl Workspace {
         }
         // Read it again wherever it is on screen: the review, or the new
         // commits, are the next thing to look at.
-        let shown = match self.screen {
-            Screen::PullRequests => self.reviews.selected.as_ref().map(|item| item.link.clone()),
-            Screen::PullRequest => self
-                .selected_session()
-                .and_then(|session| session.pull_request.clone()),
-            _ => None,
-        };
-        if let Some(link) = shown.filter(|link| link.url == url) {
-            self.read_pull_request(&link, cx);
-        }
+        self.read_shown_pull_request(&url, cx);
         if arrived && self.screen == Screen::PullRequests {
             self.read_inbox(cx);
         }
