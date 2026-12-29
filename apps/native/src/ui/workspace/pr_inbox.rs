@@ -14,7 +14,7 @@ use wks_native::{
     sessions::history::age,
     workspace::{
         pr_review::{Item, Submit, Submitted, Verdict, may_have_arrived, short_commit},
-        pull_requests::{Decision, Details, Link, Target},
+        pull_requests::{Decision, Details, Link},
     },
 };
 
@@ -48,8 +48,8 @@ pub(in crate::ui) struct ReviewsUi {
     bound: String,
     drafts: HashMap<String, Draft>,
     /// The review this window sent and has not heard back about: its pull
-    /// request and its id.
-    sent: Option<(String, String)>,
+    /// request, its id, and the line comments in it.
+    sent: Option<(String, String, pr_comments::SentComments)>,
 }
 
 impl ReviewsUi {
@@ -481,12 +481,19 @@ impl Workspace {
             self.reviews.sent.is_some() || self.view.workspace.pr_submit_review.is_loading();
         let typed = !self.reviews.body.read(cx).value().trim().is_empty();
         let verdict = draft.verdict;
+        let (going, unplaced) = match self.comments_to_post(link, &draft.commit) {
+            Ok((comments, _)) => (comments.len(), None),
+            Err(why) => (0, Some(why)),
+        };
+        // Line comments say enough by themselves; asking for changes does not.
+        let alone = going > 0 && verdict == Verdict::Comment;
         let ready = self.view.shell.connected
             && !sending
             && !moved
             && !draft.unsure
             && !draft.commit.is_empty()
-            && (typed || verdict == Verdict::Approve);
+            && (typed || verdict == Verdict::Approve || alone)
+            && unplaced.is_none();
         let commit = if draft.commit.is_empty() {
             "The commit at its head could not be read, so a review cannot be submitted from here."
                 .to_owned()
@@ -541,7 +548,14 @@ impl Workspace {
                     ),
                 ),
             )
-            .child(Input::new(&self.reviews.body).disabled(sending));
+            .child(Input::new(&self.reviews.body).disabled(sending))
+            .children(self.render_waiting_line_comments(link, cx))
+            .when_some(unplaced, |d, why| {
+                d.child(
+                    chrome::notice_line(why.to_owned(), chrome::Tone::Info, p)
+                        .debug_selector(|| "pr-line-comments-unplaced".into()),
+                )
+            });
         if moved {
             let (url, head) = (link.url.clone(), head.clone());
             card = card.child(
@@ -584,7 +598,7 @@ impl Workspace {
         }
         let url = link.url.clone();
         let unsure = draft.unsure;
-        let target = Target::from(link);
+        let target = link.clone();
         Some(
             card.child(
                 div()
@@ -631,16 +645,28 @@ impl Workspace {
         )
     }
 
-    fn submit_review(&mut self, pr: Target, cx: &mut Context<Self>) {
+    fn submit_review(&mut self, pr: Link, cx: &mut Context<Self>) {
         // A second click can land before the first one's request shows.
         if self.reviews.sent.is_some() || self.reviews.bound != pr.url {
             return;
         }
         let body = self.reviews.body.read(cx).value().to_string();
         let url = pr.url.clone();
+        let commit = self.reviews.drafts.get(&url).map(|d| d.commit.clone());
+        let placed = self.comments_to_post(&pr, &commit.unwrap_or_default());
         let draft = self.reviews.drafts.entry(url.clone()).or_default();
+        let (comments, sent) = match placed {
+            Ok(placed) => placed,
+            Err(why) => {
+                draft.note = Some((chrome::Tone::Warning, why.into()));
+                cx.notify();
+                return;
+            }
+        };
         draft.note = None;
-        let Some(review) = Submit::new(pr, draft.verdict, body, draft.commit.clone()) else {
+        let commit = draft.commit.clone();
+        let review = Submit::new((&pr).into(), draft.verdict, body, commit, comments);
+        let Some(review) = review else {
             draft.note = Some((
                 chrome::Tone::Error,
                 "Not submitted: this machine could not make an id for it.".into(),
@@ -651,7 +677,7 @@ impl Workspace {
         let id = review.request_id.clone();
         let request = ContextRequest::Workspace(WorkspaceRequest::PrSubmitReview(review));
         match self.controller.command(Command::Request(request)) {
-            Ok(()) => self.reviews.sent = Some((url, id)),
+            Ok(()) => self.reviews.sent = Some((url, id, sent)),
             Err(error) => draft.note = Some((chrome::Tone::Error, error.to_string())),
         }
         cx.notify();
@@ -665,7 +691,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let slot = &next.workspace.pr_submit_review;
-        let Some((url, _)) = self.reviews.sent.take_if(|(_, id)| {
+        let Some((url, _, sent)) = self.reviews.sent.take_if(|(_, id, _)| {
             !slot.loading
                 && matches!(&slot.request, Some(WorkspaceRequest::PrSubmitReview(r)) if r.request_id == *id)
         }) else {
@@ -680,13 +706,17 @@ impl Workspace {
         let reads = next.workspace.pr_details.number;
         let draft = self.reviews.drafts.entry(url.clone()).or_default();
         let mut arrived = false;
+        // How many of its line comments are there now.
+        let mut there = 0;
         draft.note = match outcome {
             Ok(Submitted::Done) => {
                 arrived = true;
+                there = sent.len();
                 Some((chrome::Tone::Success, "Your review was submitted.".into()))
             }
             Ok(Submitted::CommentOnly(message)) => {
                 arrived = true;
+                there = sent.len();
                 let message = if message.is_empty() {
                     "Your comment was posted, but not the verdict.".into()
                 } else {
@@ -700,6 +730,28 @@ impl Workspace {
                 Some((
                     chrome::Tone::Info,
                     "Nothing was submitted; your text is still here.".into(),
+                ))
+            }
+            Ok(Submitted::Partial {
+                posted,
+                message,
+                uncertain,
+            }) => {
+                there = posted.min(sent.len());
+                draft.unsure = uncertain;
+                Some((
+                    chrome::Tone::Warning,
+                    format!(
+                        "{} of {} line comments were posted, then it stopped: {}. {}",
+                        there,
+                        sent.len(),
+                        message.trim_end_matches('.'),
+                        if uncertain {
+                            "What came next may be there too: look at the pull request before submitting the rest."
+                        } else {
+                            "The rest is still here to submit again."
+                        }
+                    ),
                 ))
             }
             Ok(Submitted::Uncertain(message)) => {
@@ -732,13 +784,8 @@ impl Workspace {
         }
         // Read it again wherever it is on screen: the review, or the new
         // commits, are the next thing to look at.
-        let shown = match self.screen {
-            Screen::PullRequests => self.reviews.selected.as_ref().map(|item| item.link.clone()),
-            Screen::PullRequest => self
-                .selected_session()
-                .and_then(|session| session.pull_request.clone()),
-            _ => None,
-        };
+        self.line_comments_arrived(&url, &sent[..there]);
+        let shown = self.shown_pull_request().cloned();
         if let Some(link) = shown.filter(|link| link.url == url) {
             self.read_pull_request(&link, cx);
         }

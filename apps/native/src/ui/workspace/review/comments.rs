@@ -57,6 +57,11 @@ pub(in crate::ui) struct CommentsUi {
 }
 
 impl CommentsUi {
+    /// Goes up with every change to a comment.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn look_away(&mut self) {
         self.looked_at = None;
     }
@@ -90,7 +95,7 @@ struct Shown {
 
 /// The rows a comment lights up.
 #[derive(Clone, Default)]
-pub(super) struct Lit {
+pub(in crate::ui) struct Lit {
     rows: Option<(RangeInclusive<usize>, Side)>,
     id: Option<String>,
 }
@@ -127,12 +132,13 @@ fn same_base(a: &MadeOn, b: &MadeOn, side: Side) -> bool {
     }
 }
 
-fn made_on_label(made_on: &MadeOn) -> String {
+pub(super) fn made_on_label(made_on: &MadeOn) -> String {
     match made_on {
         MadeOn::Branch { .. } => "Branch".into(),
         MadeOn::Changed { staged: false } => "Changed".into(),
         MadeOn::Changed { staged: true } => "Staged".into(),
         MadeOn::Commit { hash } => hash.chars().take(7).collect(),
+        MadeOn::Pull { head } => head.chars().take(7).collect(),
     }
 }
 
@@ -178,8 +184,11 @@ impl Workspace {
     }
 
     /// Where comments made in Changes now belong: the session, or the folder
-    /// when it is reviewed without one.
+    /// when it is reviewed without one. On a pull request's page, that.
     fn comment_place(&self) -> Option<String> {
+        if let Some(place) = self.pull_request_comment_place() {
+            return Some(place);
+        }
         match self.commented_session() {
             Some(session) => Some(session.id.to_string()),
             None => self.review_paths().map(|(cwd, _)| format!("folder:{cwd}")),
@@ -192,7 +201,11 @@ impl Workspace {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn change_comments(&mut self, place: &str, change: impl FnOnce(&mut Vec<LineComment>)) {
+    pub(in crate::ui) fn change_comments(
+        &mut self,
+        place: &str,
+        change: impl FnOnce(&mut Vec<LineComment>),
+    ) {
         let ui = &mut self.review.comments;
         let mut comments = ui.all.remove(place).unwrap_or_default();
         change(&mut comments);
@@ -282,7 +295,7 @@ impl Workspace {
         marks
     }
 
-    fn find_comments(
+    pub(in crate::ui) fn find_comments(
         &mut self,
         place: &str,
         diff: &diff::Diff,
@@ -313,6 +326,7 @@ impl Workspace {
                         staged == shown || other_side_left(&comment.path, *staged)
                     }
                     (MadeOn::Commit { hash }, MadeOn::Commit { hash: shown }) => hash == shown,
+                    (MadeOn::Pull { .. }, MadeOn::Pull { .. }) => true,
                     (made, shown) => same_base(made, shown, comment.side),
                 };
             if !here {
@@ -337,7 +351,7 @@ impl Workspace {
 
     /// Comments whose file has left the list its diff was opened from are on
     /// lines that are gone too.
-    fn outdate_comments(&mut self, gone: impl Fn(&LineComment) -> bool) {
+    pub(in crate::ui) fn outdate_comments(&mut self, gone: impl Fn(&LineComment) -> bool) {
         let Some(place) = self.comment_place() else {
             return;
         };
@@ -379,7 +393,7 @@ impl Workspace {
 
     /// The rows to light in `diff`: picked for a comment, being written
     /// about, or gone to from the list.
-    pub(super) fn lit_rows(&self, shown: &Arc<diff::Diff>) -> Lit {
+    pub(in crate::ui) fn lit_rows(&self, shown: &Arc<diff::Diff>) -> Lit {
         if let Some(rows) = self.picked_for_comment(shown) {
             return Lit {
                 rows: Some(rows),
@@ -401,7 +415,11 @@ impl Workspace {
     }
 
     /// What the gutter of `from` does.
-    pub(super) fn comment_gutter(&self, from: &DiffSource, cx: &mut Context<Self>) -> OnTouch {
+    pub(in crate::ui) fn comment_gutter(
+        &self,
+        from: &DiffSource,
+        cx: &mut Context<Self>,
+    ) -> OnTouch {
         let (workspace, from) = (cx.entity().downgrade(), from.clone());
         Rc::new(move |touch, at, window, cx| {
             let _ = workspace.update(cx, |this, cx| match touch {
@@ -444,7 +462,8 @@ impl Workspace {
 
     /// The open editor, when its page is on screen.
     pub(super) fn comment_form(&self) -> Option<&CommentForm> {
-        (self.screen == Screen::Changes && !self.new_session)
+        let shown = self.screen == Screen::Changes || self.shown_pull_request().is_some();
+        (shown && !self.new_session)
             .then(|| self.writing())
             .flatten()
             .map(|writing| &writing.form)
@@ -502,7 +521,7 @@ impl Workspace {
     }
 
     /// Open comment `id` to change or delete it.
-    fn open_comment(
+    pub(in crate::ui) fn open_comment(
         &mut self,
         id: &str,
         at: Point<Pixels>,
@@ -602,26 +621,7 @@ impl Workspace {
         let waiting = notes::unsent(comments);
         let sent = comments.len() - waiting;
         let to_agent = self.agent_takes_comments();
-        let listed = comments
-            .iter()
-            .map(|c| Listed {
-                id: c.id.clone(),
-                path: c.path.clone(),
-                lines: format!(
-                    "{} {}",
-                    if c.lines.0 == c.lines.1 {
-                        "Line"
-                    } else {
-                        "Lines"
-                    },
-                    notes::numbers(c.side, c.lines)
-                ),
-                made_on: made_on_label(&c.view),
-                body: c.body.clone(),
-                outdated: c.outdated,
-                done: c.sent_at.is_some().then_some("Sent"),
-            })
-            .collect();
+        let listed = comments.iter().map(Listed::of).collect();
         let title = div()
             .px_3()
             .pt_2()
@@ -720,6 +720,8 @@ impl Workspace {
         self.extras.notice.clear();
         self.review.comments.looked_at = None;
         match &comment.view {
+            // Its page has no way here.
+            MadeOn::Pull { .. } => {}
             MadeOn::Branch { .. } => {
                 self.set_review_mode(Mode::Branch, cx);
                 self.show_branch_file(Some(&comment.path), cx);

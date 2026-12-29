@@ -822,7 +822,7 @@ impl Fixture {
                 }
             }
             methods::PR_DIFF if self.options.rich => {
-                json!({"head": FIXTURE_HEAD, "truncated": false,
+                json!({"head": FIXTURE_HEAD, "truncated": false, "lineComments": true,
                 "files": [
                     {"path": "src/main.rs", "status": "M", "added": 2, "deleted": 1,
                      "patch": "@@ -1,4 +1,5 @@ fn main()\n fn main() {\n-    start();\n+    restore();\n+    start();\n }\n \n"},

@@ -11,6 +11,8 @@ pub struct PrDiff {
     pub files: Vec<PrFile>,
     /// It changes more files than are here.
     pub truncated: bool,
+    /// The hub can post comments on its lines.
+    pub line_comments: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +56,7 @@ impl PrDiff {
             head: value["head"].as_str().unwrap_or_default().to_owned(),
             files: rows.iter().take(MAX_FILES).filter_map(file).collect(),
             truncated: value["truncated"] == true || rows.len() > MAX_FILES,
+            line_comments: value["lineComments"] == true,
         })
     }
 

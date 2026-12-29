@@ -1,6 +1,7 @@
 //! Comments on diff lines as a list by file, for the panel beside a diff.
 use super::*;
 use gpui::{Pixels, Point};
+use wks_native::workspace::line_comments::{LineComment, numbers};
 
 /// One comment, as its row reads.
 pub(in crate::ui) struct Listed {
@@ -14,6 +15,25 @@ pub(in crate::ui) struct Listed {
     pub outdated: bool,
     /// Done with: drawn dimmed, with this word.
     pub done: Option<&'static str>,
+}
+
+impl Listed {
+    pub fn of(comment: &LineComment) -> Self {
+        let lines = numbers(comment.side, comment.lines);
+        let word = match comment.lines.0 == comment.lines.1 {
+            true => "Line",
+            false => "Lines",
+        };
+        Self {
+            id: comment.id.clone(),
+            path: comment.path.clone(),
+            lines: format!("{word} {lines}"),
+            made_on: comments::made_on_label(&comment.view),
+            body: comment.body.clone(),
+            outdated: comment.outdated,
+            done: comment.sent_at.is_some().then_some("Sent"),
+        }
+    }
 }
 
 pub(in crate::ui) enum ListTouch {

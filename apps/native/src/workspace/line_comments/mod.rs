@@ -48,6 +48,10 @@ pub enum View {
     Commit {
         hash: String,
     },
+    /// A pull request's changes, up to this commit.
+    Pull {
+        head: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

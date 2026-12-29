@@ -4,7 +4,10 @@
 use super::*;
 use crate::ui::{
     sessions::changes_card,
-    workspace::{diff_pick, review},
+    workspace::{
+        diff_pick, pr_comments,
+        review::{self, gutter},
+    },
 };
 use std::collections::{HashMap, HashSet};
 use wks_native::{
@@ -12,6 +15,7 @@ use wks_native::{
     kernel::methods,
     requests::WorkspaceRequest,
     workspace::{
+        line_comments::View as MadeOn,
         pull_request_diff::{PrDiff, PrFile},
         pull_requests::{Details, Link},
     },
@@ -21,12 +25,14 @@ use wks_native::{
 const MAX_LISTED: usize = 300;
 
 /// One file's parsed patch.
-struct Patch {
-    diff: Arc<diff::Diff>,
+pub(super) struct Patch {
+    pub(super) diff: Arc<diff::Diff>,
     /// Its first row to show: past the names, which its heading says.
     first: usize,
     widest: usize,
     highlights: Arc<syntax::RowHighlights>,
+    /// Its commented rows, and the comments' revision they are of.
+    pub(super) marks: Option<(u64, Arc<gutter::Marks>)>,
 }
 
 #[derive(Default)]
@@ -34,7 +40,9 @@ pub(in crate::ui) struct PrDiffUi {
     /// The answer (by number) and appearance the patches are of.
     read: (u64, Option<Appearance>),
     /// By path, once opened.
-    patches: HashMap<String, Patch>,
+    pub(super) patches: HashMap<String, Patch>,
+    /// The answer the comments were looked for in.
+    pub(super) checked: u64,
     /// Files whose row was pressed, by address and path: a lone file starts
     /// open, the others closed.
     toggled: HashSet<(String, String)>,
@@ -43,7 +51,7 @@ pub(in crate::ui) struct PrDiffUi {
 impl Workspace {
     /// `pr.diff`'s answer for `link`, whether it is being read, and why it
     /// could not be.
-    fn pr_diff(&self, link: &Link) -> (Option<Arc<PrDiff>>, bool, Option<String>) {
+    pub(super) fn pr_diff(&self, link: &Link) -> (Option<Arc<PrDiff>>, bool, Option<String>) {
         let slot = &self.view.workspace.pr_diff;
         match &slot.request {
             Some(WorkspaceRequest::PrDiff(pr)) if pr.url == link.url => {
@@ -65,7 +73,7 @@ impl Workspace {
     }
 
     /// Parse the patch of `file` when its row is first opened.
-    fn parse_pr_file(&mut self, file: &PrFile, cx: &mut Context<Self>) {
+    pub(super) fn parse_pr_file(&mut self, file: &PrFile, cx: &mut Context<Self>) {
         let read = (self.view.workspace.pr_diff.number, Some(self.appearance));
         if self.pr_diff.read != read {
             self.pr_diff.read = read;
@@ -93,6 +101,7 @@ impl Workspace {
                 first,
                 widest,
                 highlights: Arc::default(),
+                marks: None,
             },
         );
         let theme = syntax::highlight_theme(self.appearance);
@@ -219,6 +228,12 @@ impl Workspace {
         if diff.files.is_empty() {
             return Some(card.child(note("No files changed.".into(), chrome::Tone::Info)));
         }
+        let comments = self
+            .takes_line_comments(link, &diff)
+            .then(|| pr_comments::made_on(&diff));
+        if comments.is_some() {
+            self.check_pr_comments(&diff, cx);
+        }
         for (ix, file) in diff.files.iter().take(MAX_LISTED).enumerate() {
             let key = (link.url.clone(), file.path.clone());
             let open = self.pr_diff.toggled.contains(&key) != (diff.files.len() == 1);
@@ -247,7 +262,7 @@ impl Workspace {
             );
             if open {
                 self.parse_pr_file(file, cx);
-                card = card.child(self.render_pr_file(ix, file, cx));
+                card = card.child(self.render_pr_file(ix, file, comments.clone(), cx));
             }
         }
         let listed = diff.files.len().min(MAX_LISTED);
@@ -266,7 +281,13 @@ impl Workspace {
         Some(card)
     }
 
-    fn render_pr_file(&self, ix: usize, file: &PrFile, cx: &mut Context<Self>) -> Div {
+    fn render_pr_file(
+        &mut self,
+        ix: usize,
+        file: &PrFile,
+        comments: Option<MadeOn>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette();
         let note = |text: String| {
             div()
@@ -277,6 +298,9 @@ impl Workspace {
         if let Err(missing) = &file.patch {
             return note(missing.note().into());
         }
+        let marks = comments
+            .as_ref()
+            .map(|made_on| self.pr_file_marks(&file.path, made_on));
         let Some(patch) = self.pr_diff.patches.get(&file.path) else {
             return note("This diff could not be read.".into());
         };
@@ -284,8 +308,10 @@ impl Workspace {
             diff: patch.diff.clone(),
             path: Some(file.path.clone()),
             open: None,
-            comments: None,
+            comments,
         };
+        let touched = self.comment_gutter(&from, cx);
+        let lit = self.lit_rows(&from.diff);
         let picked = self.picked_rows(&from.diff);
         let workspace = cx.entity().downgrade();
         let (first, highlights) = (patch.first, patch.highlights.clone());
@@ -308,8 +334,14 @@ impl Workspace {
                             let row = first + ix;
                             let picked = picked.as_ref().is_some_and(|r| r.contains(&row));
                             let colors = highlights.get(row).map_or(&[][..], Vec::as_slice);
-                            let line = review::diff_row(&from.diff.rows[row], colors, row, p);
-                            diff_pick::pickable(line, &from, row, picked, &workspace, p)
+                            let line = &from.diff.rows[row];
+                            let mark = marks.as_ref().and_then(|marks| marks.at(row));
+                            let picked = picked || marks.is_some() && lit.on(row, line, mark);
+                            let mut drawn = review::diff_row(line, colors, row, p);
+                            if marks.is_some() {
+                                drawn = gutter::gutter(drawn, line, row, mark, &touched, p);
+                            }
+                            diff_pick::pickable(drawn, &from, row, picked, &workspace, p)
                                 .into_any_element()
                         },
                     )),

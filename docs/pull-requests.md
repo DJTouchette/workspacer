@@ -96,8 +96,26 @@ request for changes, and your text. It names the commit you are reviewing.
 - Only the hub's owner can submit a review. Agents, plugins, jobs and other
   devices you gave a token cannot.
 
-A review is one text for the whole pull request. For a comment on a line, use
-**Open in browser**.
+### Comments on lines
+
+Under **Show changes**, press **+** beside a line of a pull request you review,
+or drag for more lines. This works as in the Changes page
+([branch-review.md](branch-review.md#writing-one)), except that these comments
+are for the pull request, not for the agent. They are kept on this device until
+you submit, also after a restart, and listed under **Your review**.
+
+- They go with your next review. A **Comment** needs no other text beside them.
+  **Request changes** still does.
+- They are placed in the diff of the commit you review. After a push, read the
+  changes again: comments follow their lines, and one whose lines are gone is
+  marked **Outdated** and not sent.
+- GitHub and Gitea take the whole review at once. GitLab and Azure DevOps take
+  one comment at a time, before the review's text and verdict. If one is
+  refused, the page says how many were posted and keeps the rest.
+- GitHub and Azure DevOps mark several lines. On GitLab and Gitea the comment is
+  on the last line and starts with "Lines 3 to 7:".
+- There is no way here to comment on a file without a diff, or on lines the
+  diff does not show.
 
 What you type in a comment or reply stays in its box until it is posted, and
 each pull request and thread keeps its own.

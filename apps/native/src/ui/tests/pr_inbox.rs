@@ -486,3 +486,127 @@ fn a_review_sessions_page_takes_the_users_review(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("pr-unlink").is_some());
     assert!(visual.debug_bounds("pr-send-unresolved").is_none());
 }
+
+fn read_diff(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    number: u64,
+    head: &str,
+    patch: &str,
+) {
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrDiff(target())),
+        number,
+        json!({"head": head, "truncated": false, "lineComments": true, "files": [
+            {"path": "src/lib.rs", "oldPath": "src/was.rs", "status": "R", "added": 1,
+             "deleted": 1, "patch": patch}]}),
+    );
+    visual.update(|window, _| window.clear_debug_bounds());
+    refresh(visual);
+}
+
+/// Press **+** on row `at` of the diff, write `text` and save it.
+fn comment(visual: &mut VisualTestContext, at: usize, text: &str) {
+    let plus = bounds_of(visual, &format!("diff-comment-add-{at}")).center();
+    visual.simulate_click(plus, gpui::Modifiers::default());
+    refresh(visual);
+    assert!(visual.debug_bounds("comment-form").is_some());
+    visual.simulate_input(text);
+    refresh(visual);
+    tap(visual, "comment-save");
+}
+
+fn waiting(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<String> {
+    workspace.read_with(visual, |this, _| {
+        let of = |c: &wks_native::workspace::line_comments::LineComment| {
+            let lost = if c.outdated { " (outdated)" } else { "" };
+            format!("{} {}{lost}", c.place(), c.body)
+        };
+        this.comments_here().iter().map(of).collect()
+    })
+}
+
+/// Comments on lines go with the review, placed in the diff it is for. What
+/// a provider took stays there: only the rest is offered again.
+#[gpui::test]
+fn line_comments_go_with_the_review(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    opened(&workspace, &mut visual, &mut commands);
+    // Tall enough for the whole page.
+    visual.simulate_resize(size(px(1400.), px(3000.)));
+    refresh(&mut visual);
+    let patch = "@@ -4,2 +5,2 @@\n ctx\n-old\n+new\n";
+    // The only file is open at once; rows 0 and 1 are its names.
+    read_diff(&workspace, &mut visual, 20, HEAD, patch);
+    comment(&mut visual, 3, "Why here?");
+    comment(&mut visual, 5, "Rename it");
+    comment(&mut visual, 4, "Keep it");
+    assert_eq!(
+        waiting(&workspace, &visual),
+        [
+            "src/lib.rs:5 (removed line) Keep it",
+            "src/lib.rs:5 Why here?",
+            "src/lib.rs:6 Rename it"
+        ]
+    );
+    assert!(visual.debug_bounds("pr-line-comments").is_some());
+    // They say enough for a comment, not for asking for changes.
+    tap(&mut visual, "pr-verdict-2");
+    tap(&mut visual, "pr-review-submit");
+    assert!(submitted(&mut commands).is_empty());
+    tap(&mut visual, "pr-verdict-0");
+    tap(&mut visual, "pr-review-submit");
+    let review = submitted(&mut commands).remove(0);
+    assert_eq!(
+        review.params()["comments"],
+        json!([
+            {"path": "src/lib.rs", "oldPath": "src/was.rs", "side": "old", "line": 5,
+             "body": "Keep it"},
+            {"path": "src/lib.rs", "oldPath": "src/was.rs", "side": "new", "line": 5,
+             "otherLine": 4, "body": "Why here?"},
+            {"path": "src/lib.rs", "oldPath": "src/was.rs", "side": "new", "line": 6,
+             "body": "Rename it"},
+        ])
+    );
+    settle(
+        &workspace,
+        &mut visual,
+        1,
+        &review,
+        Ok(json!({"status": "partial", "posted": 1, "message": "No", "uncertain": false})),
+    );
+    assert_eq!(waiting(&workspace, &visual).len(), 2, "the first is there");
+
+    // The author pushed: the review is of a commit the diff is not of.
+    read(&workspace, &mut visual, 30, MOVED);
+    tap(&mut visual, "pr-review-newest");
+    tap(&mut visual, "pr-review-submit");
+    assert!(submitted(&mut commands).is_empty(), "nowhere to place them");
+    let moved = "@@ -4,2 +5,3 @@\n+top\n ctx\n-old\n+other\n";
+    read_diff(&workspace, &mut visual, 31, MOVED, moved);
+    assert_eq!(
+        waiting(&workspace, &visual),
+        [
+            "src/lib.rs:6 Why here?",
+            "src/lib.rs:6 Rename it (outdated)"
+        ]
+    );
+    tap(&mut visual, "pr-review-submit");
+    let again = submitted(&mut commands).remove(0);
+    assert_eq!(again.params()["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(again.params()["comments"][0]["line"], 6);
+    settle(
+        &workspace,
+        &mut visual,
+        2,
+        &again,
+        Ok(json!({"status": "submitted"})),
+    );
+    assert_eq!(
+        waiting(&workspace, &visual),
+        ["src/lib.rs:6 Rename it (outdated)"],
+        "what was not sent stays"
+    );
+}
