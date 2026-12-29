@@ -763,12 +763,16 @@ impl Workspace {
             .selected_session()
             .and_then(|s| cache::cold(s, now_ms))
             .map(|cold| cache::marker_tooltip(cold, now_ms));
+        let cost = self
+            .selected_session()
+            .and_then(|s| Some((s.cost_short()?, s.cost_sentence(gauge::token_label)?)))
+            .map(|(short, sentence)| (self.title_carries_cost().then_some(short), sentence));
         let actions = actions.map(|actions| match gauge {
             Some(gauge) => div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(gauge::detail(gauge, cold, p))
+                .child(gauge::detail(gauge, cold, cost, p))
                 .child(actions),
             None => actions,
         });
@@ -1231,11 +1235,28 @@ impl Workspace {
             .then(|| column - px(40.) - gpui::px(2.) - self.title_fixed_width - px(17.))
     }
 
+    /// Whether the figures end with the session's cost: only where every tool
+    /// still fits beside it. Their tooltip and the Usage window always say it.
+    fn title_carries_cost(&self) -> bool {
+        let session = self.selected_session();
+        session.is_some_and(|s| s.cost_short().is_some())
+            && self.title_tools_room().is_none_or(|room| {
+                let tools = TITLE_TOOLS as f32 * TITLE_TOOL;
+                unzoom(room) >= gauge::FIGURES + gauge::COST + tools
+            })
+    }
+
     pub(in crate::ui) fn title_tools_that_fit(&self) -> usize {
         self.title_tools_room().map_or(TITLE_TOOLS, |room| {
-            let gauge = self.selected_session().and_then(Gauge::of);
+            let session = self.selected_session();
+            let gauge = session.and_then(Gauge::of);
+            let cost = if self.title_carries_cost() {
+                gauge::COST
+            } else {
+                0.
+            };
             let figures = if gauge.is_some() && self.title_carries_context() {
-                gauge::FIGURES
+                gauge::FIGURES + cost
             } else {
                 0.
             };

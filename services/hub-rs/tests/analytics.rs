@@ -298,6 +298,120 @@ fn claudes_own_cost_raises_what_the_transcript_adds_up_to() {
         assert_eq!(summary["totals"]["costUSD"], json!(expected), "{own}");
     }
 }
+/// A model without a known price is never given one: its tokens are counted
+/// apart, in the totals and in every breakdown.
+#[test]
+fn tokens_without_a_known_price_are_counted_as_unpriced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    let transcript = root.join("p/mixed.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let turn = |id: &str, model: &str| {
+        json!({"type":"assistant","message":{"id":id,"model":model,
+            "usage":{"input_tokens":1_000_000,"output_tokens":0}}})
+        .to_string()
+            + "\n"
+    };
+    std::fs::write(
+        &transcript,
+        turn("a", "claude-opus-5-6") + &turn("b", "glm-9"),
+    )
+    .unwrap();
+    let path = dir.path().join("history.sqlite");
+    let pricing = Arc::new(Pricing::new(dir.path().into()));
+    let service = Analytics::open(path.clone(), pricing.clone()).unwrap();
+    let claude = json!({"session_id":"mixed","provider":"claude","mode":"input","cwd":"/work/app",
+        "started_at":"2026-12-01T00:00:00Z","transcript_path":transcript});
+    let codex = |model: &str, tokens: u64, cost: Value| {
+        json!({"session_id":"codex","provider":"codex","mode":"input","cwd":"/work/app",
+            "started_at":"2026-12-02T00:00:00Z","usage":{"costUSD":0},
+            "status_line":{"model_display":model,"total_input_tokens":tokens,
+                "total_output_tokens":0,"cost_usd":cost}})
+    };
+    let read = |service: &Analytics, rows: &[Value]| {
+        service
+            .observe_and_read(
+                "analytics.summary",
+                &json!({}),
+                rows,
+                std::slice::from_ref(&root),
+                0,
+            )
+            .unwrap()
+    };
+    let rows = [claude.clone(), codex("gpt-5.6", 500, Value::Null)];
+    let summary = read(&service, &rows);
+    assert_eq!(summary["totals"]["costUSD"], json!(4.0));
+    assert_eq!(summary["totals"]["unpricedTokens"], 1_000_500);
+    let of = |summary: &Value, group: &str, key: &str| {
+        let rows = summary[group].as_array().unwrap();
+        let row = rows.iter().find(|row| row["key"] == key).unwrap();
+        (
+            row["costUSD"].as_f64().unwrap(),
+            row["unpricedTokens"].clone(),
+        )
+    };
+    for (group, key, expected) in [
+        ("byModel", "claude-opus-5-6", (4., json!(0))),
+        ("byModel", "glm-9", (0., json!(1_000_000))),
+        ("byModel", "gpt-5.6", (0., json!(500))),
+        ("byDay", "2026-12-02", (0., json!(500))),
+        ("byProject", "/work/app", (4., json!(1_000_500))),
+        ("byProvider", "codex", (0., json!(500))),
+    ] {
+        assert_eq!(of(&summary, group, key), expected, "{group} {key}");
+    }
+    // Unchanged files keep the split, and a price that arrives settles it.
+    assert_eq!(read(&service, &rows)["totals"], summary["totals"]);
+    let priced = read(&service, &[codex("gpt-5", 1_000, json!(0.5))]);
+    assert_eq!(of(&priced, "byProvider", "codex"), (0.5, json!(0)));
+    // It then goes on without one: what came before stays priced.
+    let mixed = read(&service, &[codex("gpt-5.6", 1_600, Value::Null)]);
+    assert_eq!(of(&mixed, "byProvider", "codex"), (0.5, json!(600)));
+    assert_eq!(of(&mixed, "byModel", "gpt-5"), (0.5, json!(0)));
+    assert_eq!(of(&mixed, "byModel", "gpt-5.6"), (0., json!(600)));
+    assert_eq!(
+        read(&service, &[codex("gpt-5.6", 1_600, Value::Null)])["totals"],
+        mixed["totals"]
+    );
+    // Claude's own total may hold a price made up for the other model.
+    let mut own = claude.clone();
+    own["status_line"] = json!({"cost_usd":9.0});
+    assert_eq!(read(&service, &[own])["totals"], mixed["totals"]);
+    // Once the user names a price, the past is priced with it.
+    let rates = dir.path().join(".workspacer/model-rates.json");
+    std::fs::create_dir_all(rates.parent().unwrap()).unwrap();
+    std::fs::write(&rates, r#"{"glm-9":{"input":2,"output":2}}"#).unwrap();
+    let known = read(&service, std::slice::from_ref(&claude));
+    assert_eq!(of(&known, "byModel", "glm-9"), (2., json!(0)));
+    std::fs::remove_file(&rates).unwrap();
+    drop(service);
+
+    // A store written before unpriced tokens were counted: the guessed rate
+    // comes off, and a cost of nothing reads as unpriced.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE session_history DROP COLUMN unpriced_tokens;
+         ALTER TABLE session_model_usage DROP COLUMN unpriced_tokens;
+         UPDATE session_history SET cost_usd=7 WHERE session_id='mixed';
+         UPDATE session_model_usage SET cost_usd=3 WHERE model='glm-9';
+         UPDATE session_history SET cost_usd=0.9 WHERE session_id='codex';
+         UPDATE session_model_usage SET cost_usd=0.4 WHERE model='gpt-5.6';
+         INSERT INTO session_history(session_id,provider,model,started_at,input_tokens,output_tokens,cost_usd,updated_at)
+             VALUES('unsplit','codex','gpt-5.6','2026-12-02',40,2,0.3,''),
+                   ('native','opencode','kimi-k9','2026-12-02',40,2,0.3,'');",
+    )
+    .unwrap();
+    drop(db);
+    let service = Analytics::open(path, pricing).unwrap();
+    let summary = service.read("analytics.summary", &json!({})).unwrap();
+    assert_eq!(of(&summary, "byProvider", "claude"), (4., json!(1_000_000)));
+    assert_eq!(of(&summary, "byModel", "glm-9"), (0., json!(1_000_000)));
+    // The whole guess for `gpt-5.6` comes off, so all 1,100 of its tokens
+    // count: such a store never knew that a price once covered 500 of them.
+    assert_eq!(of(&summary, "byProvider", "codex"), (0.5, json!(1_142)));
+    assert_eq!(of(&summary, "byProvider", "opencode"), (0.3, json!(0)));
+}
 #[test]
 fn a_transcript_under_a_removed_profile_keeps_its_usage_and_the_pass_saves_the_rest() {
     let dir = tempfile::tempdir().unwrap();
@@ -404,11 +518,11 @@ fn pricing_roundtrip_and_shared_cost_contract() {
         let model = c["model"].as_str().unwrap();
         assert_eq!(
             pricing.turn_cost(Some(model), &json!({"input_tokens":1000000})),
-            c["input"].as_f64().unwrap()
+            c["input"].as_f64()
         );
         assert_eq!(
             pricing.turn_cost(Some(model), &json!({"output_tokens":1000000})),
-            c["output"].as_f64().unwrap()
+            c["output"].as_f64()
         );
     }
     for c in fixture["cacheMultiplierCases"].as_array().unwrap() {
@@ -421,7 +535,7 @@ fn pricing_roundtrip_and_shared_cost_contract() {
                 usage["cache_creation"][to] = value.clone();
             }
         }
-        let actual = pricing.turn_cost(c["model"].as_str(), &usage);
+        let actual = pricing.turn_cost(c["model"].as_str(), &usage).unwrap();
         assert!(
             (actual - c["expectedUSD"].as_f64().unwrap()).abs() < 1e-10,
             "{c}"
@@ -436,7 +550,7 @@ fn pricing_roundtrip_and_shared_cost_contract() {
     .unwrap();
     assert_eq!(
         pricing.turn_cost(Some("fixture-model"), &json!({"input_tokens":1000000})),
-        1.
+        Some(1.)
     );
 }
 

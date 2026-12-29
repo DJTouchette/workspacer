@@ -110,7 +110,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Get aggregate usage analytics across sessions (totals for tokens, cost, durations).",
+      "description": "Get aggregate usage analytics across sessions (totals for tokens, cost, durations). costUSD is an estimate at list prices and leaves out unpricedTokens, those on models without a known price.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object"

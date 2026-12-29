@@ -39,7 +39,12 @@ pub fn compat(mut snapshot: Value) -> Value {
     }
     if let Some(usage) = snapshot["usage"].as_object() {
         let mut mapped = json!({"model":usage.get("model"),"contextTokens":usage.get("context_tokens"),"costUSD":usage.get("cost_usd")});
-        for (from, to) in [("context_limit", "contextLimit"), ("cache", "cache")] {
+        for (from, to) in [
+            ("context_limit", "contextLimit"),
+            ("cache", "cache"),
+            ("unpriced_tokens", "unpricedTokens"),
+            ("priced_cost_usd", "pricedCostUSD"),
+        ] {
             if let Some(value) = usage.get(from).filter(|v| !v.is_null()) {
                 mapped[to] = value.clone();
             }
