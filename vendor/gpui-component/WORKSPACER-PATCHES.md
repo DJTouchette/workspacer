@@ -340,3 +340,8 @@ block that was never drawn.
 
 `InputState::select_all_text` selects the whole field from code, so a field
 that is opened again can be typed over.
+
+Text set from code into an input without the focus no longer starts its cursor
+blinking (`src/input/blink_cursor.rs`, 2026-12-30). Nothing ever stopped it, so
+each such field redrew the whole window twice a second. Native test:
+`text_set_in_a_field_without_the_focus_does_not_blink`.
