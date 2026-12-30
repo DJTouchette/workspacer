@@ -143,6 +143,7 @@ const WINDOW: &[&str] = &[
     "ShowHosts",
     "ShowTickets",
     "ShowPullRequests",
+    "ShowServers",
     "Search",
     "OpenProject",
     "FirstItem",

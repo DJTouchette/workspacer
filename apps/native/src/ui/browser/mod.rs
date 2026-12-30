@@ -204,6 +204,17 @@ impl Workspace {
         }
     }
 
+    /// Open `url` in the user's own browser, whichever session is selected.
+    pub(in crate::ui) fn open_in_own_browser(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.browser.own_over = Some(self.view.sessions.selected.clone());
+        self.open_in_browser_pane(url, window, cx);
+    }
+
     /// Keep the docked pane on the browser it should show, and its lease
     /// only while it is on screen. Runs with every redraw of the workspace,
     /// which every change of screen, panel and selection causes.

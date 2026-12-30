@@ -153,6 +153,7 @@
     "terminals.create",
     "terminals.open",
     "terminals.run",
+    "sessions.servers",
     "ui.asset",
     "launch.handoffSummaryBrief",
     "federation.resumePeer",

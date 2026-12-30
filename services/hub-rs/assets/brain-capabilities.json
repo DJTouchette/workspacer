@@ -268,6 +268,7 @@
     "sessions.rewindFiles",
     "sessions.search",
     "sessions.sendMessage",
+    "sessions.servers",
     "sessions.setEffort",
     "sessions.setFastMode",
     "sessions.setGoal",

@@ -2,6 +2,7 @@
 use super::*;
 use crate::ui::conversation::quotes;
 use crate::ui::sessions::history;
+use crate::ui::sessions::servers;
 use crate::ui::sessions::titles;
 use crate::ui::topology::hosts;
 use crate::ui::workspace::projects;
@@ -112,6 +113,7 @@ pub(in crate::ui) struct Extras {
     /// Re-reads the Hosts view every 10s while it is open; ends itself
     /// (and the `hosts.*`/`queue.*` watch) once the view closes.
     pub hosts_poll: Option<Task<()>>,
+    pub servers: servers::Watch,
     /// The local limits editor is open.
     pub limits_open: bool,
     /// One input per `hosts::LIMITS` key, in that order.
@@ -505,6 +507,7 @@ impl Extras {
             show_archived: false,
             job_expanded: None,
             hosts_poll: None,
+            servers: Default::default(),
             limits_open: false,
             limit_inputs: wks_native::topology::hosts::LIMITS
                 .iter()
@@ -957,6 +960,7 @@ impl Workspace {
                 self.request(FleetRequest::JobRuns, cx);
             }
             Screen::Hosts => self.open_hosts(cx),
+            Screen::Servers => self.read_servers(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
                     let cwd = s.folder();
@@ -1400,6 +1404,7 @@ impl Workspace {
             ),
             Screen::Jobs => ("Jobs", Some(self.jobs_description().into())),
             Screen::Hosts => ("Hosts", Some(hosts::HOSTS_DESCRIPTION.into())),
+            Screen::Servers => ("Running servers", Some(servers::DESCRIPTION.into())),
             Screen::History => ("Conversation history", Some(HISTORY_DESCRIPTION.into())),
             // The session itself is the hero; its facts follow underneath.
             Screen::Session => (session_name.as_deref().unwrap_or("Session details"), None),
@@ -1490,6 +1495,7 @@ impl Workspace {
         let body = match self.screen {
             Screen::Jobs => self.render_jobs(cx),
             Screen::Hosts => self.render_hosts(cx),
+            Screen::Servers => self.render_servers(cx),
             Screen::History => self.render_history(cx),
             Screen::Session => self.render_session(window.viewport_size().width < px(900.), cx),
             Screen::Setup => self.render_setup(cx),
