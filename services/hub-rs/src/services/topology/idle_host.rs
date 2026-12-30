@@ -1093,8 +1093,18 @@ pub mod sockets {
     #[cfg(target_os = "linux")]
     fn owners() -> HashMap<u64, (u32, String)> {
         let mut map = HashMap::new();
+        each_holder(|inode, pid, comm| {
+            map.insert(inode, (pid, comm.to_owned()));
+        });
+        map
+    }
+
+    /// Every socket of every process this user may look at: its inode, the
+    /// process and that one's name. Several processes can hold one socket.
+    #[cfg(target_os = "linux")]
+    fn each_holder(mut held: impl FnMut(u64, u32, &str)) {
         let Ok(entries) = std::fs::read_dir("/proc") else {
-            return map;
+            return;
         };
         for entry in entries.flatten() {
             let Some(pid) = entry
@@ -1119,11 +1129,26 @@ pub mod sockets {
                         .and_then(|t| t.strip_suffix(']'))
                         .and_then(|t| t.parse::<u64>().ok())
                 {
-                    map.insert(inode, (pid, comm.clone()));
+                    held(inode, pid, &comm);
                 }
             }
         }
-        map
+    }
+
+    /// Every listening TCP socket whose processes this user may look at: its
+    /// address and each process that holds it.
+    #[cfg(target_os = "linux")]
+    pub fn listening() -> Vec<(std::net::SocketAddr, u32)> {
+        let mut holders: HashMap<u64, Vec<u32>> = HashMap::new();
+        each_holder(|inode, pid, _| holders.entry(inode).or_default().push(pid));
+        [("tcp", "/proc/net/tcp"), ("tcp6", "/proc/net/tcp6")]
+            .into_iter()
+            .filter_map(|(proto, path)| Some((proto, std::fs::read_to_string(path).ok()?)))
+            .flat_map(|(proto, text)| parse_table(proto, &text))
+            .filter(|socket| socket.state == "LISTEN")
+            .filter_map(|s| Some((s.local.parse().ok()?, holders.get(&s.inode)?)))
+            .flat_map(|(address, pids)| pids.iter().map(move |pid| (address, *pid)))
+            .collect()
     }
 
     #[cfg(target_os = "linux")]

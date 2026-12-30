@@ -145,6 +145,7 @@ bundled_icons!(
     "lucide/git-pull-request.svg",
     "lucide/history.svg",
     "lucide/server.svg",
+    "lucide/ethernet-port.svg",
     "lucide/text-quote.svg",
     "lucide/ticket.svg",
     "lucide/bell-off.svg",
@@ -477,6 +478,7 @@ actions!(
         ShowJobs,
         ShowHosts,
         ShowTickets,
+        ShowServers,
         ShowPullRequests,
         Search,
         OpenProject,
@@ -577,6 +579,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g m", ShowModel, Some("VimNormal")),
         KeyBinding::new("g j", ShowJobs, Some("VimNormal")),
         KeyBinding::new("g o", ShowHosts, Some("VimNormal")),
+        KeyBinding::new("g v", ShowServers, Some("VimNormal")),
         KeyBinding::new("g i", ShowTickets, Some("VimNormal")),
         KeyBinding::new("g r", ShowPullRequests, Some("VimNormal")),
         KeyBinding::new("h", ShowProjects, Some("VimNormal")),
@@ -2502,6 +2505,13 @@ impl Workspace {
                 self.refresh_project_inspection(cx);
             }
         }
+        self.watch_servers(window, cx);
+        // So are changes made elsewhere: another client, or another window.
+        let changes = self.view.shell.config_changes;
+        if self.projects.config_changes != changes && !self.view.loading("projects") {
+            self.projects.config_changes = changes;
+            self.load_projects(cx);
+        }
         self.apply_ui_requests(window, cx);
         self.hold_viewer_focus(window, cx);
         self.sync_prewarm();
@@ -3443,6 +3453,7 @@ impl Workspace {
                 Screen::Recent
                 | Screen::Jobs
                 | Screen::Hosts
+                | Screen::Servers
                 | Screen::History
                 | Screen::Session
                 | Screen::Setup
