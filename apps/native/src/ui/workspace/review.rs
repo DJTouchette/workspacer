@@ -658,13 +658,16 @@ impl Workspace {
         if quiet && self.review.status.as_ref() == Some(&status) {
             return;
         }
+        let commits = self
+            .review_status_for(&cwd)
+            .is_none_or(|was| (&was.head, &was.branch) != (&status.head, &status.branch));
         self.review.status = Some(status);
         // What the user was told last is still about what they did.
         let notice = quiet.then(|| self.extras.notice.clone());
         self.show_changes(&root, changes, cx);
         if let Some(notice) = notice {
             self.extras.notice = notice;
-            self.review_moved(&cwd, cx);
+            self.review_moved(&cwd, commits, cx);
         }
     }
 
@@ -887,11 +890,7 @@ impl Workspace {
             .children(notice)
             // Said in the panel itself, with what to do about it.
             .when(self.untracked_folder().is_none(), |d| {
-                d.child(if self.says_loading() {
-                    self.feature_message("changes")
-                } else {
-                    div()
-                })
+                d.child(self.changes_message())
             })
             .child(self.feature_message("git-action"))
             .children(self.render_discarded(cx))

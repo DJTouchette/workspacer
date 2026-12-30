@@ -13,6 +13,8 @@ pub(super) struct Watch {
     /// The status under way was asked for here: when it says what is already
     /// shown, nothing is read or drawn again.
     pub quiet: bool,
+    /// Why the read before it failed, said until it answers.
+    failed: Option<String>,
 }
 
 impl Workspace {
@@ -23,11 +25,17 @@ impl Workspace {
             && self.view.shell.connected
     }
 
-    /// Whether the page says it is loading: not for a look nobody asked for,
-    /// which would move everything below by a line each time (an empty line
-    /// stands there otherwise).
-    pub(super) fn says_loading(&self) -> bool {
-        !(self.review.watch.quiet && self.view.workspace.changes.is_loading())
+    /// What the page says of the read under way or failed. A look nobody asked
+    /// for changes none of it, or everything below would move by a line.
+    pub(super) fn changes_message(&self) -> Div {
+        let watch = &self.review.watch;
+        if !(watch.quiet && self.view.workspace.changes.is_loading()) {
+            return self.feature_message("changes");
+        }
+        match &watch.failed {
+            Some(error) => chrome::notice_line(error.clone(), chrome::Tone::Error, self.palette()),
+            None => div(),
+        }
     }
 
     pub(in crate::ui) fn watch_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -64,13 +72,15 @@ impl Workspace {
             // Any other failure may pass: it is asked again.
             || self.untracked_folder().is_some()
             || self.git_busy()
-            || self.review_status().is_none()
+            // Asked for the first time elsewhere, unless that failed.
+            || (self.review_status().is_none() && slot.failure().is_none())
         {
             return;
         }
         let Some((cwd, _)) = self.review_paths() else {
             return;
         };
+        self.review.watch.failed = slot.failure().map(str::to_owned);
         self.review.watch.waited = 0;
         self.review.watch.quiet = true;
         // Not `request`: it leaves the page's notice alone.
@@ -80,9 +90,10 @@ impl Workspace {
         );
     }
 
-    /// The folder moved by somebody else's hand: read what else shows it.
-    pub(super) fn review_moved(&mut self, cwd: &str, cx: &mut Context<Self>) {
-        if self.review.mode == Mode::Commits {
+    /// The folder moved by somebody else's hand: read what else shows it, the
+    /// log only when what is checked out moved (`commits`).
+    pub(super) fn review_moved(&mut self, cwd: &str, commits: bool, cx: &mut Context<Self>) {
+        if commits && self.review.mode == Mode::Commits {
             let cwd = cwd.to_owned();
             self.command(Command::Request(WorkspaceRequest::Log { cwd }.into()), cx);
         }

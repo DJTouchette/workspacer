@@ -483,11 +483,36 @@ fn changes_left_open_follow_what_others_do(cx: &mut TestAppContext) {
     under_way(&mut f, true, None);
     assert_eq!(stage_at(&mut f), still, "the list stays where it is");
     under_way(&mut f, false, Some("the hub is busy"));
+    let failed = stage_at(&mut f);
     f.reads();
     wait(&mut f, BEHIND);
     assert!(f.reads().iter().any(|read| read == "status"), "asked again");
+    under_way(&mut f, true, None);
+    assert_eq!(stage_at(&mut f), failed, "the failure is still said");
     f.status();
     f.reads();
+
+    // A file is staged elsewhere: no commit came or went.
+    f.click("review-mode-commits");
+    f.reads();
+    let logs = |f: &mut Fixture| f.reads().iter().any(|read| read.starts_with("Log"));
+    let staged = |head: &str| {
+        serde_json::json!({"branch": "fix", "ahead": 0, "behind": 0, "head": head, "root": CWD,
+            "files": [{"path": "src/lib.rs", "staged": "M", "unstaged": " "}]})
+    };
+    let status = || WorkspaceRequest::Changes { cwd: CWD.into() };
+    wait(&mut f, BEHIND);
+    f.answer(status(), staged("abc"));
+    assert!(!logs(&mut f), "the commits stay on screen");
+    wait(&mut f, BEHIND);
+    f.answer(status(), staged("bcd"));
+    assert!(logs(&mut f));
+    f.click("review-mode-changed");
+    f.status();
+    f.reads();
+    f.workspace.update(&mut f.visual, |this, _| {
+        this.extras.notice = "Committed abc.".into();
+    });
 
     // Committed and pushed from the phone.
     wait(&mut f, BEHIND);
