@@ -65,6 +65,7 @@ mod pr_inbox;
 mod pr_merge;
 mod preferences;
 mod prewarm;
+mod project_commands;
 mod project_groups;
 mod project_registry;
 mod project_search;

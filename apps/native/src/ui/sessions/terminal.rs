@@ -20,8 +20,15 @@ const WHEEL_LINES: f32 = 3.;
 pub(in crate::ui) struct TerminalUi {
     pub open: bool,
     pub tall: bool,
-    /// The agent whose terminal the panel shows.
+    /// The terminal the panel shows: the agent whose shell it is, or a saved
+    /// command's key ([`term::SavedRun`]).
     pub agent: Option<wks_native::kernel::SessionId>,
+    /// While the panel shows a saved command: the session it shows it under.
+    pub run_for: Option<wks_native::kernel::SessionId>,
+    /// The session whose project's commands are listed beside the live rail.
+    pub menu: Option<String>,
+    /// The live rail's button for that list, as last painted.
+    pub menu_button: Option<gpui::Bounds<Pixels>>,
     /// A terminal asked for on a launch shown ahead of its receipt: started
     /// once the receipt names the session (and the folder it runs in), under
     /// that id. Named by the id shown until then.
@@ -594,24 +601,55 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if self.terminal_popped_out(session.id.as_str())
-            && let Some((handle, _)) = &self.terminal.popout
-        {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if self.raise_terminal_popout(session.id.as_str(), cx) {
             return;
         }
+        self.leave_docked_terminal(session.id.as_str(), cx);
         self.terminal.open = true;
         self.terminal.agent = Some(session.id.clone());
+        self.terminal.run_for = None;
         self.screen = Screen::Conversation;
         self.start_terminal(session.id.as_str(), &session.folder(), cx);
-        if let Some(view) = self.terminal.views.get(session.id.as_str()) {
-            view.read(cx).focus(window);
-        }
+        self.focus_docked_terminal(window, cx);
         cx.notify();
     }
 
+    /// Bring the window `key`'s terminal has to itself to the front; `false`
+    /// when it has none.
+    pub(in crate::ui) fn raise_terminal_popout(&self, key: &str, cx: &mut App) -> bool {
+        let popped = self.terminal.popout.as_ref();
+        let Some((handle, _)) = popped.filter(|(_, popped)| popped == key) else {
+            return false;
+        };
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        true
+    }
+
+    /// The panel is about to show `next`: what it showed stops streaming.
+    pub(in crate::ui) fn leave_docked_terminal(&mut self, next: &str, cx: &mut Context<Self>) {
+        if self.terminal.open
+            && let Some(shown) = self.terminal.agent.clone()
+            && shown.as_str() != next
+            && !self.terminal_popped_out(shown.as_str())
+        {
+            self.command(
+                Command::Terminal(term::Command::Hide {
+                    agent: shown.to_string(),
+                }),
+                cx,
+            );
+        }
+    }
+
+    pub(in crate::ui) fn focus_docked_terminal(&self, window: &mut Window, cx: &App) {
+        let shown = self.terminal.agent.as_ref();
+        if let Some(view) = shown.and_then(|key| self.terminal.views.get(key.as_str())) {
+            view.read(cx).focus(window);
+        }
+    }
+
     /// Ask the hub for the agent's shell (an existing one is re-attached).
-    fn start_terminal(&mut self, agent: &str, cwd: &str, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn start_terminal(&mut self, agent: &str, cwd: &str, cx: &mut Context<Self>) {
         // No shell for a session the hub may not know yet, under an id it
         // may replace: it starts when the launch's receipt arrives.
         if self.defer_terminal(agent) {
@@ -631,7 +669,7 @@ impl Workspace {
 
     /// The size of the grid that shows the terminal `key`, made if there is
     /// none yet.
-    fn terminal_grid(&mut self, key: &str, cx: &mut Context<Self>) -> (u16, u16) {
+    pub(in crate::ui) fn terminal_grid(&mut self, key: &str, cx: &mut Context<Self>) -> (u16, u16) {
         self.set_terminal_palette(cx);
         let controller = self.controller.clone();
         let view = self
@@ -662,14 +700,68 @@ impl Workspace {
             }),
             cx,
         );
-        if self.terminal_popped_out(&key)
-            && let Some((handle, _)) = &self.terminal.popout
-        {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if self.raise_terminal_popout(&key, cx) {
             return;
         }
-        let title = format!("{} — {}", run.name, self.project_name(&run.project));
+        // One terminal draws in one place.
+        let docked = self.terminal.agent.as_ref().map(|key| key.as_str());
+        if self.terminal.open && docked == Some(key.as_str()) {
+            self.terminal.open = false;
+        }
+        let title = self.run_title(&run);
         self.open_terminal_window(key, title, window, cx);
+    }
+
+    fn run_title(&self, run: &term::SavedRun) -> String {
+        format!("{} — {}", run.name, self.project_name(&run.project))
+    }
+
+    /// The session's shell and the commands running in its folder, one of
+    /// which the panel shows.
+    fn render_terminal_tabs(
+        &self,
+        shown: Option<&term::SavedRun>,
+        runs: &[term::SavedRun],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let tab = |id: String, label: String, on: bool| {
+            let selector = id.clone();
+            chrome::interactive_control(div().id(SharedString::from(id)), p, true)
+                .debug_selector(move || selector)
+                .px_2()
+                .py(px(2.))
+                .max_w(px(160.))
+                .truncate()
+                .rounded(px(p.control_radius))
+                .text_size(px(scale::META))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if on { p.text } else { p.muted }))
+                .when(on, |d| d.bg(rgb(p.selected)))
+                .hover(|s| s.bg(rgb(p.selected)))
+                .child(label)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                tab(
+                    "terminal-tab-shell".into(),
+                    "Terminal".into(),
+                    shown.is_none(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_terminal(window, cx))),
+            )
+            .children(runs.iter().enumerate().map(|(ix, run)| {
+                let on = shown == Some(run);
+                let run = run.clone();
+                tab(format!("terminal-tab-run-{ix}"), run.name.clone(), on).on_click(
+                    cx.listener(move |this, _, window, cx| this.show_run(&run, window, cx)),
+                )
+            }))
     }
 
     pub(in crate::ui) fn hide_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -694,19 +786,22 @@ impl Workspace {
     /// Whether `agent` is a launch shown ahead of its receipt; its terminal
     /// is then remembered as wanted and not asked for.
     fn defer_terminal(&mut self, agent: &str) -> bool {
-        let launching = self
-            .view
-            .launch
-            .shown
-            .iter()
-            .chain(self.view.launch.setting_up.keys())
-            .find(|shown| shown.as_str() == agent)
-            .cloned();
-        if let Some(shown) = launching {
+        if let Some(shown) = self.launch_shown(agent).cloned() {
             self.terminal.deferred = Some(shown);
             return true;
         }
         false
+    }
+
+    /// `session`, when it is a launch shown ahead of its receipt.
+    pub(in crate::ui) fn launch_shown(
+        &self,
+        session: &str,
+    ) -> Option<&wks_native::kernel::SessionId> {
+        let launch = &self.view.launch;
+        { launch.shown.iter() }
+            .chain(launch.setting_up.keys())
+            .find(|shown| shown.as_str() == session)
     }
 
     fn restart_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -815,8 +910,27 @@ impl Workspace {
         self.settle_setup_terminal(cx);
         self.adopt_shells(cx);
         self.drain_terminals(cx);
+        if self.terminal.menu.as_deref()
+            != self.view.sessions.selected.as_ref().map(|id| id.as_str())
+        {
+            self.terminal.menu = None;
+        }
+        // A saved command stays for another session in the folder it runs in.
+        if self.terminal.run_for.is_some()
+            && self.terminal.run_for != self.view.sessions.selected
+            && let Some(run) =
+                { self.terminal.agent.as_ref() }.and_then(|key| term::SavedRun::of(key.as_str()))
+        {
+            let same = self
+                .selected_session()
+                .is_some_and(|s| wks_native::workspace::projects::same_dir(&run.cwd, &s.folder()));
+            self.terminal.run_for = self.view.sessions.selected.clone().filter(|_| same);
+        }
         // The panel follows the selected agent: its own shell, if it has one.
-        if self.terminal.open && self.view.sessions.selected != self.terminal.agent {
+        let followed = self.terminal.run_for.as_ref();
+        if self.terminal.open
+            && self.view.sessions.selected.as_ref() != followed.or(self.terminal.agent.as_ref())
+        {
             let focused = self.terminal_has_focus(window, cx);
             if let Some(agent) = self.terminal.agent.take()
                 && !self.terminal_popped_out(agent.as_str())
@@ -864,6 +978,7 @@ impl Workspace {
             {
                 self.terminal.deferred = None;
                 self.terminal.agent = Some(session.id.clone());
+                self.terminal.run_for = None;
                 self.start_terminal(session.id.as_str(), &session.folder(), cx);
             }
         }
@@ -946,6 +1061,8 @@ impl Workspace {
             .cloned();
         let state = self.view.sessions.terminals.get(agent.as_str()).cloned();
         let view = self.terminal.views.get(agent.as_str()).cloned();
+        let run = term::SavedRun::of(agent.as_str());
+        let runs = self.docked_runs();
         let height = self.chat_size(window).height
             * if self.terminal.tall {
                 PANEL_SHARE_TALL
@@ -959,11 +1076,15 @@ impl Workspace {
             .or_else(|| session.as_ref().map(|s| s.cwd.to_string()))
             .unwrap_or_default();
         let (label, tone) = match state.as_ref().map(|t| t.status) {
+            None if run.is_some() => ("Starting…", p.muted),
             None => ("No terminal yet", p.muted),
             Some(Status::Starting) => ("Starting…", p.muted),
             Some(Status::Attaching) => ("Connecting…", p.muted),
+            // Its shell stays when the command ends.
+            Some(Status::Live) if run.is_some() => ("Open", p.success),
             Some(Status::Live) => ("Running", p.success),
             Some(Status::Detached) => ("Running in the background", p.muted),
+            Some(Status::Exited) if run.is_some() => ("Ended", p.muted),
             Some(Status::Exited) => ("Shell exited", p.warning),
             Some(Status::Failed) => ("Unavailable", p.error),
         };
@@ -972,7 +1093,10 @@ impl Workspace {
             .and_then(|t| t.error.clone())
             .or_else(|| view.as_ref().and_then(|v| v.read(cx).error.clone()));
         let has_shell = state.as_ref().is_some_and(term::Terminal::running);
-        let can_start = self.view.shell.connected && session.is_some();
+        let can_start = match &run {
+            Some(_) => self.can_run_commands(),
+            None => self.view.shell.connected && session.is_some(),
+        };
         let title = session
             .as_ref()
             .map(|s| self.session_title(s))
@@ -992,22 +1116,27 @@ impl Workspace {
                     .size(px(icon_size::LG))
                     .text_color(rgb(p.accent)),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(scale::META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Terminal"),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(200.))
-                    .truncate()
-                    .text_size(px(scale::META))
-                    .text_color(rgb(p.muted))
-                    .child(title),
-            )
+            .map(|d| {
+                if !runs.is_empty() {
+                    return d.child(self.render_terminal_tabs(run.as_ref(), &runs, cx));
+                }
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(scale::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Terminal"),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(200.))
+                        .truncate()
+                        .text_size(px(scale::META))
+                        .text_color(rgb(p.muted))
+                        .child(title),
+                )
+            })
             .children(machine.map(|machine| {
                 div()
                     .debug_selector(|| "terminal-machine".into())
@@ -1055,7 +1184,11 @@ impl Workspace {
             .child(
                 self.icon_button(
                     "terminal-restart",
-                    "End this shell and start a new one",
+                    if run.is_some() {
+                        "Stop this command and run it again"
+                    } else {
+                        "End this shell and start a new one"
+                    },
                     IconName::Redo,
                     can_start && state.is_some(),
                 )
@@ -1136,25 +1269,44 @@ impl Workspace {
                 .bg(rgb(p.code_block))
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
-                .child(if state.as_ref().is_some_and(|t| t.status == Status::Exited) {
+                .child(if run.is_some() {
+                    if state.is_some() {
+                        "This command’s terminal has ended."
+                    } else {
+                        "Starting…"
+                    }
+                } else if state.as_ref().is_some_and(|t| t.status == Status::Exited) {
                     "The shell exited. Start a new one in this session’s folder."
                 } else {
                     "This session has no terminal yet. Start a shell in its folder, on its machine."
                 })
-                .child(
-                    self.primary_button("terminal-start", "Start terminal", can_start)
+                .when(run.is_none() || state.is_some(), |d| {
+                    d.child(
+                        self.primary_button(
+                            "terminal-start",
+                            if run.is_some() {
+                                "Run again"
+                            } else {
+                                "Start terminal"
+                            },
+                            can_start,
+                        )
                         .debug_selector(|| "terminal-start".into())
                         .when(can_start, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(session) = this.selected_session().cloned() {
+                                if let Some(run) = &run {
+                                    this.run_in_chat(run, window, cx);
+                                } else if let Some(session) = this.selected_session().cloned() {
                                     this.start_terminal(session.id.as_str(), &session.folder(), cx);
-                                    if let Some(view) = this.terminal.views.get(session.id.as_str()) {
+                                    if let Some(view) = this.terminal.views.get(session.id.as_str())
+                                    {
                                         view.read(cx).focus(window);
                                     }
                                 }
                             }))
                         }),
-                )
+                    )
+                })
                 .into_any_element(),
         };
         Some(
@@ -1227,6 +1379,7 @@ impl Workspace {
             .iter()
             .find(|s| s.id == agent)
             .map(|s| self.session_title(s))
+            .or_else(|| term::SavedRun::of(agent.as_str()).map(|run| self.run_title(&run)))
             .unwrap_or_else(|| "Terminal".into());
         let workspace = cx.entity();
         let main = window.window_handle();
@@ -1461,6 +1614,7 @@ impl Workspace {
         }
         self.terminal.open = true;
         self.terminal.agent = Some(agent.as_str().into());
+        self.terminal.run_for = None;
         self.screen = Screen::Conversation;
         if let Some(view) = self.terminal.views.get(&agent) {
             view.read(cx).focus(window);
@@ -1483,6 +1637,12 @@ impl Workspace {
                 let _ = self
                     .controller
                     .command(Command::Terminal(term::Command::Close { agent }));
+            } else if !self.terminal.open
+                || self.terminal.agent.as_ref().map(|key| key.as_str()) != Some(agent.as_str())
+            {
+                let _ = self
+                    .controller
+                    .command(Command::Terminal(term::Command::Hide { agent }));
             }
         }
     }
@@ -1514,6 +1674,7 @@ impl Render for TerminalWindow {
             .map(|t| {
                 (
                     match t.status {
+                        Status::Live if term::SavedRun::of(&self.agent).is_some() => "Open",
                         Status::Live => "Running",
                         Status::Exited if term::one_off(&self.agent) => {
                             "Finished — close this window"
