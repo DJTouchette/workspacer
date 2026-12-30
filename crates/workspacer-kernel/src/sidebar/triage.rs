@@ -40,6 +40,9 @@ pub enum Triage {
 pub struct TriageSet {
     /// The document's version.
     pub version: i64,
+    /// The hub keeps marks for the sessions of linked machines too, keyed
+    /// `hub:<peer>/<id>`. One up to 0.171 does not.
+    pub linked: bool,
     /// Root → its pin.
     pub pinned: BTreeMap<SessionId, Pin>,
     /// Root → until when it is set aside.

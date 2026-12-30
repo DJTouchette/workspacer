@@ -265,6 +265,64 @@ async fn a_linked_machine_is_read_only_for_a_client_that_looks() {
     shutdown(remote).await;
 }
 
+/// A linked machine's session is pinned and set aside in this hub's list, and
+/// comes back when it asks, whether or not anybody looks.
+#[tokio::test]
+async fn a_linked_machines_session_is_placed_here_and_comes_back_when_it_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Linked::default();
+    let kid = |mode| {
+        let mut row = row("kid", Some("lead"), mode);
+        row["pendingApproval"] = Value::Null;
+        row
+    };
+    machine.holds(vec![row("lead", None, "input"), kid("responding")]);
+    let (remote, hub, client) = machine.linked(dir.path()).await;
+    let lead = || json!({"sessionId":"hub:box/lead"});
+    let section = |doc: &Value| doc["sections"][0]["id"].clone();
+    let doc = sidebar(&client, |doc| doc["rows"].get("lead").is_some()).await;
+    let offers = doc["rows"]["lead"]["menu"].as_array().unwrap();
+    assert!(offers.contains(&json!("done")) && offers.contains(&json!("pin")));
+
+    client.call("sessionTriage.pin", lead()).await.unwrap();
+    sidebar(&client, |doc| section(doc) == "pinned").await;
+    client.call("sessionTriage.unpin", lead()).await.unwrap();
+    client.call("sessionTriage.done", lead()).await.unwrap();
+    sidebar(&client, |doc| section(doc) == "done").await;
+
+    // Its worker asks, which only a read after a loss says.
+    let mut asks = kid("input");
+    asks["pendingApproval"] = json!({"toolName":"Bash"});
+    machine.holds(vec![row("lead", None, "input"), asks.clone()]);
+    lost_events(&hub).await;
+    sidebar(&client, |doc| section(doc) == "open").await;
+
+    // And the same when an event says it.
+    machine.holds(vec![row("lead", None, "input"), kid("responding")]);
+    lost_events(&hub).await;
+    sidebar(&client, |doc| doc["rows"]["kid"]["working"] == true).await;
+    client.call("sessionTriage.done", lead()).await.unwrap();
+    sidebar(&client, |doc| section(doc) == "done").await;
+    let event = Event::new("sessions.snapshot", "brain", asks);
+    remote.handle().publish_wait(event).await.unwrap();
+    sidebar(&client, |doc| section(doc) == "open").await;
+
+    // And when a worker started during the loss asks.
+    machine.holds(vec![row("lead", None, "input")]);
+    lost_events(&hub).await;
+    sidebar(&client, |doc| doc["rows"].get("kid").is_none()).await;
+    client.call("sessionTriage.done", lead()).await.unwrap();
+    sidebar(&client, |doc| section(doc) == "done").await;
+    let mut new = row("new", Some("lead"), "input");
+    new["pendingApproval"] = json!({"toolName":"Bash"});
+    machine.holds(vec![new, row("lead", None, "input")]);
+    lost_events(&hub).await;
+    sidebar(&client, |doc| section(doc) == "open").await;
+    drop(client);
+    shutdown(hub).await;
+    shutdown(remote).await;
+}
+
 /// The native app draws its own list and never reads this one, but clears
 /// through it: the clear is judged by rows that must be read first.
 #[tokio::test]

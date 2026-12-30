@@ -310,6 +310,13 @@ impl Fleet {
         }
     }
 
+    /// Read `names` again where the last read got no answer.
+    fn unanswered_due(&mut self, names: &BTreeSet<String>) {
+        for (_, read) in self.reads.iter_mut().filter(|(n, _)| names.contains(*n)) {
+            read.due |= !read.running && read.at.is_none();
+        }
+    }
+
     /// Events were lost: any fleet may have moved unseen, one being read now
     /// too.
     fn all_due(&mut self) {
@@ -318,12 +325,17 @@ impl Fleet {
     }
 
     /// The reads to start now, each with the hashes it names.
-    fn start(&mut self, wanted: bool) -> Vec<(String, BTreeMap<String, String>)> {
+    fn start(
+        &mut self,
+        wanted: bool,
+        aside: &BTreeSet<String>,
+    ) -> Vec<(String, BTreeMap<String, String>)> {
         let hosts = &self.hosts;
         self.reads
             .iter_mut()
             .filter(|(name, read)| {
-                read.due && !read.running && (wanted || read.asked) && reachable(hosts, name)
+                let needed = wanted || read.asked || aside.contains(*name);
+                read.due && !read.running && needed && reachable(hosts, name)
             })
             .map(|(name, read)| {
                 (read.due, read.asked, read.running) = (false, false, true);
@@ -687,11 +699,54 @@ impl Sidebar {
                 .map(|session| self.outgrown(session))
                 .unwrap_or_default()
         };
+        if let Some(row) = host.and_then(|host| Self::triage_row(host, row)) {
+            self.triage.observe(&row);
+        }
         if !lifted.is_empty()
             && let Err(error) = self.shared.lift(&lifted)
         {
             eprintln!("sidebar: could not bring a cleared child back: {error}");
         }
+    }
+
+    /// A linked machine's row, for the pins, Later and Done kept here.
+    fn triage_row(host: &str, row: &Value) -> Option<Value> {
+        let key = |id: &str| session_key(Some(host), id);
+        let mut told = row.clone();
+        let id = key(session_seen::row_id(row)?);
+        let parent = super::row::SessionRow::new(row).parent().map(key);
+        let fields = told.as_object_mut()?;
+        for name in ["session_id", "id", "parent_session_id"] {
+            fields.remove(name);
+        }
+        fields.insert("sessionId".into(), json!(id));
+        fields.insert("parentSessionId".into(), json!(parent));
+        Some(told)
+    }
+
+    /// A linked machine's answer, for the same marks. Called before
+    /// [`Fleet::answered`] takes what events said meanwhile.
+    fn triage_fleet(&self, host: &str, listed: &Listed) {
+        let since = match self.fleet.lock().unwrap().reads.get(host) {
+            Some(read) => read.since.clone(),
+            // Unlinked while it answered.
+            None => return,
+        };
+        let told = |rows: &[Value]| -> Vec<Value> {
+            rows.iter()
+                .filter_map(|row| Self::triage_row(host, row))
+                .collect()
+        };
+        self.triage.read(&session_triage::PeerFleet {
+            peer: host,
+            rows: told(&listed.rows),
+            same: listed
+                .same
+                .iter()
+                .map(|id| session_key(Some(host), id))
+                .collect(),
+            since: told(&since),
+        });
     }
 
     /// Start the reads that are due and that somebody needs. The machines
@@ -709,7 +764,8 @@ impl Sidebar {
             }
         }
         let wanted = self.wanted();
-        let reads = self.fleet.lock().unwrap().start(wanted);
+        let aside = self.triage.peers_set_aside();
+        let reads = self.fleet.lock().unwrap().start(wanted, &aside);
         for (name, known) in reads {
             let (client, answers) = (client.clone(), answers.clone());
             tokio::spawn(async move {
@@ -759,6 +815,9 @@ impl Sidebar {
                 }
                 Some((name, listed)) = answered.recv() => {
                     let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
+                    if name != OWN && let Some(listed) = &listed {
+                        sidebar.triage_fleet(&name, listed);
+                    }
                     let changed = sidebar.fleet.lock().unwrap().answered(&name, listed);
                     if changed && name == OWN {
                         sidebar.ready.send_replace(true);
@@ -773,7 +832,9 @@ impl Sidebar {
                 _ = reseed.tick() => {
                     let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
                     let wanted = sidebar.wanted();
+                    let aside = sidebar.triage.peers_set_aside();
                     let mut fleet = sidebar.fleet.lock().unwrap();
+                    fleet.unanswered_due(&aside);
                     if wanted {
                         fleet.hosts_due = true;
                         fleet.older_due(Duration::ZERO);

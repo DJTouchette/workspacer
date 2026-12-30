@@ -131,6 +131,7 @@ pub fn triage_set(value: &Value) -> Result<TriageSet> {
     };
     Ok(TriageSet {
         version: value["version"].as_i64().unwrap_or(0),
+        linked: value["linked"] == true,
         pinned: entries("pinned")
             .filter(|(_, entry)| entry.is_object())
             .map(|(id, entry)| {

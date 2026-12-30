@@ -282,6 +282,22 @@ check('sending into a Later lineage leaves it set aside', callsOf('sessionTriage
 await Promise.all([act.send('r3', 'nothing marked'), settle(200)]);
 check('sending into an unmarked lineage writes nothing', callsOf('sessionTriage.restore').length === n);
 
+// A linked machine's session is kept here under `hub:<machine>/<id>`, by a hub
+// that says it can.
+event('sessions.snapshot', { sessionId: 'far', label: 'Far', mode: 'idle' }, 'laptop');
+event('sessions.snapshot', { sessionId: 'farkid', parentSessionId: 'far', label: 'Far kid', mode: 'idle' }, 'laptop');
+await settle(10);
+const FAR = 'hub:laptop/far', farRow = { root: 'far', host: 'laptop' };
+check('a linked row is kept by its machine and id', S.triageKey('far') === FAR && B.rootKey(farRow) === FAR && B.rootKey({ root: 'r1' }) === 'r1');
+check('one of another paired machine is not this hub\'s', B.rootKey({ root: 'far', at: 'other' }) === '');
+check('a hub that does not say so is asked nothing', !S.canTriage(FAR) && S.canTriage('r1'));
+doc = { ...empty(), version: 60, linked: true, done: { [FAR]: { at: t(10) } } };
+await Promise.all([S.loadTriage(), settle()]);
+check('one that does may be', S.canTriage(FAR) && S.canTriage('r1'));
+n = callsOf('sessionTriage.restore').length;
+await Promise.all([act.send('farkid', 'go on'), settle(200)]);
+check('sending into it brings its lineage back', callsOf('sessionTriage.restore').slice(n).map((c) => c.params.sessionId).join() === FAR);
+
 // A message to the assistant the hub started afresh goes to the new
 // conversation; the reply says where, and the client follows it.
 reply('sessions.sendMessage', (params) => (params.sessionId === 'lk-old' ? { ok: true, sessionId: 'lk-new', redirected: true } : { ok: true }));

@@ -3,7 +3,7 @@
 // this runs them, and leaves out what this token may not do.
 import { can, isOperator, call, linkFor } from '../bus.js';
 import { canTriage, pinRoot, unpinRoot, doneRoot, restoreRoot, laterRoot, movePin, qualify } from '../store.js';
-import { menuWords, rowOf, listedPins, clearChildren, laterUntil, untilLabel } from '../sidebar.js';
+import { menuWords, rowOf, rootKey, listedPins, clearChildren, laterUntil, untilLabel } from '../sidebar.js';
 import * as act from '../actions.js';
 import { esc, ic, copyText, errText } from '../util.js';
 import { notice, sheet } from '../ui.js';
@@ -13,8 +13,8 @@ const TRIAGE = { pin: 'pin', unpin: 'unpin', 'move-up': 'reorder', 'move-down': 
 /** Whether this phone can do `item` for the row now. */
 function offered(item, row) {
   const { at } = row, up = linkFor(at).connected;
-  if (item.startsWith('later-')) return canTriage(row.root, 'sessionTriage.later') && laterUntil(item) !== undefined;
-  if (TRIAGE[item]) return canTriage(row.root, 'sessionTriage.' + TRIAGE[item]);
+  if (item.startsWith('later-')) return canTriage(rootKey(row), 'sessionTriage.later') && laterUntil(item) !== undefined;
+  if (TRIAGE[item]) return canTriage(rootKey(row), 'sessionTriage.' + TRIAGE[item]);
   switch (item) {
     case 'open': case 'filter-project': case 'copy-folder': case 'copy-id': return true;
     case 'rename': return up && isOperator(at) && can('sessions.rename', at);
@@ -61,7 +61,7 @@ export function openSessionMenu(id, ctx) {
 export async function runItem(id, item, ctx) {
   const row = rowOf(id);
   if (!row) return;
-  const root = row.root;
+  const root = rootKey(row);
   const say = (err, what, done = '') => { if (err) notice(`Could not ${what}: ${err}`, 'error'); else if (done) notice(done); };
   if (item.startsWith('later-')) {
     const until = laterUntil(item);

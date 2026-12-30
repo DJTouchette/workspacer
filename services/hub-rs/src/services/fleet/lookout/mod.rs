@@ -1715,7 +1715,8 @@ impl Lookout {
         if id == record.session_id {
             bail!("lookout.triage: the Lookout does not triage its own session");
         }
-        if !self.knows(triage, id) {
+        // A linked machine's session is the user's to place, not the Lookout's.
+        if session_triage::of_peer(id) || !self.knows(triage, id) {
             bail!("lookout.triage: no session {id} on this hub");
         }
         let walked = triage.root(id);

@@ -325,7 +325,7 @@ middle of a turn too. The hub keeps one time per session for that
 
 The sidebar (native and `/m-next`) lets the user decide where a lineage sits. The hub keeps that as shared view state in
 `session-triage.json`:
-`{version, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
+`{version, linked, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
 keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
 
 - **Set by any client.** `sessionTriage.pin`, `.unpin`, `.reorder`, `.later`,
@@ -340,7 +340,9 @@ keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
   failed or was cut off since, brings back the lineage's Later and Done (a
   paired worker's proxy does not carry how its turn ended, so its failure
   reaches its manager only). A client restores Done when the user sends a
-  message into the lineage. Peer rows never touch it.
+  message into the lineage.
+- **A linked machine's sessions** are keyed `hub:<peer>/<id>`: the marks say
+  where they sit in this hub's list, and that machine is not told of them.
 - **Dropped with the session.** Archive, cleanup and forget remove a session's
   triage entries; undoing an archive does not restore them.
 - **Rendering.** Native and `/m-next`.

@@ -1767,6 +1767,13 @@ fn the_lookout_triages_only_sessions_this_hub_has() {
     lookout
         .triage(&me, act("pin", "typo", Some("lookout-1")))
         .unwrap();
+    // A linked machine's session is followed too, but is the user's to place.
+    triage.observe(&json!({"sessionId": "hub:desk/s", "mode": "idle"}));
+    for action in ["pin", "done"] {
+        lookout
+            .triage(&me, act(action, "hub:desk/s", Some("lookout-1")))
+            .unwrap_err();
+    }
 }
 
 #[test]

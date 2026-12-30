@@ -1793,7 +1793,7 @@ impl Workspace {
                                 // done button, and who placed it.
                                 let root_id = this.view.sessions.roster[root].id.to_string();
                                 let (time_label, triage_tag, can_done) =
-                                    this.row_triage(&root_id, depth, time, host.is_some());
+                                    this.row_triage(&root_id, depth, time);
                                 let now = cache::now();
                                 let cold = cache::cold(session, now)
                                     .map(|cold| cache::marker_tooltip(cold, now));

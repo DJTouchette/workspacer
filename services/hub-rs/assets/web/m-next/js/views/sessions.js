@@ -9,7 +9,7 @@ import {
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
-  sidebar, hosts, rowOf, shownList, clearChildren, ageLabel, untilLabel, DONE_PAGE, DONE_MORE, MARKS, markOf,
+  sidebar, hosts, rowOf, rootKey, shownList, clearChildren, ageLabel, untilLabel, DONE_PAGE, DONE_MORE, MARKS, markOf,
   tidyOffer, tidyUndo, runTidy, dismissTidy, undoTidy, movedText,
 } from '../sidebar.js';
 import { projectList, sameDir } from '../projects.js';
@@ -100,7 +100,7 @@ function sessionRow(r, now) {
   // The sidebar's hover buttons, in its order.
   const acts = [];
   if (row.clearChildren && can('sidebar.clear', at)) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);
-  if (root && row.menu.includes('done') && canTriage(row.root, 'sessionTriage.done')) acts.push(`<button class="tdone" data-tdone="${esc(row.root)}">${ic('circle-check', 's18')}Done</button>`);
+  if (root && row.menu.includes('done') && canTriage(rootKey(row), 'sessionTriage.done')) acts.push(`<button class="tdone" data-tdone="${esc(rootKey(row))}">${ic('circle-check', 's18')}Done</button>`);
   if (row.clear) { if (can('sidebar.clear', at)) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify([row.clear]))}">${ic('eye-off', 's18')}Clear</button>`); }
   else if (row.menu.includes('archive') && can('sessionArchive.set', at)) acts.push(`<button class="arch" data-archive="${esc(id)}">${ic('inbox', 's18')}Archive</button>`);
   const said = [row.title, word, row.why, tag, machines.size && where].filter(Boolean).join(', ');

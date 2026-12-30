@@ -162,9 +162,6 @@ impl Workspace {
     /// hub itself does so only when it needs them). Later stays: "keep going,
     /// I'll look tomorrow" is a reason to write, not to bring it back.
     pub(in crate::ui) fn user_sent_to(&mut self, session: &str, cx: &mut Context<Self>) {
-        if wks_native::topology::federation::host_of(session).is_some() {
-            return;
-        }
         let sessions = &self.view.sessions.roster;
         let Some(ix) = sessions.iter().position(|s| s.id == session) else {
             return;
@@ -212,6 +209,19 @@ impl Workspace {
                 .may_call(wks_native::kernel::methods::SESSION_TRIAGE_DONE)
     }
 
+    /// Whether the lineage of `root` can be pinned, set aside or done here: a
+    /// linked machine's, only where this hub keeps marks for those.
+    pub(in crate::ui) fn may_triage(&self, root: &str) -> bool {
+        let remote = wks_native::topology::federation::host_of(root).is_some();
+        self.triage_available()
+            && (!remote
+                || self
+                    .view
+                    .sessions
+                    .triage_set()
+                    .is_some_and(|set| set.linked))
+    }
+
     /// `root`'s triage state now, if the hub's document has one.
     pub(in crate::ui) fn triage_state(&self, root: &str) -> Option<Triage> {
         self.view
@@ -246,7 +256,6 @@ impl Workspace {
         root: &str,
         depth: usize,
         time: Option<RowTime>,
-        remote: bool,
     ) -> (Option<String>, Option<String>, bool) {
         let now = chrono::Local::now();
         let twelve = self.settings.twelve_hour_clock;
@@ -264,10 +273,8 @@ impl Workspace {
                 false => lookout_tag(&self.assistant_name()),
             }
         });
-        let can_done = depth == 0
-            && !remote
-            && self.triage_available()
-            && !matches!(state, Some(Triage::Done(_)));
+        let can_done =
+            depth == 0 && self.may_triage(root) && !matches!(state, Some(Triage::Done(_)));
         (label, tag, can_done)
     }
 

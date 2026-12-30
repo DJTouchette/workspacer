@@ -120,6 +120,7 @@ This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
 ```jsonc
 {
   "version": 42,
+  "linked": true, // a linked machine's session may be a key (see Federation)
   "pinned":     { "<rootId>": { "order": 0, "at": 1765000000000 } },
   "later":      { "<rootId>": { "until": 1765100000000, "at": 1765000000000 } }, // until null: by hand
   "done":       { "<rootId>": { "at": 1765000000000, "by": "lookout", "reason": "…" } },
@@ -153,10 +154,16 @@ Done > Pinned.
   order depends on the document it holds. The single-root calls are
   idempotent.
 - Bounded like `sessionSeen`: 10k entries per map, oldest first; 1,000 pins.
-- Federation: **each hub triages its own Sessions.** Rows a Peer republishes
-  never touch local triage, and native offers no triage on a Peer's Sessions,
-  as it already does for archive. Triage of a Peer's Sessions from here
-  would need `hub:` ids accepted on both sides; that is not built.
+- Federation: **a hub's triage says where rows sit in that hub's own list.**
+  A Peer's Session is pinned, set aside and done there too, under
+  `hub:<peer>/<id>`, as its *looked at up to* mark is. The Peer is not told:
+  its own list keeps the row where it was, and an older Peer works as well as
+  a new one. The hub watches the Peer's rows and brings a lineage back by the
+  same rules; while one is Later or Done it reads the Peer's fleet after a
+  lost link even if nobody looks, and asks again each minute until it answers. The document says `linked: true` where this
+  works, so a newer client offers nothing on an older hub. A Peer's Session is
+  never moved in bulk, by the Lookout, or by a merge, and its marks reach
+  neither Lookout. Archive stays with the hub that has the Session.
 - Naming: the remote authorization tier is also called "triage" (approve,
   deny, mark seen from a phone). The `sessionTriage.*` mutations belong in
   that tier, so the shared word fits.
@@ -1356,7 +1363,9 @@ Triage:
 - `/m-next` draws the list the hub works out (`docs/session-roster.md` §9), so
   it matches native. It can start a Lookout only with an operator token
   (`lookout.open`).
-- A Peer's Sessions cannot be triaged from this hub (see Federation above).
+- A Peer's Session marked Done here is not Done in the Peer's own list, nor
+  the other way round (see Federation above). A Peer that archives or forgets
+  a Session does not drop the mark for it here.
 - Moving a pin while a filter hides other pins puts the hidden pins after
   the visible ones.
 - A queued pin move waits for its reply; if a reconnect swallows that reply

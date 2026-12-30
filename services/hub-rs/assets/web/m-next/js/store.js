@@ -695,7 +695,7 @@ function applyTriage(doc, force) {
   if (!doc || typeof doc !== 'object' || typeof doc.version !== 'number') return false;
   if (!force && triage && triage.version >= doc.version) return false;
   // Tolerant: a missing or malformed map is an empty one.
-  triage = { version: doc.version, pinned: obj(doc.pinned), later: obj(doc.later), done: obj(doc.done), resurfaced: obj(doc.resurfaced) };
+  triage = { version: doc.version, linked: doc.linked === true, pinned: obj(doc.pinned), later: obj(doc.later), done: obj(doc.done), resurfaced: obj(doc.resurfaced) };
   triageSupported = true;
   return true;
 }
@@ -743,10 +743,18 @@ export function ancestry(id) {
   if (!chain.length && id) chain.push(id);
   return chain;
 }
-/** May this connection change triage on `id`: this hub's own session, a hub
- *  that keeps triage, and the method in this token's tier. */
-export const canTriage = (id, method = 'sessionTriage.done') =>
-  !!triage && !!id && !sessionHub.has(id) && bus.connected && can(method);
+/** What this page's hub keeps the marks of `id` under (`sidebar.js` rootKey
+ *  says it of a row): a session of a machine linked to it by that machine too;
+ *  '' for one of another machine the phone is paired with, whose own hub keeps
+ *  them. */
+export function triageKey(id) {
+  const hub = sessionHub.get(id);
+  return !hub ? id : machineKey(hub) ? '' : `hub:${hub}/${id}`;
+}
+/** May this connection change triage on what is kept under `key`: a hub that
+ *  keeps it for that session, and the method in this token's tier. */
+export const canTriage = (key, method = 'sessionTriage.done') =>
+  !!triage && !!key && (triage.linked || !key.startsWith('hub:')) && bus.connected && can(method);
 
 const conflict = (e) => /sessionTriage: version conflict/.test(errText(e));
 /** Send one change. `build(doc)` makes its params from the document held
@@ -802,10 +810,10 @@ export function movePin(root, step, listed = () => true) {
  *  not a reason to bring it back. The session and every held ancestor are
  *  checked, so a filter hiding an ancestor never leaves its mark in place. */
 export async function restoreOnSend(id) {
-  if (!id || sessionHub.has(id) || !triage || !can('sessionTriage.restore')) return '';
+  if (!canTriage(triageKey(id), 'sessionTriage.restore')) return '';
   const now = Date.now();
   const set = (x) => { const l = obj(triage.later[x]), until = finite(l.until); return triage.later[x] && (until === null || until > now); };
-  const marked = ancestry(id).filter((x) => triage.done[x] && !set(x));
+  const marked = ancestry(id).map(triageKey).filter((x) => triage.done[x] && !set(x));
   let err = '';
   for (const x of marked) err = (await restoreRoot(x)) || err;
   return err;
