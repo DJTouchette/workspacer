@@ -262,6 +262,8 @@ mod tests {
             "displaced_pending",
             "rested_at",
             "replaying",
+            "reading_back",
+            "compact_asked",
             "turn_continues",
             "card_opened",
             "turn",

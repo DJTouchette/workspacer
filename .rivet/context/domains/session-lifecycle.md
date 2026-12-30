@@ -748,11 +748,14 @@ writers. Order a list by this and not by `updated_at`, which moves with every
 bit of output and makes working rows swap places. The `sessions.surfaced_at`
 column keeps it across a restart.
 
-- Anything that reads a session's past through the live paths (a reattach, a
-  tailer's first pass) must hold a `SessionStore::replaying` answer while it
-  does. Without one, every row jumps to the top after a restart.
-- `SessionStart` with `source: "compact"` arrives in the middle of a turn and
-  reads as its end; `apply` keeps it from surfacing the row.
+- Anything that reads a session's past through the live paths must say so, or
+  every row jumps to the top after a restart: a reattach holds a
+  `SessionStore::replaying` answer, and a tailer that reads its file from the
+  start holds `SessionStore::reading_back`, which dates what it reads by each
+  entry's own timestamp.
+- `SessionStart` with `source: "compact"` arrives in the middle of a turn that
+  goes on: `apply` leaves the mode alone unless the compaction was asked for
+  (`PreCompact`'s `trigger: "manual"`).
 
 ## Silent and deaf agents
 

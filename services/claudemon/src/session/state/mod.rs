@@ -296,8 +296,17 @@ pub struct SessionState {
     /// happens now, so it moves [`Self::surfaced_at`] nowhere.
     #[serde(skip)]
     pub(crate) replaying: bool,
+    /// When the entry being read back from the session's own file was written
+    /// (epoch ms; 0 when it does not say). Set only while a tailer reads what
+    /// the file held before it came (`SessionStore::reading_back`).
+    #[serde(skip)]
+    pub(crate) reading_back: Option<i64>,
+    /// The compaction under way was asked for (`/compact`), so the prompt
+    /// comes back after it. An automatic one goes on with its turn.
+    #[serde(skip)]
+    compact_asked: bool,
     /// The turn seen to begin next has been running all along: the engine
-    /// restarted beneath it, or it compacted midway.
+    /// restarted beneath it.
     #[serde(skip)]
     pub(crate) turn_continues: bool,
     /// The card just parked is not the one that was up.
@@ -475,6 +484,8 @@ impl SessionState {
             last_turn: None,
             surfaced_at: None,
             replaying: false,
+            reading_back: None,
+            compact_asked: false,
             turn_continues: false,
             card_opened: false,
             quiet_since: None,
@@ -873,10 +884,20 @@ impl SessionState {
     }
 
     /// Something happened now that somebody follows.
-    fn surface(&mut self, at: i64) {
-        if !self.replaying {
-            self.surfaced_at = Some(at);
+    fn surface(&mut self) {
+        match self.reading_back {
+            Some(0) => {}
+            Some(then) => self.surfaced_at = self.surfaced_at.max(Some(then)),
+            None if self.replaying => {}
+            None => self.surfaced_at = Some(now_ms()),
         }
+    }
+
+    /// When what is being noted happened (epoch ms).
+    fn happened_at(&self) -> i64 {
+        self.reading_back
+            .filter(|then| *then > 0)
+            .unwrap_or_else(now_ms)
     }
 
     /// The mode was `before` and may have changed: note a turn's start or
@@ -885,15 +906,16 @@ impl SessionState {
         if std::mem::take(&mut self.card_opened)
             && matches!(self.mode, SessionMode::Approval | SessionMode::Question)
         {
-            self.surface(now_ms());
+            self.surface();
         }
         let worked = super::checkpoints::is_working(before);
         if !worked {
             if super::checkpoints::is_working(self.mode) {
                 self.last_turn = None;
                 self.turn = TurnFacts::default();
-                if self.replaying || !std::mem::take(&mut self.turn_continues) {
-                    self.surface(now_ms());
+                let past = self.replaying || self.reading_back.is_some();
+                if past || !std::mem::take(&mut self.turn_continues) {
+                    self.surface();
                 }
             }
             return;
@@ -903,8 +925,8 @@ impl SessionState {
         }
         self.quiet_since = None;
         self.interrupt_unanswered = None;
-        let now = now_ms();
-        self.surface(now);
+        let now = self.happened_at();
+        self.surface();
         if self.mode == SessionMode::Input {
             self.rested_at = Some(now);
         }
@@ -949,7 +971,7 @@ impl SessionState {
     /// one before it is over, even if the prompt came back only just now.
     pub(crate) fn note_message(&mut self) {
         self.provider_status.prompt_suggestion = None;
-        self.surface(now_ms());
+        self.surface();
         self.turn_continues &= self.replaying;
         if self.mode == SessionMode::Input {
             self.previous_turn_ended_at = self.rested_at.take().or(self.previous_turn_ended_at);
@@ -958,18 +980,8 @@ impl SessionState {
 
     pub fn apply(&mut self, event: &HookEvent) {
         let before = self.mode;
-        // Compacting restarts the CLI's session, in the middle of a turn if
-        // need be: nothing ended, and nothing new begins after it.
-        let compacted = event.event == "SessionStart"
-            && event.payload.get("source").and_then(Value::as_str) == Some("compact")
-            && super::checkpoints::is_working(before);
-        let surfaced = self.surfaced_at;
         self.apply_event(event);
         self.note_rest(before);
-        if compacted {
-            self.surfaced_at = surfaced;
-            self.turn_continues = true;
-        }
     }
 
     fn apply_event(&mut self, event: &HookEvent) {
@@ -1005,6 +1017,12 @@ impl SessionState {
         };
 
         match kind {
+            // Compacting restarts the CLI's session in the middle of a turn,
+            // which goes on after it.
+            HookEventKind::SessionStart
+                if event.payload.get("source").and_then(Value::as_str) == Some("compact")
+                    && super::checkpoints::is_working(self.mode)
+                    && !self.compact_asked => {}
             HookEventKind::SessionStart => {
                 self.mode = SessionMode::Input;
                 self.clear_pending();
@@ -1160,6 +1178,8 @@ impl SessionState {
             // event so clients can badge a recently-compacted / churning session.
             HookEventKind::PreCompact => {
                 self.compacting = true;
+                self.compact_asked =
+                    event.payload.get("trigger").and_then(Value::as_str) == Some("manual");
                 if self.mode != SessionMode::Approval && self.mode != SessionMode::Question {
                     self.mode = SessionMode::Responding;
                 }

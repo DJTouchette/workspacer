@@ -213,10 +213,17 @@ impl SessionStore {
                     st.started_at = t;
                 }
                 // A row from before it was recorded: its last turn's end, or
-                // the last sign of life of a session that was used.
+                // the last sign of life of a session that was used. An older
+                // engine that ran since kept only the former up to date.
                 let used = s.user_prompt_count > 0 || s.conversation_on_record;
+                let ended = s
+                    .last_turn
+                    .as_ref()
+                    .filter(|turn| turn.outcome != TurnOutcome::Interrupted)
+                    .map(|turn| turn.at);
                 st.surfaced_at = s
                     .surfaced_at
+                    .map(|at| at.max(ended.unwrap_or(at)))
                     .or(s.last_turn.as_ref().map(|turn| turn.at))
                     .or(used.then(|| s.last_event_at.saturating_mul(1000)))
                     .filter(|at| *at > 0);
@@ -400,8 +407,7 @@ impl SessionStore {
 
     /// The session's past is about to be read back through the live paths.
     /// Until the answer is dropped, nothing in it counts as happening now.
-    /// `reattached`: its process ran on while the engine was down.
-    pub(crate) fn replaying(&self, session_id: &str, reattached: bool) -> Replay {
+    pub(crate) fn replaying(&self, session_id: &str) -> Replay {
         let recorded = self.states.get_mut(session_id).and_then(|mut entry| {
             entry.replaying = true;
             entry.last_turn.clone()
@@ -410,7 +416,6 @@ impl SessionStore {
             store: self.clone(),
             session_id: session_id.to_owned(),
             recorded,
-            reattached,
         }
     }
 
@@ -418,21 +423,21 @@ impl SessionStore {
     /// the end already on `recorded`, put it back: the time it had tells what
     /// was decided about it since from what was not. Another end happened
     /// while nobody watched, which is news.
-    fn replayed(&self, session_id: &str, recorded: Option<TurnEnd>, reattached: bool) {
+    fn replayed(&self, session_id: &str, recorded: Option<TurnEnd>) {
         let state = {
             let Some(mut entry) = self.states.get_mut(session_id) else {
                 return;
             };
             entry.replaying = false;
+            // Its file is being read back meanwhile, which says more.
+            if entry.reading_back.is_some() {
+                return;
+            }
             let works = crate::session::checkpoints::is_working(entry.mode);
             let ran = recorded
                 .as_ref()
                 .is_some_and(|turn| turn.outcome == TurnOutcome::Interrupted);
-            if works {
-                entry.turn_continues = false;
-            } else if reattached {
-                entry.turn_continues = ran;
-            }
+            entry.turn_continues = ran && !works;
             let before = (entry.surfaced_at, entry.last_turn.clone());
             let now = crate::session::prompt_cache::now_ms();
             match (recorded, entry.last_turn.clone()) {
@@ -463,6 +468,22 @@ impl SessionStore {
             event: "Reattach".to_string(),
             state,
         });
+    }
+
+    /// What the session's own file held before a tailer came to it is about to
+    /// be read back through the live paths. Until the answer is dropped,
+    /// everything counts as happening when its entry was written
+    /// ([`ReadBack::entry`]).
+    pub(crate) fn reading_back(&self, session_id: &str) -> ReadBack {
+        let recorded = self.states.get_mut(session_id).and_then(|mut entry| {
+            entry.reading_back = Some(0);
+            entry.last_turn.clone()
+        });
+        ReadBack {
+            store: self.clone(),
+            session_id: session_id.to_owned(),
+            recorded,
+        }
     }
 
     /// Mark which transport drives this session. Set at spawn time (before the
@@ -1042,13 +1063,62 @@ pub(crate) struct Replay {
     store: SessionStore,
     session_id: String,
     recorded: Option<TurnEnd>,
-    reattached: bool,
 }
 
 impl Drop for Replay {
     fn drop(&mut self) {
         let recorded = self.recorded.take();
-        self.store
-            .replayed(&self.session_id, recorded, self.reattached);
+        self.store.replayed(&self.session_id, recorded);
     }
 }
+
+/// A tailer reads its file's past back; see [`SessionStore::reading_back`].
+pub(crate) struct ReadBack {
+    store: SessionStore,
+    session_id: String,
+    recorded: Option<TurnEnd>,
+}
+
+impl ReadBack {
+    /// The entry read next, by its own `timestamp`.
+    pub(crate) fn entry(&self, value: &Value) {
+        let at = crate::session::prompt_cache::row_timestamp_ms(value);
+        if let Some(mut entry) = self.store.states.get_mut(&self.session_id) {
+            entry.reading_back = Some(at.unwrap_or(0).max(0));
+        }
+    }
+}
+
+impl Drop for ReadBack {
+    fn drop(&mut self) {
+        let state = {
+            let Some(mut entry) = self.store.states.get_mut(&self.session_id) else {
+                return;
+            };
+            entry.reading_back = None;
+            // The file said whether its turn still runs.
+            entry.turn_continues = false;
+            // The end on record was seen as it happened: it knows a stop from
+            // a finish, which the file does not. (Seen a moment after its
+            // entry was written, too.) A turn cut off has no such end.
+            let known = self
+                .recorded
+                .take()
+                .filter(|turn| turn.outcome != TurnOutcome::Interrupted);
+            if let (Some(known), Some(ended)) = (known, &entry.last_turn) {
+                if ended.at <= known.at + READ_BACK_SLACK_MS {
+                    entry.last_turn = Some(known);
+                }
+            }
+            entry.clone()
+        };
+        let _ = self.store.update_tx.send(SessionUpdate {
+            session_id: self.session_id.clone(),
+            event: "Reattach".to_string(),
+            state,
+        });
+    }
+}
+
+/// The clocks of an entry and of the engine that saw it may differ this much.
+const READ_BACK_SLACK_MS: i64 = 2000;

@@ -317,13 +317,13 @@ fn a_replay_keeps_when_the_recorded_turn_ended() {
     let mut recorded = store.get("r").unwrap().last_turn.unwrap();
     recorded.at -= 3_600_000;
     store.states.get_mut("r").unwrap().last_turn = Some(recorded.clone());
-    let replay = store.replaying("r", true);
+    let replay = store.replaying("r");
     store.restore_hook_state("r", &hooks("API Error: 529"));
     assert_ne!(store.get("r").unwrap().last_turn.unwrap().at, recorded.at);
     drop(replay);
     assert_eq!(store.get("r").unwrap().last_turn, Some(recorded.clone()));
     // One that ended otherwise since is news.
-    let replay = store.replaying("r", true);
+    let replay = store.replaying("r");
     store.restore_hook_state("r", &hooks("API Error: 500"));
     drop(replay);
     assert_ne!(store.get("r").unwrap().last_turn, Some(recorded));
@@ -417,7 +417,7 @@ fn a_replayed_past_surfaces_nothing() {
 
     // It still runs its turn.
     let mut agent = on_record(TurnOutcome::Interrupted);
-    let replay = agent.store.replaying("a", true);
+    let replay = agent.store.replaying("a");
     agent.mode = SessionMode::Input;
     agent.says(vec![AgentUpdate::Busy]);
     agent.says(vec![text("One"), AgentUpdate::Idle]);
@@ -429,7 +429,7 @@ fn a_replayed_past_surfaces_nothing() {
 
     // At rest, as it was.
     let mut agent = on_record(TurnOutcome::Finished);
-    let replay = agent.store.replaying("a", false);
+    let replay = agent.store.replaying("a");
     agent.mode = SessionMode::Input;
     agent.says(vec![AgentUpdate::Busy]);
     agent.says(vec![AgentUpdate::Idle]);
@@ -439,7 +439,7 @@ fn a_replayed_past_surfaces_nothing() {
 
     // The turn it ran ended while no engine watched.
     let mut agent = on_record(TurnOutcome::Interrupted);
-    let replay = agent.store.replaying("a", true);
+    let replay = agent.store.replaying("a");
     agent.mode = SessionMode::Input;
     agent.says(vec![AgentUpdate::Busy]);
     agent.says(vec![AgentUpdate::Idle]);
@@ -448,7 +448,7 @@ fn a_replayed_past_surfaces_nothing() {
 
     // A driver with nothing to replay only learns later that it still runs.
     let mut agent = on_record(TurnOutcome::Interrupted);
-    drop(agent.store.replaying("a", true));
+    drop(agent.store.replaying("a"));
     agent.mode = SessionMode::Input;
     agent.says(vec![AgentUpdate::Busy]);
     assert_eq!(surfaced(&agent), Some(1), "the same turn");
@@ -545,6 +545,59 @@ fn compacting_mid_turn_surfaces_nothing() {
     assert!(fire("UserPromptSubmit", json!({})));
     assert!(!fire("PreCompact", json!({"trigger": "auto"})));
     assert!(!fire("SessionStart", json!({"source": "compact"})));
-    assert!(!fire("PreToolUse", json!({"tool_name": "Bash"})));
-    assert!(fire("Stop", json!({})), "its end");
+    assert!(fire("Stop", json!({})), "its end, with no tool between");
+    assert!(
+        fire("PreCompact", json!({"trigger": "manual"})),
+        "asked for"
+    );
+    assert!(fire("SessionStart", json!({"source": "compact"})));
+    assert_eq!(row.mode, SessionMode::Input, "the prompt is back");
+}
+
+/// What a session's own file held counts from when it was written.
+#[test]
+fn a_file_read_back_is_dated_by_its_entries() {
+    let entry = |at: &str| json!({"timestamp": at});
+    let ms = |at: &str| crate::session::prompt_cache::row_timestamp_ms(&entry(at)).unwrap();
+    let (asked, ended) = ("2026-07-01T00:00:00Z", "2026-07-01T00:05:00Z");
+    let read = |agent: &mut Agent| {
+        let past = agent.store.reading_back("a");
+        // The reattach's own guard may go first or last.
+        drop(agent.store.replaying("a"));
+        agent.mode = SessionMode::Input;
+        past.entry(&entry(asked));
+        agent.says(vec![AgentUpdate::Busy]);
+        past.entry(&entry(ended));
+        agent.says(vec![AgentUpdate::Idle]);
+    };
+    let at_rest = |surfaced, last_turn| {
+        let agent = Agent::working();
+        let mut row = agent.store.states.get_mut("a").unwrap();
+        row.mode = SessionMode::Input;
+        row.surfaced_at = surfaced;
+        row.last_turn = last_turn;
+        drop(row);
+        agent
+    };
+
+    // Nobody saw it end: a new session's first turn, or one the engine was
+    // down for.
+    let mut agent = at_rest(Some(ms(asked)), None);
+    agent.store.states.get_mut("a").unwrap().turn_continues = true;
+    read(&mut agent);
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(ms(ended)));
+    assert_eq!(row.last_turn.unwrap().at, ms(ended));
+    settle(&agent);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_ne!(surfaced(&agent), Some(1), "the next turn is a new one");
+
+    // Stopped by hand, which the file calls a finish.
+    let mut known = turn(TurnOutcome::Stopped).unwrap();
+    known.at = ms(ended) + 300;
+    let mut agent = at_rest(Some(known.at), Some(known.clone()));
+    read(&mut agent);
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(known.at));
+    assert_eq!(row.last_turn, Some(known));
 }

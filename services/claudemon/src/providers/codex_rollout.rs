@@ -1019,7 +1019,7 @@ async fn tail(
     }
 
     // What the rollout already holds is the past.
-    let mut history = Some(store.replaying(session_id, false));
+    let mut history = Some(store.reading_back(session_id));
     let mut offset: u64 = 0;
     // Bytes of a trailing record caught mid-write (see `drain_complete_lines`).
     let mut carry: Vec<u8> = Vec::new();
@@ -1051,6 +1051,9 @@ async fn tail(
                     continue;
                 }
                 if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                    if let Some(past) = &history {
+                        past.entry(&value);
+                    }
                     let updates = translate(&value);
                     if !updates.is_empty()
                         && !apply_for_generation(store, session_id, generation, || {

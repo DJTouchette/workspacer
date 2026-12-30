@@ -742,7 +742,7 @@ async fn tail_session_file(
     let mut offset: u64 = 0;
     let mut leftover = String::new();
     // What the file already holds is the past.
-    let mut history = Some(store.replaying(session_id, false));
+    let mut history = Some(store.reading_back(session_id));
     loop {
         if store.get(session_id).is_none() {
             break;
@@ -781,6 +781,9 @@ async fn tail_session_file(
                     continue;
                 }
                 if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                    if let Some(past) = &history {
+                        past.entry(&value);
+                    }
                     let updates = translate_session_entry(&value);
                     if !updates.is_empty() {
                         apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
