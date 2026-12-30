@@ -696,7 +696,8 @@ impl Workspace {
         self.island_motion.moving(self.island_motion.now())
     }
 
-    /// Draws every frame at `at` until told otherwise (`None`: in real time
+    /// Draws every frame of the title (its island and context gauge) at
+    /// `at` until told otherwise (`None`: in real time
     /// again). Drawing a window can take a slow machine longer than the
     /// motion lasts.
     /// Hold it only while the shape is still: part-grown, the capsule's
