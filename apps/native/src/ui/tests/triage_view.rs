@@ -595,9 +595,11 @@ fn the_triage_view_redraws_for_its_ages_and_at_the_next_wake(cx: &mut TestAppCon
     });
 }
 
+/// A linked machine's session is pinned and set aside like any other, where
+/// the hub keeps marks for those; one from before does not.
 #[gpui::test]
-fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+fn another_machines_session_is_placed_where_the_hub_keeps_that(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = roster();
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "hub:box/x".into(),
@@ -607,18 +609,20 @@ fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
     });
     view.sessions
         .set_triage(triage(serde_json::json!({"version": 1})));
-    live(&workspace, &mut visual, view);
-    let ix = workspace.read_with(&visual, |this, cx| {
-        this.visible_sessions(cx)
-            .iter()
-            .position(|&ix| this.view.sessions.roster[ix].id == "hub:box/x")
-            .unwrap()
-    });
-    assert!(ix < 5);
-    let selector: &'static str = Box::leak(format!("sidebar-session-{ix}").into_boxed_str());
-    let done: &'static str = Box::leak(format!("sidebar-done-{ix}").into_boxed_str());
-    assert!(visual.debug_bounds(done).is_none());
-    right_click(&mut visual, selector);
+    live(&workspace, &mut visual, view.clone());
+    let row = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| {
+            this.visible_sessions(cx)
+                .iter()
+                .position(|&ix| this.view.sessions.roster[ix].id == "hub:box/x")
+        })
+    };
+    let named = |what: &str, ix: usize| -> &'static str {
+        Box::leak(format!("sidebar-{what}-{ix}").into_boxed_str())
+    };
+    let ix = row(&visual).unwrap();
+    assert!(visual.debug_bounds(named("done", ix)).is_none());
+    right_click(&mut visual, named("session", ix));
     assert!(visual.debug_bounds("session-menu").is_some());
     for item in [
         "session-menu-pin",
@@ -627,6 +631,33 @@ fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
     ] {
         assert!(visual.debug_bounds(item).is_none(), "{item}");
     }
+    visual.simulate_keystrokes("escape");
+
+    view.sessions
+        .set_triage(triage(serde_json::json!({"version": 2, "linked": true})));
+    live(&workspace, &mut visual, view.clone());
+    let _ = effects(&mut commands);
+    let ix = row(&visual).unwrap();
+    click(&mut visual, named("done", ix));
+    assert_eq!(
+        changes(&mut commands),
+        [TriageChange::Done {
+            session: "hub:box/x".into()
+        }]
+    );
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 3, "linked": true, "done": {"hub:box/x": {"at": 1}},
+    })));
+    live(&workspace, &mut visual, view);
+    assert_eq!(row(&visual), None, "folded under Done");
+    // Written to, it comes back.
+    workspace.update(&mut visual, |this, cx| this.user_sent_to("hub:box/x", cx));
+    assert_eq!(
+        changes(&mut commands),
+        [TriageChange::Restore {
+            session: "hub:box/x".into()
+        }]
+    );
 }
 
 #[gpui::test]
@@ -652,13 +683,10 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
         assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Juno"));
         assert_eq!(this.moved_note("b"), None, "the user's own mark");
         assert_eq!(this.moved_note("c"), None, "not a root");
-        assert_eq!(
-            this.row_triage("d", 0, None, false).1.as_deref(),
-            Some("by Juno")
-        );
-        assert_eq!(this.row_triage("b", 0, None, false).1, None);
+        assert_eq!(this.row_triage("d", 0, None).1.as_deref(), Some("by Juno"));
+        assert_eq!(this.row_triage("b", 0, None).1, None);
         // A child row carries none of it.
-        assert_eq!(this.row_triage("d", 1, None, false).1, None);
+        assert_eq!(this.row_triage("d", 1, None).1, None);
     });
     // Malformed: another author, a reason of another type, a long reason.
     let long = "x".repeat(300);
@@ -700,7 +728,7 @@ fn a_root_its_merge_moved_says_so(cx: &mut TestAppContext) {
             this.moved_note("a").as_deref(),
             Some("Moved to Done: its pull request was merged")
         );
-        let tag = |root| this.row_triage(root, 0, None, false).1;
+        let tag = |root| this.row_triage(root, 0, None).1;
         assert_eq!(tag("a").as_deref(), Some("Merged"));
         assert_eq!(tag("d"), None, "only Done is the merge's");
     });
@@ -726,9 +754,6 @@ fn a_root_the_assistant_placed_carries_its_custom_name(cx: &mut TestAppContext) 
             Some("Pinned by Iris: Keep it close")
         );
         assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Iris"));
-        assert_eq!(
-            this.row_triage("d", 0, None, false).1.as_deref(),
-            Some("by Iris")
-        );
+        assert_eq!(this.row_triage("d", 0, None).1.as_deref(), Some("by Iris"));
     });
 }

@@ -144,7 +144,7 @@ fn the_phone_has_every_menu_icon() {
 fn what_events_said_during_a_read_outlives_its_answer() {
     let mut fleet = Fleet::default();
     fleet.linked([("box".to_owned(), true)].into());
-    fleet.start(true);
+    fleet.start(true, &BTreeSet::new());
     let read = fleet.reads.get_mut("box").unwrap();
     read.since = vec![
         json!({"sessionId":"a","mode":"input"}),
@@ -185,6 +185,7 @@ fn a_linked_machines_row_says_whether_it_is_paused() {
 /// at a time per machine; and none that is unreachable.
 #[test]
 fn a_fleet_is_read_only_when_something_needs_it() {
+    let none = BTreeSet::new();
     let mut fleet = Fleet {
         reads: BTreeMap::from([(OWN.to_owned(), Read::default())]),
         ..Fleet::default()
@@ -192,23 +193,35 @@ fn a_fleet_is_read_only_when_something_needs_it() {
     fleet.all_due();
     let hosts = [("box", true), ("asleep", false)];
     fleet.linked(hosts.map(|(name, up)| (name.to_owned(), up)).into());
-    assert!(fleet.start(false).is_empty());
+    assert!(fleet.start(false, &none).is_empty());
+    // A session there is Later or Done: it could not come back unread.
+    let aside = ["box".to_owned(), "asleep".to_owned()].into();
     let names = |reads: Vec<(String, _)>| -> Vec<String> {
         reads.into_iter().map(|(name, _)| name).collect()
     };
+    assert_eq!(names(fleet.start(false, &aside)), ["box"]);
+    assert!(!fleet.answered("box", None));
+    // Asked again on the next round, until it answers.
+    assert!(fleet.start(false, &aside).is_empty());
+    fleet.unanswered_due(&aside);
+    assert_eq!(names(fleet.start(false, &aside)), ["box"]);
+    fleet.answered("box", Listed::parse(json!([])));
+    fleet.unanswered_due(&aside);
+    assert!(fleet.start(false, &aside).is_empty());
+    fleet.all_due();
     fleet.reads.get_mut("box").unwrap().asked = true;
-    assert_eq!(names(fleet.start(false)), ["box"]);
+    assert_eq!(names(fleet.start(false, &none)), ["box"]);
     // Events lost meanwhile: read again, but after this one.
     fleet.all_due();
-    assert_eq!(names(fleet.start(true)), [OWN]);
+    assert_eq!(names(fleet.start(true, &none)), [OWN]);
     let rows = Listed::parse;
     assert!(fleet.answered("box", rows(json!([{"sessionId":"a","mode":"input"}]))));
-    assert!(fleet.start(false).is_empty());
-    assert_eq!(names(fleet.start(true)), ["box"]);
+    assert!(fleet.start(false, &none).is_empty());
+    assert_eq!(names(fleet.start(true, &none)), ["box"]);
     // No answer: the rows stay, and it is not asked again at once.
     assert!(!fleet.answered("box", None));
     assert!(fleet.index.contains_key("hub:box/a"));
-    assert!(fleet.start(true).is_empty());
+    assert!(fleet.start(true, &none).is_empty());
     // Unlinked: gone, with its rows, and a late answer changes nothing.
     fleet.linked(BTreeMap::new());
     assert!(!fleet.answered("box", rows(json!([{"sessionId":"a"}]))));

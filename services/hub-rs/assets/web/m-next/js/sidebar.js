@@ -284,10 +284,16 @@ export function shownList({ query = '', host = '', folder = '', only = '', open 
   }
   return { sections, listed, total: all ? all.total : 0, filtered, counts, only };
 }
-/** The listed pins' roots, in order. */
+/** What this page's hub keeps the marks of `row`'s lineage under; '' when the
+ *  hub of another machine keeps them (store.js `triageKey`). */
+export function rootKey(row) {
+  const linked = row.linked ?? row.host;
+  return row.at ? '' : linked ? `hub:${linked}/${row.root}` : row.root;
+}
+/** The listed pins' roots, in order, as this page's hub keeps them. */
 export const listedPins = () => {
   const pinned = sidebar && sidebar.sections.find((s) => s.id === 'pinned');
-  return pinned ? pinned.lineages.map((l) => l.rows[0].id) : [];
+  return pinned ? pinned.lineages.map((l) => rootKey(rowOf(l.rows[0].id) || { root: l.rows[0].id })) : [];
 };
 
 // ── words for time (native sessions/triage.rs) ────────────────────────────

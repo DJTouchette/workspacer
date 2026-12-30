@@ -8,8 +8,9 @@
 //! or changes a session. Done is not Archive: a Done session keeps running.
 //!
 //! The hub owns resurfacing, so clients agree without re-implementing it. It
-//! watches the same local rows `sessionSeen` does (never a Peer's, which its
-//! own hub triages) and clears:
+//! watches the same local rows `sessionSeen` does, and the rows of linked
+//! machines as the sidebar follows them (keyed `hub:<peer>/<id>`: where they
+//! sit in this hub's list is this hub's to say), and clears:
 //! Later and Done for the whole ancestry, when a session waits on a request
 //! the user has not seen: a new approval or question, including one that
 //! replaces another without a turn in between, or a new session whose first
@@ -36,8 +37,11 @@
 //! entry whose `until` has passed reads as not Later to every client, and the
 //! next accepted change moves it into `resurfaced`. There is no timer.
 //!
+//! `linked: true` in the document says that a linked machine's session may be
+//! a key; older hubs do not say it.
+//!
 //! The document is
-//! `{version, pinned: {id: {order, at}}, later: {id: {until, at, running?}},
+//! `{version, linked, pinned: {id: {order, at}}, later: {id: {until, at, running?}},
 //! done: {id: {at, running?}}, resurfaced: {id: at}}`. `until` is null for "until
 //! brought back by hand". Every accepted change bumps `version`, persists, and
 //! publishes the whole document as `sessionTriage.changed`. Each mutation may
@@ -130,7 +134,7 @@ pub struct Many {
 pub mod skip {
     /// Not a session id.
     pub const INVALID: &str = "invalid";
-    /// A Peer's (`hub:`-qualified) id: its own hub triages it.
+    /// A Peer's (`hub:`-qualified) id: not moved in bulk.
     pub const PEER: &str = "peer";
     /// A session this hub run has no row for.
     pub const UNKNOWN: &str = "unknown";
@@ -161,6 +165,11 @@ const MAPS: [&str; 4] = ["pinned", "later", "done", "resurfaced"];
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// A linked machine's session: its own hub's Lookout is told of it, not ours.
+pub(crate) fn of_peer(id: &str) -> bool {
+    id.starts_with("hub:")
 }
 
 fn target(id: Option<&SessionId>, method: &str) -> Result<String> {
@@ -331,6 +340,7 @@ fn sanitize(value: &Value) -> Value {
     }
     json!({
         "version": value["version"].as_i64().unwrap_or(0).clamp(0, MAX_COUNTER),
+        "linked": true,
         "pinned": pinned,
         "later": later,
         "done": done,
@@ -494,6 +504,19 @@ struct Observed {
     /// or observed since. Reset past [`MAX_TRACKED`]: a known session
     /// without one is of unknown state.
     held: BTreeMap<String, Held>,
+    /// The linked machines whose fleet this run has read.
+    peers: BTreeSet<String>,
+}
+
+/// One answer of a linked machine: every session it lists, by the keys this
+/// hub gives them.
+pub(crate) struct PeerFleet<'a> {
+    pub peer: &'a str,
+    pub rows: Vec<Value>,
+    /// Listed, and as last read.
+    pub same: Vec<String>,
+    /// Rows events brought while the answer was on its way.
+    pub since: Vec<Value>,
 }
 
 impl Observed {
@@ -796,7 +819,7 @@ impl SessionTriage {
     /// Tell the Lookout of `by`'s `action` on `id` when this call's edit
     /// applied.
     fn tell_lookout(&self, id: &str, action: &str, result: &Result<(Value, bool)>, by: By) {
-        let applied = matches!(result, Ok((_, true)));
+        let applied = matches!(result, Ok((_, true))) && !of_peer(id);
         let lookout = self.lookout.lock().unwrap().clone();
         if applied && let Some(lookout) = lookout {
             lookout.triaged(id, &self.root(id), action, false, by.session, by.reason);
@@ -1282,15 +1305,74 @@ impl SessionTriage {
         self.wake_failed(&lineage) || asked
     }
 
+    /// A linked machine's whole fleet, read rather than sent as it changed.
+    ///
+    /// What the first read of a run finds waiting may have waited before the
+    /// run ([`Wake::WaitingAtStart`]). What a later one finds is news.
+    pub(crate) fn read(&self, fleet: &PeerFleet) {
+        let own = format!("hub:{}/", fleet.peer);
+        // An event that overtook the answer has been observed already.
+        let newer: BTreeSet<&str> = fleet
+            .since
+            .iter()
+            .filter(|row| phase(row).is_some())
+            .filter_map(row_id)
+            .collect();
+        {
+            let mut observed = self.observed.lock().unwrap();
+            let first = observed.peers.insert(fleet.peer.to_owned());
+            let mut listed: BTreeSet<&str> = fleet.since.iter().filter_map(row_id).collect();
+            listed.extend(fleet.same.iter().map(String::as_str));
+            // Every parent before any request: a child can come first.
+            for row in &fleet.rows {
+                let Some(id) = row_id(row) else { continue };
+                listed.insert(id);
+                observed.record_parent(id, row);
+                if first && !observed.is_known(id) && observed.startup.len() < MAX_TRACKED {
+                    observed.startup.insert(id.to_owned());
+                }
+            }
+            // It works for nobody and asks nothing any more. Its parent and
+            // its last request stay known, should it be listed again.
+            for (id, held) in &mut observed.held {
+                if id.starts_with(&own) && !listed.contains(id.as_str()) {
+                    (held.ended, held.stopped) = (true, true);
+                }
+            }
+        }
+        for row in &fleet.rows {
+            if let Some(id) = row_id(row).filter(|id| !newer.contains(id)) {
+                self.observe_request(id, row);
+            }
+        }
+        // Once all of it is known: whose agents still work, and whose left.
+        self.wake_failed(&self.failures(|id| id.starts_with(&own)));
+    }
+
+    /// The machine of each linked session set aside: somebody has to follow
+    /// it, or it could not come back.
+    pub(crate) fn peers_set_aside(&self) -> BTreeSet<String> {
+        let document = self.document.lock().unwrap();
+        ["later", "done"]
+            .iter()
+            .filter_map(|key| document[*key].as_object())
+            .flat_map(|entries| entries.keys())
+            .filter_map(|id| Some(id.strip_prefix("hub:")?.split_once('/')?.0.to_owned()))
+            .collect()
+    }
+
     /// [`Self::wake_failed`] for every session read so far: a row read later
     /// can name the parent an earlier one's lineage was missing.
     pub(crate) fn wake_learned(&self) -> bool {
-        let ids: Vec<String> = {
-            let observed = self.observed.lock().unwrap();
-            let failed = |(id, held): (&String, &Held)| held.failed.map(|_| id.clone());
-            observed.held.iter().filter_map(failed).collect()
-        };
-        self.wake_failed(&ids)
+        self.wake_failed(&self.failures(|_| true))
+    }
+
+    /// The sessions of `which` whose last turn needs the user since.
+    fn failures(&self, which: impl Fn(&str) -> bool) -> Vec<String> {
+        let observed = self.observed.lock().unwrap();
+        let failed = |(id, held): (&String, &Held)| held.failed.map(|_| id.clone());
+        let held = observed.held.iter().filter(|(id, _)| which(id));
+        held.filter_map(failed).collect()
     }
 
     /// Bring back the ancestry of each of `ids` whose last turn failed or was
@@ -1354,7 +1436,7 @@ impl SessionTriage {
         })?;
         let lookout = self.lookout.lock().unwrap().clone();
         if changed && let Some(lookout) = lookout {
-            for id in &cleared {
+            for id in cleared.iter().filter(|id| !of_peer(id)) {
                 lookout.triaged(id, &self.root(id), "resurfaced", true, None, None);
             }
         }
@@ -1948,6 +2030,158 @@ mod tests {
         }
         let doc = t.pin(target("c")).unwrap();
         assert!(doc["resurfaced"].get("stale").is_none() && doc["resurfaced"]["fresh"].is_i64());
+    }
+
+    #[test]
+    fn a_linked_machines_session_comes_back_when_it_needs_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || SessionTriage::open(Some(dir.path().join("t.json")), None);
+        let t = open();
+        assert_eq!(t.get()["linked"], true);
+        let kid = |mode| child("hub:desk/kid", "hub:desk/lead", mode);
+        let asks = || {
+            let mut row = blocked("hub:desk/kid");
+            row["parentSessionId"] = json!("hub:desk/lead");
+            row
+        };
+        let done = |t: &SessionTriage| t.get()["done"]["hub:desk/lead"].is_object();
+        let lead = || row("hub:desk/lead", "idle");
+        t.read(&desk([kid("working"), lead()]));
+        t.done(target("hub:desk/lead")).unwrap();
+        assert_eq!(t.peers_set_aside(), ["desk".to_owned()].into());
+        // Another hub's session of the same id is another session.
+        t.observe(&blocked("lead"));
+        t.read(&desk([kid("working"), lead()]));
+        assert!(done(&t));
+        // Its worker asks, which a read after a lost link says too.
+        t.read(&desk([asks(), lead()]));
+        assert!(!done(&t));
+        assert!(t.peers_set_aside().is_empty());
+        // What it already asked when it was set aside is not news.
+        t.done(target("hub:desk/lead")).unwrap();
+        t.read(&desk([asks(), lead()]));
+        assert!(done(&t));
+        t.restore(target("hub:desk/lead")).unwrap();
+        t.read(&desk([kid("working"), lead()]));
+        t.done(target("hub:desk/lead")).unwrap();
+        // It asks while this hub is off.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let t = open();
+        assert!(done(&t));
+        t.read(&desk([asks(), lead()]));
+        assert!(!done(&t));
+    }
+
+    /// `desk`'s whole fleet, read with no event on the way.
+    fn desk<const N: usize>(rows: [Value; N]) -> PeerFleet<'static> {
+        PeerFleet {
+            peer: "desk",
+            rows: rows.into(),
+            same: vec![],
+            since: vec![],
+        }
+    }
+
+    #[test]
+    fn a_linked_worker_first_seen_asking_is_news_after_the_first_read() {
+        let t = SessionTriage::open(None, None);
+        let lead = || row("hub:desk/lead", "idle");
+        let asks = |id: &str| {
+            let mut row = blocked(id);
+            row["parentSessionId"] = json!("hub:desk/lead");
+            row
+        };
+        // Set aside this run, by a client that saw the question: it stays.
+        t.done(target("hub:desk/lead")).unwrap();
+        t.read(&desk([asks("hub:desk/old"), lead()]));
+        assert!(t.get()["done"]["hub:desk/lead"].is_object());
+        // Started and asking while the link was lost.
+        t.read(&desk([asks("hub:desk/new"), asks("hub:desk/old"), lead()]));
+        assert!(t.get()["done"]["hub:desk/lead"].is_null());
+    }
+
+    #[test]
+    fn a_linked_worker_no_longer_listed_holds_no_failure_back() {
+        let t = SessionTriage::open(None, None);
+        let kid = || child("hub:desk/kid", "hub:desk/lead", "working");
+        let failed = || {
+            let at = now_ms() + 1_000;
+            ended_turn(row("hub:desk/lead", "idle"), "failed", at)
+        };
+        let done = || t.get()["done"]["hub:desk/lead"].is_object();
+        t.read(&desk([kid(), row("hub:desk/lead", "idle")]));
+        t.done(target("hub:desk/lead")).unwrap();
+        t.read(&desk([failed(), kid()]));
+        assert!(done(), "its worker still works");
+        // As it was, so named and not sent: still at work.
+        t.read(&PeerFleet {
+            same: vec!["hub:desk/kid".into(), "hub:desk/lead".into()],
+            ..desk([])
+        });
+        assert!(done());
+        t.read(&PeerFleet {
+            same: vec!["hub:desk/lead".into()],
+            ..desk([])
+        });
+        assert!(!done());
+    }
+
+    #[test]
+    fn a_linked_read_older_than_an_event_undoes_nothing() {
+        let t = SessionTriage::open(None, None);
+        let lead = |mode| row("hub:desk/lead", mode);
+        t.read(&desk([lead("working")]));
+        t.observe(&blocked("hub:desk/lead"));
+        t.done(target("hub:desk/lead")).unwrap();
+        t.read(&PeerFleet {
+            since: vec![blocked("hub:desk/lead")],
+            ..desk([lead("working")])
+        });
+        t.read(&desk([blocked("hub:desk/lead")]));
+        assert!(t.get()["done"]["hub:desk/lead"].is_object());
+    }
+
+    /// Writes down what the Lookout is told.
+    #[derive(Default)]
+    struct Told(Mutex<Vec<String>>);
+    impl LookoutObserver for Told {
+        fn observe(&self, _: &Value, _: &str) {}
+        fn learn(&self, _: &Value) {}
+        fn triaged(
+            &self,
+            id: &str,
+            _: &str,
+            action: &str,
+            _: bool,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) {
+            self.0.lock().unwrap().push(format!("{action} {id}"));
+        }
+        fn forget(&self, _: &[String]) {}
+        fn user_message(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Option<crate::services::sessions::fleet_hooks::LookoutDelivery> {
+            None
+        }
+        fn delivered(&self, _: &str, _: i64, _: &str) {}
+    }
+
+    #[test]
+    fn the_lookout_is_not_told_of_a_linked_machines_marks() {
+        let t = SessionTriage::open(None, None);
+        let told = std::sync::Arc::new(Told::default());
+        t.set_lookout(told.clone());
+        for id in ["hub:desk/s", "s"] {
+            t.observe(&row(id, "idle"));
+            t.pin(target(id)).unwrap();
+            t.done(target(id)).unwrap();
+            t.observe(&blocked(id));
+            assert!(t.get()["done"][id].is_null());
+        }
+        assert_eq!(*told.0.lock().unwrap(), ["pin s", "done s", "resurfaced s"]);
     }
 
     #[test]

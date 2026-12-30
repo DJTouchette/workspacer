@@ -91,6 +91,7 @@ pub(super) fn triage_set(document: &Value) -> TriageSet {
             .collect()
     };
     TriageSet {
+        linked: true,
         version: document["version"].as_i64().unwrap_or(0),
         pinned: entries("pinned")
             .map(|(id, entry)| {
@@ -514,7 +515,7 @@ impl Draw<'_> {
         let state = triage.state(&root.key, self.context.now);
         // The assistant is in no section, so it has no place to change.
         let assistant = self.context.assistant.as_ref() == Some(&session.key);
-        let triage = if session.host.is_some() || assistant {
+        let triage = if assistant {
             TriageFacts::Off
         } else {
             TriageFacts::Triage {

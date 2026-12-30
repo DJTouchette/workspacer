@@ -183,7 +183,7 @@ impl Workspace {
         use wks_native::topology::session_move::Offer;
         let offer = self.move_offer(session);
         let remote = wks_native::topology::federation::host_of(session.id.as_str()).is_some();
-        let triage = self.menu_triage_facts(root, remote, cx);
+        let triage = self.menu_triage_facts(root, cx);
         let cwd = session.cwd.as_str();
         Facts {
             connected: self.view.shell.connected,
@@ -207,9 +207,9 @@ impl Workspace {
         }
     }
 
-    fn menu_triage_facts(&self, root: &str, remote: bool, cx: &App) -> TriageFacts {
+    fn menu_triage_facts(&self, root: &str, cx: &App) -> TriageFacts {
         use wks_native::sessions::sets::Triage;
-        if remote || !self.triage_available() {
+        if !self.may_triage(root) {
             return TriageFacts::Off;
         }
         let state = self.triage_state(root);

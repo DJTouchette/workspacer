@@ -46,7 +46,7 @@ async fn triage_is_shared_resurfaces_lineages_and_persists() {
         .unwrap();
     assert_eq!(
         client.call("sessionTriage.get", json!({})).await.unwrap(),
-        json!({"version":0,"pinned":{},"later":{},"done":{},"resurfaced":{}})
+        json!({"version":0,"linked":true,"pinned":{},"later":{},"done":{},"resurfaced":{}})
     );
 
     // One client pins and sets aside; the other sees it in the event.
