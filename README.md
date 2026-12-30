@@ -4,8 +4,7 @@
 
 Workspacer is a desktop app for Claude Code, Codex and Antigravity. Your agents
 share one list, hand work to each other, and follow you to your phone and the
-terminal. It is a native app written in Rust, with no Electron and no browser
-inside.
+terminal. It is a native app written in Rust, with no Electron.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="landing/shots/app-light.webp">
@@ -28,9 +27,14 @@ It is an alpha, made by one person. Things break between releases.
 - **Each on its own branch.** An agent can work in its own git worktree, so two
   agents in one repository do not edit the same files.
 - **One list.** Every agent you run is in it, sorted, with children under the
-  agent that started them. Link your other machines and their agents join it.
+  agent that started them. Up to three chats open side by side. Link your other
+  machines and their agents join the list, or continue a session on one of them.
 - **Answers in the chat.** Approvals, questions and plans are cards in the chat
   they belong to, with the command or the diff in them.
+- **A browser and Boards.** Agents open the pages they build and try them, while
+  you watch beside the chat or take over. When an answer needs pictures or is
+  long, they can make you a page, called a Board. This uses the Chromium, Chrome,
+  Brave or Edge on the machine that runs the agents.
 - **From branch to pull request.** Read everything a branch changed, commit,
   push and open the pull request. The agent hears about its review comments,
   failed checks, conflicts and the merge. GitHub, GitHub Enterprise and Azure

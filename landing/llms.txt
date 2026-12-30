@@ -1,21 +1,25 @@
 # Workspacer
 
-> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session in one place. An agent can start another one on a different provider and is woken when it finishes or gets stuck. You can approve and reply from your phone, link machines, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux.
+> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session in one place. An agent can start another one on a different provider and is woken when it finishes or gets stuck. Agents can open the pages they build in a browser you can watch and take over, and publish Boards: pages for a report, a comparison or screenshots. You can approve and reply from your phone, link machines, continue a session on another one, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux.
 
 ## Docs
 
 - [Docs](docs.html): how to use Workspacer, one section per topic.
 - [Overview](docs.html#overview) and [getting started](docs.html#getting-started): sessions, hubs and projects; the downloads for each system, first session, closing, updates.
-- [Running agents](docs.html#agents-and-providers): New session, models, access modes, worktrees, [adding ACP agents](docs.html#acp), paused sessions.
-- [The sidebar](docs.html#sidebar): one list with a mark on each session, pins, setting work aside, search.
+- [Running agents](docs.html#agents-and-providers): New session, models, access modes (Codex has its own Read only and Own folder only), worktrees, [adding ACP agents](docs.html#acp), paused sessions.
+- [The sidebar](docs.html#sidebar): one list with a mark on each session, pins, setting work aside, [up to three chats side by side](docs.html#side-by-side), search.
 - [The conversation](docs.html#conversation) and [approvals, questions and plans](docs.html#approvals): steering, queueing, commands, the cards an agent waits on.
 - [Undoing a turn](docs.html#undo): what each provider can take back. [Switching to another provider](docs.html#switching): in the same conversation or as a new session, from a summary.
 - [Agents that start agents](docs.html#spawning): the `spawn-agent` skill, child sessions, wakes, other skills.
 - [Juno, the assistant](docs.html#juno): what it does, that it has full access by default, and how to turn that off.
-- [Changes, files and other views](docs.html#views), [pull requests](docs.html#pull-requests) (GitHub, GitHub Enterprise, Azure DevOps, GitLab, Gitea), [tickets](docs.html#tickets) (Jira, and issues on GitHub, GitLab and Gitea).
+- [Changes, files and other views](docs.html#views).
+- [The browser](docs.html#browser): agents open and try pages, you watch and take over, other sites ask first, recordings. It needs Chromium, Chrome, Brave or Edge on the hub's machine.
+- [Boards](docs.html#boards): pages agents make for you, where they open, how long they stay.
+- [Pull requests](docs.html#pull-requests) (GitHub, GitHub Enterprise, Azure DevOps, GitLab, Gitea): open, follow, review and merge.
+- [Tickets](docs.html#tickets) (Jira, and issues on GitHub, GitLab and Gitea).
 - [Notifications](docs.html#attention), [keys](docs.html#keys), [settings](docs.html#settings).
 - [Your phone](docs.html#remote): pairing over Tailscale, iPhone Home Screen, the three access levels, notifications.
-- [Other machines](docs.html#machines): linking hubs, and a hub that is always on with `workspacer serve`.
+- [Other machines](docs.html#machines): linking hubs, what you can open on a linked machine, [continuing a session on another machine](docs.html#continue-elsewhere), and a hub that is always on with `workspacer serve`.
 - [Agents with no window](docs.html#background): `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, the background hub, exit codes, and which downloads have the command.
 - [Jobs](docs.html#jobs): work the hub runs on a schedule, every field of a job, worked examples.
 - [Tools and the terminal client](docs.html#extending): the hub's MCP tools, `wks-tui`.
