@@ -169,7 +169,14 @@ export function hosts() {
   return [...out].map(([name, reachable]) => ({ name, reachable }));
 }
 
-export const rowOf = (id) => { const all = merged(); return all && Object.prototype.hasOwnProperty.call(all.rows, id) ? all.rows[id] : null; };
+/** Session `id`'s row. This page's own assistant has one too, though the list
+ *  leaves it out: its chat is marked read, and has a menu, by it. */
+export function rowOf(id) {
+  const all = merged();
+  if (all && Object.prototype.hasOwnProperty.call(all.rows, id)) return all.rows[id];
+  const own = (sidebar && sidebar.assistant) || {};
+  return id && own.id === id && own.row ? own.row : null;
+}
 /** Every mark a row can carry, in the order the counts are shown. */
 export const MARKS = [['waiting', 'warning'], ['failed', 'error'], ['finished', 'success'], ['working', 'accent']];
 /** What its machine last said `row` is at. An older one does not say; its

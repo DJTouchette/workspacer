@@ -457,6 +457,14 @@ check('Done from the row marks the root', callsOf('sessionTriage.done').length =
   B.markSeen('b'); B.markSeen('b'); B.markSeen('a');
   await settle();
   check('opening a chat marks its finish read', JSON.stringify(callsOf('sessionSeen.mark').map((c) => c.params)) === '[{"sessionId":"b"}]');
+  // The assistant's own chat too, though no section lists it.
+  const heldList = B.sidebar;
+  socket.frame({ op: 'event', event: { type: 'sidebar.changed', data: { ...heldList, base: heldList.version, version: heldList.version + 1,
+    rows: {}, assistant: { working: false, unseen: true, id: 'juno', row: { ...heldList.rows.b, unseen: true, menu: ['open', 'rename'] } } } } });
+  await settle();
+  B.markSeen('juno');
+  await settle();
+  check('and so does opening the assistant\'s', callsOf('sessionSeen.mark').at(-1).params.sessionId === 'juno' && !B.listedPins().includes('juno'));
   // What each client used to keep for itself goes to the hub.
   localStorage.setItem('wks.mnext.sidebarView', 'triage');
   localStorage.setItem('wks.mnext.firstTidy', 'moved');

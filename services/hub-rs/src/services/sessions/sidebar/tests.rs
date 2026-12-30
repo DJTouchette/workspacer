@@ -235,4 +235,6 @@ fn the_assistants_own_session_is_told_beside_the_list() {
         (&own["id"], &own["row"]["title"]),
         (&json!("look"), &json!("look"))
     );
+    let menu = own["row"]["menu"].as_array().unwrap();
+    assert!(menu.contains(&json!("rename")) && !menu.contains(&json!("pin")));
 }

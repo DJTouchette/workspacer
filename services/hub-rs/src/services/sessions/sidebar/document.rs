@@ -512,7 +512,9 @@ impl Draw<'_> {
         let life = session.life();
         let triage = &self.context.triage;
         let state = triage.state(&root.key, self.context.now);
-        let triage = if session.host.is_some() {
+        // The assistant is in no section, so it has no place to change.
+        let assistant = self.context.assistant.as_ref() == Some(&session.key);
+        let triage = if session.host.is_some() || assistant {
             TriageFacts::Off
         } else {
             TriageFacts::Triage {
