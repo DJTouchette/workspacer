@@ -320,7 +320,8 @@ impl Workspace {
                     BrowserPane::new(workspace, controller, feed, session.clone(), window, cx)
                 });
                 self.browser.pane = Some(pane.clone());
-                pane.update(cx, |pane, cx| pane.sync(&self.view, cx));
+                let rest = self.browser_rest(&session);
+                pane.update(cx, |pane, cx| pane.sync(&self.view, rest, cx));
                 pane
             }
         };
@@ -342,13 +343,22 @@ impl Workspace {
         }
     }
 
+    /// What the pane of a stopped session says of it.
+    fn browser_rest(&self, session: &str) -> pane::Rest {
+        let mut roster = self.view.sessions.roster.iter();
+        let session = roster.find(|s| s.id.as_str() == session && s.stopped())?;
+        let there = self.no_work_there(session).map(str::to_owned);
+        Some((self.paused(session), there))
+    }
+
     /// Also when the palette or text size changed.
     pub(in crate::ui) fn sync_browser_panes(&mut self, cx: &mut Context<Self>) {
         let view = self.view.clone();
         let docked = self.browser.pane.clone();
         let popped = self.browser.popout.as_ref().map(|(_, pane)| pane.clone());
         for pane in docked.into_iter().chain(popped) {
-            pane.update(cx, |pane, cx| pane.sync(&view, cx));
+            let rest = self.browser_rest(pane.read(cx).session());
+            pane.update(cx, |pane, cx| pane.sync(&view, rest, cx));
         }
     }
 

@@ -1108,17 +1108,17 @@ impl Workspace {
             .map(|s| self.session_title(s))
             .unwrap_or_else(|| "Session".into());
         let machine = federation::host_of(agent.as_str()).map(|host| format!("On {host}"));
-        let header = div()
-            .flex_shrink_0()
-            .h(px(36.))
-            .px_3()
+        // What it is gives way in a narrow chat, so that the buttons stay.
+        let about = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(p.border))
             .child(
                 Icon::new(IconName::SquareTerminal)
+                    .flex_shrink_0()
                     .size(px(icon_size::LG))
                     .text_color(rgb(p.accent)),
             )
@@ -1160,7 +1160,17 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
                     .child(cwd.clone()),
-            )
+            );
+        let header = div()
+            .flex_shrink_0()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(about)
             .child(
                 div()
                     .debug_selector(|| "terminal-status".into())
@@ -1727,6 +1737,14 @@ impl Render for TerminalWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.title.clone()),
                     )
+                    .children(federation::host_of(&self.agent).map(|host| {
+                        div()
+                            .debug_selector(|| "terminal-window-machine".into())
+                            .flex_shrink_0()
+                            .text_size(px(scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(format!("On {host}"))
+                    }))
                     .child(
                         div()
                             .flex_1()

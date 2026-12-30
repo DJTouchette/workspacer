@@ -150,6 +150,7 @@ impl ControllerLoop {
             // roster that no longer lists it: it is gone, not unreachable.
             return;
         }
+        let known = peers.links.contains_key(&host);
         let link = self
             .view
             .topology
@@ -158,6 +159,11 @@ impl ControllerLoop {
             .entry(host.clone())
             .or_default();
         link.connected = connected;
+        if !known {
+            // The event does not say what may be sent there.
+            self.fetch_peers();
+        }
+        let link = self.view.topology.peers.links.get_mut(&host).unwrap();
         if connected {
             link.power_paused = false;
             // Connected, or reseed after the link fell behind (`resync`).

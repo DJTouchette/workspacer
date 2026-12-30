@@ -90,6 +90,10 @@ pub(super) struct Mark {
     pub seen: Instant,
 }
 
+/// Of a stopped session: whether it is paused, and the machine it can only be
+/// resumed on.
+pub(super) type Rest = Option<(bool, Option<String>)>;
+
 pub(in crate::ui) struct BrowserPane {
     pub(super) workspace: WeakEntity<Workspace>,
     pub(super) controller: Controller,
@@ -102,6 +106,8 @@ pub(in crate::ui) struct BrowserPane {
     pub(super) connected: bool,
     /// The machine the browser runs on is linked, or is this one.
     pub(super) linked: bool,
+    /// What [`Workspace::browser_rest`] said of its session.
+    rest: Rest,
     /// The size chosen for each browser looked at.
     sizes: HashMap<String, PageSize>,
     /// What the last watch asked for.
@@ -169,6 +175,7 @@ impl BrowserPane {
             state: BrowserState::default(),
             connected: false,
             linked: true,
+            rest: None,
             sizes: HashMap::new(),
             asked: None,
             settle: None,
@@ -242,6 +249,15 @@ impl BrowserPane {
     /// The linked machine this browser runs on.
     pub(super) fn elsewhere(&self) -> Option<&str> {
         wks_native::topology::federation::host_of(&self.session)
+    }
+
+    /// The session does not run and has no page open, so it takes none.
+    pub(super) fn at_rest<'a>(&self, ws: &'a Workspace) -> Option<&'a Session> {
+        if self.browser().is_some_and(|b| b.open) {
+            return None;
+        }
+        let mut sessions = ws.view.sessions.roster.iter();
+        sessions.find(|s| s.id.as_str() == self.session && s.stopped())
     }
 
     /// No Chromium to run it, as far as this hub can tell.
@@ -471,12 +487,18 @@ impl BrowserPane {
     }
 
     /// The hub's word, from the workspace. Redraws for what this pane shows.
-    pub(super) fn sync(&mut self, view: &wks_native::controller::View, cx: &mut Context<Self>) {
+    pub(super) fn sync(
+        &mut self,
+        view: &wks_native::controller::View,
+        rest: Rest,
+        cx: &mut Context<Self>,
+    ) {
         let (state, connected) = (&view.browser, view.shell.connected);
         let linked = { self.elsewhere() }.is_none_or(|host| view.topology.peers.reachable(host));
         let old = &self.state;
         let changed = connected != self.connected
             || linked != self.linked
+            || rest != self.rest
             || old.available != state.available
             || old.reason != state.reason
             || old.browser(&self.session) != state.browser(&self.session)
@@ -493,6 +515,7 @@ impl BrowserPane {
         }
         self.connected = connected;
         self.linked = linked;
+        self.rest = rest;
         self.state = state.clone();
         if !changed {
             return;
@@ -657,7 +680,8 @@ impl BrowserPane {
     fn toolbar(&self, ws: &Workspace, roomy: bool, cx: &Context<Self>) -> Div {
         let p = ws.palette();
         let state = self.browser();
-        let may = self.connected && self.linked && !self.unavailable();
+        let can = self.connected && self.linked && !self.unavailable();
+        let may = can && self.at_rest(ws).is_none();
         // Its recordings stay there, and its addresses may mean another
         // server on this machine.
         let here = self.elsewhere().is_none();
@@ -672,7 +696,9 @@ impl BrowserPane {
         let has_page = state
             .and_then(|b| b.active_tab())
             .is_some_and(|tab| here && !address::shown(&tab.url).is_empty());
-        let recordings = may && here;
+        // Those of a session that has ended too.
+        let recordings = can && here;
+        let menu = if roomy { may } else { can };
         let shelf = self.shelf.is_some();
         div()
             .debug_selector(|| "browser-toolbar".into())
@@ -756,11 +782,11 @@ impl BrowserPane {
                     "browser-menu",
                     if roomy { "Page size" } else { "More" },
                     icon(if roomy { PAGE_SIZE } else { ELLIPSIS }),
-                    may,
+                    menu,
                 )
                 .debug_selector(|| "browser-menu".into())
                 .when(self.menu, |d| d.text_color(rgb(p.accent)))
-                .when(may, |d| {
+                .when(menu, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
                         this.menu = !this.menu;
                         cx.notify();

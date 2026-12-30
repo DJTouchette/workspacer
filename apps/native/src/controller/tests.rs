@@ -3972,6 +3972,31 @@ mod federation_tests {
     }
 
     #[tokio::test]
+    async fn a_terminal_there_says_whose_access_is_too_narrow() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        for (error, says) in [
+            (
+                "not authorized: method \"hub:studio/config.get\" is outside this token's \"view\" scope",
+                "Couldn’t start a terminal: This connection may not open a terminal on studio. It needs Full control of the hub.",
+            ),
+            (
+                "no such folder",
+                "Couldn’t start a terminal: no such folder",
+            ),
+        ] {
+            ctl.adopt_shell(key.clone(), qualify("studio", "t1").to_string());
+            let generation = ctl.shells[&key].generation;
+            let refused = Err(anyhow::anyhow!(error));
+            ctl.terminal_done(key.clone(), generation, ShellStep::Created(refused))
+                .await;
+            let shown = &ctl.view.sessions.terminals[key.as_str()];
+            assert_eq!(shown.error.as_deref(), Some(says));
+        }
+    }
+
+    #[tokio::test]
     async fn a_shown_terminal_there_is_attached_when_its_machine_is_back() {
         use crate::sessions::terminal::{Command as T, Status};
         let mut ctl = controller_loop();

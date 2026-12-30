@@ -945,6 +945,40 @@ fn a_linked_page_does_not_look_alive_when_it_cannot_be_used(cx: &mut TestAppCont
     assert!(!pane.on_screen("browser-error") && !pane.on_screen("browser-loading"));
 }
 
+/// A session that does not run has no browser: none is offered.
+#[gpui::test]
+fn a_stopped_session_invites_no_address(cx: &mut TestAppContext) {
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].mode = Some("stopped".into());
+    let mut pane = Pane::with(cx, view);
+    pane.visual.simulate_resize(size(px(1800.), px(1000.)));
+    pane.toggle();
+    assert!(pane.on_screen("browser-at-rest") && !pane.on_screen("browser-empty"));
+    pane.sent();
+    pane.click("browser-address");
+    pane.visual.simulate_input(":3000");
+    press(&mut pane.visual, "enter");
+    let sent = pane.sent();
+    assert!(
+        !sent.iter().any(|c| matches!(c, B::Navigate { .. })),
+        "{sent:?}"
+    );
+    // Its recordings are still there to see.
+    pane.click("browser-recordings");
+    assert!(pane.on_screen("recordings-back"));
+    pane.click("recordings-back");
+    // It runs again, and stops again: seen without anything else to redraw.
+    for (mode, says) in [("input", "browser-empty"), ("stopped", "browser-at-rest")] {
+        pane.visual.update(|window, _| window.clear_debug_bounds());
+        Arc::make_mut(&mut pane.view.sessions.roster)[0].mode = Some(mode.into());
+        pane.say(|_| ());
+        assert!(pane.visual.debug_bounds(says).is_some(), "{mode}");
+    }
+    // What it left open is still shown.
+    pane.browser(open("a"));
+    assert!(!pane.on_screen("browser-at-rest"));
+}
+
 #[gpui::test]
 fn it_pops_out_and_comes_back(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);
