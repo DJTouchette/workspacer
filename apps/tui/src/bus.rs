@@ -579,7 +579,9 @@ impl Driver {
                     add_model(&mut params, "claude", model);
                 }
                 self.ask_worktree(&mut params);
-                let res = call_proposing(b, params, proposed.as_deref()).await?;
+                let res = call_proposing(b, params, proposed.as_deref())
+                    .await
+                    .map_err(|err| self.explain(err))?;
                 let worktree = self.got_worktree(&res).await?;
                 return Ok(Launched {
                     session_id: launched_id(res)?,
@@ -631,6 +633,14 @@ impl Driver {
         }
     }
 
+    /// Git's own words for a repository without a commit help nobody.
+    fn explain(&self, err: anyhow::Error) -> anyhow::Error {
+        if self.worktree && says_no_commit(&err.to_string()) {
+            return anyhow!(NO_COMMIT);
+        }
+        err
+    }
+
     /// What `receipt` says of the worktree that was asked for. An
     /// older hub does not know that it was required and starts the agent in
     /// the project's folder: that one is stopped.
@@ -640,7 +650,11 @@ impl Driver {
         }
         let got = &receipt["worktree"];
         if got["allocated"] != true {
-            let why = got["error"].as_str().unwrap_or("the hub gave no reason");
+            let why = match got["error"].as_str() {
+                Some(error) if says_no_commit(error) => NO_COMMIT,
+                Some(error) => error,
+                None => "the hub gave no reason",
+            };
             let stopped = match receipt["sessionId"].as_str() {
                 Some(sid) => self.signal(sid, "SIGTERM").await.is_ok(),
                 None => false,
@@ -657,12 +671,7 @@ impl Driver {
         let failed = &got["setup"]["failed"];
         Ok(Some(Worktree {
             branch: got["branch"].as_str().unwrap_or("its own").to_string(),
-            setup_failed: failed.is_object().then(|| {
-                failed["error"]
-                    .as_str()
-                    .unwrap_or("see the hub's log")
-                    .into()
-            }),
+            setup_failed: failed.is_object().then(|| setup_failure(failed)),
         }))
     }
 
@@ -855,7 +864,10 @@ impl Driver {
                     params["skipPermissions"] = json!(level == CodexAccess::Full);
                 }
                 self.ask_worktree(&mut params);
-                let res = check_ok(call_proposing(b, params, proposed).await?)?;
+                let res = call_proposing(b, params, proposed)
+                    .await
+                    .and_then(check_ok)
+                    .map_err(|err| self.explain(err))?;
                 let worktree = self.got_worktree(&res).await?;
                 let receipt = first_message_receipt(&res);
                 let session_id = launched_id(res)?;
@@ -935,6 +947,41 @@ pub struct Launched {
     pub worktree: Option<Worktree>,
 }
 
+const NO_COMMIT: &str =
+    "the branch checked out here has no commit yet, and a worktree starts from one: \
+     make a first commit, or launch without a worktree";
+
+/// Whether `error` is git refusing `worktree add` because `HEAD` names no
+/// commit yet: from 2.42 on by way of an option it infers, before that by
+/// the name (capitalized until 2.35).
+fn says_no_commit(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "'--orphan' and '--no-checkout'",
+        "invalid reference: head",
+        "not a valid object name: 'head'",
+    ]
+    .iter()
+    .any(|said| error.contains(said))
+}
+
+/// The setup command that failed and what it printed. The hub says "command
+/// failed" of one that printed nothing.
+pub fn setup_failure(failed: &Value) -> String {
+    let error = failed["error"].as_str().unwrap_or("command failed").trim();
+    match failed["command"].as_str().map(str::trim) {
+        Some(command) if !command.is_empty() => {
+            // Short enough for the reason to begin before 80 columns end.
+            let command = crate::types::truncate(command, 16);
+            match error {
+                "command failed" => format!("`{command}`"),
+                _ => format!("`{command}`: {error}"),
+            }
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// The git worktree a launch was given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Worktree {
@@ -974,9 +1021,7 @@ impl Launched {
             Some(Worktree {
                 branch,
                 setup_failed: Some(error),
-            }) => AppMsg::Notice(format!(
-                "Worktree setup failed: {error} · {said} on branch {branch}"
-            )),
+            }) => AppMsg::Notice(format!("Setup failed: {error} · {said} on branch {branch}")),
         }
     }
 }
@@ -1703,13 +1748,62 @@ mod tests {
         assert!(err.is::<OutcomeUnknown>(), "{err}");
     }
 
+    #[test]
+    fn a_failed_setup_names_its_command() {
+        for (failed, said) in [
+            (
+                json!({"command": "exit 3", "error": "command failed"}),
+                "`exit 3`",
+            ),
+            (
+                json!({"command": "npm ci", "error": "no lockfile\n"}),
+                "`npm ci`: no lockfile",
+            ),
+            (
+                json!({"command": "npm ci --ignore-scripts", "error": "no lockfile"}),
+                "`npm ci --ignore…`: no lockfile",
+            ),
+            (json!({"error": "no lockfile"}), "no lockfile"),
+            (json!({}), "command failed"),
+        ] {
+            assert_eq!(setup_failure(&failed), said);
+        }
+    }
+
+    #[test]
+    fn a_repository_without_a_commit_is_said_in_words() {
+        let mut drv = Driver {
+            transport: crate::config::Transport::default(),
+            claudemon: crate::claudemon::Claudemon::new("http://unused".into()),
+            bus: None,
+            hub: None,
+            worktree: true,
+        };
+        let told = |drv: &Driver, error: &str| drv.explain(anyhow!("{error}")).to_string();
+        for git in [
+            "No possible source branch, inferring '--orphan'\nfatal: '--orphan' and '--no-checkout' cannot be used together",
+            "fatal: options '--orphan' and '--no-checkout' cannot be used together",
+            "fatal: invalid reference: HEAD",
+            "fatal: not a valid object name: 'HEAD'",
+            "Preparing worktree (new branch 'wks/x')\nfatal: Not a valid object name: 'HEAD'.",
+        ] {
+            assert_eq!(told(&drv, git), NO_COMMIT);
+        }
+        assert_eq!(told(&drv, "disk full"), "disk full");
+        drv.worktree = false;
+        assert_eq!(
+            told(&drv, "fatal: invalid reference: HEAD"),
+            "fatal: invalid reference: HEAD"
+        );
+    }
+
     #[tokio::test]
     async fn a_worktree_is_required_and_an_agent_started_without_one_is_stopped() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let got = json!({ "allocated": true, "branch": "wks/fix" });
         let mut half = got.clone();
-        half["setup"] = json!({ "failed": { "error": "npm ci: exit 1" } });
+        half["setup"] = json!({ "failed": { "command": "npm ci", "error": "no lockfile" } });
         let missed = json!({ "allocated": false, "error": "not a repository" });
         let mut rx = scripted_hub(
             listener,
@@ -1745,7 +1839,7 @@ mod tests {
             said(&managed().await.unwrap()),
             (
                 "notice",
-                "Worktree setup failed: npm ci: exit 1 · Spawned agent on branch wks/fix".into()
+                "Setup failed: `npm ci`: no lockfile · Spawned agent on branch wks/fix".into()
             )
         );
         let (_, params) = next_call(&mut rx).await;
