@@ -35,8 +35,8 @@ It is an alpha, made by one person. Things break between releases.
   push and open the pull request. The agent hears about its review comments,
   failed checks, conflicts and the merge. GitHub, GitHub Enterprise and Azure
   DevOps, through your own `gh` or `az` sign-in; GitLab and Gitea, with a token.
-- **Tickets and jobs.** Start a session from a Jira ticket, or a GitLab or
-  Gitea issue. Ask an agent for a scheduled job, and approve it before it runs.
+- **Tickets and jobs.** Start a session from a Jira ticket, or an issue on
+  GitHub, GitLab or Gitea. Ask an agent for a scheduled job, and approve it before it runs.
 - **Juno**, an assistant that watches the other agents. Ask what finished and
   what is stuck, or have it start work. Juno and the agents it starts have full
   access unless you change that.

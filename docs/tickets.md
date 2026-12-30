@@ -2,13 +2,14 @@
 
 Workspacer reads your issue tracker as you: tickets assigned to you, one
 ticket's description, comments and attachments, and search. The tracker can be
-Jira, or the issues of a GitLab or Gitea server. From the native app you can
-also comment on a ticket, move it and create one. It changes a ticket only when
-you press the button for it, or approve what an agent proposes.
+Jira, or the issues of repositories on GitHub, GitLab or Gitea. From the native
+app you can also comment on a ticket, move it and create one. It changes a
+ticket only when you press the button for it, or approve what an agent
+proposes.
 
 This page says Jira where it is about Jira's own settings or limits. The rest
-works the same on GitLab and Gitea; see
-[what differs](#what-differs-on-gitlab-and-gitea).
+works the same on GitHub, GitLab and Gitea; see
+[what differs](#what-differs-on-github-gitlab-and-gitea).
 
 ## Set up Jira
 
@@ -36,6 +37,28 @@ Then sign in, one of two ways:
 
 The Tickets page shows who you are signed in as, or what is missing.
 
+## Set up GitHub issues
+
+The hub uses the same GitHub sign-in as for pull requests. If it has none, run
+`gh auth login` on the machine the hub runs on (for an Enterprise server,
+`gh auth login --hostname github.acme.com`). Then list the repositories whose
+issues are your tickets in Settings → Integrations → GitHub Issues, or in
+`config.yaml`:
+
+```yaml
+tickets:
+  github:
+    projects: [owner/repo, owner/other]
+    site: https://github.acme.com   # GitHub Enterprise Server only
+```
+
+**Test connection** says who you are signed in as, and names a repository that
+is missing, that you cannot see or that has its issues turned off. The hub can
+follow one GitHub at a time: github.com, or the server in `site`.
+
+An organization with single sign-on may refuse the sign-in until you authorize
+it for that organization.
+
 ## Set up GitLab or Gitea issues
 
 Sign the hub in to the server first, as for
@@ -51,9 +74,13 @@ tickets:
     projects: [owner/repo]
 ```
 
+## Repositories and keys
+
 Nothing is read from a repository you did not list, also when an agent or a
-link names it. You can use Jira, GitLab and Gitea at the same time: the lists
-show the tickets of all of them, and say so when one cannot be read.
+link names it. You can use Jira, GitHub, GitLab and Gitea at the same time: the
+lists show the tickets of all of them, and say so when one cannot be read. List
+each `owner/repo` under one of them only. If two have it, the first of GitLab,
+Gitea and GitHub gets it, and the other says so.
 
 An issue's key is `owner/repo#12`, with the repository written as it is on the
 server (`group/sub/app#12`).
@@ -146,8 +173,8 @@ from how the ticket is then: what happened in between is not sent.
 - Only the hub's owner can mute and unmute. An agent cannot.
 - A session gets updates for the first five tickets that are not muted.
   Session details says which are over the limit.
-- Only tickets on a site in `config.yaml` are followed; on GitLab and Gitea,
-  only those in a repository listed there.
+- Only tickets on a site in `config.yaml` are followed; on GitHub, GitLab and
+  Gitea, only those in a repository listed there.
 
 To turn updates off everywhere, use Settings > Workspace > Ticket updates, or:
 
@@ -156,10 +183,11 @@ tickets:
   notifyAgent: false
 ```
 
-## What differs on GitLab and Gitea
+## What differs on GitHub, GitLab and Gitea
 
-- An issue is Open or Closed. Those are its two statuses, so **Start work** has
-  no move to an in-progress status to offer.
+- An issue is Open or Closed, so **Start work** has no move to an in-progress
+  status to offer. On GitHub you can also close one as not planned, and one
+  closed as a duplicate says so.
 - There is one type, Issue, and one other field when you create one: the
   assignee, which is you or nobody. There are no parents, sub-tasks or
   priorities.
@@ -167,7 +195,12 @@ tickets:
   [quick action](https://docs.gitlab.com/user/project/quick_actions/), such as
   `/close`, is sent so that it stays text.
 - Attachments open in the browser. On GitLab they are links in the text and are
-  not listed.
+  not listed. The same is true on GitHub.
+- Anybody can read a public repository's issues, and usually comment on them. So
+  a comment you make there is public, and what your agent hears about can come
+  from a stranger. Mute the ticket if you do not want that.
+- On GitHub, a comment that was hidden there is not shown or reported. With read
+  access only, you cannot choose the assignee of a new issue.
 - Gitea does not say who edited a description, so an update about one does not
   either.
 - A search with `#12` or `12` tries that number in every listed repository.
@@ -264,18 +297,19 @@ device.
 
 ### What approval does not cover
 
-Approval covers Workspacer's own tools. It is not a lock on Jira. An agent
-that can run commands can change tickets without asking if `acli` is signed in
-on that machine, or if it can read a Jira token. Its commands run as your
-user, so it could also read the hub's own owner token from the config folder
-and approve a proposal itself. Workspacer tells agents not to work around
-approval but cannot stop them.
+Approval covers Workspacer's own tools. It is not a lock on Jira or GitHub. An
+agent that can run commands can change tickets without asking if `acli` or `gh`
+is signed in on that machine, or if it can read a token. GitHub issues need a
+signed-in `gh`, so an agent with a shell on the hub's machine can change those
+unless a sandbox stops it. Its commands run as your user, so it could also read
+the hub's own owner token from the config folder and approve a proposal itself.
+Workspacer tells agents not to work around approval but cannot stop them.
 
 The phone switch is a guard in the same sense. A phone with Full control can
 start sessions and open terminals on this machine, so whoever holds it can do
 what an agent can. The switch keeps ticket changes out of its reach in
 Workspacer, not out of reach of everything the phone can start.
 
-If that matters to you, limit what the Jira account that Workspacer uses may
-do, sign `acli` out on machines where agents run commands, and use a provider
+If that matters to you, limit what the account that Workspacer uses may do,
+sign `acli` out on machines where agents run commands, and use a provider
 sandbox that keeps agents out of the config folder.
