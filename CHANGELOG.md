@@ -10,6 +10,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [0.172.0] - 2026-12-30
 
 ### Added
+- **Juno, an assistant that watches your other sessions**, at the top of the
+  sidebar. Ask what finished or is stuck, have it start work, tidy the list or
+  write jobs. Its name and provider are in Settings. Juno and the agents it starts
+  run with full access: they do not stop for their provider's approval prompts.
+  Set `agents.lookout.fullAccess: false` in `config.yaml` to have them ask. Jobs
+  Juno writes, pull request reviews and threads it picks back up keep their own
+  access.
+- **Pin a session, set it aside for later, or mark it done**, from its menu, on
+  every device of the hub. Done does not end the agent. A session set aside comes
+  back at its time, and one set aside or done comes back when its agent asks
+  something, fails or is cut off. A request or failure that was already there when
+  you moved it leaves it where it is.
 - A built-in browser. Agents get tools to open the pages they build, click, type,
   look at them and read the console and network, each session in a browser of its
   own. The native app shows the same page beside the chat while the agent works
@@ -21,15 +33,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   marked; delete them there, or turn recording off in Settings → Integrations →
   Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
   Workspacer. See `docs/architecture/browser.md`.
-- Boards. Any agent, Juno and Fleet Managers included, can make you a page:
+- Boards. Any agent, Juno included, can make you a page:
   screenshots side by side, a report, comparison, plan, explainer, dashboard,
   code review or prototype. A card in the chat opens it in the browser pane. Pages wear your
   theme; Settings → Integrations → Boards sets font, width and spacing and
   opens your own stylesheet and rules. "Boards" in the palette lists them all with a
   small picture of each, to rename, keep or delete. One nobody opened or updated for 30 days expires, unless you keep
   it; Settings changes how long.
-  The phone page shows a Board's title and summary, and the terminal client does
-  not show Boards yet. See
+  The terminal client does not show Boards yet. See
   `docs/architecture/boards.md`.
 - A card in the chat for each time an agent uses the built-in browser. While it
   works: a small live picture, the site and the current step, with Watch, Join
@@ -115,8 +126,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Juno can tell you when a session is done: `notify_when` takes
   `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
 - The `get_conversation` tool takes a `limit`.
-- Ctrl/Cmd+J (or `g n`) opens the next session waiting on you, from anywhere in
-  the desktop app; Ctrl+K lists it too. With a permission request or a plan on
+- Ctrl/Cmd+J (or `g n`) opens the next session that waits on you, failed, or
+  finished without you having looked, from anywhere in the desktop app; Ctrl+K
+  lists it too. With a permission request or a plan on
   screen and nothing being typed, `y` allows it once and `x` denies it (on a
   plan, `x` asks what to change). A card that only just appeared ignores both.
 - Ctrl+K finds settings by name, and more commands: open the editor, write a
@@ -275,8 +287,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   what each can't do.
 - When a check fails on a session's pull request, its agent gets the end of the
   failed job's log, not only the check's name and link. It can read more of the
-  log and run a failed check again, a few times at most. Logs are masked for
-  secrets, cut to size, and passed on as build output rather than as
+  log and run a failed check again, a few times at most. This covers checks run by
+  GitHub Actions, GitLab, Gitea and Azure DevOps themselves, as far as each allows.
+  Logs are masked for secrets, cut to size, and passed on as build output rather than as
   instructions.
 - **Pull requests on your phone.** With Full control, a pull request has a page
   there: its checks with the end of a failed one's log, reviews, description,
@@ -310,8 +323,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   command failed.
 - A session on a linked machine shows its changes, commits, files and search in
   the native app, read on that machine, and its terminal opens there too: a shell
-  on that machine, in the session's folder. Files and Git there can only be looked
-  at from here, apart from what you type in that terminal. Both sides need Full
+  on that machine, in the session's folder. The app changes no files
+  or Git there, apart from what you type in that terminal; on the phone page you
+  can also stage, commit, push and pull there. Both sides need Full
   control of the hub; a link with less says so, on the phone as well.
 - Agents that speak the Agent Client Protocol can be added, changed and removed
   in the native app, under Settings → Providers. A test button starts the agent
@@ -525,8 +539,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - The phone page shows the native app's sidebar: the same order, nesting, names,
   status words, counts and menu, with the host and project filters. Hold a row for its menu. The rules
   now live in one place, so a change to the list reaches both.
-- The finished agents you cleared and the answer to "Move them to Done?" are
-  shared by every client of a hub instead of kept per device.
+- The finished agents you cleared are shared by every client of a hub instead of
+  kept per device.
 - The chat is tidier, and looks the same in the native app and on the new phone
   page. Your messages are as wide as their words, with the time and actions on a
   quiet line under them. Code, quotes and attached files in them are drawn as
@@ -577,12 +591,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   view even when the turn's work is folded. Decisions are kept with the
   conversation, so they are still there after a reload or on another device.
   Ones made before this version are not shown.
-- Juno, and the agents Juno starts, run with full access: they no longer stop
-  for their provider's approval prompts. Set `agents.lookout.fullAccess: false`
-  in `config.yaml` to have them ask again. Jobs Juno writes, pull request
-  reviews and threads it picks back up keep their own access.
-- Juno's row no longer counts "new" events, which only cleared when you wrote
-  to Juno. It says when something needs you.
 - The terminal client uses far less CPU, and makes the server do less, while
   many agents work: it reads the session list and redraws at a steady pace
   instead of on every change. Keys and what they type still show at once.
@@ -672,11 +680,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Costs use Anthropic's current prices, and Claude's own total where it is
   higher. GPT-5.x and GPT-6 models show no cost, because their prices could not
   be confirmed; add them in `~/.workspacer/model-rates.json` to have one.
-- **The sidebar shows your sessions as one list**, in the app and on the phone,
-  instead of Needs you, Working and Idle sections. Your pins are on top, Later and
-  Done at the bottom. A row moves up when something happens on it (a message, a
+- **The sidebar shows your sessions as one list** instead of Needs you, Working and
+  Inactive sections, and the phone shows the same list. Your pins are on top, Later
+  and Done at the bottom. A row moves up when something happens on it (a message, a
   question, a finished turn), and stays put while its agent works or when you open
-  it.
+  it. On the first start, sessions idle for more than a week can be moved to Done
+  in one click.
 
 ### Improved
 - Archiving a session at work offers Undo for a few seconds before its agent
@@ -723,10 +732,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   instead of the last giving up after three seconds.
 - A session deleted from History just after it stopped no longer comes back.
 - Quitting, updating or restarting Workspacer no longer loses what agents wait
-  for. Juno's watches are kept, and a child that finished meanwhile is still
+  for. A child that finished meanwhile is still
   reported. When you go on with an agent whose children were cut off, your
   message starts with which ones, and it sees them in its own list of agents.
-- A fresh Juno conversation keeps the watches the last one set.
 - `workspacer serve` starts again after the desktop app has been used: its window settings no longer count as a lost hub ("STATE LOSS").
   When a hub's credential really is gone, start it with `--allow-new-token`.
 - `workspacer status`, `jobs`, `fleet`, `token` and `cleanup-agents` use the hub
@@ -833,7 +841,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - A turn that failed, hit a usage limit or was stopped no longer reads as a
   green "Finished". Sessions say Failed, Limit, Stopped or Interrupted, with the
   reason, in the desktop app, on the phone, in `wks-tui`, in `workspacer ps`
-  and in alerts. Failed and interrupted sessions stay in Needs you.
+  and in alerts. Failed and interrupted sessions stay marked until you go on with them or end them.
 - A new worktree starts from the newest commit of the project's default branch on its remote, instead of whatever the project folder was last updated to. The new session page and `workspacer run` say where it starts ("Starting from origin/main (abc1234)"), and you can pick another base there or with `--base`. Offline it starts from the folder as before, and says so.
 - An always-on host goes to sleep when idle: Workspacer's own library
   watcher counted as a client, so it never did. A host with a scheduled job stays
@@ -858,19 +866,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - In Changes, staging or unstaging everything no longer leaves the open file
   without its diff. "Pushed" and "Opened pull request" read as done, not as
   warnings, and the note for a clean folder fits its panel.
-- An agent watched for its finish reports "Finished" on its card, not "Threshold
-  crossed". Juno's chat no longer warns that its folder is no git repository,
-  and a job's run status sits beside the first line of its output.
-- Opening Juno after its idle pause shows its chat at once instead of "Starting…"
-  until it gives up, and a new session asked for from there no longer offers
-  Juno's own folder. A project counts its paused sessions as stopped, not ended.
+- A job's run status sits beside the first line of its output.
+- A project counts its paused sessions as stopped, not ended.
 - The Sign in button also comes with the words Claude uses when it runs without a
   terminal ("Failed to authenticate. API Error: 401 …").
 - A linked machine that connects just as the desktop app reads its list of
   machines no longer shows as unreachable until its next connection.
 - The phone page says when a session was paused for sitting idle, shows the whole
-  time of each session in history, and no longer starts New agent in Juno's own
-  folder.
+  time of each session in history.
 - Phone page: a long "Always allow…" button stays on the screen, the model list
   marks only the model that runs, and Access follows a plan you approved.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
@@ -1061,11 +1064,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - The changes shown for a turn no longer count code the agent pulled, rebased onto
   or merged from a remote during it. The card says how many files were left out,
   on the phone too. A turn that only pulled has no card.
-- A session you set aside for later or marked done comes back when its agent
-  fails or is cut off, as it already did for a new request. A failure you set
-  aside yourself stays there.
-- Ctrl+J (Cmd+J) also goes to sessions that failed or that finished without
-  you having looked, as Needs you lists them.
 - Images attached in the native app reach agents that take images as
   real images, instead of as a file path to read.
 - Files attached to an unsent message are still there after the app or the
@@ -1121,9 +1119,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
-- The Status sidebar view and the setting to choose between it and Triage: there
-  is one list now. On the first start, sessions idle for more than a week can be
-  moved to Done in one click.
 
 ### Security
 - A phone paired with Triage can no longer message agents that run without
