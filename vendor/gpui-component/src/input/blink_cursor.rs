@@ -15,6 +15,9 @@ pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
 pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
+    /// Between [`start`](Self::start) and [`stop`](Self::stop): the input has
+    /// the focus.
+    started: bool,
     epoch: usize,
 
     _task: Task<()>,
@@ -25,6 +28,7 @@ impl BlinkCursor {
         Self {
             visible: false,
             paused: false,
+            started: false,
             epoch: 0,
             _task: Task::ready(()),
         }
@@ -32,10 +36,12 @@ impl BlinkCursor {
 
     /// Start the blinking
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.started = true;
         self.blink(self.epoch, cx);
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.started = false;
         self.epoch = 0;
         cx.notify();
     }
@@ -70,7 +76,13 @@ impl BlinkCursor {
     }
 
     /// Pause the blinking, and delay 500ms to resume the blinking.
+    ///
+    /// Text set from code pauses it too. Without the focus there is no cursor
+    /// to show, and nothing would ever stop the blinking.
     pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if !self.started {
+            return;
+        }
         self.paused = true;
         self.visible = true;
         cx.notify();
