@@ -3,7 +3,7 @@
 // and Pull under it. What they do is in js/work.js.
 import { onChange, drafts, sessions } from '../store.js';
 import { esc, ic, spinner } from '../util.js';
-import { sheet, setHtml, nav } from '../ui.js';
+import { sheet, setHtml, nav, notice } from '../ui.js';
 import { mayRead, mayOpen, over, web, short, pageOf, newPageOf } from '../pulls.js';
 import * as work from '../work.js';
 
@@ -45,18 +45,18 @@ function bulkHtml(w) {
 function actionsHtml(w, listed = true) {
   const st = w.st || {}, ok = work.ready(w), staged = work.stagedCount(w), files = listed ? work.files(w) : [];
   const conflict = listed && work.conflictReason(w), fresh = work.unpublished(w), doing = DOING[w.busy];
+  const push = fresh || st.ahead > 0, pull = st.behind > 0, both = st.ahead > 0 && pull;
   const says = [];
   if (!work.reaches(w)) says.push(['muted', 'Reconnecting…']);
   if (w.said) says.push(w.said);
   if (!listed && w.error && work.reaches(w)) says.push(['error', `Could not read the folder: ${w.error}`]);
   if (conflict) says.push(['warning', conflict]);
   else if (files.length && !staged) says.push(['muted', 'Stage files to commit them.']);
-  if (st.ahead > 0 && st.behind > 0) says.push(['warning', 'This branch and its upstream have both moved. Rebase or merge on your computer, or ask the agent to.']);
-  const push = fresh || st.ahead > 0, pull = st.behind > 0;
+  if (both) says.push(['warning', 'This branch and its upstream have both moved. Rebase or merge on your computer, or ask the agent to.']);
   return `${files.length ? `<button class="btn block primary" data-commit${ok && staged && !conflict ? '' : ' disabled'}>${w.busy === 'commit' ? `${spinner()}Committing…` : staged ? `Commit ${staged} staged` : 'Commit'}</button>` : ''}
     ${listed && w.markers ? `<button class="btn block" data-anyway${ok ? '' : ' disabled'}>Commit anyway, markers and all</button>` : ''}
     ${push || pull ? `<div class="${push && pull ? 'row2' : ''}">
-      ${pull ? `<button class="btn block" data-pull${ok ? '' : ' disabled'}>${w.busy === 'pull' ? `${spinner()}Pulling…` : `Pull ↓${Number(st.behind)}`}</button>` : ''}
+      ${pull ? `<button class="btn block" data-pull${ok && !both ? '' : ' disabled'}>${w.busy === 'pull' ? `${spinner()}Pulling…` : `Pull ↓${Number(st.behind)}`}</button>` : ''}
       ${push ? `<button class="btn block" data-push${ok ? '' : ' disabled'}>${w.busy === 'push' ? `${spinner()}Pushing…` : fresh ? 'Publish branch' : `Push ↑${Number(st.ahead)}`}</button>` : ''}</div>` : ''}
     ${doing && !['commit', 'push', 'pull'].includes(w.busy) ? `<div class="muted small" role="status">${doing}</div>` : ''}
     ${says.map(([tone, words]) => `<div class="small t-${tone} says" role="${tone === 'error' ? 'alert' : 'status'}">${esc(words)}</div>`).join('')}`;
@@ -117,8 +117,9 @@ export function workSheet(w, { head, top = '', bind, open, empty }) {
 }
 
 function remote(w, t) {
-  if (t.hasAttribute('data-push')) work.push(w);
-  else if (t.hasAttribute('data-pull')) work.pull(w);
+  if (t.hasAttribute('data-push')) return work.push(w);
+  if (t.hasAttribute('data-pull')) return work.pull(w);
+  return null;
 }
 /** Keep what is drawn up to date: the folder is read again now and then, and
  *  its server asked once. Returns the end of it. */
@@ -158,7 +159,17 @@ export function remoteBar(w, { branch, head }, again) {
       bar.onclick = (e) => {
         const t = e.target.closest('button');
         if (!t) return;
-        if (t.hasAttribute('data-again')) { close(); again(); } else remote(w, t);
+        if (t.hasAttribute('data-again')) { close(); again(); return; }
+        const done = remote(w, t);
+        // This phone's own pull moved it: that is no news to be asked about.
+        if (done && t.hasAttribute('data-pull')) done.then(async (ok) => {
+          if (!ok || w.redraw !== draw || !w.st || w.st.branch !== branch || work.isAt(w, branch, head)) return;
+          const said = w.said;
+          close();
+          await again();
+          if (!said || w.busy || w.said) return;
+          if (w.shown) { w.said = said; w.redraw(); } else notice(said[1], said[0]);
+        });
       };
       const pr = el.querySelector('[data-pull-page]');
       if (pr) pr.onclick = () => { close(); nav.go(pr.dataset.pullPage); };
