@@ -3,7 +3,8 @@
 //! Owns **Hosts** and **Peers**: cloud **nodes**, pairing and **remote
 //! access** (`remote_admin`), **remote dispatch** to paired workers, web
 //! **push**, **machine power** and **quiescence** (when a machine may sleep),
-//! and the host chores of an engine-owning backend. Federation and the
+//! the host chores of an engine-owning backend, and packing a folder's work
+//! for another machine (`session_move`). Federation and the
 //! provider relay (`crate::federation`, `crate::provider_relay`) belong here
 //! too and are wired by this context's install.
 //!
@@ -21,6 +22,7 @@ pub(crate) mod push;
 pub mod quiescence;
 pub mod remote_admin;
 pub mod remote_dispatch;
+pub mod session_move;
 
 use crate::{
     Options, Registrar,

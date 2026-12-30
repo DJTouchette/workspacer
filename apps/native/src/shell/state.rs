@@ -41,6 +41,8 @@ pub struct ShellState {
     /// and the read that follows may replace the save's own state before a
     /// window sees it.
     pub acp_saves: u64,
+    /// How many config changes the hub announced to this connection.
+    pub config_changes: u64,
     /// The hub's Claude launch profiles; a write's request names the change.
     pub claude_profiles: Slot<crate::shell::launch_profiles::Profiles, ShellRequest>,
     /// An explanation of an error on screen; its request names the error.

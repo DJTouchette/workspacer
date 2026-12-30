@@ -142,9 +142,11 @@ dedicated rename PRs listed in §7 of the plan.
 | **Project link** | The same Project on different Hosts (`projectLinks.*`). | `projects.*` for links (renamed) |
 | **Worktree** | A git worktree created for a Session. | |
 | **Project command** | A named command the owner saved for a Project, run with a button in a terminal of its own (`terminals.run`; stored under `scripts`). Setup commands are the ones a new Worktree runs by itself. | `script` in UI text, `task` |
+| **Running server** | A program listening on a TCP port of the hub's machine that belongs to a Session, a terminal or a Session's folder (`sessions.servers`). | `git server` (the user's GitLab or Gitea), `MCP server` |
 | **Host** | Any machine that can run Sessions for this Hub. The umbrella term in UI and prose. A Host is `local`, a Peer or a Node. | `machine` (except for power: `machine.power`) |
 | **Peer** | A Host with **its own Hub**, linked by federation (`federation.*`, `hub:<peer>/…`). Symmetric: it has its own clients, sessions and owner. | |
 | **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
+| **Session move** | Taking a Session's work to the same Project on another Host (`session_move`). So far only the packing and unpacking of its files. | handoff for this |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
 | **Layout** / **Layout preset** | The live window arrangement (`layout.*`) / a saved one (`layoutPresets.*`). | `sessions.list/save/load/delete` and `layouts.*` for presets (renamed) |
 | **Workspace** | The native window only. In code also one chat with its connection: the window's own, or a Side chat's. | |
