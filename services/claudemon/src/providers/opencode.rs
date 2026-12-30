@@ -1202,6 +1202,9 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     }
     let (child, tie) = crate::tied_child::spawn(&mut command)
         .with_context(|| format!("spawning `{bin} serve`"))?;
+    if let Some(pid) = child.id() {
+        crate::session_load::note_agent(session_id, pid);
+    }
     Ok((Serve::Local(child, tie), port))
 }
 
