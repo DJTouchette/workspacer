@@ -460,6 +460,8 @@ request service or a ticket service.
   the project's. `Service::project_git` falls back to the main checkout
   (`worktrees::main_checkout`). Without that, a GitHub Enterprise remote in a
   worktree is not recognised as GitHub, and `git.remote` is ignored.
+- A resolved Windows folder starts with `\\?\` and a project's key does not:
+  `project_git` compares both through `paths::plain_path`.
 
 ## Reviewing other people's pull requests
 

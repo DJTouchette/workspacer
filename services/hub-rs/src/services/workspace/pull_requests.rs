@@ -51,7 +51,7 @@ pub(crate) mod remote;
 use crate::Registrar;
 use crate::runtime::params::lenient;
 use crate::services::{
-    platform::paths::git_argument,
+    platform::paths::plain_path,
     workspace::{
         servers,
         worktrees::{artifact_cleanup::linked_worktree, main_checkout},
@@ -1186,21 +1186,21 @@ fn cwd(cwd: &Option<ProjectPath>) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Where `cwd`, in a linked worktree, is in the main checkout, spelled as a
-/// project's key is. A folder only the worktree has counts as its top.
+/// Where `cwd`, in a linked worktree, is in the main checkout. A folder only
+/// the worktree has counts as its top.
 fn main_folder(cwd: &Path) -> Option<PathBuf> {
-    let main = main_checkout(cwd).or_else(|| {
+    main_checkout(cwd).or_else(|| {
         let (top, _) = linked_worktree(cwd).ok()??;
         main_checkout(&top)
-    })?;
-    git_argument(&main).ok().map(PathBuf::from)
+    })
 }
 
 /// Reads `projects.<key>.git` for the project containing `cwd`.
 pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
-    // Slashes either way and (on Windows) any case name the same directory.
+    // Slashes either way, a resolved Windows path's `\\?\` prefix and (on
+    // Windows) any case name the same directory.
     let fold = |path: &str| -> String {
-        let text = path.replace('\\', "/");
+        let text = plain_path(path).replace('\\', "/");
         let text = text.trim_end_matches('/');
         if cfg!(windows) {
             text.to_ascii_lowercase()

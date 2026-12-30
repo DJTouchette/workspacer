@@ -563,6 +563,23 @@ async fn detection_reads_remotes_branch_and_project_choice() {
     assert_eq!(wire["candidates"], json!(["github", "azure-devops"]));
 }
 
+#[test]
+fn a_resolved_windows_path_is_in_its_project() {
+    let config = json!({"projects": {
+        r"C:\work\app": {"git": {"provider": "github"}},
+        r"\\host\share\app": {"git": {"provider": "gitlab"}},
+    }});
+    for (folder, provider) in [
+        (r"\\?\C:\work\app", Some(Kind::Github)),
+        (r"\\?\C:\work\app\web", Some(Kind::Github)),
+        (r"\\?\UNC\host\share\app\web", Some(Kind::Gitlab)),
+        (r"\\?\C:\work\apple", None),
+    ] {
+        let found = project_git(&config, std::path::Path::new(folder));
+        assert_eq!(found.provider, provider, "{folder}");
+    }
+}
+
 /// Worktrees live outside the project's folder, and only the project's
 /// settings say that a GitHub Enterprise address is GitHub.
 #[tokio::test]
