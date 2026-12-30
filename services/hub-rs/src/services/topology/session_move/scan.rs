@@ -297,7 +297,10 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
     let committed = repo.git.tree(&head).await?;
     // Without the objects there are: git would touch those it has already.
     let naming = git.objects(&store, None)?;
-    let staged_tree = naming.text(&["write-tree", "--missing-ok"], None).await?;
+    // The index may remember its trees, and some versions of git (2.51 for
+    // one) then answer without writing them, though `store` lacks them.
+    let write = ["write-tree", "--missing-ok", "--ignore-cache-tree"];
+    let staged_tree = naming.text(&write, None).await?;
     let staged = naming.tree(&staged_tree).await?;
     // The one kind of entry a tree leaves out.
     let intent_to_add: BTreeSet<_> = entries

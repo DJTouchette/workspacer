@@ -241,8 +241,12 @@ branch, but only while nobody has touched it.
 ## Validation
 
 `cargo nextest run --locked -E 'test(session_move)'` in `services/hub-rs`. The
-tests use real repositories; they ran on Linux only, also with the temporary
-folder on a disk that folds case (`TMPDIR` on a `ciopfs` mount with
+tests use real repositories. Versions of git differ: 2.51 fails where 2.49 and
+2.56 pass, so also run them with another one, mounted over `/usr/bin/git` in a
+private mount namespace (`unshare -m`). On a Mac, `real_sessions_leave_and_arrive`
+uses Apple's git and the others the first in `PATH`. With 2.39, which cannot
+switch off lazy fetching, `a_partial_clone_that_lacks_what_is_sent` fails. They
+also ran on Linux with the temporary folder on a disk that folds case (`TMPDIR` on a `ciopfs` mount with
 `attr_timeout=0,entry_timeout=0`; binding a socket fails there). See
 [worktree artifact cleanup](worktree-artifact-cleanup.md) for the allocation
 record that a finished worktree gets like any other.
