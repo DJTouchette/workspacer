@@ -106,6 +106,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("federation", Topology),
     ("remote", Topology),
     ("push", Topology),
+    ("moves", Topology),
     ("machine", Topology),
     ("brain", Topology),
     ("providerRelay", Topology),

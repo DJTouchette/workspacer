@@ -79,6 +79,7 @@ pub(super) async fn run(
         mut relay_owner,
         remote,
         upstream_caller,
+        session_moves: _session_moves,
     } = topology;
     let mut quiescence_task = Some(sampler_task);
     let session_open = services.session_open();

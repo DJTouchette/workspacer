@@ -98,6 +98,26 @@ pub async fn fingerprint(folder: &Path) -> Result<Fingerprint> {
         .fingerprint(&repo.format))
 }
 
+/// One text for everything a person could have done in `folder` since: its
+/// [`fingerprint`], and the names, sizes and times of the ignored files.
+pub async fn traces(folder: &Path) -> Result<String> {
+    let repo = Repo::open(folder).await?;
+    let scratch = tempfile::tempdir()?;
+    let scan = scan(&repo, scratch.path(), Reading::Original).await?;
+    let mut text = format!("{:?}\n", scan.fingerprint(&repo.format));
+    for path in &scan.ignored {
+        let found = std::fs::symlink_metadata(repo.root.join(path.trim_end_matches('/')))?;
+        // The time of a folder says too little to be worth a wrong answer.
+        let at = if found.is_dir() {
+            None
+        } else {
+            Some((found.len(), found.modified().ok()))
+        };
+        text += &format!("{path:?} {at:?}\n");
+    }
+    Ok(hex(&sha2::Sha256::digest(text)))
+}
+
 impl Repo {
     pub async fn open(folder: &Path) -> Result<Self> {
         let folder = paths::canonicalize(folder)?;
@@ -277,7 +297,10 @@ pub(super) async fn scan(repo: &Repo, scratch: &Path, reading: Reading<'_>) -> R
     let committed = repo.git.tree(&head).await?;
     // Without the objects there are: git would touch those it has already.
     let naming = git.objects(&store, None)?;
-    let staged_tree = naming.text(&["write-tree", "--missing-ok"], None).await?;
+    // The index may remember its trees, and some versions of git (2.51 for
+    // one) then answer without writing them, though `store` lacks them.
+    let write = ["write-tree", "--missing-ok", "--ignore-cache-tree"];
+    let staged_tree = naming.text(&write, None).await?;
     let staged = naming.tree(&staged_tree).await?;
     // The one kind of entry a tree leaves out.
     let intent_to_add: BTreeSet<_> = entries

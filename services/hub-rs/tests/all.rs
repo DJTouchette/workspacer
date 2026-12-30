@@ -98,6 +98,7 @@ mod search;
 mod services;
 mod session_archive;
 mod session_facade;
+mod session_moves;
 mod session_open;
 mod session_read;
 mod session_seen;

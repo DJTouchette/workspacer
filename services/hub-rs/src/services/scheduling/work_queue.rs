@@ -454,6 +454,11 @@ impl WorkQueue {
         Ok(config)
     }
 
+    /// The owner's saved project links.
+    pub(crate) fn project_links(&self) -> Vec<project_links::Link> {
+        self.links.list()
+    }
+
     /// `projectLinks.set` / `projectLinks.remove` (owner only): change one
     /// project link and publish the new set when it changed. Blocking.
     fn change_link(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {

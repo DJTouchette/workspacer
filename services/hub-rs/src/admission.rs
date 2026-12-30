@@ -1,5 +1,5 @@
 //! Provenance rewriting shared by local and remote capability dispatch.
-use crate::auth::{Identity, spawn_keys};
+use crate::auth::{Identity, Kind, spawn_keys};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -11,6 +11,35 @@ fn lower_key(key: &str) -> String {
     key.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()
+}
+
+/// Who may ask for what a session's move does. `moves.*` is for a linked hub
+/// with Full control: a client's own call for another hub
+/// (`hub:<peer>/moves.*`) is refused here too. `sessions.move*` is for the
+/// user. An agent is neither, whatever its credential or the way it connects.
+fn move_caller(identity: &Identity, method: &str) -> Result<()> {
+    let user = matches!(
+        method,
+        "sessions.moveCheck"
+            | "sessions.move"
+            | "sessions.moves"
+            | "sessions.moveResume"
+            | "sessions.moveCancel"
+    );
+    if !user && !method.starts_with("moves.") {
+        return Ok(());
+    }
+    let agents = match &identity.kind {
+        Kind::Host => false,
+        Kind::Scoped(record) => record.facade_authority || record.label.starts_with("session:"),
+        Kind::Plugin { .. } => true,
+    };
+    if agents || identity.scope() != "operator" || identity.federated == user {
+        bail!(
+            "{method}: not authorized. Only you can move a session, with Full control on both computers"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> Result<Value> {
@@ -31,6 +60,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
     if method == "workflows.request" && !identity.may_assert_session() {
         bail!("Fleet workflow management is local host only");
     }
+    move_caller(identity, method)?;
     if method == "agents.dispatchReplay" {
         let map = params
             .as_object_mut()
