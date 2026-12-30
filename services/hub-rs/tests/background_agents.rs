@@ -15,14 +15,14 @@ const NO_HUB: i32 = 3;
 const NEEDS_YOU: i32 = 4;
 const TIMED_OUT: i32 = 124;
 
-struct Ran {
+pub(super) struct Ran {
     code: i32,
     out: String,
     err: String,
 }
 impl Ran {
     #[track_caller]
-    fn is(self, code: i32) -> Self {
+    pub(super) fn is(self, code: i32) -> Self {
         assert_eq!(self.code, code, "out: {}\nerr: {}", self.out, self.err);
         self
     }
@@ -36,7 +36,7 @@ impl Ran {
         );
         self
     }
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         serde_json::from_str(&self.out).unwrap_or_else(|e| panic!("{e}: {}", self.out))
     }
     fn id(&self) -> String {
@@ -44,11 +44,11 @@ impl Ran {
     }
 }
 /// A machine of its own: home, project, and no hub yet.
-struct Machine {
+pub(super) struct Machine {
     root: tempfile::TempDir,
 }
 impl Machine {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         for folder in ["bin", "home/.claude", "project", "plain"] {
             std::fs::create_dir_all(root.path().join(folder)).unwrap();
@@ -94,7 +94,7 @@ impl Machine {
         }
         machine
     }
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
     }
     fn config(&self) -> PathBuf {
@@ -110,7 +110,7 @@ impl Machine {
         };
         self.path(data).join("Workspacer Native/config")
     }
-    fn environment(&self, command: &mut Command) {
+    pub(super) fn environment(&self, command: &mut Command) {
         command
             .env_clear()
             .env(
@@ -142,11 +142,11 @@ impl Machine {
             err: String::from_utf8(output.stderr).unwrap(),
         }
     }
-    fn cli(&self, args: &[&str]) -> Ran {
+    pub(super) fn cli(&self, args: &[&str]) -> Ran {
         self.with_input(args, "")
     }
     /// The background hub, on ports of its own.
-    fn serve(&self) -> Ran {
+    pub(super) fn serve(&self) -> Ran {
         self.serve_with(&[])
     }
     fn bus(&self) -> String {
@@ -193,7 +193,7 @@ impl Machine {
         ];
         self.cli(&[&args, more].concat())
     }
-    fn state(&self, agent: &str) -> String {
+    pub(super) fn state(&self, agent: &str) -> String {
         let rows = self.cli(&["ps", "--all", "--json"]).is(0).json();
         rows.as_array()
             .unwrap()

@@ -12,6 +12,8 @@ related_paths:
   - "services/hub-rs/src/cli/background.rs"
   - "services/hub-rs/src/cli/target.rs"
   - "services/hub-rs/src/cli/watch.rs"
+  - "services/hub-rs/src/cli/mcp.rs"
+  - "docs/agents-as-tools.md"
   - "docs/background-agents-cli.md"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/CLI_MIGRATION.md"
@@ -98,6 +100,20 @@ Things that are easy to break:
   and none in `logs`.
 - A driver error in a transcript is an `assistant_text` with no `message_id`; that is
   how `wait` tells a failed turn from a reply.
+
+## Agents as tools (`workspacer mcp`)
+
+A face on `agents::launch`, `agents::message` and `watch::Turn` for a Claude Code or
+Codex outside Workspacer; see `docs/agents-as-tools.md`. Easy to break:
+
+- Its stdout is the protocol: nothing it calls may print there.
+- Progress does not extend Codex's `tool_timeout_sec` (300 s by default in 0.180) or
+  Claude Code's `MCP_TOOL_TIMEOUT`, only Claude Code's limit on silence.
+- The server's name must not be `workspacer`. The engine gives Codex
+  `-c mcp_servers.workspacer.url=…`, and Codex refuses to start when the user's config
+  has a stdio server under that name ("url is not supported for stdio").
+- Codex starts stdio servers with a scrubbed environment. Without `env_vars` naming
+  `WORKSPACER_SESSION_ID`, one inside a session looks like one outside.
 
 ## Status and credentials
 

@@ -287,7 +287,7 @@ fn prompt(words: &[String], what: &str) -> Result<String> {
     Ok(text)
 }
 
-async fn rows(client: &Client) -> Result<Vec<Value>> {
+pub(super) async fn rows(client: &Client) -> Result<Vec<Value>> {
     match client.call(methods::SESSIONS_SNAPSHOTS, json!({})).await? {
         Value::Array(rows) => Ok(rows),
         _ => anyhow::bail!("the hub sent no list of sessions"),
@@ -295,7 +295,7 @@ async fn rows(client: &Client) -> Result<Vec<Value>> {
 }
 /// The shared sidebar document, which tells Paused from Ended. An older hub
 /// has none; its stopped sessions read Ended.
-async fn open_set(client: &Client) -> Value {
+pub(super) async fn open_set(client: &Client) -> Value {
     client
         .call(methods::SESSION_OPEN_GET, json!({}))
         .await
@@ -303,7 +303,7 @@ async fn open_set(client: &Client) -> Value {
 }
 /// `listed`, and every session the list leaves out: archived ones, and ones
 /// that ended long ago. Those say so in `archived` and have no live state.
-async fn with_older(client: &Client, listed: Vec<Value>) -> Result<Vec<Value>> {
+pub(super) async fn with_older(client: &Client, listed: Vec<Value>) -> Result<Vec<Value>> {
     let (recent, archive) = tokio::join!(
         client.call(methods::SESSIONS_RECENT, json!({})),
         client.call(methods::SESSION_ARCHIVE_GET, json!({}))
@@ -333,21 +333,21 @@ fn add_older(mut listed: Vec<Value>, recent: Vec<Value>, archived: &Value) -> Ve
     listed
 }
 /// The state shown: an archived session is that, however it ended.
-fn says(state: State, row: &Value) -> &'static str {
+pub(super) fn says(state: State, row: &Value) -> &'static str {
     if state.over() && row["archived"] == true {
         "archived"
     } else {
         state.says(row)
     }
 }
-fn id_of(row: &Value) -> &str {
+pub(super) fn id_of(row: &Value) -> &str {
     row["sessionId"].as_str().unwrap_or("")
 }
-fn name_of(row: &Value) -> String {
+pub(super) fn name_of(row: &Value) -> String {
     transcript::line(row["label"].as_str().unwrap_or(""), 40)
 }
 /// The least of `id` that no other listed session starts with.
-fn short<'a>(id: &'a str, rows: &[Value]) -> &'a str {
+pub(super) fn short<'a>(id: &'a str, rows: &[Value]) -> &'a str {
     (SHORT..id.len())
         .filter(|end| id.is_char_boundary(*end))
         .map(|end| &id[..end])
@@ -434,13 +434,13 @@ fn resolve(reference: &str, rows: &[Value], open: &Value) -> Result<Value> {
     }
 }
 /// A connection, and the session an argument names on it.
-struct Picked {
-    client: Client,
-    row: Value,
+pub(super) struct Picked {
+    pub client: Client,
+    pub row: Value,
     /// Its id as shown.
-    short: String,
+    pub short: String,
 }
-async fn pick(target: &Target, reference: &str) -> Result<Picked> {
+pub(super) async fn pick(target: &Target, reference: &str) -> Result<Picked> {
     let client = target.connect().await?;
     let (rows, open) = tokio::join!(rows(&client), open_set(&client));
     let rows = rows?;
@@ -473,10 +473,8 @@ fn stuck(row: &Value, state: State, short: &str) -> Option<String> {
     Some(workspacer_kernel::sidebar::status::quiet(since, now))
 }
 
-/// What `row` waits for, as lines to show, and the commands that settle it.
-/// `printed`: its transcript is on the screen above, a waiting plan with it.
-fn request(row: &Value, short: &str, printed: bool) -> String {
-    let mut out = String::new();
+/// What `row` waits for, as lines to show.
+pub(super) fn wanted(row: &Value) -> String {
     if let (State::NeedsSite, Some(site)) = (
         State::of(row, &Value::Null),
         row["browserAsk"]["site"].as_str(),
@@ -486,38 +484,49 @@ fn request(row: &Value, short: &str, printed: bool) -> String {
             transcript::line(site, 200)
         );
     }
-    if let Some(questions) = row["pendingQuestions"].as_array() {
-        for question in questions {
-            let asked = question["question"]
-                .as_str()
-                .or(question["header"].as_str())
-                .unwrap_or("");
-            out.push_str(&format!("  {}\n", transcript::line(asked, 400)));
-            for (at, option) in question["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                let label = option["label"].as_str().or(option.as_str()).unwrap_or("");
-                out.push_str(&format!(
-                    "    {}. {}\n",
-                    at + 1,
-                    transcript::line(label, 200)
-                ));
-            }
+    let Some(questions) = row["pendingQuestions"].as_array() else {
+        return format!("  {}\n", asked_for(row));
+    };
+    let mut out = String::new();
+    for question in questions {
+        let asked = question["question"]
+            .as_str()
+            .or(question["header"].as_str())
+            .unwrap_or("");
+        out.push_str(&format!("  {}\n", transcript::line(asked, 400)));
+        for (at, option) in question["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let label = option["label"].as_str().or(option.as_str()).unwrap_or("");
+            out.push_str(&format!(
+                "    {}. {}\n",
+                at + 1,
+                transcript::line(label, 200)
+            ));
         }
+    }
+    out
+}
+/// [`wanted`], and the commands that settle it. `printed`: its transcript is
+/// on the screen above, a waiting plan with it.
+fn request(row: &Value, short: &str, printed: bool) -> String {
+    let mut out = wanted(row);
+    if State::of(row, &Value::Null) == State::NeedsSite && row["browserAsk"]["site"].is_string() {
+        return out;
+    }
+    if let Some(questions) = row["pendingQuestions"].as_array() {
         let each = vec!["ANSWER"; questions.len().max(1)].join(" ");
         out.push_str(&format!("  workspacer answer {short} {each}\n"));
         return out;
     }
     let pending = &row["pendingApproval"];
-    let (name, input) = (
-        pending["toolName"].as_str().unwrap_or("a tool"),
+    let plan = transcript::plan(
+        pending["toolName"].as_str().unwrap_or(""),
         &pending["toolInput"],
     );
-    let plan = transcript::plan(name, input);
-    out.push_str(&format!("  {}\n", transcript::tool(name, input)));
     if plan.is_some() && !printed {
         out.push_str(&format!("  workspacer logs {short}   to read it\n"));
     }
@@ -605,6 +614,43 @@ pub(super) async fn run(
         return Err(stop(exit::USAGE, "--timeout goes with --wait or --follow"));
     }
     let message = prompt(&run.prompt, "prompt")?;
+    let deadline = deadline(run.timeout);
+    let Asked {
+        target,
+        turn,
+        short,
+        about,
+    } = launch(args, run, &message, err).await?;
+    if run.follow {
+        return follow(args, &target, turn, &short, None, false, deadline, out, err).await;
+    }
+    if run.wait {
+        return finish(args, &target, turn, &short, deadline, about, out, err).await;
+    }
+    if args.json {
+        print_json(out, &about)?;
+    } else {
+        writeln!(out, "{short}")?;
+    }
+    Ok(0)
+}
+/// A message an agent was given, and the turn that answers it.
+pub(super) struct Asked {
+    pub target: Target,
+    pub turn: Turn,
+    /// The agent's id as shown.
+    pub short: String,
+    /// What `--json` says of the session.
+    pub about: Value,
+}
+/// Start an agent on `message`: every launch from the command line or from
+/// `workspacer mcp`. `err` is told what the user should know of it.
+pub(super) async fn launch<W: Write + ?Sized>(
+    args: &CommandLine,
+    run: &RunArgs,
+    message: &str,
+    err: &mut W,
+) -> Result<Asked> {
     let message_uuid = uuid::Uuid::new_v4().to_string();
     let (provider, acp) = match run.provider.split_once(':') {
         Some(("acp", id)) if !id.is_empty() => ("acp", Some(id)),
@@ -651,7 +697,7 @@ pub(super) async fn run(
                 "Background hub ready at {}. `workspacer shutdown` stops it",
                 target.url
             )?;
-            background::hint_link(err)?;
+            background::hint_link(&mut *err)?;
             target
         }
     };
@@ -665,7 +711,6 @@ pub(super) async fn run(
             "Using the desktop app's hub: the agent pauses when the app quits"
         )?;
     }
-    let deadline = deadline(run.timeout);
     let client = target.connect().await?;
     if let Some(profile) = &run.profile {
         params["profileId"] = find_profile(&client, profile).await?.into();
@@ -781,29 +826,12 @@ pub(super) async fn run(
         "model":row["settings"]["model"],"permissionMode":permission(&row),
         "cwd":cwd,"worktree":receipt["worktree"],"parentSessionId":target.session,
     });
-    if run.follow {
-        let turn = Turn::new(&id, None).to(&message, &message_uuid);
-        return follow(args, &target, turn, &short, None, false, deadline, out, err).await;
-    }
-    if run.wait {
-        return finish(
-            args,
-            &target,
-            Turn::new(&id, None).to(&message, &message_uuid),
-            &short,
-            deadline,
-            about,
-            out,
-            err,
-        )
-        .await;
-    }
-    if args.json {
-        print_json(out, &about)?;
-    } else {
-        writeln!(out, "{short}")?;
-    }
-    Ok(0)
+    Ok(Asked {
+        turn: Turn::new(&id).to(message, &message_uuid),
+        target,
+        short,
+        about,
+    })
 }
 /// Where the agent works, as the hub is told it.
 fn directory(given: Option<&PathBuf>, local: bool) -> Result<String> {
@@ -878,7 +906,7 @@ fn quiet_for(row: &Value) -> Option<i64> {
     let ms = millis(&row["lastActivity"])?;
     Some((chrono::Utc::now().timestamp_millis() - ms).max(0) / 1000)
 }
-fn ago(seconds: i64) -> String {
+pub(super) fn ago(seconds: i64) -> String {
     match seconds {
         ..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
@@ -886,24 +914,17 @@ fn ago(seconds: i64) -> String {
         _ => format!("{}d", seconds / 86_400),
     }
 }
-pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Result<i32> {
-    let target = target::require(args).await?;
-    let client = target.connect().await?;
-    let (listed, open) = tokio::join!(rows(&client), open_set(&client));
-    let listed = match (listed?, all) {
-        (listed, true) => with_older(&client, listed).await?,
-        (listed, false) => listed,
-    };
-    client.close();
+/// The sessions `ps` lists: what needs you, then what works, then the rest;
+/// the latest first. `all`: ended ones too.
+pub(super) fn shown<'a>(listed: &'a [Value], open: &Value, all: bool) -> Vec<(&'a Value, State)> {
     let mut shown: Vec<(&Value, State)> = listed
         .iter()
-        .map(|row| (row, State::of(row, &open)))
+        .map(|row| (row, State::of(row, open)))
         // A crashed one is over, but nobody has been told.
         .filter(|(row, state)| {
             all || !state.over() || state.left(row).is_some_and(|turn| turn.outcome.needs_you())
         })
         .collect();
-    // What needs you, then what works, then the rest; the latest first.
     shown.sort_by_key(|(row, state)| {
         let rank = match state {
             _ if state.needs_you() => 0,
@@ -915,6 +936,18 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
         };
         (rank, quiet_for(row).unwrap_or(i64::MAX))
     });
+    shown
+}
+pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Result<i32> {
+    let target = target::require(args).await?;
+    let client = target.connect().await?;
+    let (listed, open) = tokio::join!(rows(&client), open_set(&client));
+    let listed = match (listed?, all) {
+        (listed, true) => with_older(&client, listed).await?,
+        (listed, false) => listed,
+    };
+    client.close();
+    let shown = shown(&listed, &open, all);
     if args.json {
         let rows = shown
             .iter()
@@ -1011,7 +1044,7 @@ pub(super) async fn logs(
         return follow(
             args,
             &target,
-            Turn::new(&id, None),
+            Turn::new(&id),
             &picked.short,
             logs.tail,
             logs.full,
@@ -1159,22 +1192,48 @@ pub(super) async fn send(
 ) -> Result<i32> {
     let text = prompt(&send.text, "message")?;
     let target = target::require(args).await?;
-    let Picked { client, row, short } = pick(&target, &send.agent).await?;
+    let picked = pick(&target, &send.agent).await?;
+    let deadline = deadline(send.timeout);
+    let Asked {
+        target,
+        turn,
+        short,
+        about,
+    } = message(target, picked, &text, send.now, send.wait, err).await?;
+    if send.wait {
+        return finish(args, &target, turn, &short, deadline, about, out, err).await;
+    }
+    if args.json {
+        print_json(out, &about)?;
+    } else {
+        writeln!(out, "Sent to {short}")?;
+    }
+    Ok(0)
+}
+/// Send `text` to the session `picked`. `now` interrupts it first; `wait`:
+/// its answer will be waited for.
+pub(super) async fn message<W: Write + ?Sized>(
+    target: Target,
+    picked: Picked,
+    text: &str,
+    now: bool,
+    wait: bool,
+    err: &mut W,
+) -> Result<Asked> {
+    let Picked { client, row, short } = picked;
     let id = id_of(&row).to_owned();
     if target.session.as_deref() == Some(&id) {
         return Err(stop(exit::FAILED, "an agent cannot message itself"));
     }
-    let deadline = deadline(send.timeout);
-    let before = if send.wait {
+    let before = if wait {
         client
             .call(
                 methods::SESSIONS_CONVERSATION,
                 json!({"sessionId":id,"limit":1}),
             )
-            .await?["seq"]
-            .as_u64()
+            .await?
     } else {
-        None
+        Value::Null
     };
     let uuid = uuid::Uuid::new_v4().to_string();
     let mut params = json!({"sessionId":id,"text":text,"messageUuid":uuid});
@@ -1183,7 +1242,7 @@ pub(super) async fn send(
         // The user typed it, so it also wakes an agent their hub paused.
         None => params["resumePaused"] = true.into(),
     }
-    if send.now {
+    if now {
         params["delivery"] = "now".into();
     }
     let sent = client
@@ -1213,16 +1272,12 @@ pub(super) async fn send(
         writeln!(err, "{short} was paused; resumed with this message")?;
     }
     let about = json!({"sessionId":id,"shortId":short,"resumed":sent["resumed"] == true});
-    if send.wait {
-        let turn = Turn::new(&id, before).to(&text, &uuid);
-        return finish(args, &target, turn, &short, deadline, about, out, err).await;
-    }
-    if args.json {
-        print_json(out, &about)?;
-    } else {
-        writeln!(out, "Sent to {short}")?;
-    }
-    Ok(0)
+    Ok(Asked {
+        turn: Turn::new(&id).after(&before).to(text, &uuid),
+        target,
+        short,
+        about,
+    })
 }
 
 /// How long a resumed session may take to show as running.
@@ -1254,7 +1309,7 @@ pub(super) async fn resume(
     }
     let deadline = deadline(resume.timeout);
     let mut params = crate::services::sessions::service::resume_params(&id, &row);
-    let mut turn = Turn::new(&id, None);
+    let mut turn = Turn::new(&id);
     if let Some(text) = &text {
         let uuid = uuid::Uuid::new_v4().to_string();
         params["message"] = text.as_str().into();
@@ -1264,9 +1319,8 @@ pub(super) async fn resume(
                 methods::SESSIONS_CONVERSATION,
                 json!({"sessionId":id,"limit":1}),
             )
-            .await?["seq"]
-            .as_u64();
-        turn = Turn::new(&id, before).to(text, &uuid);
+            .await?;
+        turn = Turn::new(&id).after(&before).to(text, &uuid);
     }
     client
         .call_with_timeout(
@@ -1331,7 +1385,7 @@ pub(super) async fn wait(
             return Err(stop(exit::FAILED, "an agent cannot wait for itself"));
         }
         if !turns.iter().any(|(turn, _)| turn.id == id) {
-            turns.push((Turn::new(id, None), short(id, &listed).to_owned()));
+            turns.push((Turn::new(id), short(id, &listed).to_owned()));
         }
     }
     let mut watch = Watch::open(&target, None).await?;
@@ -1444,7 +1498,7 @@ async fn settle(
 fn asked_for(row: &Value) -> String {
     let pending = &row["pendingApproval"];
     transcript::tool(
-        pending["toolName"].as_str().unwrap_or("the request"),
+        pending["toolName"].as_str().unwrap_or("a tool"),
         &pending["toolInput"],
     )
 }
@@ -1553,12 +1607,12 @@ async fn signal(client: &Client, id: &str, name: &str, request: Option<&str>) ->
     }
     client.call(methods::SESSIONS_SIGNAL, params).await
 }
-pub(super) async fn stop_all(
+pub(super) async fn stop_all<O: Write + ?Sized, E: Write + ?Sized>(
     args: &CommandLine,
     agents: &[String],
     interrupt: bool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    mut out: &mut O,
+    err: &mut E,
 ) -> Result<i32> {
     let target = target::require(args).await?;
     let client = target.connect().await?;
@@ -1605,7 +1659,7 @@ pub(super) async fn stop_all(
     }
     client.close();
     if args.json {
-        print_json(out, &Value::Array(report))?;
+        print_json(&mut out, &Value::Array(report))?;
     }
     Ok(code)
 }
