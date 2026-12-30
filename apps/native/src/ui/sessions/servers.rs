@@ -222,9 +222,15 @@ impl Workspace {
         let p = self.palette();
         let (address, url) = (server.address(), server.url());
         let session = self.server_session(server).map(|s| s.id.clone());
-        // The session that started it, not one that is only in its folder.
-        let starter = { server.session.clone() }
-            .filter(|id| self.view.sessions.roster.iter().any(|s| s.id == *id));
+        // The session that started it, not one that is only in its folder. One
+        // that has ended has no browser.
+        let starter = { server.session.clone() }.filter(|id| {
+            self.view
+                .sessions
+                .roster
+                .iter()
+                .any(|s| s.id == *id && !s.stopped())
+        });
         let copied = address.clone();
         div()
             .debug_selector(move || format!("server-{ix}"))

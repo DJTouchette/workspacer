@@ -424,3 +424,42 @@ fn a_page_opens_beside_its_own_chat_of_a_split(cx: &mut TestAppContext) {
         assert_eq!(this.browser_session(), "d");
     });
 }
+
+/// Unsaved edits keep the place from a page of their own chat, and then the
+/// agent's browser is not sent anywhere unseen.
+#[gpui::test]
+fn a_page_behind_unsaved_edits_is_not_opened(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    open_file(&mut f, &window, "a");
+    let at = bounds_of(&mut f.visual, "file-viewer-panel").center();
+    f.visual.simulate_click(at, gpui::Modifiers::default());
+    f.visual.simulate_input("X");
+    f.visual.run_until_parked();
+    let opened = |f: &mut Fixture| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.open_in_session_browser("a".into(), "http://localhost:4000/", win, cx)
+            })
+        });
+        f.settle();
+        window.read_with(&f.visual, |this, _| this.browser_showing())
+    };
+    let sent = |f: &mut Fixture| {
+        let sent = effects(&mut f.commands).into_iter();
+        sent.filter(|c| {
+            matches!(
+                c,
+                Command::Browser(wks_native::browser::Command::Navigate { .. })
+            )
+        })
+        .count()
+    };
+    assert!(!opened(&mut f) && has_file(&f, &window));
+    assert_eq!(sent(&mut f), 0);
+    click(&mut f.visual, "file-viewer-prompt-discard");
+    settle(&mut f.visual);
+    f.settle();
+    assert!(opened(&mut f));
+    assert_eq!(sent(&mut f), 1);
+}

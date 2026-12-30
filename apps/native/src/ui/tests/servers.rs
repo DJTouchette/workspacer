@@ -220,16 +220,76 @@ fn open_shows_the_page_beside_the_session_that_started_it(cx: &mut TestAppContex
     assert_eq!(shown(&visual), (true, "b".into()));
 }
 
-/// No session started it, or that one is gone: the user's own browser, beside
-/// the chat that is open.
+/// The page the agent is on keeps its tab, unless it is that server's.
+#[gpui::test]
+fn open_leaves_the_agents_page_alone(cx: &mut TestAppContext) {
+    use wks_native::browser::{Browser, Command as B, Go, Tab};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1800.), px(1000.)));
+    for (at, new_tab) in [
+        ("https://docs.rs/gpui", true),
+        ("http://localhost:4000/about", false),
+    ] {
+        let mut row = server(4000, Some("a"));
+        row["host"] = "localhost".into();
+        let mut view = view(serde_json::json!([row]));
+        let tab = Tab {
+            id: "t1".into(),
+            url: at.into(),
+            active: true,
+            ..Default::default()
+        };
+        let open = Browser {
+            session: "a".into(),
+            open: true,
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        view.browser.browsers.insert("a".into(), Arc::new(open));
+        show(&workspace, &mut visual, view);
+        let sent = open_first(&workspace, &mut visual, &mut commands);
+        let tabs: Vec<bool> = { sent.iter() }
+            .filter_map(|c| match c {
+                Command::Browser(B::Navigate { session, go }) if session == "a" => {
+                    Some(matches!(go, Go::NewTab(_)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tabs, [new_tab], "{at}");
+    }
+}
+
+/// The list shows the session Open goes to, whatever project it was cut to.
+#[gpui::test]
+fn open_shows_a_session_the_project_filter_hid(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1800.), px(1000.)));
+    let mut two = view(serde_json::json!([server(4000, Some("b"))]));
+    Arc::make_mut(&mut two.sessions.roster)[1].cwd = "/work/other".into();
+    show(&workspace, &mut visual, two);
+    let mut filter_after = |cut: &str| {
+        workspace.update(&mut visual, |this, _| {
+            this.project_filter = Some(cut.into())
+        });
+        open_first(&workspace, &mut visual, &mut commands);
+        workspace.read_with(&visual, |this, _| this.project_filter.clone())
+    };
+    assert_eq!(filter_after("/work/app"), None);
+}
+
+/// No session started it, or that one is gone or has ended (the hub gives it
+/// no browser): the user's own browser, beside the chat that is open.
 #[gpui::test]
 fn open_without_a_session_uses_your_own_browser(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1800.), px(1000.)));
-    for session in [None, Some("gone")] {
+    for session in [None, Some("gone"), Some("b")] {
         let mut row = server(4000, session);
         row["host"] = "localhost".into();
-        show(&workspace, &mut visual, view(serde_json::json!([row])));
+        let mut view = view(serde_json::json!([row]));
+        Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("stopped".into());
+        show(&workspace, &mut visual, view);
         let sent = open_first(&workspace, &mut visual, &mut commands);
         assert!(!sent.iter().any(|c| matches!(c, Command::Select(_))));
         assert!(opened_in(&sent, OWN, "http://localhost:4000/"));

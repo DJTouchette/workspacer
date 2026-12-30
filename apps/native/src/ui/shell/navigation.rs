@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::workspace::projects;
-use wks_native::kernel::sidebar::mark::Mark;
+use wks_native::kernel::{SessionId, sidebar::mark::Mark};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Screen {
@@ -479,6 +479,25 @@ impl Workspace {
             .collect()
     }
 
+    /// Drop a project filter that keeps `session` out of the list.
+    pub(in crate::ui) fn unhide_session(&mut self, session: Option<&SessionId>) {
+        if self.project_filter.is_none() {
+            return;
+        }
+        // A worker belongs to its manager's project for this check.
+        let sessions = &self.view.sessions.roster;
+        let groups = self.project_groups();
+        let listed = { sessions.iter().position(|s| Some(&s.id) == session) }.is_some_and(|ix| {
+            std::iter::once(ix)
+                .chain(wks_native::shell::navigation::ancestors(sessions, ix))
+                .any(|ix| self.filter_holds(&groups, ix))
+        });
+        if !listed {
+            self.project_filter = None;
+            self.triage.mark = None;
+        }
+    }
+
     pub(in crate::ui) fn show_screen(
         &mut self,
         screen: Screen,
@@ -495,21 +514,9 @@ impl Workspace {
         if self.spawn_pending || self.view.launch.creating {
             return;
         }
-        if screen == Screen::Conversation && self.project_filter.is_some() && {
-            // A worker belongs to its manager's project for this check.
-            let sessions = &self.view.sessions.roster;
-            let groups = self.project_groups();
-            !sessions
-                .iter()
-                .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-                .is_some_and(|ix| {
-                    std::iter::once(ix)
-                        .chain(wks_native::shell::navigation::ancestors(sessions, ix))
-                        .any(|ix| self.filter_holds(&groups, ix))
-                })
-        } {
-            self.project_filter = None;
-            self.triage.mark = None;
+        if screen == Screen::Conversation {
+            let selected = self.view.sessions.selected.clone();
+            self.unhide_session(selected.as_ref());
         }
         self.screen = screen;
         self.new_session = false;

@@ -231,29 +231,52 @@ impl Workspace {
             return;
         }
         let id = session.to_string();
+        let navigate = Command::Browser(browser::Command::Navigate {
+            session: id.clone(),
+            go: self.beside_open_page(&id, url.to_owned()),
+        });
         self.show_screen(Screen::Conversation, window, cx);
+        self.unhide_session(Some(&session));
         self.go_to_session(session, window, cx);
         if let Some((handle, _)) = self.popped_browser(&id, cx) {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-        } else {
-            let here = id.clone();
-            self.with_chat_in_use(window, cx, move |chat, window, cx| {
-                chat.browser.own_over = None;
-                if chat.view.is_selected(&here) {
-                    chat.show_browser(window, cx);
-                } else {
-                    // The pane follows once the chat has changed session.
-                    chat.ask_for_browser(cx);
-                }
+            self.command(navigate, cx);
+            // After its chat's own window, which comes forward the same way.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
             });
+            return;
         }
-        self.command(
-            Command::Browser(browser::Command::Navigate {
-                session: id,
-                go: browser::Go::Url(url.to_owned()),
-            }),
-            cx,
-        );
+        self.with_chat_in_use(window, cx, move |chat, window, cx| {
+            chat.browser.own_over = None;
+            if !chat.view.is_selected(&id) {
+                // The pane follows once the chat has changed session.
+                chat.ask_for_browser(cx);
+            } else {
+                chat.show_browser(window, cx);
+                // Unsaved edits may have kept the place.
+                if !chat.browser_on_screen(&id, cx) {
+                    return;
+                }
+            }
+            chat.command(navigate, cx);
+        });
+    }
+
+    /// Open `url` in `session`'s browser without losing the page it is on.
+    pub(in crate::ui) fn beside_open_page(&self, session: &str, url: String) -> browser::Go {
+        let on = { self.view.browser.browser(session) }
+            .and_then(|on| on.tabs.iter().find(|tab| tab.active))
+            .map(|tab| tab.url.as_str());
+        match on {
+            Some(at)
+                if !(at.is_empty()
+                    || at == "about:blank"
+                    || crate::ui::shell::boards::same_place(at, &url)) =>
+            {
+                browser::Go::NewTab(Some(url))
+            }
+            _ => browser::Go::Url(url),
+        }
     }
 
     /// The pane opens on whichever session this chat goes to.
