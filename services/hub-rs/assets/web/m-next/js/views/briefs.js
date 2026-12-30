@@ -2,7 +2,7 @@
 // `.workspacer/brief.md`, read-only. Reading a file is operator surface
 // (fs.read), scoped by the host to live agents' folders — which is exactly
 // the list here. Ported from /m's brief reader.
-import { call, can } from '../bus.js';
+import { call, can, machineName } from '../bus.js';
 import { sessions, hubOf } from '../store.js';
 import { esc, ic, basename, firstLine, errText } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
@@ -81,7 +81,7 @@ export function mount(root, ctx) {
           <button class="btn sm" data-refresh="${esc(t.key)}">${ic('refresh-cw', 's14')}Refresh</button></div>`
         : `<div class="bbody muted small">${b.state === 'missing' ? `No brief here yet. Ask the Fleet Manager to set up project briefs and it writes one at ${esc(t.cwd + FILE)}.` : b.state === 'error' ? `Couldn’t read it — ${esc(b.err)}` : 'Reading…'}</div>`;
       return `<div class="card brief"><button class="bh" data-brief="${esc(t.key)}" aria-expanded="${isOpen}">${ic('file-text', 's16 t-accent')}
-        <span class="tx"><span class="n">${esc(basename(t.cwd))}${t.fleet ? ' <span class="badge accent">Fleet</span>' : ''}${t.hub ? ` <span class="peer">${esc(t.hub)}</span>` : ''}</span><span class="m">${esc(sub)}</span></span>
+        <span class="tx"><span class="n">${esc(basename(t.cwd))}${t.fleet ? ' <span class="badge accent">Fleet</span>' : ''}${t.hub ? ` <span class="peer">${esc(machineName(t.hub))}</span>` : ''}</span><span class="m">${esc(sub)}</span></span>
         ${ic(isOpen ? 'chevron-up' : 'chevron-down', 's16 muted')}</button>${body}</div>`;
     }).join('');
   }

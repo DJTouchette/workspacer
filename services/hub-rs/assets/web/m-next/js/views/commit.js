@@ -1,7 +1,6 @@
 // Changes, "Not committed", for a phone with Full control: what git.status
 // lists with a box to stage each file, the commit message, and Commit, Push
 // and Pull under it. What they do is in js/work.js.
-import { bus } from '../bus.js';
 import { onChange, drafts, sessions } from '../store.js';
 import { esc, ic, spinner } from '../util.js';
 import { sheet, setHtml, nav } from '../ui.js';
@@ -47,9 +46,9 @@ function actionsHtml(w, listed = true) {
   const st = w.st || {}, ok = work.ready(w), staged = work.stagedCount(w), files = listed ? work.files(w) : [];
   const conflict = listed && work.conflictReason(w), fresh = work.unpublished(w), doing = DOING[w.busy];
   const says = [];
-  if (!bus.connected) says.push(['muted', 'Reconnecting…']);
+  if (!work.reaches(w)) says.push(['muted', 'Reconnecting…']);
   if (w.said) says.push(w.said);
-  if (!listed && w.error && bus.connected) says.push(['error', `Could not read the folder: ${w.error}`]);
+  if (!listed && w.error && work.reaches(w)) says.push(['error', `Could not read the folder: ${w.error}`]);
   if (conflict) says.push(['warning', conflict]);
   else if (files.length && !staged) says.push(['muted', 'Stage files to commit them.']);
   if (st.ahead > 0 && st.behind > 0) says.push(['warning', 'This branch and its upstream have both moved. Rebase or merge on your computer, or ask the agent to.']);
@@ -125,13 +124,13 @@ function remote(w, t) {
  *  its server asked once. Returns the end of it. */
 function follow(w, draw) {
   w.redraw = draw; w.shown = true;
-  let on = bus.connected;
+  let on = work.reaches(w);
   const unsubscribe = onChange(() => {
-    const back = bus.connected && !on;
-    on = bus.connected;
+    const back = work.reaches(w) && !on;
+    on = work.reaches(w);
     if (back && !w.busy) work.read(w); else draw();
   });
-  const timer = setInterval(() => { if (!w.busy && bus.connected && document.visibilityState === 'visible') work.read(w); }, REREAD_MS);
+  const timer = setInterval(() => { if (!w.busy && work.reaches(w) && document.visibilityState === 'visible') work.read(w); }, REREAD_MS);
   work.look(w);
   return () => { if (w.redraw === draw) { w.redraw = () => {}; w.shown = false; } clearInterval(timer); unsubscribe(); };
 }

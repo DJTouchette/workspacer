@@ -2,13 +2,14 @@
 // and in which words is the hub's (sidebar.js); this draws it. What differs
 // from the sidebar is touch: a row's hover buttons sit behind a swipe, and its
 // right-click menu opens on a long press.
-import { bus, can, reconnectNow, offlineLabel, awayText } from '../bus.js';
+import { bus, can, reconnectNow, offlineLabel, awayText, wakeMachine, machines, linkFor } from '../bus.js';
+import { homeName } from '../machines.js';
 import {
   peers, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
-  sidebar, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE,
+  sidebar, hosts, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE,
   tidyOffer, tidyUndo, runTidy, dismissTidy, undoTidy, movedText,
 } from '../sidebar.js';
 import { projectList, sameDir } from '../projects.js';
@@ -58,9 +59,9 @@ function firstTidyHtml() {
 // ── filters ───────────────────────────────────────────────────────────────
 /** "All hosts · This machine · <machine>…", once the hub links to another. */
 function hostFilterHtml() {
-  const hosts = (sidebar && sidebar.hosts) || [];
-  if (!hosts.length && !host) return '';
-  const options = [['', 'All hosts'], ['local', 'This machine'], ...hosts.map((h) => [h.name, h.reachable ? h.name : `${h.name} · unreachable`])];
+  const known = hosts();
+  if (!known.length && !host) return '';
+  const options = [['', 'All hosts'], ['local', machines.size ? homeName() : 'This machine'], ...known.map((h) => [h.name, h.reachable ? h.name : `${h.name} · unreachable`])];
   return `<div class="segrow" data-hosts><div class="seg" role="radiogroup" aria-label="Machine">${options.map(([v, label]) =>
     `<button role="radio" aria-checked="${host === v}" class="${host === v ? 'on' : ''}" data-host="${esc(v)}">${esc(label)}</button>`).join('')}</div></div>`;
 }
@@ -81,34 +82,36 @@ const depthOf = (depth) => `style="--d:${Math.min(depth, 6)}"`;
 /** `r` is one of `shownList`'s rows. */
 function sessionRow(r, now) {
   const { id, row, depth, lineage } = r, root = depth === 0, triage = triageShown();
-  const off = !bus.connected, gone = !!row.host && row.tone === 'disabled';
+  const { at } = row, off = !linkFor(at).connected, gone = (!!row.host && row.tone === 'disabled') || (off && !!machines.size);
+  // Beside other machines, this page's own is named too.
+  const where = row.host || (machines.size ? homeName() : '');
   const [word, tone] = off ? ['Offline', 'muted'] : [row.status, row.tone];
   const when = !triage || !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
   const tag = triage ? (root && row.merged ? 'Merged' : root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
   // The sidebar's hover buttons, in its order.
   const acts = [];
-  if (row.clearChildren && can('sidebar.clear')) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);
+  if (row.clearChildren && can('sidebar.clear', at)) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);
   if (root && row.menu.includes('done') && canTriage(row.root, 'sessionTriage.done')) acts.push(`<button class="tdone" data-tdone="${esc(row.root)}">${ic('circle-check', 's18')}Done</button>`);
-  if (row.clear) { if (can('sidebar.clear')) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify([row.clear]))}">${ic('eye-off', 's18')}Clear</button>`); }
-  else if (row.menu.includes('archive') && can('sessionArchive.set')) acts.push(`<button class="arch" data-archive="${esc(id)}">${ic('inbox', 's18')}Archive</button>`);
-  const said = [row.title, word, row.why, tag].filter(Boolean).join(', ');
+  if (row.clear) { if (can('sidebar.clear', at)) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify([row.clear]))}">${ic('eye-off', 's18')}Clear</button>`); }
+  else if (row.menu.includes('archive') && can('sessionArchive.set', at)) acts.push(`<button class="arch" data-archive="${esc(id)}">${ic('inbox', 's18')}Archive</button>`);
+  const said = [row.title, word, row.why, tag, machines.size && where].filter(Boolean).join(', ');
   return `<div class="rowwrap" data-swipe data-id="${esc(id)}" ${depthOf(depth)}>
     <div class="acts${acts.length > 1 ? ' many' : ''}">${off ? '' : acts.join('')}</div>
     <button class="row${gone ? ' gone' : ''}" data-open="${esc(id)}" aria-haspopup="menu" aria-label="${esc(said)}">
       <span class="l1"><span class="title">${esc(row.title)}</span>${when ? `<span class="when">${esc(when)}</span>` : ''}${row.working && !off ? spinner() : ''}${row.asks ? '<span class="dot t-warning"></span>' : ''}</span>
-      <span class="l2">${badge(row.provider, row.model)}${row.host ? `<span class="host${gone ? ' off' : ''}">${ic('globe', 's12')}${esc(row.host)}</span>` : ''}${row.job ? `<span class="job">${ic('calendar', 's12')}Job</span>` : ''}` +
+      <span class="l2">${badge(row.provider, row.model)}${where ? `<span class="host${gone ? ' off' : ''}">${ic('globe', 's12')}${esc(where)}</span>` : ''}${row.job ? `<span class="job">${ic('calendar', 's12')}Job</span>` : ''}` +
       `<span class="sep">·</span>${ic('folder', 's12')}<span class="pj">${esc(row.project)}</span>${row.coldAt && row.coldAt <= now ? `<span class="cold" title="Prompt cache expired">${ic('snowflake', 's12')}</span>` : ''}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}` +
-      `${row.midTurn && !off ? '' : `<span class="st t-${tone}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
+      `${row.midTurn && !off ? '' : `<span class="st t-${esc(tone)}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
     </button>
   </div>`;
 }
-function subagentRow(c, parent, depth) {
-  const off = !bus.connected, [word, tone] = off ? ['Offline', 'muted'] : [c.status, c.tone];
+function subagentRow(c, parent, depth, at) {
+  const off = !linkFor(at).connected, [word, tone] = off ? ['Offline', 'muted'] : [c.status, c.tone];
   return `<div class="rowwrap" data-swipe data-id="${esc(parent)}/${esc(c.id)}" ${depthOf(depth)}>
-    <div class="acts">${c.clear && !off && can('sidebar.clear') ? `<button class="clear" data-clear="${esc(JSON.stringify([c.clear]))}">${ic('eye-off', 's18')}Clear</button>` : ''}</div>
+    <div class="acts">${c.clear && !off && can('sidebar.clear', at) ? `<button class="clear" data-clear="${esc(JSON.stringify([c.clear]))}">${ic('eye-off', 's18')}Clear</button>` : ''}</div>
     <button class="row child" data-child-open="${esc(parent)}" data-agent="${esc(c.id)}" aria-label="${esc(c.title)}, ${esc(word)}">
       <span class="l1"><span class="title">${esc(c.title)}</span>${c.working && !off ? spinner() : ''}</span>
-      <span class="l2">${badge(c.provider, c.model)}${c.working && !off ? '' : `<span class="st t-${tone}">${esc(word)}</span>`}</span>
+      <span class="l2">${badge(c.provider, c.model)}${c.working && !off ? '' : `<span class="st t-${esc(tone)}">${esc(word)}</span>`}</span>
     </button>
   </div>`;
 }
@@ -127,7 +130,7 @@ function lookoutHtml() {
     : `<div class="lookout off" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}</div>`;
 }
 function emptyHtml(filtered) {
-  const [what, why] = !bus.connected ? [offlineLabel(), awayText() ? '' : 'Sessions appear here once the hub answers.']
+  const [what, why] = !bus.connected && ![...machines.values()].some((m) => m.connected) ? [offlineLabel(), awayText() ? '' : 'Sessions appear here once the hub answers.']
     : !sidebar || sidebar.loading ? ['Loading sessions…', 'Checking your workspace for sessions.']
     : filtered ? ['No matching sessions', 'Try another search or clear the filters.']
     : ['No sessions yet', 'Start a new session to begin.'];
@@ -144,11 +147,11 @@ function listBlocks(now = Date.now()) {
   for (const sec of shown.sections) {
     const words = `${esc(sec.label)}<span class="n">${sec.count}</span>`;
     parts.push(sec.collapsed === null
-      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${sec.id}"><span class="overline">${words}</span></div>`
-      : `<button class="secthead fold" data-fold="${sec.id}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
+      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${esc(sec.id)}"><span class="overline">${words}</span></div>`
+      : `<button class="secthead fold" data-fold="${esc(sec.id)}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
     for (const r of sec.rows) {
       parts.push(sessionRow(r, now));
-      for (const c of r.row.subagents || []) parts.push(subagentRow(c, r.id, r.depth + 1));
+      for (const c of r.row.subagents || []) parts.push(subagentRow(c, r.id, r.depth + 1, r.row.at));
     }
     if (sec.more) parts.push(`<button class="more" data-more-done>Show more · ${sec.more}</button>`);
   }
@@ -158,11 +161,6 @@ function listBlocks(now = Date.now()) {
 /** The same row across updates: a session's (or subagent's), a section that
  *  folds, the Lookout's. Anything else is redrawn whole when it changes. */
 const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout !== undefined ? 'lookout' : '');
-
-function hubName() {
-  const h = location.hostname;
-  return /^[\d.]+$|^\[|^localhost$/.test(h) ? h : h.split('.')[0];
-}
 
 export function mount(root, ctx) {
   root.innerHTML = `<div class="screen sessions">
@@ -187,7 +185,7 @@ export function mount(root, ctx) {
   input.oninput = () => { query = input.value.trim(); update(); };
   const show = (dir) => { folder = dir; query = input.value = ''; update(); list.scrollTop = 0; };
   for (const b of root.querySelectorAll('[data-go]')) b.onclick = () => ctx.go(b.dataset.go);
-  $('[data-away]').onclick = (e) => { if (e.target.closest('[data-retry]')) { reconnectNow(); notice('Trying again…'); } };
+  $('[data-away]').onclick = (e) => { if (e.target.closest('[data-retry]')) { reconnectNow(); notice('Trying again…'); } if (e.target.closest('[data-wake]')) wakeMachine().catch(() => notice('Could not reach the wake address', 'error')); };
   $('[data-hub]').onclick = () => { if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); } else ctx.go('#/settings'); };
   const list = $('[data-list]');
   let openSwipe = null;
@@ -210,7 +208,7 @@ export function mount(root, ctx) {
     else if (d.say !== undefined) ctx.go('#/history?q=' + encodeURIComponent(query));
     else if (d.childOpen) ctx.go(`#/s/${encodeURIComponent(d.childOpen)}/a/${encodeURIComponent(d.agent)}`);
     else if (d.archive) { closeSwipe(); say(await archiveSession(d.archive, true), 'archive the session', 'Archived — find it in History'); }
-    else if (d.clear) { closeSwipe(); say(await clearChildren(JSON.parse(d.clear)), 'clear it'); }
+    else if (d.clear) { closeSwipe(); say(await clearChildren(JSON.parse(d.clear), t.closest('[data-id]').dataset.id.split('/')[0]), 'clear it'); }
     else if (d.tdone) { closeSwipe(); say(await doneRoot(d.tdone), 'mark the session done', 'Done — it comes back when it needs you'); }
     else if (d.push) { notice(await ensurePush(false) || 'Notifications on'); update(); }
     else if (d.cleanup) {
@@ -316,13 +314,15 @@ export function mount(root, ctx) {
   function update() {
     // header
     const hub = $('[data-hub]');
-    const n = peers.length;
+    // Machines of the phone's own first: they are why a linked one is here twice.
+    const n = machines.size ? hosts().length : peers.length, word = machines.size ? 'machine' : 'peer';
     setHtml(hub, bus.connected
-      ? `<span class="dot t-success"></span>${esc(hubName())}${n ? `<span class="faint">· +${n} peer${n === 1 ? '' : 's'}</span>` : ''}`
-      : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`);
-    const why = awayText(), away = $('[data-away]');
+      ? `<span class="dot t-success"></span>${esc(homeName())}${n ? `<span class="faint">· +${n} ${word}${n === 1 ? '' : 's'}</span>` : ''}`
+      : `<span class="dot t-warning"></span><span class="t-warning">${bus.machinePaused ? 'Stopped' : offlineLabel()}</span>`);
+    const stopped = bus.machinePaused;
+    const why = stopped ? `${homeName()} was stopped.` : awayText(machines.size ? homeName() : undefined), away = $('[data-away]');
     away.hidden = !why;
-    if (why) setHtml(away, `${ic('wifi-off', 's16 muted')}<div class="grow"><div class="nb">${esc(why)}</div></div><button class="btn sm" data-retry>Try again</button>`);
+    if (why) setHtml(away, `${ic('wifi-off', 's16 muted')}<div class="grow"><div class="nb">${esc(why)}</div></div>${stopped ? '<button class="btn sm" data-wake>Wake</button>' : '<button class="btn sm" data-retry>Try again</button>'}`);
     const jb = $('[data-jobs]');
     jb.hidden = !seesJobs();
     jb.classList.toggle('pip', proposals().length > 0);
@@ -332,7 +332,7 @@ export function mount(root, ctx) {
     if (waits) setHtml(tk, `${ic('ticket', 's16 t-warning')}<span>${waits} ticket change${waits === 1 ? '' : 's'} wait${waits === 1 ? 's' : ''} for ${tickets.mayDecide() ? 'you' : 'a decision'}</span>${ic('chevron-right', 's14 muted')}`);
 
     // A machine unlinked since, or a project left behind, filters nothing.
-    if (host && host !== 'local' && sidebar && !sidebar.hosts.some((h) => h.name === host)) host = '';
+    if (host && host !== 'local' && sidebar && !hosts().some((h) => h.name === host)) host = '';
     const parts = [nodesHtml(), cleanupHtml()];
     if (pushOk && permission() === 'default' && bus.connected) {
       parts.push(`<div class="card banner">${ic('bell', 's18 t-accent')}<div class="tx"><b>Get a notification when an agent needs you</b><span>Approvals and questions reach this phone even when the app is closed.</span></div><button class="btn sm primary" data-push="1">Turn on</button></div>`);

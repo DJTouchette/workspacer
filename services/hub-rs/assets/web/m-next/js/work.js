@@ -7,8 +7,8 @@
 // the commit this phone showed, and the hub refuses when they have moved
 // (`git.commit` and `git.push`, `branch` and `head`). Nothing is sent twice:
 // when an answer is lost, the folder is read again and says what became of it.
-import { bus, call, can } from './bus.js';
-import { qualify, hubOf, hubDown, readOnlyLookout, drafts, sessions } from './store.js';
+import { call, can } from './bus.js';
+import { qualify, hubOf, linkedAs, online, readOnlyLookout, drafts, sessions } from './store.js';
 import { sendUnknown } from './actions.js';
 import { errText } from './util.js';
 import { notice } from './ui.js';
@@ -37,16 +37,18 @@ const works = new Map();
  *  markers in it; `taken`: the message of the last commit made;
  *  `shown`: a sheet draws it now. */
 export function workOf(s) {
-  const key = `commit:${hubOf(s)}:${s.cwd}`;
+  const hub = hubOf(s), key = `commit:${linkedAs.get(hub) ?? hub}:${s.cwd}`;
   let w = works.get(key);
   if (!w) works.set(key, w = { key, s, st: null, error: '', busy: '', said: null, markers: false, reads: 0, taken: '', shown: false, redraw() {} });
   w.s = s;
   return w;
 }
-export const mayWork = (s) => !!s && !!s.cwd && !readOnlyLookout(s) && can('git.stage') && can('git.unstage') && can('git.commit') && can('git.push') && can('git.pull');
+export const mayWork = (s) => !!s && !!s.cwd && !readOnlyLookout(s) && ['stage', 'unstage', 'commit', 'push', 'pull'].every((what) => can('git.' + what, s));
 /** Whether something can be done now: one thing at a time, on a machine that
  *  answers, about a folder as it was just read. */
-export const ready = (w) => !w.busy && !w.error && !!w.st && bus.connected && !hubDown(sessions.get(w.s.sessionId) || w.s);
+export const ready = (w) => !w.busy && !w.error && !!w.st && reaches(w);
+/** `w.s` is the row its sheet was opened with; another machine may tell of it by now. */
+export const reaches = (w) => online(sessions.get(w.s.sessionId) || w.s);
 export const files = (w) => (w.st && w.st.files) || [];
 export const stagedCount = (w) => files(w).filter(hasStaged).length;
 /** What Stage all would take: not a conflict nobody resolved. */
@@ -81,7 +83,7 @@ export async function read(w) {
 }
 /** What the server has now, so that "behind" is said of today. */
 export async function look(w) {
-  if (!can('git.fetch') || !bus.connected) return;
+  if (!can('git.fetch', w.s) || !reaches(w)) return;
   try { await call(qualify(w.s.sessionId, 'git.fetch'), { cwd: w.s.cwd }, FETCH_MS); } catch { return; }
   if (!w.busy) await read(w);
 }

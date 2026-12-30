@@ -71,6 +71,18 @@ Browsers never hold a long-lived token any more (`server/session.rs`,
   `auth::Credential::DeviceKey(id)`, not a string a `?token=` could spell.
   `*.ts.net` machines are same-site with each other, so the browser sends the
   cookie along too: when `device=` is present it is the only credential read.
+- The page's side is `m-next/js/machines.js`. To the rest of the page such a
+  machine is a linked one named by a key, `@<8 hex>`, and what is linked to
+  *it* is `@<8 hex>:<peer>`; `bus.js` `call('hub:@…/method')` routes there.
+  Ask `can(method, session)`, `isOperator(session)` and `online(session)`, not
+  `bus.connected`/`bus.scope`: those are the serving machine's alone. Show
+  `machineName(hub)`, never the key. `store.js` `tells` picks one owner per
+  session (its own machine, then this hub's link, then another's), and
+  `sidebar.js` `merged` draws all lists as one. Home only: projects, jobs,
+  tickets, usage, history, new sessions, the assistant and triage marks.
+- Checked against real hubs with a TLS proxy per name in front (what Tailscale
+  Serve does). It must send `X-Forwarded-Proto: https` on the WebSocket
+  upgrade too, or `/bus` answers 403 "origin not allowed" to the cookie.
 - `/auth/pair` failures are limited per client (`session::peer_key`: the
   socket address; the last `X-Forwarded-For` hop behind a loopback proxy
   such as Tailscale Serve; `Fly-Client-IP`, else the last XFF hop, when

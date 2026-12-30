@@ -42,7 +42,7 @@ export function openTasks(s, { go }) {
         detail = `<div class="tkx"><pre class="log" data-log>${log && log.truncated ? '<span class="dim2">… earlier output not shown</span>\n' : ''}${esc(text) || '<span class="dim2">No output yet</span>'}</pre>
           ${log && log.error ? `<div class="t-error small">${esc(log.error)}</div>` : ''}
           <div class="tka"><button class="chip${follow ? ' on' : ''}" data-follow>${ic('arrow-down', 's12')}${follow ? 'Following' : 'Follow'}</button><span class="grow"></span>
-          ${t.running && can('sessions.taskStop') && !readOnlyLookout(cur) ? `<button class="btn sm danger-text" data-stop="${esc(t.id)}">${ic('circle-stop', 's14')}Stop task</button>` : ''}</div></div>`;
+          ${t.running && can('sessions.taskStop', cur) && !readOnlyLookout(cur) ? `<button class="btn sm danger-text" data-stop="${esc(t.id)}">${ic('circle-stop', 's14')}Stop task</button>` : ''}</div></div>`;
       }
       return `<button class="tk${isOpen ? ' sel' : ''}" data-task="${esc(t.id)}" data-agent="${isAgent ? esc(t.subagentId) : ''}" data-shows="${shows ? 1 : ''}" aria-expanded="${isOpen}">
           ${ic(icon, `s18 t-${tone}`)}<span class="tx"><span class="n${t.taskType === 'local_bash' ? ' mono' : ''}">${esc(title)}</span><span class="m">${esc(meta)}</span>${t.error ? `<span class="m t-error">${esc(t.error)}</span>` : ''}</span>
@@ -50,7 +50,7 @@ export function openTasks(s, { go }) {
     }).join('');
     return `<div class="sh"><h3>Background tasks</h3>${running ? `<span class="badge busy">${running} running</span>` : ''}<button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
       <div class="group tasklist scrolly">${body || '<div class="empty"><p>No background tasks.</p></div>'}</div>
-      ${!can('sessions.taskOutput') ? '<div class="muted small">This token cannot read task logs.</div>' : ''}`;
+      ${!can('sessions.taskOutput', s) ? '<div class="muted small">This token cannot read task logs.</div>' : ''}`;
   };
 
   const draw = () => {
@@ -71,7 +71,7 @@ export function openTasks(s, { go }) {
   };
 
   async function read() {
-    if (!openTask || !can('sessions.taskOutput')) return;
+    if (!openTask || !can('sessions.taskOutput', s)) return;
     const task = openTask;
     try {
       const r = await act.taskOutput(id, task, log && log.task === task ? log.next : undefined);
