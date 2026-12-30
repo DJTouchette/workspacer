@@ -455,9 +455,8 @@ impl Draw<'_> {
         ) {
             put("line", json!(line));
         }
-        if let Some(mark) = facts.mark {
-            put("mark", json!(mark.id()));
-        }
+        // Null says "none"; a client only guesses for a hub that never says.
+        put("mark", json!(facts.mark.map(|mark| mark.id())));
         // Each client counts the minutes on its own clock.
         if let Some(since) = session.quiet_since.filter(|_| life.working()) {
             put("quietSince", json!(since));

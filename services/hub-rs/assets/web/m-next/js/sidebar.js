@@ -176,7 +176,7 @@ export const MARKS = [['waiting', 'warning'], ['failed', 'error'], ['finished', 
 /** What its machine last said `row` is at. An older one does not say; its
  *  row's flags and colour do. */
 function toldMark(row) {
-  if (row.mark) return row.mark;
+  if ('mark' in row) return row.mark || '';
   if (row.asks) return 'waiting';
   if (row.tone === 'error' && (row.unseen || row.status === 'Failed')) return 'failed';
   if (row.unseen && row.tone === 'warning') return 'waiting';
