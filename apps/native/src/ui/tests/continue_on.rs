@@ -642,7 +642,7 @@ fn cancel_never_takes_the_place_of_continue(cx: &mut TestAppContext) {
 /// on screen without scrolling, and so is a sign that there is more above it.
 #[gpui::test]
 fn the_new_sessions_access_is_never_out_of_sight(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1120.), px(780.)));
     let mut now = view("s1", json!([]));
     show(&workspace, &mut visual, now.clone());
@@ -662,7 +662,7 @@ fn the_new_sessions_access_is_never_out_of_sight(cx: &mut TestAppContext) {
         TopologyRequest::MoveCheck(to_studio()),
         Ok(answer),
     );
-    show(&workspace, &mut visual, now);
+    show(&workspace, &mut visual, now.clone());
     let bounds = |visual: &mut VisualTestContext, part| visual.debug_bounds(part).unwrap();
     let card = bounds(&mut visual, "move-dialog");
     let body = bounds(&mut visual, "move-dialog-body");
@@ -676,6 +676,25 @@ fn the_new_sessions_access_is_never_out_of_sight(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| {
         assert!(this.linked.moving.more_than_fits());
     });
+
+    // Neither is why the one that was picked is refused.
+    click(&mut visual, "move-project-0");
+    topology(&mut commands);
+    click(&mut visual, "move-start");
+    let sent = topology(&mut commands);
+    let [TopologyRequest::MoveStart(ask)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let start = TopologyRequest::MoveStart(ask.clone());
+    put(&mut now, 3, start, Err("no commit in common"));
+    show(&workspace, &mut visual, now);
+    let why = bounds(&mut visual, "move-start-error");
+    let body = bounds(&mut visual, "move-dialog-body");
+    let start = bounds(&mut visual, "move-start");
+    assert!(body.bottom() <= why.top() && why.bottom() <= start.top());
+    click(&mut visual, "move-project-1");
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("move-start-error").is_none());
 }
 
 /// A narrow window: the dialog and the card stay inside it.

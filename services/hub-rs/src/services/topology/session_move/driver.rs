@@ -43,6 +43,9 @@ const TRIES: u32 = 6;
 const STEP: Duration = Duration::from_secs(60 * 60);
 /// How long the check may take.
 const CHECK: Duration = Duration::from_secs(80);
+/// For whether the two copies belong together, which is only asked to say it
+/// early: without an answer the move goes on and `moves.pack` decides.
+const TOGETHER: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,6 +358,23 @@ impl Driver {
         })
     }
 
+    /// Whether the work of the session can be put on `project`, there.
+    async fn belong_together(
+        &self,
+        ask: &Ask,
+        project: &str,
+        left: impl Fn() -> Duration,
+    ) -> Result<(), Fail> {
+        let of = json!({"project": project});
+        let have: Have = self
+            .ask(&ask.to, methods::MOVES_HAVE, of, None, left())
+            .await?;
+        let of = json!({"sessionId": ask.session_id, "have": have.ids});
+        self.ask::<Value>(&ask.from, methods::MOVES_LOOK, of, None, left())
+            .await?;
+        Ok(())
+    }
+
     async fn ask_until_done(
         &self,
         place: &str,
@@ -473,15 +493,13 @@ impl Driver {
         let (project, candidates) = self.find_project(ask, &seen, there.projects)?;
         if let Some(project) = &project {
             // Said before the agent spends a turn on its notes. A source with
-            // an older hub does not know the question, and says it later.
-            let left = || end.saturating_duration_since(Instant::now());
-            let of = json!({"project": project});
-            let have: Have = self
-                .ask(&ask.to, methods::MOVES_HAVE, of, None, left())
-                .await?;
-            let of = json!({"sessionId": ask.session_id, "have": have.ids});
-            self.ask::<Value>(&ask.from, methods::MOVES_LOOK, of, None, left())
-                .await?;
+            // an older hub does not know the question: it looks at the whole
+            // folder again, which may take too long, and says it later.
+            let left = || end.saturating_duration_since(Instant::now()).min(TOGETHER);
+            match self.belong_together(ask, project, left).await {
+                Err(Fail::Lost(why)) => tracing::debug!(%why, "a move's projects not compared"),
+                answer => answer?,
+            }
         }
         ensure!(
             !ask.full_access || seen.launch.full_access,

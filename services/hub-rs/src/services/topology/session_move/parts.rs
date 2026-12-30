@@ -295,11 +295,15 @@ impl Parts {
     pub async fn answer(self: &Arc<Self>, who: &Who, method: &str, params: Value) -> Answer {
         let named = ["moveId", "sessionId", "project"].map(|key| params[key].as_str());
         let named = named.into_iter().flatten().next().unwrap_or("");
-        // The two questions `moves.look` takes have different answers.
-        let of = if params["have"].is_null() {
-            ""
-        } else {
-            " have"
+        // The two questions `moves.look` takes have different answers,
+        // and the second one another for each project it is asked about.
+        let of = match &params["have"] {
+            Value::Null => String::new(),
+            have => {
+                let mut hasher = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(&have.to_string(), &mut hasher);
+                format!(" have {:x}", std::hash::Hasher::finish(&hasher))
+            }
         };
         let key = format!("{} {method} {named}{of}", who.owner);
         let (parts, who) = (self.clone(), who.clone());

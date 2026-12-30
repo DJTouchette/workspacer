@@ -92,8 +92,8 @@ joined from the manifest.
 **An unrelated project is refused by the check.** `moves.look` with `have` only
 answers whether the source has a commit to build on, as `pack` finds out much
 later: before the agent spends a turn on its notes, and before there is a move
-to continue. A source with an older hub answers the plain look, and then `pack`
-says it.
+to continue. A source with an older hub answers the plain look, and one that
+takes too long (`TOGETHER`) is not waited for: then `pack` says it.
 
 **A stopped move that is cancelled is not stopped.** `cancel` puts `state` back
 to `reached` with `cancelling`, so no client offers to continue what is being

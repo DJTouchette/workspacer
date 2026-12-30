@@ -713,6 +713,24 @@ impl Workspace {
                 }
             }
         };
+        // Why it did not start, next to the button that was pressed: the list
+        // it was picked from may fill what is on screen.
+        let refused = match &self.linked.moving.dialog {
+            Some(Dialog::Choose(choice)) if !choice.refused.is_empty() => Some(
+                div()
+                    .id("move-start-error")
+                    .debug_selector(|| "move-start-error".into())
+                    .flex_shrink_0()
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .child(chrome::notice_line(
+                        choice.refused.clone(),
+                        chrome::Tone::Error,
+                        p,
+                    )),
+            ),
+            _ => None,
+        };
         let card = div()
             .id("move-dialog")
             .debug_selector(|| "move-dialog".into())
@@ -780,6 +798,7 @@ impl Workspace {
                         ),
                     ),
             )
+            .children(refused)
             .children(access)
             .child(footer);
         Some(
@@ -1009,12 +1028,6 @@ impl Workspace {
                 )
             },
         )
-        .when(!choice.refused.is_empty(), |d| {
-            d.child(
-                chrome::notice_line(choice.refused.clone(), chrome::Tone::Error, p)
-                    .debug_selector(|| "move-start-error".into()),
-            )
-        })
     }
 
     /// The new session's access. Outside the part that scrolls: nobody should
@@ -1197,6 +1210,8 @@ impl Workspace {
                                         &mut this.linked.moving.dialog
                                     {
                                         choice.ask.project = Some(path.clone());
+                                        // It was about the one before.
+                                        choice.refused.clear();
                                     }
                                     cx.notify();
                                 }))

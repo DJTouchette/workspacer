@@ -143,7 +143,7 @@ impl std::fmt::Display for MoveError {
             Changed => write!(f, "The folder changed while it was being packed."),
             NoSharedHistory => write!(
                 f,
-                "The two copies of the project have no commit in common that is known. The one on the other computer may be another project, or need a git fetch."
+                "The two copies of the project have no commit in common that is known. They may be different projects, or one of them may need a git fetch."
             ),
             BadMoveId => write!(f, "The id of this move is not valid."),
             UnknownVersion(version) => write!(
