@@ -163,8 +163,7 @@ fn another_agent_is_a_tool() {
         (&row["shortId"], &row["label"]),
         (&json!(id), &json!("Slow"))
     );
-    let settings = row["settings"].to_string();
-    assert!(!settings.contains("bypass"), "{settings}");
+    assert_eq!(row["settings"]["permissionMode"], "default");
     caller.says("list", json!({}), &id);
     caller.says("send", json!({"id":id,"message":"again"}), "echo: again\n");
     caller.says("read", json!({"id":"slow"}), "echo: again\n");
