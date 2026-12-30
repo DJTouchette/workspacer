@@ -351,9 +351,23 @@ input, resize and keepalive follow that key. The default shell is read from the
 peer's own config. A shell is refused when its folder and its session are not
 on the same machine, so none ever starts here for a session there.
 
+When the link goes, what is shown of that machine says so at once
+(`terminals_away_on`, `browsers_away_on`, on `hub.peer.disconnected`): a
+terminal is `Status::Away`, its screen stands still and nothing typed is kept
+for later; a page stays with a notice and takes no input. On
+`hub.peer.connected` both are asked for again without waiting for the next
+renewal. A shell that is not there any more is started anew, and
+`Terminal::replaced` says that the one on screen is a new one, but only when
+its predecessor had been shown (`Shell::seen`). The event can be missed, or
+overtaken by the last answer over the old link: `retry_terminals_away` asks
+again for a terminal that is `Away` on a machine that is linked.
+
 Its agent's **browser** is `BrowserState` under the peer key. `Step::Listed` is
 this hub's own list and leaves peer entries alone; one goes when it is hidden.
-A refused watch is said even with nothing open (`explain_browser`), and
+A refused watch is said even with nothing open (`explain_browser`); one that
+says the machine does not show its browsers (`browser_withheld`) also takes the
+page off the screen, while any other failed call leaves it. The peer closes the
+link when that access changes, so the reconnect is what brings the news. And
 `available` is about this machine only.
 
 The peer link subscribes with

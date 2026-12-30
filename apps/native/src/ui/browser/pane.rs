@@ -100,6 +100,8 @@ pub(in crate::ui) struct BrowserPane {
     /// What the hub last said, as the workspace handed it over.
     pub(super) state: BrowserState,
     pub(super) connected: bool,
+    /// The machine the browser runs on is linked, or is this one.
+    pub(super) linked: bool,
     /// The size chosen for each browser looked at.
     sizes: HashMap<String, PageSize>,
     /// What the last watch asked for.
@@ -166,6 +168,7 @@ impl BrowserPane {
             showing: false,
             state: BrowserState::default(),
             connected: false,
+            linked: true,
             sizes: HashMap::new(),
             asked: None,
             settle: None,
@@ -267,6 +270,9 @@ impl BrowserPane {
     pub(super) fn go(&mut self, go: Go, cx: &mut Context<Self>) {
         self.shelf_away(cx);
         self.menu = false;
+        if !self.linked {
+            return;
+        }
         self.new_tab = matches!(go, Go::NewTab(None));
         self.command(browser::Command::Navigate {
             session: self.session.clone(),
@@ -439,6 +445,12 @@ impl BrowserPane {
                     .await;
                 if this
                     .update(cx, |this, cx| {
+                        // One that was on its way when the page was taken away.
+                        if this.browser().is_none()
+                            && this.state.refused.contains_key(&this.session)
+                        {
+                            return;
+                        }
                         match picture.map(Shot::new) {
                             Ok(Some(shot)) => {
                                 this.drop_shot(cx);
@@ -459,9 +471,12 @@ impl BrowserPane {
     }
 
     /// The hub's word, from the workspace. Redraws for what this pane shows.
-    pub(super) fn sync(&mut self, state: &BrowserState, connected: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync(&mut self, view: &wks_native::controller::View, cx: &mut Context<Self>) {
+        let (state, connected) = (&view.browser, view.shell.connected);
+        let linked = { self.elsewhere() }.is_none_or(|host| view.topology.peers.reachable(host));
         let old = &self.state;
         let changed = connected != self.connected
+            || linked != self.linked
             || old.available != state.available
             || old.reason != state.reason
             || old.browser(&self.session) != state.browser(&self.session)
@@ -477,6 +492,7 @@ impl BrowserPane {
             }
         }
         self.connected = connected;
+        self.linked = linked;
         self.state = state.clone();
         if !changed {
             return;
@@ -641,7 +657,7 @@ impl BrowserPane {
     fn toolbar(&self, ws: &Workspace, roomy: bool, cx: &Context<Self>) -> Div {
         let p = ws.palette();
         let state = self.browser();
-        let may = self.connected && !self.unavailable();
+        let may = self.connected && self.linked && !self.unavailable();
         // Its recordings stay there, and its addresses may mean another
         // server on this machine.
         let here = self.elsewhere().is_none();
@@ -860,10 +876,11 @@ impl BrowserPane {
         let state = self.browser().filter(|b| b.open)?;
         let p = ws.palette();
         // The agent's last step says nothing about what the user is doing.
-        let step = (state.driver != Driver::User)
+        let step = (state.driver != Driver::User && self.linked)
             .then(|| state.step.as_ref().map(|step| step.words()))
             .flatten();
         let (color, who) = match state.driver {
+            _ if !self.linked => (p.disabled, "Not connected"),
             Driver::Agent => (p.busy, "Agent is driving"),
             Driver::User if !self.own() => (p.accent, "Driven by hand"),
             // Nothing to say about the user's own browser at rest.
@@ -1081,8 +1098,11 @@ impl BrowserPane {
         }
     }
 
+    /// Nothing is kept for a page that cannot be reached now.
     pub(super) fn send(&self, event: input::Input) -> bool {
-        browser::send_input(&self.controller, &self.feed, &self.session, event)
+        self.connected
+            && self.linked
+            && browser::send_input(&self.controller, &self.feed, &self.session, event)
     }
 }
 

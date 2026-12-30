@@ -325,6 +325,21 @@ fn linked_browser(method: &str) -> bool {
     )
 }
 
+/// What this machine's hub says of a call to a peer it has no link to.
+pub const NOT_LINKED: &str = "federation peer disconnected";
+
+/// Whether `error`, of a call about `host`'s browser, says that it is not
+/// shown here (see [`explain_browser`]), and not that the call failed.
+pub fn browser_withheld(host: &str, error: &str) -> bool {
+    let rest = error.strip_prefix("From ").unwrap_or(error);
+    rest.strip_prefix(host).is_some_and(|rest| {
+        rest.starts_with(match error.starts_with("From ") {
+            true => ": ",
+            false => " does not show its browsers",
+        })
+    })
+}
+
 /// What to say when the peer does not show its browsers to this hub. Its own
 /// words say how to let it, with "this machine" meaning the peer.
 fn explain_browser(host: &str, error: &str) -> Option<String> {

@@ -611,16 +611,21 @@ impl BrowserPane {
         let p = ws.palette();
         let refused = self.state.refused.get(&self.session);
         let browser = self.browser();
+        let host = self.elsewhere().unwrap_or_default();
         let trouble = refused
             .or_else(|| browser.and_then(|b| b.error.as_ref()))
             .or(self.unreadable.as_ref());
         if has_shot {
             let (text, tone) = match trouble {
                 _ if !self.connected => (
-                    "Not connected to the hub. This is the page as it last was.",
+                    "Not connected to the hub. This is the page as it last was.".to_owned(),
                     chrome::Tone::Warning,
                 ),
-                Some(error) => (error.as_str(), chrome::Tone::Error),
+                _ if !self.linked => (
+                    format!("{host} is not connected. This is the page as it last was."),
+                    chrome::Tone::Warning,
+                ),
+                Some(error) => (error.clone(), chrome::Tone::Error),
                 None => return None,
             };
             return Some(
@@ -635,7 +640,7 @@ impl BrowserPane {
                     .bg(rgb(p.surface))
                     .border_t_1()
                     .border_color(rgb(p.border))
-                    .child(chrome::notice_line(text.to_owned(), tone, p))
+                    .child(chrome::notice_line(text, tone, p))
                     .into_any_element(),
             );
         }
@@ -654,6 +659,13 @@ impl BrowserPane {
                 "browser-disconnected",
                 "Not connected",
                 "The browser runs on the hub. It comes back when the hub does.".to_owned(),
+                None,
+            )
+        } else if !self.linked {
+            (
+                "browser-disconnected",
+                "Not connected",
+                format!("{host} is not connected. Its browser comes back when it does."),
                 None,
             )
         } else if !ws.view.may_call(wks_native::kernel::methods::BROWSER_WATCH) {

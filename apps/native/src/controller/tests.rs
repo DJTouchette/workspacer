@@ -139,6 +139,8 @@ mod republish_tests {
         ctl.shells.insert(
             "a".into(),
             Shell {
+                seen: true,
+                blank: false,
                 id: Some("shell".into()),
                 cwd: "/work".into(),
                 wanted: true,
@@ -3437,6 +3439,201 @@ mod federation_tests {
             Err(anyhow::anyhow!("late")),
         ));
         assert!(ctl.view.browser.browser(key).is_none() && ctl.view.browser.refused.is_empty());
+    }
+
+    /// `studio`'s link, as the hub here tells of it.
+    fn link(up: bool) -> Event {
+        let topic = match up {
+            true => events::HUB_PEER_CONNECTED,
+            false => events::HUB_PEER_DISCONNECTED,
+        };
+        Event::Data {
+            topic: topic.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        }
+    }
+
+    /// Taken away while it is on screen, nothing of it stays there.
+    #[tokio::test]
+    async fn a_browser_that_may_not_be_seen_any_more_goes_with_the_reason() {
+        use crate::browser::{Command as B, browser_controller::Step, input::Input};
+        const KEY: &str = "hub:studio/s1";
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.browser(B::Watch {
+            session: KEY.into(),
+            size: Some((800, 600)),
+            scale: 1.0,
+        })
+        .await;
+        let open = || Ok(json!({"sessionId":KEY,"open":true}));
+        let told = |ctl: &mut ControllerLoop, step: fn(String, Result<Value>) -> Step| {
+            ctl.browser_done(Step::Watched(KEY.into(), open()));
+            assert!(ctl.view.browser.browser(KEY).is_some() && ctl.view.browser.refused.is_empty());
+            let feed = ctl.view.browser.feed.clone();
+            let _ = feed.push_input(KEY, Input::Text { text: "a".into() });
+            let error =
+                "From studio: this machine does not show its browsers to linked machines yet";
+            ctl.browser_done(step(KEY.into(), Err(anyhow::anyhow!(error))));
+            assert!(ctl.view.browser.browser(KEY).is_none());
+            assert_eq!(ctl.view.browser.refused[KEY], error);
+            assert!(feed.with_input().is_empty());
+        };
+        for step in [Step::Watched, Step::Input, Step::Navigated] {
+            told(&mut ctl, step);
+        }
+        // A call that failed on its way says nothing about that.
+        ctl.browser_done(Step::Watched(KEY.into(), open()));
+        ctl.browser_done(Step::Watched(KEY.into(), Err(anyhow::anyhow!("timed out"))));
+        assert!(ctl.view.browser.browser(KEY).is_some());
+        // The machine goes: its page stays, and what was wrong before does not.
+        let feed = ctl.view.browser.feed.clone();
+        let _ = feed.push_input(KEY, Input::Text { text: "b".into() });
+        ctl.event(link(false)).await;
+        assert!(feed.with_input().is_empty() && ctl.view.browser.refused.is_empty());
+        assert!(ctl.view.browser.browser(KEY).is_some());
+        // Nor does what fails for it, once the pane says that it is gone.
+        ctl.browser_done(Step::Navigated(KEY.into(), Err(anyhow::anyhow!("closed"))));
+        assert!(ctl.view.browser.refused.is_empty());
+        // Back, it is asked for at once.
+        ctl.browser_done(Step::Watched(KEY.into(), open()));
+        assert!(!ctl.browsers.shown[KEY].busy);
+        ctl.event(link(true)).await;
+        assert!(ctl.browsers.shown[KEY].busy);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_machine_is_gone_does_not_look_alive() {
+        use crate::sessions::terminal::{Command as T, Status};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.event(link(true)).await;
+        let key = qualify("studio", "s1").to_string();
+        ctl.adopt_shell(key.clone(), qualify("studio", "t1").to_string());
+        let hidden = qualify("studio", "s2").to_string();
+        ctl.adopt_shell(hidden.clone(), qualify("studio", "t2").to_string());
+        ctl.shells.get_mut(&key).unwrap().wanted = true;
+        ctl.shells.get_mut(&key).unwrap().cwd = "hub:studio//repo".into();
+        let attached = |ctl: &ControllerLoop| ctl.shells[&key].generation;
+        ctl.attach_shell(&key).await;
+        let generation = attached(&ctl);
+        ctl.terminal_done(key.clone(), generation, ShellStep::Attached(Ok(json!({}))))
+            .await;
+        let row = |ctl: &ControllerLoop| ctl.view.sessions.terminals[key.as_str()].clone();
+        assert_eq!(row(&ctl).status, Status::Live);
+        let typed = |bytes: &[u8]| T::Input {
+            agent: key.clone(),
+            bytes: bytes.to_vec(),
+        };
+        // The call that carried it may fail before the link is said to be gone.
+        ctl.terminal(typed(b"ls")).await;
+        let lost = Err(anyhow::anyhow!("closed"));
+        ctl.terminal_done(key.clone(), generation, ShellStep::Input(lost))
+            .await;
+
+        ctl.event(link(false)).await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        let said = row(&ctl).error.unwrap();
+        assert!(
+            said.starts_with("studio is not connected.") && said.contains("may not have arrived")
+        );
+        assert_eq!(
+            ctl.view.sessions.terminals[hidden.as_str()].status,
+            Status::Detached
+        );
+        // What was under way answers for the link that is gone.
+        let late = Err(anyhow::anyhow!("closed"));
+        ctl.terminal_done(key.clone(), generation, ShellStep::Input(late))
+            .await;
+        assert_eq!(row(&ctl).error.as_ref(), Some(&said));
+        ctl.terminal(typed(b"rm")).await;
+        assert!(ctl.shells[&key].input.is_empty());
+
+        // Back without that shell: a new one, which is said until it is seen to.
+        ctl.event(link(true)).await;
+        assert_eq!(row(&ctl).status, Status::Attaching);
+        let gone = Err(anyhow::anyhow!("session not found"));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Attached(gone))
+            .await;
+        assert_eq!(row(&ctl).shell, None);
+        assert!(row(&ctl).replaced);
+        let created = Ok(json!({"sessionId": qualify("studio", "t3").to_string()}));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Created(created))
+            .await;
+        ctl.terminal_done(
+            key.clone(),
+            attached(&ctl),
+            ShellStep::Attached(Ok(json!({}))),
+        )
+        .await;
+        assert_eq!(row(&ctl).status, Status::Live);
+        assert!(row(&ctl).replaced);
+        ctl.terminal(T::Hide { agent: key.clone() }).await;
+        assert!(!row(&ctl).replaced);
+
+        // Opened while the machine is gone, it says that too, and keeps its
+        // screen: nothing is asked.
+        ctl.event(link(false)).await;
+        ctl.shells.get_mut(&key).unwrap().wanted = true;
+        let asked = ctl.in_flight.len();
+        ctl.attach_shell(&key).await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        assert_eq!(ctl.in_flight.len(), asked);
+
+        // An answer from before the link was back does not leave it so.
+        ctl.event(link(true)).await;
+        assert_eq!(row(&ctl).status, Status::Attaching);
+        let down = Err(anyhow::anyhow!(
+            "federation peer disconnected; call was not submitted"
+        ));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Attached(down))
+            .await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        ctl.retry_terminals_away().await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        let long_ago = Instant::now()
+            .checked_sub(crate::sessions::terminal_controller::TERMINAL_KEEPALIVE)
+            .unwrap();
+        ctl.shells.get_mut(&key).unwrap().last_keepalive = long_ago;
+        ctl.retry_terminals_away().await;
+        assert_eq!(row(&ctl).status, Status::Attaching);
+
+        // One that could not be started is started when the machine is back.
+        let gone = Err(anyhow::anyhow!("session not found"));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Attached(gone))
+            .await;
+        ctl.event(link(false)).await;
+        let down = Err(anyhow::anyhow!("closed"));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Created(down))
+            .await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        ctl.event(link(true)).await;
+        assert_eq!(row(&ctl).status, Status::Starting);
+        assert!(row(&ctl).replaced);
+        // The failed call may also come before the link is said to be gone.
+        let down = Err(anyhow::anyhow!("stopped answering"));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Created(down))
+            .await;
+        assert_eq!(row(&ctl).status, Status::Failed);
+        ctl.event(link(false)).await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        // Its screen is empty: nothing is said of how it was.
+        assert!(!row(&ctl).error.unwrap().contains("as it last was"));
+        ctl.event(link(true)).await;
+        assert_eq!(row(&ctl).status, Status::Starting);
+        let created = Ok(json!({"sessionId": qualify("studio", "t4").to_string()}));
+        ctl.terminal_done(key.clone(), attached(&ctl), ShellStep::Created(created))
+            .await;
+
+        // Hidden, it is only a shell in the background again.
+        ctl.event(link(false)).await;
+        assert_eq!(row(&ctl).status, Status::Away);
+        ctl.terminal(T::Hide { agent: key.clone() }).await;
+        assert_eq!(
+            (row(&ctl).status, row(&ctl).error),
+            (Status::Detached, None)
+        );
     }
 
     #[tokio::test]
