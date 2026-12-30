@@ -24,7 +24,7 @@ const failures = [];
 let checks = 0;
 const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what + (detail === '' ? '' : ': ' + detail)); };
 
-function fakeBus({ view, source }) {
+function fakeBus({ source }) {
   const sidebarOf = new Function('return ' + source)();
   const now = Date.now();
   const row = (id, extra = {}) => ({
@@ -226,6 +226,25 @@ const order = (page) => page.evaluate(() => [...document.querySelectorAll('[data
   check((await order(page)).length === after.length, 'All lists every project again');
   await press('s4', 30);
   check((await menu()).length === 0, 'a finger that moves opens no menu');
+
+  // The held row leaves the list, so the list never hears the finger lift.
+  {
+    const { x, y } = await at('s4');
+    await touch('touchStart', x, y);
+    await sleep(600);
+    await page.evaluate(() => document.querySelector('[data-id="s4"]').remove());
+    await touch('touchEnd');
+    await sleep(300);
+    await page.keyboard.press('Escape');
+    await sleep(400);
+    await page.evaluate(() => document.querySelector('[data-id="s2"] button').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    await sleep(400);
+    await page.evaluate(() => document.querySelector('#overlay [data-item="filter-project"]').click());
+    await sleep(400);
+    check((await order(page)).join() === 's2', 'a menu opened without a finger takes its first choice', (await order(page)).join());
+    await page.tap('[data-all-projects]');
+    await sleep(60);
+  }
 
   // ── clearing a finished child, for every client ─────────────────────────
   await swipe('kid');

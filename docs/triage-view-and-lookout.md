@@ -536,8 +536,8 @@ are judgments written only by the Lookout.**
 
 ## Settings
 
-- The view is the hub's (`sidebar.set`), defaulting to `Status`. Native keeps a
-  copy in `native-settings.json` for a hub too old to share it.
+- There is no choice of view. The hub still keeps one for older clients
+  (`docs/session-roster.md` §9).
 - Hub `config.yaml`: `agents.lookout.{name, summaries, fullAccess, cwd,
   freshAfterIdleHours, provider, model, summaryProvider, summaryModel}`.
   `fullAccess` (boolean, default true) is described under *What it is*; a

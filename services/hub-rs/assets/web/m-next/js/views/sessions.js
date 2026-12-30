@@ -53,7 +53,7 @@ function firstTidyHtml() {
   }
   const roots = tidyOffer();
   if (!roots) return '';
-  return `<div class="card banner" data-first-tidy>${ic('info', 's16 t-accent')}<div class="tx"><span>Your sessions are one list now. ${roots.length} of them have been idle for more than a week. Move them to Done?</span>` +
+  return `<div class="card banner" data-first-tidy>${ic('info', 's16 t-accent')}<div class="tx"><span>${roots.length} sessions have been idle for more than a week. Move them to Done?</span>` +
     `<span class="acts-inline"><button class="btn sm" data-tidy>${ic('check', 's14')}Move to Done</button><button class="btn sm" data-tidy-not-now>${ic('x', 's14')}Not now</button></span></div></div>`;
 }
 
@@ -270,7 +270,7 @@ export function mount(root, ctx) {
       document.removeEventListener('click', swallow, true);
     };
     // Its click comes right after; a new touch means it went unseen.
-    const lifted = (ev) => { if (ev.type === 'pointerdown') free(); else setTimeout(free, 50); };
+    const lifted = (ev) => { finger = false; if (ev.type === 'pointerdown') free(); else setTimeout(free, 50); };
     for (const type of ['pointerup', 'pointercancel', 'pointerdown']) document.addEventListener(type, lifted, true);
     document.addEventListener('click', swallow, true);
   }

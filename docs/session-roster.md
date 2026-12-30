@@ -365,8 +365,8 @@ result. `contracts/sidebar-cases.json` holds both to one answer.
   written by `sidebar.set` and `sidebar.clear`, triage tier): whether the
   first tidy was answered, and the cleared children. Each used to be kept
   per device; a client hands its old choices over once.
-- **`view` is for older clients.** Apps up to 0.171 draw a Status or a Triage
-  list by `sidebar.settings`' `view`, and one may still set it. While nobody has
+- **`view` is for older clients.** Builds up to and including 0.172.0 draw a
+  Status or a Triage list by `sidebar.settings`' `view`, and one may still set it. While nobody has
   chosen, the hub says `triage`, so they show the list everyone else does (the
   stored value stays null). `sidebar.get` always answers with the one list and
   `view: "triage"`, whatever was chosen; newer clients read neither.

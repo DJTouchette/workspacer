@@ -214,3 +214,25 @@ fn a_fleet_is_read_only_when_something_needs_it() {
     assert!(!fleet.answered("box", rows(json!([{"sessionId":"a"}]))));
     assert!(fleet.sessions.is_empty());
 }
+
+/// The assistant's session is in no section here, and its row is told beside
+/// them: a phone paired with this machine and others lists it.
+#[test]
+fn the_assistants_own_session_is_told_beside_the_list() {
+    let session = |id: &str| {
+        let mut session = Session::new(id.into(), id, None);
+        session.merge(&json!({"sessionId":id,"mode":"input","label":id}));
+        session
+    };
+    let context = Context {
+        assistant: Some("look".into()),
+        ..Context::default()
+    };
+    let built = document::build(&[session("look"), session("a")], &context);
+    assert_eq!(built.rows.keys().collect::<Vec<_>>(), ["a"]);
+    let own = &built.head["assistant"];
+    assert_eq!(
+        (&own["id"], &own["row"]["title"]),
+        (&json!("look"), &json!("look"))
+    );
+}

@@ -44,13 +44,20 @@ function answer(h, method, p, linked = false) {
 
     case 'sessions.transcript': return { items: [], hasMore: false };
     case 'federation.peers': return Object.entries(h.links).map(([n, l]) => ({ name: n, connected: l.up && l.of.up, lastSeen: '' }));
-    case 'sidebar.get': return { ...sidebarOf(listed(h), { version: h.version, view: h.view, triage: h.triage, hosts: Object.entries(h.links).map(([n, l]) => ({ name: n, reachable: l.up })) }) };
+    case 'sidebar.get': return withAssistant(h.assistant, { ...sidebarOf(listed(h), { version: h.version, view: h.view, triage: h.triage, hosts: Object.entries(h.links).map(([n, l]) => ({ name: n, reachable: l.up })) }) });
     case 'sessionArchive.get': return { version: 1, archived: {} };
     case 'sessionOpen.get': return { version: 1, open: {}, ended: {} };
     case 'nodes.list': return [];
     case 'usage.report': return { providers: [] };
     default: return {};
   }
+}
+/** Its own assistant is in no section; its row is told beside them. */
+function withAssistant(id, doc) {
+  if (!id) return doc;
+  const { [id]: own, ...rows } = doc.rows;
+  const sections = doc.sections.map((s) => ({ ...s, lineages: s.lineages.filter((l) => l.rows[0].id !== id) }));
+  return { ...doc, rows, sections, assistant: { id, at: NOW - 1000, row: own } };
 }
 const may = (h, method) => SCOPES[h.scope].some((m) => m === '*' || m === method || (m.endsWith('.*') && method.startsWith(m.slice(0, -1))));
 async function proven(h, purpose, { id, challenge, proof }) {
@@ -213,6 +220,16 @@ const W = key(work), D = key(den);
 assert.equal(ids(), 'd1,h1,h2,w1,w2', 'reached both ways, there once');
 assert.equal(st.sessionHub.get('w1'), W, 'from its own machine');
 assert.deepEqual(list(), [['open', ['w1', 'h1', 'w2', 'h2', 'd1']]], 'one list, newest first across machines');
+// Only this page's own assistant has a row above the list: another machine's
+// is a session in it, though that machine lists it nowhere.
+const relist = async () => { for (const h of [home, work]) { h.version = (h.version || 1) + 1; event(h, 'sidebar.changed', { base: -1, version: h.version }); } await pass(500); };
+[home.assistant, work.assistant] = ['h1', 'w1'];
+await relist();
+assert.deepEqual(list(), [['open', ['w1', 'w2', 'h2', 'd1']]], 'another machine\'s assistant is still in the list');
+assert.equal(side.rowOf('w1').host, 'work');
+[home.assistant, work.assistant] = [];
+await relist();
+assert.equal(ids(), 'd1,h1,h2,w1,w2');
 assert.deepEqual(side.hosts().map((h) => h.name), ['den', 'work'], 'known by its link too, one machine to choose');
 assert.equal(ids({ host: 'work' }), 'w1,w2');
 assert.equal(ids({ host: 'local' }), 'h1,h2');

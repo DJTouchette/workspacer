@@ -101,6 +101,14 @@ function sortedBy(section, { lineage, rows }) {
 /** What a machine reached as `hub` is called: by its own name where it is known
  *  to be one of the phone's, '' for this page's own. */
 const hostOf = (hub, name) => (!linkedAs.has(hub) ? name : linkedAs.get(hub) ? machines.get(linkedAs.get(hub))?.name ?? name : '');
+/** `doc` with that machine's assistant as a session like any other: only this
+ *  page's own has a row of its own above the list. */
+function withAssistant(key, doc) {
+  const { id, at, row } = doc.assistant || {};
+  if (!key || !id || !row) return doc;
+  const lineage = { at, rows: [{ id, depth: 0 }] };
+  return { ...doc, rows: { ...doc.rows, [id]: row }, sections: [...doc.sections, { id: 'open', lineages: [lineage] }] };
+}
 let one = null, oneAt = '';
 /** `{sections, total, rows}`: this page's own list, or all as one. */
 function merged() {
@@ -108,7 +116,7 @@ function merged() {
   const at = `${rev}/${ownersMoved}/${sessions.size}`;
   if (at === oneAt) return one;
   oneAt = at;
-  const docs = [...held].filter(([, h]) => h.doc), from = new Map();
+  const docs = [...held].filter(([, h]) => h.doc).map(([key, h]) => [key, { doc: withAssistant(key, h.doc) }]), from = new Map();
   if (!docs.length) return (one = null);
   const hubOfRow = (key, row) => (!key ? row.host || '' : row.host ? `${key}:${row.host}` : key);
   for (const [key, { doc }] of docs) {

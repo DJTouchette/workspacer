@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use workspacer_kernel::model_name::{model_display_name, model_provider, session_model_name};
 use workspacer_kernel::sidebar::list::{
-    self, FIRST_TIDY_MIN, SessionSection, TriageLineage, session_cleared, stale_idle_roots,
-    triage_sections, unseen_since,
+    self, FIRST_TIDY_MIN, SessionSection, TriageLineage, event_at, session_cleared,
+    stale_idle_roots, triage_sections, unseen_since,
 };
 use workspacer_kernel::sidebar::mark::Mark;
 use workspacer_kernel::sidebar::menu::{self, TriageFacts};
@@ -325,7 +325,8 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
             .map(|(name, reachable)| json!({"name": name, "reachable": reachable}))
             .collect(),
     );
-    // Listed nowhere else, so its row shows what it is doing.
+    // Listed nowhere else, so its row shows what it is doing. A phone paired
+    // with several machines lists another's as a session, by `row`.
     if let Some(ix) = sessions
         .iter()
         .position(|s| Some(&s.key) == context.assistant.as_ref())
@@ -335,6 +336,9 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
             json!({
                 "working": facts[ix].working,
                 "unseen": !facts[ix].working && facts[ix].unseen_since.is_some(),
+                "id": sessions[ix].id,
+                "at": event_at(&sessions[ix]),
+                "row": draw.row(ix, 0, &sessions[ix]),
             }),
         );
     }

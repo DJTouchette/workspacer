@@ -243,7 +243,7 @@ impl Workspace {
         }
         let roots = self.first_tidy_offer()?;
         let text = format!(
-            "Your sessions are one list now. {} of them have been idle for more than a week. Move them to Done?",
+            "{} sessions have been idle for more than a week. Move them to Done?",
             roots.len()
         );
         Some(

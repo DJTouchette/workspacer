@@ -203,7 +203,7 @@ impl SettingsSection {
             group(
                 "LAYOUT",
                 DEVICE,
-                &["sidebar-view", "window-layout", "side-by-side", "tool-rail"],
+                &["window-layout", "side-by-side", "tool-rail"],
             ),
             group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
         ];

@@ -236,10 +236,8 @@ impl Workspace {
             .collect()
     }
 
-    /// The sidebar's sessions, grouped and ordered as it draws them; see
-    /// [`wks_native::shell::navigation::session_sections`] and, in the
-    /// Triage view, [`wks_native::shell::navigation::triage_sections`]. Rows
-    /// of a collapsed section (or past the Done page) are not listed.
+    /// The sidebar's sessions, ordered as it draws them; see
+    /// [`wks_native::shell::navigation::triage_sections`]. Rows of a collapsed section (or past the Done page) are not listed.
     pub(in crate::ui) fn session_sections(
         &self,
         cx: &App,

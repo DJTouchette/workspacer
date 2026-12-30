@@ -530,7 +530,7 @@ helloMethods = [];
 await reconnect();
 check('tidy: what the hub names is offered', offered() === olds(5).join(','), String(offered()));
 tri = await render();
-check('tidy: the card sits below the Lookout row', tri.html.includes('data-first-tidy') && tri.html.includes('Your sessions are one list now. 5 of them have been idle for more than a week. Move them to Done?') &&
+check('tidy: the card sits below the Lookout row', tri.html.includes('data-first-tidy') && tri.html.includes('5 sessions have been idle for more than a week. Move them to Done?') &&
   (tri.html.indexOf('class="lookout') < 0 || tri.html.indexOf('class="lookout') < tri.html.indexOf('data-first-tidy')));
 // Rows an assistant placed say by whom, and why to a screen reader.
 {
@@ -863,5 +863,5 @@ check('simple: a token that may not save keeps its own', simple.simpleChat() ===
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, the hub's sidebar and every shared case of it, compare-and-swap retry, restore on send, Lookout row and name, both views, attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simplified chat shared through the hub`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, the hub's sidebar and every shared case of it, compare-and-swap retry, restore on send, Lookout row and name, attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simplified chat shared through the hub`);
 process.exit(0);
