@@ -495,7 +495,7 @@ pub(super) async fn serve(args: &CommandLine) -> Result<i32> {
         token: args.token.clone(),
         tokens_file: args.tokens_file.clone(),
         json: false,
-        command: super::Command::Mcp,
+        command: super::Command::Mcp { command: None },
     };
     let agents = Agents {
         inside: target::in_session(),

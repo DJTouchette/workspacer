@@ -105,6 +105,16 @@ workspacer wait search billing
 git diff main | workspacer run --wait --timeout 10m "Review this diff" - > review.md
 ```
 
+Your own Claude Code and Codex can start these agents too. Add the tools once, then ask,
+for example, "have Codex review this":
+
+```bash
+workspacer mcp install         # `workspacer mcp remove` goes back
+```
+
+The reply comes back into the conversation, and the agent is in the app like any other.
+More in [`docs/agents-as-tools.md`](docs/agents-as-tools.md).
+
 Quitting the app stops its hub, and with it the agents, jobs and phone page. To
 keep all of it running, make that hub a service of your own, once:
 

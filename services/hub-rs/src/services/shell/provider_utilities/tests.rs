@@ -400,6 +400,22 @@ fn windows_shim_resolution_uses_declared_package_without_shell_or_path_escape() 
     .unwrap();
     assert!(tools::launcher("codex", &shim).is_err());
 }
+#[test]
+fn a_package_that_carries_its_program_needs_no_node() {
+    let root = tempfile::tempdir().unwrap();
+    let shim = root.path().join("claude.cmd");
+    let package = root.path().join("node_modules/@anthropic-ai/claude-code");
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    let program = package.join("bin/claude.exe");
+    std::fs::write(&program, "").unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name":"@anthropic-ai/claude-code","bin":{"claude":"bin/claude.exe"}}"#,
+    )
+    .unwrap();
+    let argv = tools::launcher("claude", &shim).unwrap();
+    assert_eq!(argv, [program.canonicalize().unwrap().to_string_lossy()]);
+}
 
 /// Records every call and answers from a script, so title routing can be
 /// pinned without a provider binary or a paid model call.

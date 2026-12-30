@@ -7,6 +7,36 @@ and brings its answer back.
 
 It is an extra. The caller's own subagents stay as they are.
 
+## Install
+
+```bash
+workspacer mcp install    # adds it to your Claude Code and Codex
+workspacer mcp remove     # takes it out again
+```
+
+It needs `workspacer` on your `PATH` or run by its full path, and it works for each of
+the two clients it finds on the `PATH`. New conversations then have the tools; ask for
+another agent in your own words. Run `install` again if you move Workspacer.
+
+The entry is called `workspacer-agents`, in your user settings. Each client writes its
+own file, so your other servers stay as they are: `claude mcp add-json` for Claude Code,
+and its app server's `config/value/write` for Codex, because `codex mcp add` cannot set
+a time limit. The entry carries a limit of a day for one call (see
+[Waiting](#waiting)). A `--config-dir` or `--hub` given to `install` is kept in it; a
+credential is refused, because it would end up in another program's settings; set
+`HUB_TOKEN` where you start the client instead.
+
+Your client asks before it uses the tools, by its own rules. `install` allows nothing
+for you. `codex exec` cannot ask, so it refuses `start`, `send` and `stop` until you allow
+them in `~/.codex/config.toml`; a later `install` keeps that:
+
+```toml
+[mcp_servers.workspacer-agents.tools.start]
+approval_mode = "approve"
+```
+
+For another MCP client, the command is `workspacer mcp`.
+
 ## The tools
 
 `workspacer mcp` is an MCP server over stdio with six tools:
@@ -75,8 +105,8 @@ There `workspacer mcp` offers no tools, so an agent has one way to start another
 the ones started from outside cannot use this server to start more.
 
 It knows by `WORKSPACER_SESSION_ID`, which the hub gives every session. Codex passes a
-server only the variables its settings name, so there the entry needs
-`env_vars = ["WORKSPACER_SESSION_ID"]`; without it a session's Codex is offered the
+server only the variables its settings name. `install` names it; an entry you write
+yourself needs `env_vars = ["WORKSPACER_SESSION_ID"]`, for without it a session's Codex is offered the
 tools as if it were outside. A hub run with `--no-mcp` gives its sessions neither its
 own tools nor the variable, so there these tools are offered.
 
@@ -84,4 +114,7 @@ own tools nor the variable, so there these tools are offered.
 
 `cli/mcp.rs` is a face on the agent commands: `start` is `agents::launch`, `send` is
 `agents::message`, and the waiting is `watch::Turn`. `tests/agents_as_tools.rs` runs it
-against a real background hub with a fake provider.
+against a real background hub with a fake provider, and the installer against fake
+clients. `cli/mcp_install.rs` is the installer. The entry is not called `workspacer`,
+because that is the hub's own server in every session it starts, and Codex refuses to
+start when one name has both a command and a URL.
