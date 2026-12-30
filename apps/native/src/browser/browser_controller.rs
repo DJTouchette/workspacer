@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use super::{Browser, Command, Go, Recordings, input};
 use crate::controller::*;
 use crate::kernel::{events, methods};
+use crate::topology::federation::host_of;
 use crate::wire::dto::{browser as dto, decode::Ack};
 
 /// How often a shown browser's 20 second lease is renewed.
@@ -31,6 +32,8 @@ pub(crate) struct Shown {
     busy: bool,
     again: bool,
     renewed: Instant,
+    /// What is said of this browser is that it may not be watched.
+    unwatched: bool,
 }
 
 /// The loop's bookkeeping; the window's projection is `View::browser`.
@@ -241,6 +244,7 @@ impl ControllerLoop {
                             busy: false,
                             again: false,
                             renewed: Instant::now(),
+                            unwatched: false,
                         },
                     );
                     // Before the watch: it asks for a frame at once, and an
@@ -254,6 +258,11 @@ impl ControllerLoop {
                     return;
                 }
                 self.view.browser.feed.forget(&session);
+                // A linked machine tells of a browser only while it is shown.
+                if host_of(&session).is_some() {
+                    self.dirty |= self.view.browser.browsers.remove(&session).is_some();
+                    self.refuse(&session, None);
+                }
                 if self.view.shell.connected {
                     let backend = self.backend.clone();
                     // Fire and forget: the lease also lapses on its own.
@@ -398,6 +407,11 @@ impl ControllerLoop {
 
     fn adopt_browser(&mut self, state: Browser) {
         let session = state.session.clone();
+        // One of a linked machine is told of only while it is shown: what
+        // arrives after that would never be brought up to date.
+        if host_of(&session).is_some() && !self.browsers.shown.contains_key(&session) {
+            return;
+        }
         let browsers = &mut self.view.browser.browsers;
         let was = browsers.get(&session);
         if was.is_some_and(|was| **was == state) {
@@ -437,11 +451,11 @@ impl ControllerLoop {
                 browser.available = Some(listing.available);
                 browser.reason = listing.reason;
                 browser.sites = Arc::new(listing.sites);
-                browser.browsers = listing
-                    .browsers
-                    .into_iter()
-                    .map(|state| (state.session.clone(), Arc::new(state)))
-                    .collect();
+                // This hub's own: a linked machine's are told as they are shown.
+                browser.browsers.retain(|key, _| host_of(key).is_some());
+                let listed = listing.browsers.into_iter();
+                let listed = listed.map(|state| (state.session.clone(), Arc::new(state)));
+                browser.browsers.extend(listed);
                 self.dirty = true;
             }
             Step::Listed(Err(error)) => {
@@ -455,14 +469,24 @@ impl ControllerLoop {
                 };
                 shown.busy = false;
                 let again = std::mem::take(&mut shown.again);
+                // Whether it may be watched at all is another machine's to say.
+                let refused = result.is_err() && host_of(&session).is_some();
+                let was_refused = std::mem::replace(&mut shown.unwatched, refused);
+                if result.is_err() {
+                    // The size it carried did not arrive.
+                    shown.size_due = shown.size.is_some();
+                }
                 match result {
                     Ok(reply) => {
+                        if was_refused {
+                            self.refuse(&session, None);
+                        }
                         if let Some(state) = dto::browser(&reply) {
                             self.adopt_browser(state);
                         }
                     }
                     // Nothing is open yet: that is not a failure to show.
-                    Err(error) if self.browser_open(&session) => {
+                    Err(error) if refused || self.browser_open(&session) => {
                         self.refuse(&session, Some(error.to_string()))
                     }
                     Err(_) => {}
@@ -481,7 +505,9 @@ impl ControllerLoop {
                     }
                     Err(error) => Some(error.to_string()),
                 };
-                self.refuse(&session, error);
+                if host_of(&session).is_none() || self.browsers.shown.contains_key(&session) {
+                    self.refuse(&session, error);
+                }
             }
             Step::Input(session, result) => {
                 self.browsers.input_busy.remove(&session);
