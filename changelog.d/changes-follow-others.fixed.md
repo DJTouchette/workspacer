@@ -1,2 +1,2 @@
-- Changes left open in the desktop app follows commits, pushes and edits made
-  elsewhere, such as from the phone or by an agent.
+- Changes left open in the desktop app follows commits, pushes and newly
+  changed files from elsewhere, such as the phone or an agent.

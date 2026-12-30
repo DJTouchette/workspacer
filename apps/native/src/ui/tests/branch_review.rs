@@ -446,27 +446,63 @@ fn changes_left_open_follow_what_others_do(cx: &mut TestAppContext) {
     assert_eq!(f.reads(), Vec::<String>::new(), "nothing moved");
     assert_eq!(notice(&mut f), "Committed abc.");
 
+    // Nothing on the page says so while it looks, and a failure passes.
+    let stage_at = |f: &mut Fixture| {
+        f.visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        f.visual.run_until_parked();
+        f.visual.debug_bounds("review-stage-src/lib.rs")
+    };
+    let under_way = |f: &mut Fixture, loading: bool, error: Option<&str>| {
+        f.number += 1;
+        let number = f.number;
+        f.visual.update(|window, cx| {
+            f.workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                let value = this.view.workspace.changes.value.clone();
+                view.put_request(wks_native::requests::RequestState {
+                    request: ContextRequest::Workspace(WorkspaceRequest::Changes {
+                        cwd: CWD.into(),
+                    }),
+                    number,
+                    loading,
+                    error: error.map(Into::into),
+                    value: Arc::new(serde_json::Value::Null),
+                });
+                view.workspace.changes.value = value;
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        f.visual.run_until_parked();
+    };
+    let still = stage_at(&mut f);
+    assert!(still.is_some());
+    wait(&mut f, BEHIND);
+    under_way(&mut f, true, None);
+    assert_eq!(stage_at(&mut f), still, "the list stays where it is");
+    under_way(&mut f, false, Some("the hub is busy"));
+    f.reads();
+    wait(&mut f, BEHIND);
+    assert!(f.reads().iter().any(|read| read == "status"), "asked again");
+    f.status();
+    f.reads();
+
     // Committed and pushed from the phone.
     wait(&mut f, BEHIND);
     assert!(f.reads().iter().all(|read| read == "status"));
     f.answer(
         WorkspaceRequest::Changes { cwd: CWD.into() },
         serde_json::json!({"branch": "fix", "upstream": "origin/fix", "ahead": 0, "behind": 0,
-            "head": "def", "root": CWD, "files": []}),
+            "head": "def", "root": CWD,
+            "files": [{"path": "src/more.rs", "staged": " ", "unstaged": "M"}]}),
     );
-    assert_eq!(
-        f.reads(),
-        ["branch -"],
-        "what the branch changes is read again"
-    );
-    f.visual.update(|window, _| {
-        window.clear_debug_bounds();
-        window.refresh();
-    });
-    f.visual.run_until_parked();
-    assert!(f.visual.debug_bounds("changes-refresh").is_some());
+    let read = f.reads();
+    assert!(read.contains(&"branch -".into()), "{read:?}");
+    assert!(read.contains(&"diff src/more.rs".into()), "{read:?}");
     assert!(
-        f.visual.debug_bounds("review-stage-src/lib.rs").is_none(),
+        stage_at(&mut f).is_none(),
         "the committed file is no longer listed"
     );
     assert_eq!(notice(&mut f), "Committed abc.");

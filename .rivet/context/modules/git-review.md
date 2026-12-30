@@ -93,7 +93,7 @@ Stage all names the files one by one while something is skipped: git 2.56 ignore
 
 No hub event says that a folder's git state moved, so open pages look: `/m-next` every
 10 s, the native Changes page too (`review/watch.rs`; every 30 s behind another window,
-and at once when it comes to the front). That read is `quiet`: an unchanged status redraws
+and at once when it comes to the front). That read is `quiet`: it does not say "Loading…", an unchanged status redraws
 nothing, and a changed one reads the diff, branch and log again without touching the
 page's notice. An edit that leaves a file's status letter as it was is not seen by it.
 

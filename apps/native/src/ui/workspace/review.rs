@@ -661,7 +661,7 @@ impl Workspace {
         self.review.status = Some(status);
         // What the user was told last is still about what they did.
         let notice = quiet.then(|| self.extras.notice.clone());
-        self.show_changes(&cwd, &root, changes, cx);
+        self.show_changes(&root, changes, cx);
         if let Some(notice) = notice {
             self.extras.notice = notice;
             self.review_moved(&cwd, cx);
@@ -670,7 +670,6 @@ impl Workspace {
 
     fn show_changes(
         &mut self,
-        cwd: &str,
         root: &str,
         changes: Arc<Vec<Change>>,
         cx: &mut Context<Self>,
@@ -893,7 +892,11 @@ impl Workspace {
             .children(notice)
             // Said in the panel itself, with what to do about it.
             .when(self.untracked_folder().is_none(), |d| {
-                d.child(self.feature_message("changes"))
+                d.child(if self.says_loading() {
+                    self.feature_message("changes")
+                } else {
+                    div()
+                })
             })
             .child(self.feature_message("git-action"))
             .children(self.render_discarded(cx))

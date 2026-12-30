@@ -17,7 +17,17 @@ pub(super) struct Watch {
 
 impl Workspace {
     fn watches_review(&self) -> bool {
-        self.screen == Screen::Changes && !self.demo && self.view.shell.connected
+        self.screen == Screen::Changes
+            && !self.new_session
+            && !self.demo
+            && self.view.shell.connected
+    }
+
+    /// Whether the page says it is loading: not for a look nobody asked for,
+    /// which would move everything below by a line each time (an empty line
+    /// stands there otherwise).
+    pub(super) fn says_loading(&self) -> bool {
+        !(self.review.watch.quiet && self.view.workspace.changes.is_loading())
     }
 
     pub(in crate::ui) fn watch_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -51,7 +61,8 @@ impl Workspace {
         let slot = &self.view.workspace.changes;
         if !self.watches_review()
             || slot.is_loading()
-            || slot.failure().is_some()
+            // Any other failure may pass: it is asked again.
+            || self.untracked_folder().is_some()
             || self.git_busy()
             || self.review_status().is_none()
         {
