@@ -222,8 +222,8 @@
     <div><dt>Auto</dt><dd>Edits and safe commands go ahead. The agent decides what is safe, Workspacer does not.</dd></div>
     <div><dt>Plan mode</dt><dd>It explores first and writes a plan for you to approve.</dd></div>
     <div><dt>Read only</dt><dd>It reads files, and runs commands that change nothing. It asks before it changes a file or goes online.</dd></div>
-    <div><dt>Own folder only</dt><dd>It never asks. It can read everything, but change files only in its own folder and the temp folder. Changes elsewhere, Git commits and going online are refused.</dd></div>
-    <div><dt>Full access</dt><dd>It never asks, and nothing is refused.</dd></div>
+    <div><dt>Own folder only</dt><dd>It never asks. It can read everything, but change files only in its own folder and the temp folder. Changes elsewhere, Git commits and going online are refused, and so are most Workspacer tools, such as starting another agent.</dd></div>
+    <div><dt>Full access</dt><dd>It runs commands and changes files without asking.</dd></div>
   </dl>
   <p class="small">Claude Code and Antigravity have all of these except Read only and Own folder only. Codex has those two, Ask to approve and Full access, and holds itself to them. GitHub Copilot, which your agents can bring in, never asks for approval.</p>
   <p class="caveat">Juno, the assistant that watches your other agents, has full access unless you turn that off in the config file. The same goes for the agents Juno starts.</p>

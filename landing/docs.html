@@ -183,9 +183,9 @@
 <tbody>
 <tr><td>Ask to approve</td><td>Asks when a tool needs approval. This is the default.</td><td>All</td></tr>
 <tr><td>Read only</td><td>Reads files and runs commands that change nothing. Asks before it changes a file or goes online.</td><td>Codex</td></tr>
-<tr><td>Own folder only</td><td>Never asks. It can read everything, and change files in its own folder and the temp folder. Changes elsewhere, Git commits and going online are refused.</td><td>Codex</td></tr>
+<tr><td>Own folder only</td><td>Never asks. It can read everything, and change files in its own folder and the temp folder. Changes elsewhere, Git commits and going online are refused. So are most Workspacer tools: it cannot start another agent, use the browser or make a Board.</td><td>Codex</td></tr>
 <tr><td>Accept edits</td><td>Edits files freely, may still ask for other tools.</td><td>Claude, Antigravity, ACP</td></tr>
-<tr><td>Auto</td><td>Approves edits and safe commands, asks before anything irreversible. The provider decides what is safe.</td><td>Claude, Antigravity, ACP</td></tr>
+<tr><td>Auto</td><td>Approves edits and safe commands, asks before anything irreversible. The provider decides what is safe, and Claude may refuse something by itself. The chat then says what was blocked.</td><td>Claude, Antigravity, ACP</td></tr>
 <tr><td>Plan mode</td><td>Explores and writes a plan before changing anything.</td><td>Claude, Antigravity, ACP</td></tr>
 <tr><td>Full access</td><td>Runs tools without asking.</td><td>All</td></tr>
 </tbody>
@@ -217,7 +217,7 @@
 </figure>
 <p>The mark at the left of a row says what it is at:</p>
 <ul>
-<li><strong>Amber dot</strong>: it waits for you, with an approval (<em>Needs approval</em>) or a question (<em>Needs your input</em>).</li>
+<li><strong>Amber dot</strong>: it waits for you, with an approval (<em>Needs approval</em>), a question (<em>Needs your input</em>) or a site to allow. It is also amber when it was refused something it needed (<em>Blocked</em>), was cut off (<em>Interrupted</em>) or reached a usage limit (<em>Limit</em>).</li>
 <li><strong>Red dot</strong>: its turn failed.</li>
 <li><strong>Green dot</strong>: it finished and nobody has opened it yet.</li>
 <li><strong>Blue bar</strong>: it is working, or an agent it started is.</li>
@@ -231,7 +231,7 @@
 <li><strong>Archive</strong> ends the agent and removes the row. Find it again in <strong>Session history</strong>, under <strong>Hidden</strong>.</li>
 </ul>
 <h3 id="side-by-side">Chats side by side</h3>
-<p>Hold <code>Ctrl</code>, or <code>Cmd</code> on a Mac, and click a session to open it beside the one on screen. A middle click, <strong>Open beside</strong> in its menu and <code>Ctrl/Cmd+\</code> do the same. A wide window fits up to three chats, each with its own message box, terminal and browser.</p>
+<p>Hold <code>Ctrl</code>, or <code>Cmd</code> on a Mac, and click a session to open it beside the one on screen. A middle click and <strong>Open beside</strong> in its menu do the same. <code>Ctrl/Cmd+\</code> lets you search for one to open there. A wide window fits up to three chats, each with its own message box, terminal and browser.</p>
 <ul>
 <li><code>Ctrl+Alt+Left</code> and <code>Ctrl+Alt+Right</code> move between them, unless your desktop uses those keys. Drag the divider to change the widths. Double-click it to even them out.</li>
 <li>A split has a row of its own in the sidebar, also after a restart, so you can keep several.</li>
@@ -240,7 +240,7 @@
 <p>To turn this off, use <strong>Settings → General → Chats side by side</strong>. For another monitor, choose <strong>Open in its own window</strong> in a session's menu.</p>
 <h3>Finding things</h3>
 <p>Right-click a row for its menu: rename, stop the current turn, resume, start a new session in the same folder, show only this project. <code>Ctrl/Cmd+K</code> searches sessions, what was said in them, files, tickets, pull requests, projects, commands and settings.</p>
-<p>The strip at the bottom shows how much of each account's usage limit is spent. The tick marks an even pace. <strong>Workspace</strong> opens the pages that cover everything: projects, history, jobs, hosts, pull requests and tickets.</p>
+<p>The strip at the bottom shows how much of each account's usage limit is spent. The tick marks an even pace. The <strong>History</strong> tab of the Usage window shows what your sessions used over 7, 30 or 90 days, with an estimated cost. <strong>Workspace</strong> opens the pages that cover everything: projects, history, jobs, hosts, pull requests and tickets.</p>
 </section>
 
 <section id="conversation" class="doc">
@@ -393,13 +393,13 @@
 <figcaption>Every session, also the ones that ended.</figcaption>
 </figure>
 <h3>Projects <code class="n">g p</code></h3>
-<p>The hub's list of folders. Give a project a name and an icon, pin it, or group several folders into one project. Opening a project filters the sidebar to it. You can also save the commands you run often in a folder, such as a dev server, and start them here with a button.</p>
+<p>The hub's list of folders. Give a project a name and an icon, pin it, or group several folders into one project. Opening a project filters the sidebar to it. You can also save the commands you run often in a folder, such as a dev server, and start them here with a button. The commands that set up a new worktree are in the same place.</p>
 <figure class="fig">
 <a href="shots/native-projects.webp" target="_blank"><img src="shots/native-projects.webp" width="1000" height="680" loading="lazy" alt="The Projects view: the project Acme app with two folders, and below it every folder with a New session button." /></a>
 <figcaption>Projects, and the folders in them.</figcaption>
 </figure>
 <h3>Hosts <code class="n">g o</code></h3>
-<p>This machine and the ones <a href="#machines">linked</a> to it: processor, memory and disk use, with the last ten minutes as a graph, how many agents are live there, and the work waiting in each queue. There is no agent limit to set: a machine takes queued work while its load allows. You can change the load limits here. Agents see the same numbers through <code>list_hosts</code>, and use them to pick where to start work.</p>
+<p>This machine and the ones <a href="#machines">linked</a> to it: processor, memory and disk use, with the last ten minutes as a graph, how many agents are live there, and the work waiting in each queue. There is no agent limit to set: a machine takes queued work while its load allows. You can change the load limits here. Agents see the same numbers through <code>list_hosts</code>, and use them to pick where to start work. When this machine is overloaded, the sidebar warns you and lists the heaviest agents, each with a <strong>Stop</strong> button.</p>
 <h3>Running servers <code class="n">g v</code></h3>
 <p>The ports your agents, terminals and project commands listen on, on the hub's machine, by project and worktree. Each says which program it is and which session or command started it, and warns when other machines on the network can reach it. <strong>Open</strong> goes to the session that started it and shows the page in that session's browser. When no session did, as with a project command, or that session has ended, it opens in your own browser. A chat also has a button for the servers of its own session.</p>
 </section>
@@ -413,7 +413,8 @@
 <p>To show the agent one part of a page, press <code>Ctrl+Shift+C</code> there and pick it. It is added to your message with a picture.</p>
 <p><strong>Open your own browser</strong> in <code>Ctrl/Cmd+K</code> opens one that no agent can use.</p>
 <h3>Other sites</h3>
-<p>Pages on the hub's own machine open freely. Any other site waits for you: <strong>Allow once</strong>, <strong>Always allow</strong> or <strong>Don't allow</strong>. <strong>Settings → Integrations → Sites</strong> lists what you decided and can allow all sites. A phone you gave that right can allow a site once.</p>
+<p>Pages on the hub's own machine open freely. Any other site waits for you: <strong>Allow once</strong>, <strong>Always allow</strong> or <strong>Don't allow</strong>. <strong>Settings → Integrations → Sites</strong> lists what you decided. It can also allow all sites, which includes other devices on your own network. A phone you gave that right can allow a site once.</p>
+<p>This covers the browser only. An agent can still go online from its shell.</p>
 <h3>Recordings</h3>
 <p>What an agent does in the browser is recorded, and <strong>Play recording</strong> on its card shows it again with each step marked. Nothing is recorded while you drive. Recordings stay on the hub's machine for 7 days. Change that, or turn them off, in <strong>Settings → Integrations</strong>.</p>
 <p>The browser is in the desktop app only, not on the phone page or in the terminal client.</p>
@@ -449,7 +450,7 @@
 <p><strong>Show changes</strong> lists the files and opens their diffs. Press <strong>+</strong> beside a line to comment on it. Your comments wait on this device and go out with your review.</p>
 <p><strong>Review with an agent</strong> gives Claude or Codex the pull request in a separate folder, in Ask to approve, without running the project's hooks, setup or MCP servers. It writes a draft for you. It posts nothing.</p>
 <h3>Merge</h3>
-<p>The <strong>Merge</strong> card on a pull request's page has <strong>Merge now</strong> and <strong>Merge when checks pass</strong>, in the ways the repository allows. A draft can be marked ready for review there. Agents have no tool of ours to merge: you do it, in the app or on a phone with Full control. Once it is merged and the agent is at rest, its session moves to Done.</p>
+<p>The <strong>Merge</strong> card on a pull request's page has <strong>Merge now</strong> and <strong>Merge when checks pass</strong>, in the ways the repository allows. A draft can be marked ready for review there. You do it, in the app or on a phone with Full control. Workspacer gives agents no tool to merge, but one that can use your signed-in <code>gh</code> in its shell still could. Once it is merged and the agent is at rest, its session moves to Done.</p>
 </section>
 
 <section id="tickets" class="doc">
@@ -573,7 +574,7 @@
 <tbody>
 <tr><td>Read-only</td><td>See the sessions and read the chats, and open a session's pull request on the web. No notifications.</td></tr>
 <tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, queue messages for later, stop a turn, end or archive a session, attach photos, tidy the list, get notifications.</td></tr>
-<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, stage, commit, push and pull, open, review and merge pull requests and answer the comments on them, and open the pictures and files an agent shows you.</td></tr>
+<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, stage, commit, push and pull, open, review and merge pull requests and answer the comments on them, see, pause and run jobs, and open the pictures and files an agent shows you.</td></tr>
 </tbody>
 </table>
 </div>
@@ -587,7 +588,7 @@
 </div>
 <p>The phone page has no terminal or file editor, and it cannot discard or restore files. Do those at the computer. It can stage, commit, push and pull: open a session’s menu, then Changes. A push is never forced, and nothing is committed or pushed if the branch moved after you looked. The Branch view of Changes also opens a pull request. Tap one in a session's menu to read its checks, reviews and comments, reply, hand them to the agent, or merge it. <strong>Settings → Pull requests</strong> lists those that wait for your review. A merge or a review is for the commit you were shown and is sent once. Comments on single lines are written at the computer. Full control itself is wider than the page: treat it like a login to your computer.</p>
 <h3>More than one machine, and no signal</h3>
-<p>One phone can follow several machines, also when they are not linked to each other. Paste a pairing link from the other machine under <strong>Settings → Machines</strong> on the phone. A message you write without a signal waits on the phone and goes out once the page reaches your computer again. Approvals and answers are never kept for later.</p>
+<p>One phone can follow several machines, also when they are not linked to each other. Paste a pairing link from the other machine under <strong>Settings → Machines</strong> on the phone. The page has to be open over HTTPS. New sessions, projects, jobs, tickets and pull requests stay with the machine the page comes from. A message you write without a signal waits on the phone and goes out once the page reaches your computer again. Approvals and answers are never kept for later.</p>
 <h3 id="phone-notifications">Phone notifications</h3>
 <p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself. Once a request is settled, its notification goes the next time you open the page.</p>
 <p>In the phone page you can also mute one session, turn the sound off and set quiet hours. That counts for this phone only.</p>
@@ -620,7 +621,7 @@
 <li><strong>What stays behind</strong> is listed before you start: files Git ignores, such as <code>.env</code>, stashes and other branches.</li>
 <li><strong>What the new agent knows</strong> is your choice: notes the old agent writes in one more turn, a summary, or a digest made without a model.</li>
 </ul>
-<p>The old session stays, with its files. Full access is off for the new one unless you turn it on. Sending a session away needs <strong>Let this hub send dispatched work to it</strong> on the link. Bringing one here does not. If the move is cut short, the chat says why, and you can continue or cancel it.</p>
+<p>The session has to be at rest, and sessions of agents you added yourself cannot move. The old session stays, with its files. Full access is off for the new one unless you turn it on. Sending a session away needs <strong>Let this hub send dispatched work to it</strong> on the link. Bringing one here does not. Quitting the app stops a move, unless its hub runs on its own. The chat then says why it stopped, and you can continue or cancel it.</p>
 <h3 id="serve">A hub that is always on</h3>
 <p>Run the hub alone on a home server or a cloud machine, and look at it from the app, your phone or the command line. It comes with the <a href="#background">workspacer command</a>:</p>
 <pre><code>workspacer serve                                # runs until you stop it

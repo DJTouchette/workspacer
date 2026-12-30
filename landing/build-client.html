@@ -186,7 +186,7 @@ curl -s http://127.0.0.1:7891/sessions | jq</code></pre>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/approve</code></td><td><code>{ "decision": "yes" | "no", "reason": "…", "requestId": "…" }</code>. The agent sees the <code>reason</code> when you say no. Send the card's <code>raw.pending_id</code> as <code>requestId</code>: a decision for a card that is no longer on screen is then refused with <code>409</code> and cannot land on the next one. To also grant an "always allow", send <code>yes</code> with <code>"alwaysOption"</code> set to the <code>id</code> of one of <code>raw.always_options</code>; this needs <code>requestId</code>.</td></tr>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/answer</code></td><td><code>{ "option": 2 }</code> (counting from 1) or <code>{ "text": "…" }</code>. For several questions, <code>{ "answers": ["2", "my answer"] }</code>, one each in order, with <code>"answerKinds": ["option", "text"]</code> so a typed answer that is a number is not read as a choice. <code>requestId</code> works as above.</td></tr>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/signal</code></td><td><code>{ "signal": "SIGINT" | "SIGTERM" | "SIGKILL" }</code>. <code>SIGINT</code> stops the current <em>turn</em> and keeps the session. The other two end the session.</td></tr>
-<tr><td><span class="verb post">POST</span> <code>/sessions/:id/permission-mode</code></td><td><code>{ "mode": "…" }</code>, applied live. The names are the provider's own: <code>default</code>, <code>acceptEdits</code>, <code>plan</code>, <code>bypassPermissions</code> for Claude, <code>ask</code> and <code>yolo</code> for Codex.</td></tr>
+<tr><td><span class="verb post">POST</span> <code>/sessions/:id/permission-mode</code></td><td><code>{ "mode": "…" }</code>, applied live. The names are the provider's own: <code>default</code>, <code>acceptEdits</code>, <code>plan</code>, <code>bypassPermissions</code> for Claude, <code>read-only</code>, <code>workspace</code>, <code>ask</code> and <code>yolo</code> for Codex.</td></tr>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/model</code></td><td><code>{ "model": "…", "effort": "…" }</code>, at least one of them, on providers that can switch live.</td></tr>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/compact</code></td><td><code>{}</code>. Asks the provider to compact the conversation now.</td></tr>
 <tr><td><span class="verb post">POST</span> <code>/sessions/:id/handoff</code></td><td><code>{}</code>. Writes a brief another agent can continue from, and returns <code>{ ok, markdown, path }</code>. It is saved under <code>~/.workspacer/handoffs/</code> unless you send <code>{ "no_persist": true }</code>.</td></tr>
@@ -209,7 +209,7 @@ curl -s http://127.0.0.1:7891/sessions | jq</code></pre>
   "cwd": "/home/you/project",    // must exist; "~" is not expanded
   "model": "…",
   "effort": "high",
-  "permission_mode": "…",        // Claude, Antigravity and ACP agents
+  "permission_mode": "…",        // Claude, Antigravity and ACP agents; Codex: read-only or workspace
   "yolo": false,                 // approve everything
   "instructions": "…",           // system prompt, or put before the first message
   "first_message": "…",          // the first prompt

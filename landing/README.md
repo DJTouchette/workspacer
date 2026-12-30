@@ -103,7 +103,8 @@ Claims that are easy to get wrong:
 - Juno, and the agents it starts, have full access by default. Say so next to
   any claim about Juno.
 - A Triage phone cannot message an agent that never asks for permission, unless
-  that was allowed when it was paired. No paired phone can see or run jobs.
+  that was allowed when it was paired. Only a phone with Full
+  control can see, pause and run jobs. None can approve or change one.
 - The limits: `docs.html#limits` has all of them. The home page names the ones
   a person needs before installing (alpha, unsigned, not a sandbox) in one quiet
   paragraph under the download card. Keep both true.
