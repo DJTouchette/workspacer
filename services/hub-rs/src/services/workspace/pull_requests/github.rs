@@ -18,6 +18,7 @@ use super::{
     },
     remote::{Kind, PrRef, Repo, encode},
 };
+use crate::services::workspace::servers;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -72,6 +73,22 @@ fn thread_fields() -> String {
     )
 }
 
+/// The GraphQL API of `host` (as [`servers::base`] takes it).
+pub(crate) fn graphql_url(host: &str) -> String {
+    if host == "github.com" {
+        return "https://api.github.com/graphql".into();
+    }
+    format!("{}/api/graphql", servers::base(host))
+}
+
+/// The root of `host`'s REST API.
+pub(crate) fn rest_url(host: &str) -> String {
+    if host == "github.com" {
+        return "https://api.github.com".into();
+    }
+    format!("{}/api/v3", servers::base(host))
+}
+
 pub(crate) struct GitHub {
     client: reqwest::Client,
     credentials: Arc<Credentials>,
@@ -91,16 +108,14 @@ impl GitHub {
     fn endpoint(&self, host: &str) -> String {
         match &self.api {
             Some(api) => format!("{api}/graphql"),
-            None if host == "github.com" => "https://api.github.com/graphql".into(),
-            None => format!("https://{host}/api/graphql"),
+            None => graphql_url(host),
         }
     }
 
     fn rest_base(&self, host: &str) -> String {
         match &self.api {
             Some(api) => api.clone(),
-            None if host == "github.com" => "https://api.github.com".into(),
-            None => format!("https://{host}/api/v3"),
+            None => rest_url(host),
         }
     }
 

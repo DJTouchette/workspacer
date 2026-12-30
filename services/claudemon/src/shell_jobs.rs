@@ -7,13 +7,27 @@
 use crate::wrapper::pty::PtyHandle;
 use std::sync::{Arc, Mutex, Weak};
 
-static SHELLS: Mutex<Vec<Weak<PtyHandle>>> = Mutex::new(Vec::new());
+/// Each shell under the id of its session.
+static SHELLS: Mutex<Vec<(String, Weak<PtyHandle>)>> = Mutex::new(Vec::new());
 
 /// Follow a plain terminal's shell for as long as the engine holds it.
-pub(crate) fn watch(shell: &Arc<PtyHandle>) {
+pub(crate) fn watch(session: &str, shell: &Arc<PtyHandle>) {
     let mut shells = SHELLS.lock().unwrap_or_else(|e| e.into_inner());
-    shells.retain(|shell| shell.strong_count() > 0);
-    shells.push(Arc::downgrade(shell));
+    shells.retain(|(_, shell)| shell.strong_count() > 0);
+    shells.push((session.to_owned(), Arc::downgrade(shell)));
+}
+
+/// The process id of a terminal's shell while it runs.
+pub fn shell_pid(session: &str) -> Option<u32> {
+    let shells = SHELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, shell) = shells.iter().rfind(|(id, _)| id == session)?;
+    shell.upgrade()?.child_pid()
+}
+
+/// Whether the terminal of this shell is at its prompt; `None` where that
+/// cannot be told (Windows), or the shell is gone.
+pub fn at_prompt(shell: u32) -> Option<bool> {
+    foreground_group(shell).map(|group| group == i64::from(shell))
 }
 
 /// The name of the program in the foreground of every terminal that is not
@@ -23,7 +37,7 @@ pub fn running() -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter_map(Weak::upgrade)
+        .filter_map(|(_, shell)| shell.upgrade())
         .collect();
     shells
         .iter()
@@ -31,49 +45,60 @@ pub fn running() -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+/// What is in the foreground of this shell's terminal, unless the shell is.
 fn foreground(shell: u32) -> Option<String> {
+    let group = foreground_group(shell).filter(|group| *group != i64::from(shell))?;
+    Some(named(&group_name(group)))
+}
+
+/// The process group in the foreground of this shell's terminal.
+#[cfg(target_os = "linux")]
+fn foreground_group(shell: u32) -> Option<i64> {
     let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).ok()?;
     // "pid (comm) state ppid pgrp session tty_nr tpgid …"; comm may hold
     // anything, so read from the last parenthesis.
-    let group: i64 = stat
-        .rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(5)?
-        .parse()
-        .ok()?;
-    if group <= 0 || group == i64::from(shell) {
-        return None;
-    }
-    // The group's leader can have ended before the rest of a pipeline.
-    let name = std::fs::read_to_string(format!("/proc/{group}/comm")).unwrap_or_default();
-    Some(named(&name))
+    let fields = stat.rsplit_once(')')?.1;
+    let group = fields.split_whitespace().nth(5)?.parse().ok()?;
+    (group > 0).then_some(group)
+}
+
+/// The group's leader can have ended before the rest of a pipeline.
+#[cfg(target_os = "linux")]
+fn group_name(group: i64) -> String {
+    std::fs::read_to_string(format!("/proc/{group}/comm")).unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]
-fn foreground(shell: u32) -> Option<String> {
-    let ps = |field: &str, pid: i64| {
-        let output = std::process::Command::new("/bin/ps")
-            .args(["-o", field, "-p", &pid.to_string()])
-            .output()
-            .ok()?;
-        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
-    let group: i64 = ps("tpgid=", i64::from(shell))?.parse().ok()?;
-    if group <= 0 || group == i64::from(shell) {
-        return None;
-    }
+fn ps(field: &str, pid: i64) -> Option<String> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", field, "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn foreground_group(shell: u32) -> Option<i64> {
+    let group = ps("tpgid=", i64::from(shell))?.parse().ok()?;
+    (group > 0).then_some(group)
+}
+
+#[cfg(target_os = "macos")]
+fn group_name(group: i64) -> String {
     let path = ps("comm=", group).unwrap_or_default();
-    Some(named(path.rsplit('/').next().unwrap_or_default()))
+    path.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn foreground(_: u32) -> Option<String> {
+fn foreground_group(_: u32) -> Option<i64> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn group_name(_: i64) -> String {
+    String::new()
+}
+
 fn named(name: &str) -> String {
     match name.trim() {
         "" => "a command".into(),
@@ -122,7 +147,12 @@ mod tests {
             .await
             .unwrap();
         until(None);
+        let pid = shell.child_pid().unwrap();
+        assert_eq!(at_prompt(pid), Some(true));
+        watch("shell-jobs-test", &shell);
+        assert_eq!(shell_pid("shell-jobs-test"), Some(pid));
         shell.reap_blocking();
         assert_eq!(shell.child_pid(), None);
+        assert_eq!(shell_pid("shell-jobs-test"), None);
     }
 }
