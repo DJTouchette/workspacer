@@ -13,6 +13,7 @@ related_paths:
   - "services/hub-rs/src/cli/target.rs"
   - "services/hub-rs/src/cli/watch.rs"
   - "services/hub-rs/src/cli/mcp.rs"
+  - "services/hub-rs/src/cli/mcp_install.rs"
   - "docs/agents-as-tools.md"
   - "docs/background-agents-cli.md"
   - "services/hub-rs/src/backend.rs"
@@ -114,6 +115,10 @@ Codex outside Workspacer; see `docs/agents-as-tools.md`. Easy to break:
   has a stdio server under that name ("url is not supported for stdio").
 - Codex starts stdio servers with a scrubbed environment. Without `env_vars` naming
   `WORKSPACER_SESSION_ID`, one inside a session looks like one outside.
+- `mcp install` lets each client write its own settings. `codex mcp add` cannot set
+  `tool_timeout_sec` or `env_vars`, so Codex's goes through `codex app-server`'s
+  `config/value/write`. `claude mcp add-json` does not replace: one
+  that is there is removed and added again.
 
 ## Status and credentials
 

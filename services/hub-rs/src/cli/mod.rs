@@ -9,6 +9,7 @@ mod identity;
 mod install;
 mod launcher_paths;
 mod mcp;
+mod mcp_install;
 mod parent;
 mod presentation;
 mod serve;
@@ -106,7 +107,10 @@ pub enum Command {
         interrupt: bool,
     },
     /// Serve other agents as tools (MCP over stdio), to Claude Code or Codex
-    Mcp,
+    Mcp {
+        #[command(subcommand)]
+        command: Option<McpCommand>,
+    },
     /// Run the hub, in this terminal or with --detach in the background
     Serve(ServeArgs),
     /// Stop the background hub (serve --detach)
@@ -158,6 +162,13 @@ pub enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
+}
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpCommand {
+    /// Add it to your Claude Code and Codex
+    Install,
+    /// Take it out of them again
+    Remove,
 }
 #[derive(Args, Debug)]
 pub struct ServeArgs {
@@ -593,7 +604,10 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
             agents::stop_all(args, agents, *interrupt, out, err).await,
             err,
         ),
-        Command::Mcp => settle(mcp::serve(args).await, err),
+        Command::Mcp { command: None } => settle(mcp::serve(args).await, err),
+        Command::Mcp {
+            command: Some(command),
+        } => settle(mcp_install::run(args, *command, out, err).await, err),
         Command::Shutdown { force } => {
             let result = match refuse_in_session(args) {
                 Ok(()) => background::shutdown(args, *force, out).await,

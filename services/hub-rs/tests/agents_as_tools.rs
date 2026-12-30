@@ -282,3 +282,118 @@ fn another_agent_is_a_tool() {
     );
     assert!(inside.answer(refused)["error"].is_object());
 }
+
+/// Clients that write down what they are asked, in place of the real ones.
+const CLAUDE: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/claude.log"
+case "$2" in
+  add-json)
+    [ -e "$HOME/there" ] && { echo 'MCP server it already exists in user config' >&2; exit 1; }
+    [ -e "$HOME/full" ] && { echo 'no space' >&2; exit 1; }
+    : > "$HOME/there" ;;
+  remove) /bin/rm "$HOME/there" 2>/dev/null || { echo 'No MCP server named "it" in user scope' >&2; exit 1; } ;;
+esac
+"#;
+const CODEX: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/codex.log"
+[ "$1" = app-server ] || { echo "No MCP server named 'it' found."; exit 0; }
+while read -r line; do
+  echo "$line" >> "$HOME/codex.log"
+  case "$line" in
+    *'"id":1'*) echo '{"id":1,"result":{}}' ;;
+    *'"id":2'*) /bin/cat "$HOME/codex-says"; echo ;;
+  esac
+done
+"#;
+
+#[test]
+fn it_is_added_to_the_users_clients_by_their_own_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = Machine::new();
+    let home = |name: &str| machine.path("home").join(name);
+    let bin = |name: &str| machine.path("bin").join(name);
+    let put = |name: &str, script: &str| {
+        std::fs::write(bin(name), script).unwrap();
+        std::fs::set_permissions(bin(name), std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    // Only what the test put there is on the PATH, never the real clients.
+    let run = |args: &[&str], session: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
+        machine.environment(&mut command);
+        command.env("PATH", machine.path("bin")).args(args);
+        command.envs(session.map(|id| ("WORKSPACER_SESSION_ID", id)));
+        let ran = command.output().unwrap();
+        let said = [ran.stdout, ran.stderr].map(|said| String::from_utf8(said).unwrap());
+        (ran.status.code().unwrap(), said.concat())
+    };
+    let is = |args: &[&str], code: i32, lines: &[&str]| {
+        let (ended, said) = run(args, None);
+        assert_eq!(ended, code, "{said}");
+        for line in lines {
+            assert!(said.contains(line), "no {line:?} in {said}");
+        }
+    };
+    std::fs::remove_file(bin("claude")).unwrap();
+    is(&["mcp", "install"], 1, &["neither Claude Code nor Codex"]);
+
+    put("claude", CLAUDE);
+    let skipped = "Codex: not found on your PATH, skipped";
+    is(&["mcp", "install"], 0, &["Claude Code: added", skipped]);
+    // Again, now for both: it replaces its own entry.
+    put("codex", CODEX);
+    std::fs::write(home("codex-says"), r#"{"id":2,"result":{"status":"ok"}}"#).unwrap();
+    let both = ["Claude Code: added", "Codex: added"];
+    is(&["mcp", "install"], 0, &both);
+    let claude = std::fs::read_to_string(home("claude.log")).unwrap();
+    let asked: Vec<&str> = claude.lines().collect();
+    // Refused as there already, removed, and added again.
+    assert_eq!(asked.len(), 4);
+    assert_eq!(asked[2], "mcp remove --scope user workspacer-agents");
+    let entry = asked[3]
+        .strip_prefix("mcp add-json --scope user workspacer-agents ")
+        .unwrap_or_else(|| panic!("{claude}"));
+    let entry: Value = serde_json::from_str(entry).unwrap();
+    let program = std::path::Path::new(entry["command"].as_str().unwrap());
+    assert!(program.is_absolute() && program.is_file(), "{entry}");
+    assert_eq!(entry["args"], json!(["mcp"]));
+    assert_eq!(entry["timeout"], 86_400_000);
+    let codex = std::fs::read_to_string(home("codex.log")).unwrap();
+    let write = codex
+        .lines()
+        .find(|line| line.contains("config/value/write"));
+    let write: Value = serde_json::from_str(write.unwrap()).unwrap();
+    assert_eq!(write["params"]["keyPath"], "mcp_servers.workspacer-agents");
+    let entry = &write["params"]["value"];
+    assert_eq!(entry["tool_timeout_sec"], 86_400);
+    // Without it a session's Codex would look like one outside.
+    let passed = entry["env_vars"].as_array().unwrap();
+    assert!(passed.contains(&json!("WORKSPACER_SESSION_ID")), "{entry}");
+
+    // One that fails is named, and does not stop the other.
+    let refusal = r#"{"id":2,"error":{"message":"read-only file"}}"#;
+    std::fs::write(home("codex-says"), refusal).unwrap();
+    let one = ["Codex: read-only file", "Claude Code: added"];
+    is(&["mcp", "install"], 1, &one);
+
+    // Neither from a session, nor with a credential to store.
+    let config = machine.path("config");
+    let config = config.to_str().unwrap();
+    for args in [
+        &["mcp", "install"][..],
+        &["--config-dir", config, "mcp", "remove"],
+    ] {
+        let (code, said) = run(args, Some("some-session"));
+        assert!(code == 1 && said.contains("agent's session"), "{said}");
+    }
+    is(&["--token", "x", "mcp", "install"], 2, &["credential"]);
+
+    let gone = ["Claude Code: removed", "Codex: not there"];
+    is(&["mcp", "remove"], 0, &gone);
+    is(&["mcp", "remove"], 0, &["Claude Code: not there"]);
+
+    // One lost on the way is said to be.
+    is(&["mcp", "install"], 1, &["Claude Code: added"]);
+    std::fs::write(home("full"), "").unwrap();
+    let lost = "the old entry is removed, and no new one added: no space";
+    is(&["mcp", "install"], 1, &[lost]);
+}

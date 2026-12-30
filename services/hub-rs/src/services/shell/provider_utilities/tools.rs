@@ -59,15 +59,17 @@ pub fn launcher(provider: &str, binary: &Path) -> anyhow::Result<Vec<String>> {
         .or_else(|| value["bin"][provider].as_str())
         .ok_or_else(|| anyhow::anyhow!("provider entrypoint missing"))?;
     let script = root.join(entry).canonicalize()?;
+    let extension = script.extension().and_then(OsStr::to_str);
     anyhow::ensure!(
         script.starts_with(&root)
             && script.is_file()
-            && matches!(
-                script.extension().and_then(OsStr::to_str),
-                Some("js" | "mjs" | "cjs")
-            ),
+            && matches!(extension, Some("js" | "mjs" | "cjs" | "exe")),
         "unsupported provider entrypoint"
     );
+    // Claude Code's package carries the program itself.
+    if extension == Some("exe") {
+        return Ok(vec![script.to_string_lossy().into_owned()]);
+    }
     let sibling = directory.join("node.exe");
     let node = if sibling.is_file() {
         sibling
