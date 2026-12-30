@@ -61,6 +61,14 @@ pub async fn look(folder: &Path) -> Result<Look> {
     })
 }
 
+/// Whether [`pack`] would find a commit to build on in a copy that has the
+/// commits `have`. Reads the history only, not the files.
+pub async fn builds_on(folder: &Path, have: &[String]) -> Result<()> {
+    let repo = Repo::open(folder).await?;
+    let head = repo.head().await?.ok_or(MoveError::NoCommit)?;
+    missing_commits(&repo, &head, have).await.map(drop)
+}
+
 /// [`pack`] with its limit, and `between` run after the objects are written
 /// and before the folder is looked at again.
 pub(super) async fn pack_within(

@@ -7,7 +7,7 @@
 //! slow one goes on by itself and is asked for again until it is done.
 use super::{
     super::remote_dispatch::{Capabilities, Directory, now},
-    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, Names, NotSent, Released, discard,
+    DATA_FILE, Look, MAX_BYTES, Manifest, MoveError, Names, NotSent, Released, builds_on, discard,
     fingerprint, have,
     host::{Activity, BRIEF_MAX, Brief, Host, Launch, Session, Started, Told},
     journal::{
@@ -111,6 +111,10 @@ pub(super) struct Parts {
 #[serde(rename_all = "camelCase")]
 struct LookAt {
     session_id: String,
+    /// What the project there has. With it the answer only says whether the
+    /// session's work can be built on that.
+    #[serde(default)]
+    have: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -291,7 +295,13 @@ impl Parts {
     pub async fn answer(self: &Arc<Self>, who: &Who, method: &str, params: Value) -> Answer {
         let named = ["moveId", "sessionId", "project"].map(|key| params[key].as_str());
         let named = named.into_iter().flatten().next().unwrap_or("");
-        let key = format!("{} {method} {named}", who.owner);
+        // The two questions `moves.look` takes have different answers.
+        let of = if params["have"].is_null() {
+            ""
+        } else {
+            " have"
+        };
+        let key = format!("{} {method} {named}{of}", who.owner);
         let (parts, who) = (self.clone(), who.clone());
         let slow = async move |work: std::pin::Pin<
             Box<dyn Future<Output = Result<Value>> + Send>,
@@ -436,6 +446,10 @@ impl Parts {
         session.launch.label = label
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
+        if let Some(have) = &params.have {
+            builds_on(&session.folder, have).await?;
+            return Ok(json!({}));
+        }
         let look = look(&session.folder).await?;
         let project = main_checkout(&look.root).unwrap_or_else(|| look.root.clone());
         let project = paths::git_argument(&project)?;

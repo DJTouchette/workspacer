@@ -1,6 +1,7 @@
 //! "Continue on another machine…": who it is offered to, the dialog with the
 //! hub's check, how a move gets on, and what its two sessions say afterwards.
 use super::*;
+use gpui::Modifiers;
 use serde_json::json;
 use wks_native::topology::federation::Link;
 use wks_native::topology::session_move::{Act, Ask, Brief};
@@ -229,6 +230,8 @@ fn it_is_offered_each_way_only_to_who_can_use_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_dialog_shows_the_check_and_starts_what_was_chosen(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    // Tall enough for all of it.
+    visual.simulate_resize(size(px(1120.), px(1000.)));
     let mut now = view("s1", json!([]));
     show(&workspace, &mut visual, now.clone());
     let _ = effects(&mut commands);
@@ -477,6 +480,20 @@ fn a_move_is_followed_beside_the_chat_and_can_be_gone_on_with(cx: &mut TestAppCo
     show(&workspace, &mut visual, refused);
     assert!(on_screen(&mut visual, "move-act-error"));
 
+    // While it is cancelled there is nothing to continue, also when an older
+    // hub still says that it stopped.
+    let mut cancelling = stopped.clone();
+    cancelling["cancelling"] = json!(true);
+    show(
+        &workspace,
+        &mut visual,
+        view("s1", json!([row(cancelling)])),
+    );
+    assert!(on_screen(&mut visual, "move-status"));
+    assert!(!on_screen(&mut visual, "move-why"));
+    assert!(!on_screen(&mut visual, "move-card-resume"));
+    assert!(!on_screen(&mut visual, "move-card-cancel"));
+
     // The new session runs: only forward.
     stopped["reached"] = json!("started");
     show(&workspace, &mut visual, view("s1", json!([row(stopped)])));
@@ -586,6 +603,79 @@ fn both_sessions_say_where_the_work_is(cx: &mut TestAppContext) {
     show(&workspace, &mut visual, alone);
     assert!(on_screen(&mut visual, "moved-from"));
     assert!(!on_screen(&mut visual, "moved-from-open"));
+}
+
+/// Continue goes away once it is pressed. The second press of a double click
+/// must not meet Cancel there, in the dialog or beside the chat.
+#[gpui::test]
+fn cancel_never_takes_the_place_of_continue(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let at = |state: &str| json!([row(json!({"state": state, "reached": "sending"}))]);
+    for (dialog, resume, cancel) in [
+        (false, "move-card-resume", "move-card-cancel"),
+        (true, "move-resume", "move-cancel"),
+    ] {
+        show(&workspace, &mut visual, view("s1", at("stopped")));
+        // What is there instead of Continue may have opened it already.
+        if dialog && !on_screen(&mut visual, "move-dialog") {
+            click(&mut visual, "move-details");
+            redraw(&mut visual);
+        }
+        let pressed = visual.debug_bounds(resume).unwrap().center();
+        let before = visual.debug_bounds(cancel).unwrap();
+        show(&workspace, &mut visual, view("s1", at("sending")));
+        let after = visual.debug_bounds(cancel).unwrap();
+        assert_eq!(before.left(), after.left(), "{cancel}");
+        assert!(!after.contains(&pressed), "{cancel}: {after:?}");
+        let _ = effects(&mut commands);
+        visual.simulate_click(pressed, Modifiers::none());
+        assert!(
+            !topology(&mut commands)
+                .iter()
+                .any(|r| matches!(r, TopologyRequest::MoveAct { .. })),
+            "{resume}"
+        );
+    }
+}
+
+/// In a window of ordinary size with much to say, the new session's access is
+/// on screen without scrolling, and so is a sign that there is more above it.
+#[gpui::test]
+fn the_new_sessions_access_is_never_out_of_sight(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1120.), px(780.)));
+    let mut now = view("s1", json!([]));
+    show(&workspace, &mut visual, now.clone());
+    open_dialog(&workspace, &mut visual, "s1");
+    let answer = checked(json!({
+        "fullAccessNow": true,
+        "project": null,
+        "candidates": (0..12).map(|n| json!({
+            "path": format!("/studio/p{n}"), "name": format!("p{n}"), "remote": null,
+        })).collect::<Vec<_>>(),
+        "notes": (0..4).map(|n| format!("Note {n}. {}", "It says a good deal. ".repeat(8)))
+            .collect::<Vec<_>>(),
+    }));
+    put(
+        &mut now,
+        2,
+        TopologyRequest::MoveCheck(to_studio()),
+        Ok(answer),
+    );
+    show(&workspace, &mut visual, now);
+    let bounds = |visual: &mut VisualTestContext, part| visual.debug_bounds(part).unwrap();
+    let card = bounds(&mut visual, "move-dialog");
+    let body = bounds(&mut visual, "move-dialog-body");
+    let access = bounds(&mut visual, "move-full-access");
+    let start = bounds(&mut visual, "move-start");
+    assert!(card.bottom() <= px(780.), "{card:?}");
+    assert!(body.size.height > px(200.), "{body:?}");
+    assert!(body.bottom() <= access.top(), "{body:?} {access:?}");
+    assert!(access.bottom() <= start.top(), "{access:?} {start:?}");
+    assert!(start.bottom() <= card.bottom(), "{start:?} {card:?}");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.linked.moving.more_than_fits());
+    });
 }
 
 /// A narrow window: the dialog and the card stay inside it.

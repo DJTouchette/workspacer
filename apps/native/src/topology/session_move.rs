@@ -506,6 +506,13 @@ impl Move {
         if from.is_some() == to.is_some() {
             return None;
         }
+        let reached = State::parse(&row["reached"]);
+        let cancelling = row["cancelling"] == true;
+        // An older hub leaves a stopped move as stopped while it cancels it.
+        let state = match State::parse(&row["state"]) {
+            State::Stopped if cancelling => reached,
+            state => state,
+        };
         let on = |machine: &Option<String>, id: &str| match machine {
             Some(name) => qualify(name, id),
             None => id.into(),
@@ -524,10 +531,10 @@ impl Move {
                 .into_iter()
                 .find(|brief| row["brief"] == brief.wire())
                 .unwrap_or_default(),
-            state: State::parse(&row["state"]),
-            reached: State::parse(&row["reached"]),
+            state,
+            reached,
             why: text(row, "why", SENTENCE_MAX),
-            cancelling: row["cancelling"] == true,
+            cancelling,
             sent: row["sentBytes"].as_u64().unwrap_or(0),
             total: row["totalBytes"].as_u64().unwrap_or(0),
             branch: text(row, "branch", NAME_MAX),

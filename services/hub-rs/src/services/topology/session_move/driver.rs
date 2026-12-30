@@ -439,6 +439,7 @@ impl Driver {
             "This computer has no link named {peer}."
         );
         self.may_send(&ask.to)?;
+        let end = Instant::now() + CHECK;
         let session = json!({"sessionId": ask.session_id});
         let (seen, there) = tokio::join!(
             self.ask::<Seen>(&ask.from, methods::MOVES_LOOK, session, None, CHECK),
@@ -470,6 +471,18 @@ impl Driver {
             _ => bail!("{provider} is not installed on {place}. Install it there first."),
         }
         let (project, candidates) = self.find_project(ask, &seen, there.projects)?;
+        if let Some(project) = &project {
+            // Said before the agent spends a turn on its notes. A source with
+            // an older hub does not know the question, and says it later.
+            let left = || end.saturating_duration_since(Instant::now());
+            let of = json!({"project": project});
+            let have: Have = self
+                .ask(&ask.to, methods::MOVES_HAVE, of, None, left())
+                .await?;
+            let of = json!({"sessionId": ask.session_id, "have": have.ids});
+            self.ask::<Value>(&ask.from, methods::MOVES_LOOK, of, None, left())
+                .await?;
+        }
         ensure!(
             !ask.full_access || seen.launch.full_access,
             "The new session cannot have more access than this one, which asks for permission."
@@ -694,7 +707,11 @@ impl Driver {
         );
         ensure!(
             !running.contains_key(&row.move_id),
-            "This move is going on already."
+            if row.cancelling {
+                "This move is being cancelled."
+            } else {
+                "This move is going on already."
+            }
         );
         // One that has started a session there only tells the source so.
         if row.reached < State::Started {
@@ -714,7 +731,14 @@ impl Driver {
             "The new session has started, so the move cannot be cancelled any more. Continue it to finish."
         );
         // A move that ends in this moment stays as it ended.
-        self.change(&row.move_id, |row| row.cancelling = !row.state.over())?;
+        self.change(&row.move_id, |row| {
+            row.cancelling = !row.state.over();
+            if row.cancelling && row.state == State::Stopped {
+                // It is at work again, though only to undo what was done.
+                row.state = row.reached;
+                row.why = None;
+            }
+        })?;
         match running.get(&row.move_id) {
             Some(running) => {
                 running.cancel.send_replace(true);
