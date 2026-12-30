@@ -17,6 +17,7 @@ import { mountMatch } from './match.js';
 import { unsentHtml, unsentClick, backToDraft } from './unsent.js';
 import { submit as post, leaving, onSent, pendingSends, saidTimes } from '../outbox.js';
 import { simpleChat } from '../simple.js';
+import { wasAdded } from '../pulls.js';
 import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks, setHtml } from '../ui.js';
@@ -101,6 +102,12 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   const autosize = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; };
   input.addEventListener('input', () => { drafts.set(sessionId, input.value); autosize(); renderDock(); });
   autosize();
+  // It is below what was begun, out of the few lines the box shows.
+  if (wasAdded(sessionId)) {
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = input.scrollHeight;
+    notice('Added under the message you had begun. Nothing is sent yet.');
+  }
 
   // The transcript scrolls under the dock; keep its bottom clear of it.
   const ro = new ResizeObserver(() => { scroll.style.setProperty('--dock-h', dock.offsetHeight + 'px'); pin.after(); });

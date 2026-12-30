@@ -720,6 +720,39 @@ fn pr_queries_drop_search_qualifiers() {
     assert_eq!(PrQuery::parse("OR"), PrQuery::Recent);
 }
 
+/// The inbox keeps a row whose checks the token may not read, without
+/// calling them none; one that has none says so.
+#[tokio::test]
+async fn github_rows_do_not_call_unread_checks_none() {
+    let (service, _) = fake(Arc::new(|_| {
+        let row = |number: u64| {
+            json!({"id": "PR", "number": number, "title": "T", "state": "OPEN", "isDraft": false,
+                "url": format!("https://github.com/o/r/pull/{number}"), "headRefName": "f",
+                "baseRefName": "main", "author": {"login": "dj"},
+                "repository": {"nameWithOwner": "o/r"},
+                "commits": {"nodes": [{"commit": {"oid": "c", "statusCheckRollup": null}}]}})
+        };
+        (200, json!({"data": {"search": {"pageInfo": {"hasNextPage": false}, "nodes": [row(1), row(2)]}},
+            "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+                "path": ["search", "nodes", 1, "commits", "nodes", 0, "commit", "statusCheckRollup"]}]}))
+    }))
+    .await;
+    let repo = service
+        .parse("https://github.com/o/r/pull/1", None)
+        .unwrap()
+        .repo;
+    let listed = with_provider!(&service, Kind::Github, |p| {
+        super::GitProvider::inbox(p, std::slice::from_ref(&repo)).await
+    })
+    .unwrap();
+    assert_eq!(
+        listed.mine[0].checks.as_ref().map(|c| c.state),
+        Some(CheckState::None)
+    );
+    assert_eq!(listed.mine[1].number, 2);
+    assert!(listed.mine[1].checks.is_none());
+}
+
 #[tokio::test]
 async fn github_search_stays_in_the_repository_and_finds_numbers_exactly() {
     let (service, seen) = fake(Arc::new(|request| {

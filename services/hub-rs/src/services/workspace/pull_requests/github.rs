@@ -304,7 +304,9 @@ impl GitHub {
             let full = query(&format!("{PR_FIELDS} {ROW_FIELDS}"));
             // An answer can carry rows next to errors about some of them (a
             // token that may not read checks): the rows count.
-            let mut page = self.ask(host, &full, variables.clone()).await?["data"]["search"].take();
+            let mut reply = self.ask(host, &full, variables.clone()).await?;
+            let mut page = reply["data"]["search"].take();
+            forget_unread_checks(&mut page, errors(&reply));
             if !page["nodes"].is_array() {
                 page = self.query(host, &query(PR_FIELDS), variables).await?["search"].take();
             }
@@ -869,6 +871,25 @@ fn merge_options(repository: &Value, node: &Value) -> Option<MergeOptions> {
         queue,
         can_mark_ready: state == MergeState::Draft && node["viewerCanUpdate"] == true,
     })
+}
+
+/// Checks that `errors` says could not be read are unknown, not none: GitHub
+/// answers null for both.
+fn forget_unread_checks(page: &mut Value, errors: &[Value]) {
+    for error in errors {
+        let path = &error["path"];
+        let Some(at) = path[2].as_u64().filter(|_| path[1] == "nodes") else {
+            continue;
+        };
+        let Some(node) = page["nodes"].get_mut(at as usize) else {
+            continue;
+        };
+        if path[3] == "commits"
+            && node["commits"]["nodes"][0]["commit"]["statusCheckRollup"].is_null()
+        {
+            node["commits"] = Value::Null;
+        }
+    }
 }
 
 /// An inbox row, when it is in one of `repos`.
