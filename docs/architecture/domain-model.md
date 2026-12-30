@@ -96,6 +96,7 @@ dedicated rename PRs listed in §7.
 | **Subagent** | A *provider-native* sub-agent inside one Session (Claude Task, Codex collab). Has an `AgentId` inside its Session. | `child` |
 | **Child session** | A *Hub* Session spawned by another Session (`parentSessionId`). | `worker` (except under Fleet), `owner`/`caller` session spellings |
 | **Handoff** | Continue a Session with another Provider. | `updates::Handoff` (rename to `InstallerHelper`) |
+| **Session move** | Continue a Session's work on another machine, uncommitted files included, in a new Session (`sessions.move`). The first Session stays and is **continued on** that machine. | `Handoff`, `transfer`, `migrate` |
 | **Compaction** | The provider summarising a conversation out of its context. | |
 | **Context window** | Token capacity of a model and its current fill. | bare `window` |
 | **Outside conversation** | A conversation started with plain `claude` or `codex` in a terminal, found in the CLI's own transcript folder (`sessions.outside`). Not a Session until it is **continued** in a copy (`launch.continueOutside`); its transcript is never written. | `external session`, `terminal session`; `resume` for continuing one |

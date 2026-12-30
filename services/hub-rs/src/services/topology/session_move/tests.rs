@@ -841,3 +841,160 @@ async fn a_file_too_large_for_memory_arrives() {
     write(&f.source, "dir/small", "x");
     f.move_it().await;
 }
+
+#[tokio::test]
+async fn a_look_says_what_would_be_sent_and_what_stays() {
+    let f = Fixture::new();
+    let root = &f.source;
+    write(root, ".gitignore", "*.env\n");
+    write(root, "a.txt", "changed\n");
+    write(root, "my.env", "TOKEN");
+    std::fs::remove_file(root.join("b.txt")).unwrap();
+    git(root, &["commit", "-qm", "own", "--allow-empty"]);
+    git(root, &["tag", "own"]);
+    let before = everything(root);
+    let seen = look(&root.join("dir")).await.unwrap();
+    assert_eq!(everything(root), before);
+    assert_eq!(
+        paths::git_argument(&seen.root).unwrap(),
+        paths::git_argument(root).unwrap()
+    );
+    assert_eq!(seen.branch.as_deref(), Some("main"));
+    assert_eq!(seen.changed_files, 3);
+    assert_eq!(seen.changed_bytes, 14);
+    assert_eq!(seen.stays_behind.ignored.names.names, ["my.env"]);
+    // Which commits are sent is known once a target says what it has. Until
+    // then nothing is said of what only they have.
+    let mut manifest = f.pack().await.unwrap();
+    assert_eq!(seen.stays_behind.tags, Names::default());
+    assert_eq!(std::mem::take(&mut manifest.not_sent.tags).names, ["own"]);
+    assert_eq!(manifest.not_sent, seen.stays_behind);
+}
+
+#[tokio::test]
+async fn only_an_untouched_worktree_is_discarded() {
+    let f = Fixture::new();
+    write(&f.source, ".gitignore", "*.log\n");
+    write(&f.source, "a.txt", "changed\n");
+    write(&f.source, "closed/key", "private\n");
+    #[cfg(unix)]
+    for (path, mode) in [("a.txt", 0o600), ("closed", 0o700)] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(f.source.join(path), mode).unwrap();
+    }
+    let manifest = f.pack().await.unwrap();
+    #[cfg(unix)]
+    assert_eq!(manifest.private, ["a.txt", "closed"]);
+    let tree = f.unpack(&manifest, "move-1").await.unwrap();
+    discard(&f.target, "move-1", None).await.unwrap();
+    assert!(!tree.path.exists());
+    // A move this machine knows nothing of.
+    discard(&f.target, "nothing", None).await.unwrap();
+    type Touch = fn(&Path);
+    let touches: [Touch; 4] = [
+        |tree| write(tree, "a.txt", "mine\n"),
+        |tree| write(tree, "own.log", "mine"),
+        |tree| {
+            git(tree, &["add", "a.txt"]);
+        },
+        |tree| {
+            git(tree, &["commit", "-qam", "mine"]);
+        },
+    ];
+    for (n, touch) in touches.into_iter().enumerate() {
+        for traced in [true, false] {
+            let id = format!("move-{n}-{traced}");
+            let tree = f.unpack(&manifest, &id).await.unwrap();
+            let left = traces(&tree.path).await.unwrap();
+            let left = traced.then_some(left.as_str());
+            touch(&tree.path);
+            let kept = discard(&f.target, &id, left).await;
+            assert!(matches!(kept, Err(MoveError::AlreadyInUse(_))), "{kept:?}");
+            assert!(tree.path.exists());
+            // By a person, so that the last check sees what a move leaves.
+            let path = tree.path.to_str().unwrap();
+            git(&f.target, &["worktree", "remove", "--force", path]);
+            git(&f.target, &["branch", "-D", &tree.branch]);
+            discard(&f.target, &id, left).await.unwrap();
+        }
+    }
+    // What the setup made was there when this hub was last there.
+    let tree = f.unpack(&manifest, "move-2").await.unwrap();
+    write(&tree.path, "setup.log", "x");
+    let left = traces(&tree.path).await.unwrap();
+    assert!(discard(&f.target, "move-2", None).await.is_err());
+    discard(&f.target, "move-2", Some(&left)).await.unwrap();
+    discard(&f.target, "move-2", Some(&left)).await.unwrap();
+    f.assert_untouched();
+}
+
+#[test]
+fn the_rows_of_moved_sessions_say_so() {
+    use super::journal::{Elsewhere, Source, Store, Target};
+    use crate::services::sessions::snapshots::SnapshotEnricher;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let place = |session: &str, at| Elsewhere {
+        hub: Some("box".into()),
+        session_id: session.into(),
+        at,
+    };
+    let source = |id: &str, released| Source {
+        id: id.into(),
+        owner: String::new(),
+        session_id: "old".into(),
+        at: 1,
+        packed: None,
+        released,
+    };
+    let store = Store::open(dir.path()).unwrap();
+    let rows = [
+        source("1", Some(Released::ContinuedOn(place("first", 1)))),
+        source("2", Some(Released::ContinuedOn(place("second", 2)))),
+        source("3", Some(Released::Changed)),
+        source("4", None),
+    ];
+    let target = Target {
+        id: "5".into(),
+        owner: String::new(),
+        at: 1,
+        project: dir.path().into(),
+        digest: String::new(),
+        size: 0,
+        from: place("theirs", 3),
+        arrived: None,
+        session_id: Some("new".into()),
+        started: true,
+        untold: false,
+    };
+    store
+        .source
+        .change(|all| {
+            all.extend(rows.map(|row| (row.id.clone(), row)));
+            Ok(())
+        })
+        .unwrap();
+    store
+        .target
+        .change(|all| {
+            all.insert("5".into(), target);
+            Ok(())
+        })
+        .unwrap();
+    // As after a restart.
+    let marks = Marks::default();
+    marks.load(&Store::open(dir.path()).unwrap());
+    assert_eq!(
+        marks.enrich_snapshot(json!({"sessionId": "old"})),
+        json!({"sessionId": "old", "continuedOn": {"hub": "box", "sessionId": "second", "at": 2}})
+    );
+    assert_eq!(
+        marks.enrich_snapshot(json!({"sessionId": "new"}))["movedFrom"]["sessionId"],
+        "theirs"
+    );
+    let other = json!({"sessionId": "other"});
+    assert_eq!(marks.enrich_snapshot(other.clone()), other);
+    let mut changes = marks.take_changes().unwrap();
+    assert_eq!(changes.try_recv().unwrap(), "old");
+}

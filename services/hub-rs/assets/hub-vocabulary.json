@@ -305,7 +305,25 @@
     "memory.note",
     "memory.recall",
     "memory.forget",
-    "memory.list"
+    "memory.list",
+    "moves.look",
+    "moves.brief",
+    "moves.pack",
+    "moves.read",
+    "moves.release",
+    "moves.drop",
+    "moves.folders",
+    "moves.have",
+    "moves.receive",
+    "moves.write",
+    "moves.unpack",
+    "moves.start",
+    "moves.discard",
+    "sessions.moveCheck",
+    "sessions.move",
+    "sessions.moves",
+    "sessions.moveResume",
+    "sessions.moveCancel"
   ],
   "routes": [
     {
@@ -1600,6 +1618,13 @@
       "Method": "sessions.conversation",
       "Reason": "the session transcript, arriving in fragments instead of by poll — byte for byte the output of sessions.conversation, which is already in the view tier. Guarding it by that method means the push plane discloses exactly what the call plane does and no more; a credential that may not read a session's conversation may not be handed it one token at a time either",
       "Publisher": "sessions.conversation"
+    },
+    {
+      "Pattern": "sessions.moves.changed",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "a refetch signal with an empty payload: a move of a session's work went on. What it says is read with sessions.moves, which only the user's own Full control clients may call",
+      "Publisher": ""
     },
     {
       "Pattern": "sessions.snapshot",

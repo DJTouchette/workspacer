@@ -3,16 +3,17 @@
 //! Owns **Hosts** and **Peers**: cloud **nodes**, pairing and **remote
 //! access** (`remote_admin`), **remote dispatch** to paired workers, web
 //! **push**, **machine power** and **quiescence** (when a machine may sleep),
-//! the host chores of an engine-owning backend, and packing a folder's work
-//! for another machine (`session_move`). Federation and the
+//! the host chores of an engine-owning backend, and moving a session's work
+//! to or from a linked hub (`session_move`). Federation and the
 //! provider relay (`crate::federation`, `crate::provider_relay`) belong here
 //! too and are wired by this context's install.
 //!
 //! Bus namespaces: `hosts.*` (`hosts.resources` over the sample the work
 //! queue's admission gate keeps), `nodes.*`, `federation.*`, `remote.*`,
-//! `push.*`, `machine.*`, `brain.*`, `providerRelay.*`. Also the hub-to-hub
+//! `push.*`, `moves.*`, `machine.*`, `brain.*`, `providerRelay.*`. Also the hub-to-hub
 //! `agents.dispatch*` and `fleet.dispatch*`, and `fleet.quiescence`, which
-//! jobs and the CLI address by name (see `namespaces`).
+//! jobs and the CLI address by name (see `namespaces`). `sessions.move*` are
+//! Sessions' and are installed here, where the links are.
 pub(crate) mod host_chores;
 pub mod idle_host;
 pub(crate) mod keep_awake;
@@ -51,6 +52,8 @@ pub(crate) struct Running {
     pub remote: Remote,
     /// The provider relay's caller, which the MCP facade forwards through.
     pub upstream_caller: Option<Arc<crate::provider_relay::UpstreamCaller>>,
+    /// Moves of sessions to and from linked hubs.
+    pub session_moves: Option<session_move::Owner>,
 }
 
 /// Remote dispatch as the runtime routes it: the paired workers this hub
@@ -172,6 +175,7 @@ pub(crate) async fn install(
         .as_ref()
         .and_then(|owner| owner.relay.caller.clone());
     registrar.leave();
+    let session_moves = session_move::install(registrar, services, federation.routes())?;
     Ok(Running {
         nodes_owner,
         push_observer,
@@ -188,6 +192,7 @@ pub(crate) async fn install(
             receiver,
         },
         upstream_caller,
+        session_moves,
     })
 }
 

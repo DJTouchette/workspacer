@@ -315,6 +315,24 @@ pub const ALL_METHODS: &[&str] = &[
     methods::MEMORY_RECALL,
     methods::MEMORY_FORGET,
     methods::MEMORY_LIST,
+    methods::MOVES_LOOK,
+    methods::MOVES_BRIEF,
+    methods::MOVES_PACK,
+    methods::MOVES_READ,
+    methods::MOVES_RELEASE,
+    methods::MOVES_DROP,
+    methods::MOVES_FOLDERS,
+    methods::MOVES_HAVE,
+    methods::MOVES_RECEIVE,
+    methods::MOVES_WRITE,
+    methods::MOVES_UNPACK,
+    methods::MOVES_START,
+    methods::MOVES_DISCARD,
+    methods::SESSIONS_MOVE_CHECK,
+    methods::SESSIONS_MOVE,
+    methods::SESSIONS_MOVES,
+    methods::SESSIONS_MOVE_RESUME,
+    methods::SESSIONS_MOVE_CANCEL,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -362,6 +380,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "lookout.changed",
     "sessionTriage.changed",
     "sessions.conversation.*",
+    "sessions.moves.changed",
     "sessions.snapshot",
     "sessions.statusline",
     "sidecar.*",
@@ -989,6 +1008,42 @@ pub mod methods {
     pub const MEMORY_FORGET: &str = "memory.forget";
     /// `memory.list`
     pub const MEMORY_LIST: &str = "memory.list";
+    /// `moves.look`
+    pub const MOVES_LOOK: &str = "moves.look";
+    /// `moves.brief`
+    pub const MOVES_BRIEF: &str = "moves.brief";
+    /// `moves.pack`
+    pub const MOVES_PACK: &str = "moves.pack";
+    /// `moves.read`
+    pub const MOVES_READ: &str = "moves.read";
+    /// `moves.release`
+    pub const MOVES_RELEASE: &str = "moves.release";
+    /// `moves.drop`
+    pub const MOVES_DROP: &str = "moves.drop";
+    /// `moves.folders`
+    pub const MOVES_FOLDERS: &str = "moves.folders";
+    /// `moves.have`
+    pub const MOVES_HAVE: &str = "moves.have";
+    /// `moves.receive`
+    pub const MOVES_RECEIVE: &str = "moves.receive";
+    /// `moves.write`
+    pub const MOVES_WRITE: &str = "moves.write";
+    /// `moves.unpack`
+    pub const MOVES_UNPACK: &str = "moves.unpack";
+    /// `moves.start`
+    pub const MOVES_START: &str = "moves.start";
+    /// `moves.discard`
+    pub const MOVES_DISCARD: &str = "moves.discard";
+    /// `sessions.moveCheck`
+    pub const SESSIONS_MOVE_CHECK: &str = "sessions.moveCheck";
+    /// `sessions.move`
+    pub const SESSIONS_MOVE: &str = "sessions.move";
+    /// `sessions.moves`
+    pub const SESSIONS_MOVES: &str = "sessions.moves";
+    /// `sessions.moveResume`
+    pub const SESSIONS_MOVE_RESUME: &str = "sessions.moveResume";
+    /// `sessions.moveCancel`
+    pub const SESSIONS_MOVE_CANCEL: &str = "sessions.moveCancel";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`
@@ -1078,6 +1133,8 @@ pub mod events {
     pub const SESSION_TRIAGE_CHANGED: &str = "sessionTriage.changed";
     /// `sessions.conversation.*`
     pub const SESSIONS_CONVERSATION_PREFIX: &str = "sessions.conversation.";
+    /// `sessions.moves.changed`
+    pub const SESSIONS_MOVES_CHANGED: &str = "sessions.moves.changed";
     /// `sessions.snapshot`
     pub const SESSIONS_SNAPSHOT: &str = "sessions.snapshot";
     /// `sessions.statusline`
