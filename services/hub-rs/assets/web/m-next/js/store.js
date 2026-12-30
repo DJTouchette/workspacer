@@ -6,7 +6,7 @@
 //
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
-import { bus, call, can, isOperator, on as onBus, setFirstReads } from './bus.js';
+import { bus, call, can, isOperator, on as onBus, setFirstReads, machines, machineKey, machineName, linkFor, ownMethod } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
 import { rowOf, sidebarRead } from './sidebar.js';
 import { takeRead } from './readmark.js';
@@ -41,17 +41,58 @@ export const sessionHub = new Map();   // sessionId -> peer hub name
 export const offlineHubs = new Map();  // peer hub name -> last-seen ts
 export const hubOf = (s) => (s && s.hub) || '';
 export const hubDown = (s) => { const h = hubOf(s); return !!h && offlineHubs.has(h); };
+/** Whether what is asked of `s` can reach it now. */
+export const online = (s) => linkFor(s).connected && !hubDown(s);
 export const hubGone = (id) => { const h = sessionHub.get(id); return !!h && offlineHubs.has(h); };
 /** A linked machine's assistant (its Lookout's row, `lookout: true`) is
  *  read-only here: its hub refuses every control that arrives over the link,
  *  since the link cannot tell you from that machine's agents. Reading works. */
-export const readOnlyLookout = (s) => !!hubOf(s) && !!s && s.lookout === true;
+export const readOnlyLookout = (s) => !!hubOf(s) && !directly(hubOf(s)) && !!s && s.lookout === true;
 /** Why `s` is read-only here (see readOnlyLookout). */
 export const readOnlyLine = (s) =>
-  `${(s && String(s.label || '').trim()) || 'The assistant'} on ${hubOf(s)} is read-only here. Talk to it on that machine, or ask your assistant to tell it.`;
+  `${(s && String(s.label || '').trim()) || 'The assistant'} on ${machineName(hubOf(s))} is read-only here. Talk to it on that machine, or ask your assistant to tell it.`;
 /** The bus applies the tier check to the BARE method either way. */
 export const qualify = (id, method) => { const h = sessionHub.get(id); return h ? `hub:${h}/${method}` : method; };
 export let peers = [];
+
+// ── machines this phone is paired with itself ─────────────────────────────
+// Such a machine is a hub too, named by its key (bus.js `machines`), and what
+// is linked to it is "<key>:<name>". One session can be told of by several of
+// them; it is shown once, as the nearest one that answers tells it: the
+// machine it runs on, then a link of this page's hub, then a link of another.
+// When that one goes away the next takes over, until it is back.
+const directly = (hub) => !!hub && machineKey(hub) === hub;
+/** How far from its machine a hub tells of a session. */
+export const distance = (hub) => (!hub || directly(hub) ? 0 : machineKey(hub) ? 2 : 1);
+/** Moves when a session is told by another machine than before (sidebar.js). */
+export let ownersMoved = 0;
+/** What a link is called ("<name>", "<key>:<name>") -> the key of the machine
+ *  behind it, '' for this page's own, once a session came both ways. */
+export const linkedAs = new Map();
+/** Whether the machine behind the link `hub` tells of its sessions itself. */
+const toldDirectly = (hub) => linkedAs.has(hub) && linkFor(linkedAs.get(hub)).connected;
+const answers = (hub) => (machineKey(hub) || !hub ? linkFor(hub).connected : bus.connected) && !offlineHubs.has(hub);
+/** Whether `hub` may tell of session `id`; takes it over where it does. */
+function tells(id, hub) {
+  const held = sessionHub.get(id) || '';
+  if (sessions.has(id) && held !== hub && (machineKey(held) || machineKey(hub))) {
+    const [near, far] = distance(hub) < distance(held) ? [hub, held] : [held, hub];
+    if (!distance(near) && distance(far)) linkedAs.set(far, near);
+    if (near === held && answers(held)) return false;
+    // Nothing of the other's copy is mixed into this one's.
+    sessions.delete(id); rowHashes.delete(id);
+    ownersMoved++;
+    // The open chat is read from there now, once its row is in.
+    if (id === watching) setTimeout(() => {
+      if (id !== watching) return;
+      const st = convOf(id);
+      clearTimeout(st.timer); st.timer = null;
+      fetchConv(id);
+    }, 0);
+  }
+  if (hub) sessionHub.set(id, hub); else sessionHub.delete(id);
+  return true;
+}
 
 /** The rest of a queue that its list speaks for (hub message_queue.rs). */
 // A listed row of a session with no queue carries none of it; an event's may
@@ -119,9 +160,9 @@ async function readFleet(hubName) {
 function applyFleet(read, hubName, seen) {
   for (const row of read.rows) {
     if (!row || !row.sessionId) continue;
-    if (hubName) { row.hub = hubName; sessionHub.set(row.sessionId, hubName); }
-    else sessionHub.delete(row.sessionId);
     seen.add(row.sessionId);
+    if (!tells(row.sessionId, hubName)) continue;
+    if (hubName) row.hub = hubName;
     fold(row, true);
     const h = read.hashes[row.sessionId];
     if (typeof h === 'string') rowHashes.set(row.sessionId, h);
@@ -143,7 +184,8 @@ let seededFor = -1;
 // A linked machine's rows are read apart from this hub's, and again whenever
 // its link comes back: the connection and link each was last read on.
 const linkOf = new Map(), readOn = new Map();
-const linked = (name) => `${opens}:${linkOf.get(name) || 0}`;
+const opensOf = (hub) => (machineKey(hub) ? linkFor(hub).opens : opens);
+const linked = (name) => `${opensOf(name)}:${linkOf.get(name) || 0}`;
 const linkChanged = (name) => linkOf.set(name, (linkOf.get(name) || 0) + 1);
 // A list that could not be read is asked for again soon: the reconcile may be
 // two minutes off. '' is this hub's own; LINKS, which machines are linked.
@@ -153,17 +195,17 @@ const RETRY_MS = 3000, RETRY_MAX_MS = 60000;
 const retries = new Map();   // hub -> {timer, ms}
 function readAgain(hub) {
   const r = retries.get(hub) || { timer: 0, ms: RETRY_MS };
-  if (r.timer || !bus.connected) return;
+  if (r.timer || !linkFor(hub).connected) return;
   r.timer = setTimeout(() => {
     r.timer = 0;
-    if (!bus.connected || (hub === LINKS ? linksRead : upToDate(hub) || (hub && offlineHubs.has(hub)))) return;
-    if (hub && hub !== LINKS) reseedPeer(hub); else seed();
+    if (!linkFor(hub).connected || (hub === LINKS ? linksRead : upToDate(hub) || (hub && offlineHubs.has(hub)))) return;
+    if (directly(hub)) seedMachine(machines.get(hub)); else if (hub && hub !== LINKS) reseedPeer(hub); else seed();
   }, r.ms);
   r.ms = Math.min(r.ms * 2, RETRY_MAX_MS);
   retries.set(hub, r);
 }
 function wasRead(hub) { clearTimeout(retries.get(hub)?.timer); retries.delete(hub); }
-export const upToDate = (hub = '') => bus.connected && (hub ? readOn.get(hub) === linked(hub) : seededFor === opens);
+export const upToDate = (hub = '') => linkFor(hub).connected && (hub ? readOn.get(hub) === linked(hub) : seededFor === opens);
 export async function seed() {
   const asked = opens;
   try {
@@ -191,7 +233,7 @@ export async function seed() {
     for (const id of [...sessions.keys()]) {
       if (seen.has(id)) continue;
       const h = sessionHub.get(id);
-      if (h && offlineHubs.has(h)) continue;
+      if (h && (machineKey(h) || offlineHubs.has(h))) continue;
       sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id);
     }
     pruneConv();
@@ -212,6 +254,7 @@ export async function refresh() {
   loadConfig(); loadArchive(); loadNodes(); loadUsage(true); loadJobs();
   if (recentsHolds) loadRecents();
   if (watching) refreshConversation(watching);
+  for (const m of machines.values()) seedMachine(m);
   await seed();
 }
 
@@ -221,12 +264,12 @@ export async function refresh() {
 async function readPeers() {
   let list;
   // A reconnect knows the links it had: their fleets need not wait for the list.
-  const early = new Map(peers.filter((p) => p.connected).map((p) => [p.name, readFleet(p.name).catch(() => null)]));
+  const early = new Map(peers.filter((p) => p.connected && !toldDirectly(p.name)).map((p) => [p.name, readFleet(p.name).catch(() => null)]));
   try { list = (await call('federation.peers', {})) || []; }
   catch (e) { return { failed: true, none: /no provider|unknown method|not authorized/i.test(errText(e)) }; }
   const named = list.filter((p) => p && p.name);
   const on = new Map(named.map((p) => [p.name, linked(p.name)]));
-  const rows = await Promise.all(named.map((p) => (p.connected ? early.get(p.name) || readFleet(p.name).catch(() => null) : null)));
+  const rows = await Promise.all(named.map((p) => (p.connected && !toldDirectly(p.name) ? early.get(p.name) || readFleet(p.name).catch(() => null) : null)));
   return { named, rows, on };
 }
 function applyPeers(read, seen) {
@@ -246,9 +289,13 @@ function applyPeers(read, seen) {
     else if (!offlineHubs.has(p.name)) offlineHubs.set(p.name, p.lastSeen || 0);
   }
   // An UNLINKED hub is gone, not offline: its tombstones go with the link.
-  for (const h of [...offlineHubs.keys()]) if (!names.has(h)) offlineHubs.delete(h);
+  for (const h of [...offlineHubs.keys()]) if (!names.has(h) && !machineKey(h)) offlineHubs.delete(h);
   peers.forEach((p, i) => {
     if (!p.connected) return;
+    if (toldDirectly(p.name)) {
+      if (!upToDate(linkedAs.get(p.name))) for (const [id, h] of sessionHub) if (h === p.name) seen.add(id);
+      return;
+    }
     const fleet = read.rows[i];
     // Read before its link came back, and read again since: older than what is held.
     const old = read.on.get(p.name) !== linked(p.name);
@@ -277,6 +324,53 @@ async function reseedPeer(name) {
   } catch { if (!upToDate(name)) readAgain(name); }
   changed();
 }
+
+// ── a machine this phone is paired with ──────────────────────────────────
+/** Its fleet, then those of what is linked to it. */
+async function seedMachine(m) {
+  if (!m || !m.connected) return;
+  const { key } = m;
+  await reseedPeer(key);
+  settleConversation();
+  const list = await call(ownMethod(key, 'federation.peers'), {}).catch(() => null);
+  if (!Array.isArray(list) || !m.connected) return;
+  const named = new Map(list.filter((p) => p && p.name).map((p) => [`${key}:${p.name}`, p]));
+  for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h)) forgetRow(id);
+  for (const h of [...offlineHubs.keys()]) if (h !== key && machineKey(h) === key && !named.has(h)) offlineHubs.delete(h);
+  await Promise.all([...named].map(([hub, p]) => {
+    if (p.connected) {
+      offlineHubs.delete(hub);
+      if (!toldDirectly(hub)) return reseedPeer(hub);
+      // Read from itself since: what only the link still tells of is gone.
+      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub) forgetRow(id);
+      return null;
+    }
+    if (!offlineHubs.has(hub)) offlineHubs.set(hub, Date.parse(p.lastSeen || '') || 0);
+    return null;
+  }));
+  settleConversation();
+  changed();
+}
+function forgetRow(id) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); ownersMoved++; }
+onBus('other', (m) => {
+  const mine = (hub) => machineKey(hub) === m.key;
+  if (!machines.has(m.key)) {
+    for (const [id, h] of [...sessionHub]) if (mine(h)) forgetRow(id);
+    for (const h of [...offlineHubs.keys()]) if (mine(h)) offlineHubs.delete(h);
+    for (const [name, key] of linkedAs) if (key === m.key || machineKey(name) === m.key) linkedAs.delete(name);
+  } else if (m.connected) offlineHubs.delete(m.key);
+  else for (const h of [m.key, ...[...sessionHub.values()].filter(mine)]) if (!offlineHubs.has(h)) offlineHubs.set(h, m.lastSeen);
+  // A machine paired anew starts over.
+  if (!m.connected) readOn.delete(m.key);
+  // Another machine may tell of its sessions meanwhile.
+  if (!m.connected && bus.connected && peers.length) seed();
+  changed();
+});
+onBus('other-open', (m) => {
+  if (watching && machineKey(sessions.get(watching)) === m.key) { const st = convOf(watching); clearTimeout(st.timer); st.timer = null; fetchConv(watching); }
+  seedMachine(m);
+});
+onBus('other-reconcile', seedMachine);
 
 // ── sidebar set (Paused / Ended) ──────────────────────────────────────────
 // The hub owns one shared sidebar set (`sessionOpen`, docs/session-roster.md):
@@ -547,6 +641,8 @@ let archiveReadSeq = 0, archiveEventSinceRead = false, archiveOpSeq = 0;
 const archivePending = new Map();
 export function isArchived(id) {
   if (archivePending.has(id)) return archivePending.get(id).on;
+  // Its own machine keeps it, and lists no archived one.
+  if (machineKey(sessionHub.get(id))) return false;
   return !!(archive && archive.archived && Object.prototype.hasOwnProperty.call(archive.archived, id));
 }
 function applyArchive(doc, force) {
@@ -572,8 +668,13 @@ export function setArchived(id, on) {
   archivePending.set(id, { on, op });
   changed();
   const settle = () => { const p = archivePending.get(id); if (p && p.op === op) archivePending.delete(id); };
-  return call('sessionArchive.set', { sessionId: id, archived: on })
-    .then((doc) => { applyArchive(doc, false); settle(); return ''; })
+  const hub = sessionHub.get(id);
+  return call(ownMethod(hub, 'sessionArchive.set'), { sessionId: id, archived: on })
+    .then((doc) => {
+      // That machine's list says so in a moment.
+      if (machineKey(hub)) setTimeout(() => { settle(); changed(); }, 3000); else { applyArchive(doc, false); settle(); }
+      return '';
+    })
     .catch((e) => { settle(); return errText(e); })
     .finally(() => changed());
 }
@@ -1113,7 +1214,8 @@ export function turnsOf(s) {
   return (st && st.turns) || [];
 }
 function pruneConv() {
-  for (const [id, st] of conv) if (!sessions.has(id)) { clearTimeout(st.timer); conv.delete(id); }
+  // The open one's machine may not have told of it yet.
+  for (const [id, st] of conv) if (!sessions.has(id) && id !== watching) { clearTimeout(st.timer); conv.delete(id); }
   for (const id of earlier.keys()) if (!sessions.has(id)) earlier.delete(id);
 }
 let watching = '';
@@ -1136,7 +1238,8 @@ function convParams(id, st) {
 function settleConversation() {
   const st = conv.get(watching), s = sessions.get(watching);
   if (!st || !s) return;
-  if (st.blind && hubOf(s)) { st.blind = false; if (!st.inflight) refreshConversation(watching); return; }
+  // Another's: what this hub answers is not it. Its answer still out ends here.
+  if (st.blind && hubOf(s)) { if (!st.inflight) { st.blind = false; refreshConversation(watching); } return; }
   if (st.blind && st.loaded) { st.blind = false; refold(watching, st, s); changed(watching); }
   if (!st.loaded && !st.inflight) fetchConv(watching);
 }
@@ -1151,7 +1254,7 @@ export function watchConversation(id) {
 function scheduleConv(id, soon) {
   const st = convOf(id);
   // Offline: the next open reads it (see 'open' below).
-  if (st.inflight || watching !== id || !bus.connected) return;
+  if (st.inflight || watching !== id || !linkFor(sessions.get(id)).connected) return;
   if (document.visibilityState === 'hidden') { clearTimeout(st.timer); st.timer = null; return; }
   const s = sessions.get(id);
   const every = isWorking(s) && st.live ? CONV_LIVE_MS : soon || isWorking(s) || !st.loaded ? CONV_REFRESH_MS : CONV_IDLE_MS;
@@ -1192,7 +1295,7 @@ function refold(id, st, s) {
 async function fetchConv(id) {
   const s = sessions.get(id);
   const st = convOf(id);
-  if (st.inflight || !bus.connected) return;
+  if (st.inflight || !linkFor(s).connected) return;
   if (!s) {
     // Opened before the first list has come: ask anyway, it is one of this
     // hub's unless the list says otherwise (settleConversation).
@@ -1202,7 +1305,7 @@ async function fetchConv(id) {
   if (s && s.conversation && s.conversation.length) { st.loaded = true; st.loadingOlder = false; st.older = false; return; }
   if (hubDown(s)) { st.loadingOlder = false; st.older = false; return; }
   st.inflight = true;
-  const onOpen = opens;
+  const onOpen = opensOf(hubOf(s));
   let didChange = false, failed = false;
   // Three reads: the page before the held window (`older`), a windowed read
   // that replaces it (first load, or a larger window on a daemon without a
@@ -1280,7 +1383,7 @@ async function fetchConv(id) {
   // Older pages wait for the reader to scroll toward them (loadOlder).
   if ((st.reload || st.older) && watching === id) fetchConv(id);
   // Lost with its socket, and another has opened since: ask that one now.
-  else if (failed && onOpen !== opens && watching === id) fetchConv(id);
+  else if (failed && onOpen !== opensOf(hubOf(s)) && watching === id) fetchConv(id);
   else if (!s) settleConversation();
   else scheduleConv(id);
 }
@@ -1442,9 +1545,9 @@ export function earlierOf(s) {
   const ids = earlierIds(s);
   if (!ids.length) return null;
   let st = earlier.get(s.sessionId);
-  if (!st || st.ids.join() !== ids.join() || (st.error && st.opens !== opens)) {
-    if (!bus.connected || hubDown(s)) return st || { ids, parts: [], loading: true, error: '' };
-    st = { ids, parts: [], loading: true, error: '', opens };
+  if (!st || st.ids.join() !== ids.join() || (st.error && st.opens !== opensOf(hubOf(s)))) {
+    if (!online(s)) return st || { ids, parts: [], loading: true, error: '' };
+    st = { ids, parts: [], loading: true, error: '', opens: opensOf(hubOf(s)) };
     earlier.set(s.sessionId, st);
     readEarlier(s, st);
   }
@@ -1495,9 +1598,19 @@ export async function fetchChild(parentId, agentId) {
  *  session, kept on this device for the newest few until sent or signed out. */
 const DRAFTS_KEY = 'wks-drafts', DRAFTS_KEPT = 30, DRAFT_MAX = 20000;
 class Drafts extends Map {
-  set(id, text) {
+  /** Session -> the machine it was on when this was written: its row may be
+   *  gone, or not here yet, when that machine is let go of. */
+  on = new Map();
+  /** The key of the machine `id` was written for, '' for this page's own;
+   *  undefined when nothing says. */
+  machine(id) {
+    const [, about, hub] = /^(commit|prnew|prreview|pr):(@[^:]*)?/.exec(id) || [];
+    return about ? machineKey(hub || '') : sessions.has(id) ? machineKey(sessionHub.get(id)) : this.on.get(id);
+  }
+  set(id, text, on = this.machine(id)) {
     super.delete(id);
     if (text && text.trim()) super.set(id, text);
+    if (on !== undefined) this.on.set(id, on);
     this.save();
     return this;
   }
@@ -1506,14 +1619,14 @@ class Drafts extends Map {
   save() {
     if (!this.ready) return;
     try {
-      const kept = [...this].slice(-DRAFTS_KEPT).filter(([, text]) => text.length <= DRAFT_MAX);
+      const kept = [...this].slice(-DRAFTS_KEPT).filter(([, text]) => text.length <= DRAFT_MAX).map(([id, text]) => [id, text, this.machine(id)]);
       if (kept.length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept)); else localStorage.removeItem(DRAFTS_KEY);
     } catch { /* full or blocked: this visit only */ }
   }
 }
 export const drafts = new Drafts();
 try {
-  for (const [id, text] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text);
+  for (const [id, text, on] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text, typeof on === 'string' ? on : undefined);
 } catch { /* none, or not ours */ }
 drafts.ready = true;
 
@@ -1597,12 +1710,10 @@ onBus('event', (ev) => {
   const peer = ev.hub || '';
   if (t === 'sessions.snapshot' && ev.data && ev.data.sessionId) {
     const snap = ev.data;
-    if (peer) {
-      snap.hub = peer;
-      sessionHub.set(snap.sessionId, peer);
-      // A stamped push can only have crossed a live link.
-      offlineHubs.delete(peer);
-    }
+    // A stamped push can only have crossed a live link.
+    if (peer) offlineHubs.delete(peer);
+    if ((peer || machineKey(sessionHub.get(snap.sessionId))) && !tells(snap.sessionId, peer)) return;
+    if (peer) snap.hub = peer;
     upsert(snap);
     if (watching === snap.sessionId) scheduleConv(snap.sessionId, true);
   } else if (t === 'hub.peer.disconnected') {
@@ -1616,8 +1727,8 @@ onBus('event', (ev) => {
   } else if (t === 'sessionOpen.changed' && !peer) {
     openEventSinceRead = true;
     if (applyOpen(ev.data, false)) changed();
-  } else if (t === 'sessionRead.changed' && !peer) {
-    const id = takeRead(ev.data);
+  } else if (t === 'sessionRead.changed' && (!peer || directly(peer))) {
+    const id = takeRead(ev.data, peer);
     if (id) changed(id);
   } else if (t === 'sessionTriage.changed' && !peer) {
     if (applyTriage(ev.data, false)) changed();

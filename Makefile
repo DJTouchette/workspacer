@@ -240,6 +240,7 @@ check-hub-rust-assets:
 	node --no-warnings scripts/test-mobile-next-transcript.mjs
 	node --no-warnings scripts/test-mobile-next-lines.mjs
 	node --no-warnings scripts/test-mobile-next-usage.mjs
+	node --no-warnings scripts/test-mobile-next-machines.mjs
 	node --check services/hub-rs/assets/web/sw.js
 	node --check services/hub-rs/assets/web/m-next/sw.js
 

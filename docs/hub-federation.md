@@ -43,6 +43,10 @@ Every client talks to exactly one bus. That invariant is why the renderer, the
 `/m` PWA, the plugins, the Fleet Manager, and the MCP facade all work over the same
 wire without knowing where anything runs. Federation keeps it.
 
+The one exception is the phone page (`/m-next`), which can be paired with
+several hubs at once, without any link between them. See
+[remote-sharing-security.md](remote-sharing-security.md).
+
 The local hub opens an outbound bus connection to each configured peer, using
 the same `busclient` a plugin sidecar would. It subscribes to the peer's events,
 stamps them with the peer's name, and republishes them onto the local broker.

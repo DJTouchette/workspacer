@@ -166,6 +166,8 @@ pub enum Request {
     /// superseded: ending two sessions quickly ends both.
     EndSession {
         session: String,
+        /// Also end the builds and servers the agent leaves running.
+        processes: bool,
     },
     /// Claude stream: restore files to how they were at a user message
     /// (`sessions.rewindFiles`). `preview` is the dry run that says what would
@@ -383,7 +385,7 @@ impl Policy for Request {
             | Self::Read { session }
             | Self::MarkRead { session, .. }
             | Self::SetArchive { session, .. }
-            | Self::EndSession { session }
+            | Self::EndSession { session, .. }
             | Self::RewindFiles { session, .. }
             | Self::Checkpoints { session }
             | Self::TurnDiff { session, .. }
@@ -540,9 +542,13 @@ impl Policy for Request {
         matches!((self, before), (Self::Servers, Self::Servers))
     }
 
-    /// Every archive and triage change settles its own receipt.
+    /// Every archive and triage change, and every end, settles its own
+    /// receipt.
     fn settles_out_of_order(&self) -> bool {
-        matches!(self, Self::SetArchive { .. } | Self::ChangeTriage { .. })
+        matches!(
+            self,
+            Self::SetArchive { .. } | Self::EndSession { .. } | Self::ChangeTriage { .. }
+        )
     }
 }
 
@@ -752,13 +758,12 @@ impl Request {
                 );
                 Ok(document)
             }
-            Self::EndSession { session } => {
-                backend
-                    .call(
-                        methods::SESSIONS_SIGNAL,
-                        json!({"sessionId":session,"signal":"SIGTERM"}),
-                    )
-                    .await
+            Self::EndSession { session, processes } => {
+                let mut params = json!({"sessionId":session,"signal":"SIGTERM"});
+                if *processes {
+                    params["processes"] = true.into();
+                }
+                backend.call(methods::SESSIONS_SIGNAL, params).await
             }
             Self::RewindFiles {
                 session,
@@ -991,6 +996,9 @@ pub fn apply(
         if state.archive_receipts.len() > 128 {
             state.archive_receipts.pop_front();
         }
+    }
+    if let Request::EndSession { session, .. } = request {
+        state.note_end(settled.number, session, settled.error);
     }
     if let Request::ChangeTriage { change } = request {
         state.triage_receipts.push_back(TriageReceipt {
@@ -1265,8 +1273,26 @@ mod tests {
     fn ending_a_session_is_the_hubs_signal_and_never_superseded_by_another() {
         let end = Request::EndSession {
             session: "s1".into(),
+            processes: false,
         };
         assert_eq!(end.key(), "session-end");
+        // Two agents stopped at once: each says how it went, in any order.
+        assert!(end.settles_out_of_order());
+        let mut state = SessionsState::default();
+        for (number, error) in [(2, None), (1, Some("no wrapper attached"))] {
+            let settled = Settled {
+                number,
+                reply: &Value::Null,
+                error,
+            };
+            apply(&end, &settled, &mut state);
+        }
+        let errors: Vec<_> = state
+            .end_receipts
+            .iter()
+            .map(|r| r.error.as_deref())
+            .collect();
+        assert_eq!(errors, [None, Some("no wrapper attached")]);
         // Gated on the same bus method as "End session".
         assert_eq!(end.method(), Some("sessions.signal"));
         assert_eq!(

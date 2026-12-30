@@ -110,11 +110,12 @@ had is listed under [What is not here](#what-is-not-here).
 | Feature | What it does | State |
 |---|---|---|
 | Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs, stage, commit, push and pull, and open pull requests, read their checks, changes and comments, reply, review and merge. No terminal, and nothing is discarded or restored from it | Working |
+| Several machines on the phone | Pair the phone page with each machine's hub: one list, the machine's name on each session, and one that is off does not stop the others. Notifications, unsent messages and sign-out are per machine too. No link between the hubs is needed. Needs HTTPS. Projects, jobs, tickets, pull requests, history and starting sessions stay with the machine the page comes from | Working (not yet checked on a real phone) |
 | Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. On the new page (`/m-next`), also sound, quiet hours and muting a session, for that phone only. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
 | Sharing | Off by default. Settings → Remote shares the hub over Tailscale HTTPS. See [remote-sharing-security.md](remote-sharing-security.md) | Working |
 | Pairing | A link or QR code that works once, within ten minutes. Each device is listed and can be revoked | Working |
 | Access levels | Read-only, Triage (the default) and Full control, enforced by the hub. A Triage device cannot message an agent that never asks for permission unless you allow it when pairing | Solid |
-| Linked machines | Another machine's sessions join your list: read, reply, approve, interrupt, stop. Its changes and files open here read-only, when both sides have Full control, and its terminal runs there. Its agents' browsers can be watched and driven once that machine allows it. One hop only. See [hub-federation.md](hub-federation.md) | Working |
+| Linked machines | Another machine's sessions join your list: read, reply, approve, interrupt, stop. Its changes and files open here read-only, when both sides have Full control (on the phone page `/m-next` they can also be staged and committed), and its terminal runs there. Its agents' browsers can be watched and driven once that machine allows it. One hop only. See [hub-federation.md](hub-federation.md) | Working |
 | Nodes | A machine that lends its agents to a central hub. See [node-relay.md](node-relay.md) | Working |
 
 ## Without a window

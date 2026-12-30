@@ -119,7 +119,7 @@ impl Manager {
                 let now = chrono::Utc::now().timestamp_millis();
                 let fresh = self.tickets.lock().unwrap().read(&answer, started, now);
                 for notification in fresh {
-                    self.dispatch(&mut deliveries, notification);
+                    self.dispatch(&mut deliveries, notification, String::new());
                 }
             }
             loop {

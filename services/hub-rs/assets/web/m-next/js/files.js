@@ -13,8 +13,8 @@ const KEPT = 24;
 const MAX_LINES = 5000, MAX_CHARS = 400000;
 const held = new Map();   // sessionId + path -> promise of a data: address
 
-export const canSeePictures = () => can('fs.readImage');
-export const canReadFiles = () => can('fs.read');
+export const canSeePictures = (id) => can('fs.readImage', sessions.get(id));
+export const canReadFiles = (id) => can('fs.read', sessions.get(id));
 
 /** `path` as the session's computer names it: relative to its folder. */
 export function fullPath(cwd, path) {
@@ -60,9 +60,9 @@ export function pictures(root, sessionId, after) {
   return {
     /** Look for new ones, after a draw. */
     look() {
-      root.classList.toggle('nopics', !canSeePictures());
-      root.classList.toggle('nofiles', !canReadFiles());
-      if (!canSeePictures()) return;
+      root.classList.toggle('nopics', !canSeePictures(sessionId));
+      root.classList.toggle('nofiles', !canReadFiles(sessionId));
+      if (!canSeePictures(sessionId)) return;
       for (const el of root.querySelectorAll('[data-img]:not([data-seen])')) { el.dataset.seen = ''; near.observe(el); }
     },
     stop() { near.disconnect(); },
@@ -73,7 +73,7 @@ export function pictures(root, sessionId, after) {
 export async function openFile(sessionId, link) {
   const s = sessions.get(sessionId), { path, line } = localTarget(link);
   const isPicture = PICTURE.test(path);
-  if (!(isPicture ? canSeePictures() : canReadFiles())) return;
+  if (!(isPicture ? canSeePictures(sessionId) : canReadFiles(sessionId))) return;
   const full = fullPath(s && s.cwd, path);
   const top = `<div class="sh"><h3 class="mono small">${esc(basename(full))}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div><div class="path muted small mono">${esc(full)}</div>`;
   let up = true;

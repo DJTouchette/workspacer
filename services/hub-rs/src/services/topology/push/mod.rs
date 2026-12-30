@@ -96,6 +96,10 @@ struct Preferences {
     muted: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quiet: Option<Quiet>,
+    /// Linked machines, by this hub's names for them, whose own hubs send
+    /// this phone their sessions' news.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skip_hosts: Option<Vec<String>>,
 }
 /// Hours of the day, on the phone's clock, in which nothing is sent to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +133,8 @@ impl Quiet {
 }
 /// Muted sessions kept for a device; older ones are let go first.
 const MUTED: usize = 200;
+/// Linked machines a device may name in `skipHosts`.
+const SKIPPED: usize = 32;
 impl Preferences {
     /// Bounded as stored. `/m` shares a phone's subscription and does not
     /// know the newer preferences: what it leaves out stays as it was.
@@ -136,6 +142,10 @@ impl Preferences {
         if let Some(muted) = &mut self.muted {
             muted.retain(|id| !id.is_empty() && id.len() <= 200);
             muted.drain(..muted.len().saturating_sub(MUTED));
+        }
+        if let Some(hosts) = &mut self.skip_hosts {
+            hosts.retain(|name| !name.is_empty() && name.len() <= 200);
+            hosts.truncate(SKIPPED);
         }
         if let Some(quiet) = &mut self.quiet
             && quiet.tz.len() > 64
@@ -146,8 +156,17 @@ impl Preferences {
             self.sound = self.sound.or(old.sound);
             self.muted = self.muted.or_else(|| old.muted.clone());
             self.quiet = self.quiet.or_else(|| old.quiet.clone());
+            self.skip_hosts = self.skip_hosts.or_else(|| old.skip_hosts.clone());
         }
         self
+    }
+    /// Whether a linked machine's own hub tells this phone of its sessions.
+    fn skips(&self, host: &str) -> bool {
+        !host.is_empty()
+            && self
+                .skip_hosts
+                .as_ref()
+                .is_some_and(|hosts| hosts.iter().any(|name| name == host))
     }
     fn wants(&self, event: &Notification, now: chrono::DateTime<chrono::Utc>) -> bool {
         // A test is asked for: it is sent whatever the hour.
@@ -840,13 +859,18 @@ impl Manager {
         }
         row.token_id.is_empty() || (self.valid)(&row.token_id)
     }
-    fn recipients(&self, event: &Notification) -> Vec<Subscription> {
+    /// `host`: the linked machine the session is on, empty for this one.
+    fn recipients(&self, event: &Notification, host: &str) -> Vec<Subscription> {
         let now = chrono::Utc::now();
         self.subscriptions
             .lock()
             .unwrap()
             .values()
-            .filter(|row| self.may_receive(row, event) && row.prefs.wants(event, now))
+            .filter(|row| {
+                self.may_receive(row, event)
+                    && row.prefs.wants(event, now)
+                    && !row.prefs.skips(host)
+            })
             .cloned()
             .collect()
     }
@@ -866,13 +890,13 @@ impl Manager {
             "superseded":count(Ending::Superseded),
         })
     }
-    async fn broadcast(self: &Arc<Self>, event: Notification) -> Result<Value> {
+    async fn broadcast(self: &Arc<Self>, event: Notification, host: &str) -> Result<Value> {
         let _permit = self
             .broadcasts
             .clone()
             .try_acquire_owned()
             .map_err(|_| anyhow!("push delivery queue is full"))?;
-        let rows = self.recipients(&event);
+        let rows = self.recipients(&event, host);
         let outcomes = self.fan_out(rows, &event, &self.policy, &self.sends).await;
         Ok(Self::counts(&outcomes))
     }
@@ -898,7 +922,7 @@ impl Manager {
         };
         let endpoint = endpoint.filter(|endpoint| !endpoint.is_empty());
         let rows = match &endpoint {
-            None => self.recipients(&event),
+            None => self.recipients(&event, ""),
             Some(endpoint) => {
                 // Fails closed: any caller but the host reaches only rows
                 // stored under its own, non-empty credential.
@@ -971,6 +995,7 @@ impl Manager {
         self: &Arc<Self>,
         deliveries: &mut tokio::task::JoinSet<()>,
         notification: Notification,
+        host: String,
     ) {
         if deliveries.len() >= 64 {
             eprintln!("push: snapshot delivery queue full; notification skipped");
@@ -978,7 +1003,7 @@ impl Manager {
         }
         let manager = self.clone();
         deliveries.spawn(async move {
-            if let Err(error) = manager.broadcast(notification).await {
+            if let Err(error) = manager.broadcast(notification, &host).await {
                 eprintln!("push: notification failed: {error}");
             }
         });
@@ -1005,8 +1030,12 @@ impl Manager {
                 }
                 Some(_) = deliveries.join_next() => {}
                 event = events.recv() => {
+                    let mut host = String::new();
                     let notifications = match event {
-                        Ok(event) => event.data.map(|data| self.observe(&data)).unwrap_or_default(),
+                        Ok(event) => {
+                            host = event.hub;
+                            event.data.map(|data| self.observe(&data)).unwrap_or_default()
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                             eprintln!("push: missed {missed} session events; re-reading every session");
                             self.catch_up(|| client.call(methods::SESSIONS_SNAPSHOTS, json!({}))).await
@@ -1014,7 +1043,7 @@ impl Manager {
                         Err(_) => bail!("push observer disconnected"),
                     };
                     for notification in notifications {
-                        self.dispatch(&mut deliveries, notification);
+                        self.dispatch(&mut deliveries, notification, host.clone());
                     }
                 }
             }

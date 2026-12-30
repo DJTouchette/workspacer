@@ -5,13 +5,15 @@
 //   #/                    Sessions        #/new[?cwd=]   New agent
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
+//   #/machines            Other machines this phone is paired with
 //   #/tickets[/<id>]      Ticket changes agents propose
 //   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
 //   #/prs                 Pull requests that wait for you, and yours
-import { bus, start, on as onBus } from './bus.js';
-import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, hubDown } from './store.js';
+import { bus, start, on as onBus, machines } from './bus.js';
+import * as others from './machines.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online, linkedAs, hubOf, upToDate } from './store.js';
 import { apply as applyTheme } from './theme.js';
-import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
+import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled, sameMachines } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps, nav } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
@@ -26,6 +28,7 @@ import * as newPullView from './views/newpull.js';
 import * as pullsView from './views/pulls.js';
 import * as settingsView from './views/settings.js';
 import * as briefsView from './views/briefs.js';
+import * as machinesView from './views/machines.js';
 import { tokenGate, machineGate } from './views/gate.js';
 
 applyTheme();
@@ -58,7 +61,7 @@ nav.go = ctx.go;
 
 function route() {
   closeOverlay();
-  if (bus.machinePaused) { destroy(); viewKey = 'machine'; machineGate(app); return; }
+  if (bus.machinePaused && !machines.size) { destroy(); viewKey = 'machine'; machineGate(app); return; }
   if (!bus.token) { destroy(); viewKey = 'gate'; tokenGate(app); return; }
   const { parts, params, key } = parse();
   if (key === viewKey && view) return;
@@ -79,6 +82,7 @@ function route() {
   else if (head === 'pr') view = (id === 'new' ? newPullView : pullView).mount(place, ctx, params);
   else if (head === 'prs') view = pullsView.mount(place, ctx);
   else if (head === 'settings') view = settingsView.mount(place, ctx);
+  else if (head === 'machines') view = machinesView.mount(place, ctx);
   else if (head === 'briefs') view = briefsView.mount(place, ctx);
   else view = sessionsView.mount(place, ctx);
 }
@@ -102,14 +106,17 @@ onChange((ids) => { if (view && view.update) view.update(ids); });
 /** Whether session `id` waits on nobody any more, as far as this phone can
  *  tell now: one it does not have may be a linked machine's. */
 function settled(id) {
-  if (!bus.connected || !seeded) return false;
   const s = sessions.get(id);
-  if (!s) return !peers.length;
-  return !hubDown(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
+  if (!s) return bus.connected && seeded && !peers.length && !machines.size;
+  return online(s) && upToDate(hubOf(s)) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
-onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
-onBus('unauthorized', route);
+onChange(() => { if (seeded || machines.size) closeSettled(settled); if (machines.size) sameMachines(linkedAs); });
+// The others are used through this page: not without its own machine's say.
+onBus('unauthorized', () => { others.stop(); route(); });
+onBus('hello', () => others.start());
 onBus('paused', route);
+// Known only once read: with one of them there is more to show than the gate.
+onBus('other', () => { if (viewKey === 'machine' && machines.size) route(); });
 onBus('state', () => { if (!view) route(); });
 onBus('hello', () => changed());
 
@@ -212,8 +219,11 @@ document.addEventListener('visibilitychange', reloadIfUnseen);
 
 registerSW();
 route();
+// They wait for nothing here: this page's own machine may be the one that is off.
+if (bus.token) others.start();
 start().then((error) => {
   route();
+  if (bus.token) others.start(); else others.stop();
   if (error) document.querySelector('[data-error]')?.replaceChildren(error);
 });
 onBus('open', openPending);
