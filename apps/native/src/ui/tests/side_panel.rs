@@ -393,3 +393,86 @@ fn the_browser_of_an_alert_takes_the_tasks_place(cx: &mut TestAppContext) {
     assert!(!tasks_open(&f, &window));
     assert!(window.read_with(&f.visual, |this, _| this.browser_showing()));
 }
+
+/// A page meant for a chat of a split opens for that chat, whichever is in
+/// use; one for a session outside it leaves the split's chats alone.
+#[gpui::test]
+fn a_page_opens_beside_its_own_chat_of_a_split(cx: &mut TestAppContext) {
+    let (mut f, b) = pair(cx, 2200.);
+    let window = f.window.clone();
+    press(&mut f.visual, "ctrl-alt-left");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    let open = |f: &mut Fixture, session: &str| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.open_in_session_browser(session.into(), "http://localhost:4000/", win, cx)
+            })
+        });
+        f.settle();
+    };
+    let showing = |f: &Fixture, chat: &Entity<Workspace>| {
+        chat.read_with(&f.visual, |this, _| this.browser_showing())
+    };
+    // From a page over the split, as Running servers is: b's own connection
+    // is told, though b is not on screen yet.
+    let (controller, mut told_b, _views) = wks_native::controller::Controller::test_channels();
+    b.update(&mut f.visual, |this, _| this.controller = controller);
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.show_screen(Screen::Servers, win, cx)));
+    f.settle();
+    open(&mut f, "b");
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    assert!(showing(&f, &b) && !showing(&f, &window));
+    use wks_native::browser::Command as B;
+    let sent = effects(&mut told_b);
+    assert!(
+        { sent.iter() }
+            .any(|c| matches!(c, Command::Browser(B::Navigate { session, .. }) if session == "b"))
+    );
+    open(&mut f, "d");
+    f.show_view(&window, four("d"));
+    assert!(showing(&f, &window) && !showing(&f, &b));
+    window.read_with(&f.visual, |this, _| {
+        assert_eq!(this.browser_session(), "d");
+    });
+}
+
+/// Unsaved edits keep the place from a page of their own chat, and then the
+/// agent's browser is not sent anywhere unseen.
+#[gpui::test]
+fn a_page_behind_unsaved_edits_is_not_opened(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    open_file(&mut f, &window, "a");
+    let at = bounds_of(&mut f.visual, "file-viewer-panel").center();
+    f.visual.simulate_click(at, gpui::Modifiers::default());
+    f.visual.simulate_input("X");
+    f.visual.run_until_parked();
+    let opened = |f: &mut Fixture| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.open_in_session_browser("a".into(), "http://localhost:4000/", win, cx)
+            })
+        });
+        f.settle();
+        window.read_with(&f.visual, |this, _| this.browser_showing())
+    };
+    let sent = |f: &mut Fixture| {
+        let sent = effects(&mut f.commands).into_iter();
+        sent.filter(|c| {
+            matches!(
+                c,
+                Command::Browser(wks_native::browser::Command::Navigate { .. })
+            )
+        })
+        .count()
+    };
+    assert!(!opened(&mut f) && has_file(&f, &window));
+    assert_eq!(sent(&mut f), 0);
+    click(&mut f.visual, "file-viewer-prompt-discard");
+    settle(&mut f.visual);
+    f.settle();
+    assert!(opened(&mut f));
+    assert_eq!(sent(&mut f), 1);
+}

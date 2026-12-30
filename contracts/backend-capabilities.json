@@ -940,7 +940,7 @@
     },
     "moves.look": {
       "authority": "agents.dispatchPrepare",
-      "reason": "Rust: look at the session a move would start from: sessionId only selects a session row this hub has; refused unless it is idle, has no children and is not a manager. Reads its folder through git and answers the launch facts, counts and names of what would stay behind. Changes nothing. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
+      "reason": "Rust: look at the session a move would start from: sessionId only selects a session row this hub has; refused unless it is idle, has no children and is not a manager. Reads its folder through git and answers the launch facts, counts and names of what would stay behind; with have, a list of commit ids each parsed as hexadecimal and looked up as an object before git is told of it, it only answers whether the work can be built on one of them. Changes nothing. Only a linked hub with Full control may call it; view and triage links, plugins and an agent's own credential are refused."
     },
     "moves.brief": {
       "authority": "agents.dispatchPrepare",

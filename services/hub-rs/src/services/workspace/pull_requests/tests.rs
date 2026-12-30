@@ -1,12 +1,13 @@
 //! Both providers against a local stand-in for their APIs, and detection
 //! against a real repository.
 use super::{
-    Service,
+    ProjectGit, Service,
     links::Links,
     model::{CheckState, Decision, Mergeable, State},
     project_git,
     remote::Kind,
 };
+use crate::services::{platform::paths, shell::config::Config};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -560,6 +561,147 @@ async fn detection_reads_remotes_branch_and_project_choice() {
     }
     .wire();
     assert_eq!(wire["candidates"], json!(["github", "azure-devops"]));
+}
+
+#[test]
+fn a_resolved_windows_path_is_in_its_project() {
+    let config = json!({"projects": {
+        r"C:\work\app": {"git": {"provider": "github"}},
+        r"\\host\share\app": {"git": {"provider": "gitlab"}},
+    }});
+    for (folder, provider) in [
+        (r"\\?\C:\work\app", Some(Kind::Github)),
+        (r"\\?\C:\work\app\web", Some(Kind::Github)),
+        (r"\\?\UNC\host\share\app\web", Some(Kind::Gitlab)),
+        (r"\\?\C:\work\apple", None),
+    ] {
+        let found = project_git(&config, std::path::Path::new(folder));
+        assert_eq!(found.provider, provider, "{folder}");
+    }
+}
+
+/// "Automatic" is saved as nothing, and holds for a repository in a folder
+/// that has a choice, in its worktrees too.
+#[tokio::test]
+async fn a_repository_left_on_automatic_takes_no_choice_from_above() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let key = |path: &str| paths::git_argument(&root.join(path)).unwrap();
+    let repo = root.join("group/app");
+    std::fs::create_dir_all(repo.join("web")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let url = "https://github.com/me/app.git";
+    git(&repo, &["remote", "add", "origin", url]);
+    let tree = key("group/tree");
+    git(&repo, &["worktree", "add", "-q", "-b", "wks/1", &tree]);
+    let config = root.join("config.yaml");
+    let projects = json!({"projects": {
+        key("group"): {"git": {"provider": "azure-devops"}},
+        key("group/app"): {"lastOpened": 1},
+        key("group/app/web"): {"lastOpened": 2},
+    }});
+    std::fs::write(&config, projects.to_string()).unwrap();
+    let config = Arc::new(Config::open(config));
+    let service = Service::new(config, None, Arc::new(Links::memory()), None);
+    for folder in ["group/app", "group/app/web", "group/tree"] {
+        let found = service.detect(&root.join(folder)).await.unwrap();
+        assert_eq!(found.settings.provider, None, "{folder}");
+        assert_eq!(found.repo.unwrap().display(), "me/app", "{folder}");
+    }
+}
+
+/// Worktrees live outside the project's folder, and only the project's
+/// settings say that a GitHub Enterprise address is GitHub.
+#[tokio::test]
+async fn a_worktree_has_its_projects_git_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let at = |path: &str| root.join(path);
+    let key = |path: &str| paths::git_argument(&at(path)).unwrap();
+    let main = at("code/app");
+    std::fs::create_dir_all(main.join("web")).unwrap();
+    std::fs::write(main.join("web/index.html"), "").unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["config", "user.name", "Test"]);
+    git(&main, &["config", "user.email", "test@example.com"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "start"]);
+    for (name, repo) in [("origin", "me/app"), ("team", "team/app")] {
+        let url = format!("https://ghe.example.com/{repo}.git");
+        git(&main, &["remote", "add", name, &url]);
+    }
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "wks/1", &key("trees/1")],
+    );
+    for new in ["trees/1/new", "trees/1/web/new"] {
+        std::fs::create_dir(at(new)).unwrap();
+    }
+    std::fs::create_dir(at("code/app/docs")).unwrap();
+    let tree = key("code/app/.claude/3");
+    git(&main, &["worktree", "add", "-q", "-b", "wks/3", &tree]);
+    let tree = key("trees/2");
+    git(&main, &["worktree", "add", "-q", "-b", "wks/2", &tree]);
+    // A clone of the same server that no project covers.
+    let other = at("code/other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let url = "https://ghe.example.com/me/other.git";
+    git(&other, &["remote", "add", "origin", url]);
+
+    let config = root.join("config.yaml");
+    let projects = json!({"projects": {
+        key("code/app"): {"git": {"provider": "github", "remote": "team"}},
+        key("code/app/web"): {"git": {"provider": "github", "remote": "origin"}},
+        // The app notes where sessions were started, which chooses nothing.
+        key("code/app/docs"): {"lastOpened": 3},
+        key("trees"): {"lastOpened": 1},
+        key("trees/1"): {"lastOpened": 2},
+        // A worktree can have a choice of its own.
+        key("trees/2"): {"git": {"provider": "github", "remote": "origin"}},
+    }});
+    std::fs::write(&config, projects.to_string()).unwrap();
+    let config = Arc::new(Config::open(config));
+    let service = Service::new(config, None, Arc::new(Links::memory()), None);
+    for (folder, project, repo) in [
+        ("code/app", "code/app", "team/app"),
+        ("trees/1", "code/app", "team/app"),
+        ("trees/1/web", "code/app/web", "me/app"),
+        // Only this worktree has these folders.
+        ("trees/1/new", "code/app", "team/app"),
+        ("trees/1/web/new", "code/app/web", "me/app"),
+        ("trees/2", "trees/2", "me/app"),
+        ("code/app/docs", "code/app", "team/app"),
+        // A worktree inside the project's folder is no other place in it.
+        ("code/app/.claude/3", "code/app", "team/app"),
+        ("code/app/.claude/3/web", "code/app/web", "me/app"),
+    ] {
+        let found = service.detect(&at(folder)).await.unwrap();
+        assert_eq!(found.settings.provider, Some(Kind::Github), "{folder}");
+        assert_eq!(
+            found.settings.project.as_ref().map(ProjectPath::as_str),
+            Some(key(project).as_str()),
+            "{folder}"
+        );
+        assert_eq!(found.repo.unwrap().display(), repo, "{folder}");
+    }
+    let found = service.detect(&other).await.unwrap();
+    assert_eq!((found.settings.project, found.repo), (None, None));
+
+    // A folder that only says it is a worktree of the project is not one:
+    // its own files say where its remotes are.
+    let forged = at("forged");
+    std::fs::create_dir_all(forged.join("fake")).unwrap();
+    std::fs::write(forged.join(".git"), "gitdir: fake\n").unwrap();
+    std::fs::write(forged.join("fake/gitdir"), "../.git\n").unwrap();
+    for space in ["", " "] {
+        let common = format!("{space}{}\n", key("code/app/.git"));
+        std::fs::write(forged.join("fake/commondir"), common).unwrap();
+        assert_eq!(service.project_git(&forged), ProjectGit::default());
+    }
 }
 
 #[test]

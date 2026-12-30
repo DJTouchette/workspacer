@@ -38,7 +38,7 @@ pub use have::{have, known};
 pub use host::{Activity, Brief, Host, Launch, Session, Started, Told};
 pub(crate) use journal::Marks;
 use journal::Released;
-pub use pack::{Look, look, pack};
+pub use pack::{Look, builds_on, look, pack};
 pub use scan::{Fingerprint, fingerprint, traces};
 pub use unpack::{Unpacked, cleanup, discard, unpack};
 

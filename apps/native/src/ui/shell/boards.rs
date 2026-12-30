@@ -27,7 +27,7 @@ pub(in crate::ui) struct BoardsUi {
 }
 
 /// Pages one hub serves share the start of their address.
-fn same_place(a: &str, b: &str) -> bool {
+pub(in crate::ui) fn same_place(a: &str, b: &str) -> bool {
     let place = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
     place(a) == place(b)
 }
@@ -136,19 +136,7 @@ impl Workspace {
             }
             return;
         }
-        let on = self
-            .view
-            .browser
-            .browsers
-            .get(browser::OWN)
-            .and_then(|own| own.tabs.iter().find(|tab| tab.active))
-            .map(|tab| tab.url.as_str());
-        let go = match on {
-            Some(at) if !(at.is_empty() || at == "about:blank" || same_place(at, &url)) => {
-                browser::Go::NewTab(Some(url))
-            }
-            _ => browser::Go::Url(url),
-        };
+        let go = self.beside_open_page(browser::OWN, url);
         self.with_chat_in_use(window, cx, |chat, window, cx| {
             chat.show_own_browser(window, cx)
         });
