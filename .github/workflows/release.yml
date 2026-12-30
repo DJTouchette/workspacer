@@ -6,8 +6,8 @@ name: release
 # version tag (v*) everything is attached to a draft GitHub Release, along with
 # a standalone headless-server bundle (workspacer-server-<os>-<arch>) and a
 # claudemon-only bundle (workspacer-claudemon-<os>-<arch>) per platform; on
-# PRs that change the packaging, and on manual runs, it's a build smoke-test
-# that just uploads the artifacts.
+# PRs that change the packaging, and on manual runs of a branch, it's a build
+# smoke-test that just uploads the artifacts.
 # v0.170.0 was the last release with an Electron app; the app and its /app web
 # client have since been deleted from the repository.
 #

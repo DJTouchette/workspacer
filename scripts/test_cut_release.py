@@ -27,10 +27,19 @@ class CutReleaseTests(unittest.TestCase):
                 cut.check_context(event, ref, 'main', sha)
 
     def test_notes_must_all_be_under_the_version(self):
-        cut.check_notes('1.2.3', '- A note', False)
-        for section, unreleased in [('', False), ('- A note', True)]:
-            with self.subTest(section=section), self.assertRaises(cut.Refused):
-                cut.check_notes('1.2.3', section, unreleased)
+        good = '# Changelog\n\n## [1.2.3] - 2026-01-02\n\n- A note\n\n## [1.2.2] - 2026-01-01\n'
+        cut.check_notes('1.2.3', good, '- A note', False)
+        for changelog, section, waiting in [
+                (good, '', False), (good, '- A note', True),
+                ('## [Unreleased]\n' + good, '- A note', False),
+                ('## [1.2.3] - 2026-01-03\n\n- Newer\n\n' + good, '- Newer', False)]:
+            with self.subTest(changelog=changelog, waiting=waiting), self.assertRaises(cut.Refused):
+                cut.check_notes('1.2.3', changelog, section, waiting)
+
+    def test_a_rerun_after_main_moved_on_is_refused(self):
+        cut.check_newest('main', SHA, SHA)
+        with self.assertRaisesRegex(cut.Refused, 'moved on'):
+            cut.check_newest('main', 'b' * 40, SHA)
 
     def test_a_used_name_is_refused_and_a_longer_one_is_not_it(self):
         cut.check_unused('v1.2.3', [{'ref': 'refs/tags/v1.2.30'}], [{'tag_name': 'v1.2.2'}])
@@ -59,7 +68,7 @@ class CutReleaseTests(unittest.TestCase):
         cut.start(lambda path, body=None, method=None: calls.append((path, body, method)), 'v1.2.3', SHA)
         self.assertEqual(calls, [
             ('git/refs', {'ref': 'refs/tags/v1.2.3', 'sha': SHA}, None),
-            ('actions/workflows/release.yml/dispatches', {'ref': 'v1.2.3'}, None)])
+            ('actions/workflows/release.yml/dispatches', {'ref': 'refs/tags/v1.2.3'}, None)])
 
     def test_a_build_that_does_not_start_leaves_no_tag(self):
         calls = []
@@ -67,10 +76,31 @@ class CutReleaseTests(unittest.TestCase):
         def api(path, body=None, method=None):
             calls.append((method, path))
             if path.endswith('dispatches'):
-                raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 403')
+                raise subprocess.CalledProcessError(1, 'gh', stderr='gh: Not allowed (HTTP 403)')
         with self.assertRaisesRegex(cut.Refused, 'HTTP 403'):
             cut.start(api, 'v1.2.3', SHA)
         self.assertEqual(calls[-1], ('DELETE', 'git/refs/tags/v1.2.3'))
+
+    def test_a_tag_whose_build_may_be_running_stays(self):
+        for error in (subprocess.TimeoutExpired('gh', 60),
+                      subprocess.CalledProcessError(1, 'gh', stderr='gh: Bad gateway (HTTP 502)')):
+            calls = []
+
+            def api(path, body=None, method=None):
+                calls.append(path)
+                if path.endswith('dispatches'):
+                    raise error
+            with self.subTest(error=error), self.assertRaisesRegex(cut.Refused, 'not clear'):
+                cut.start(api, 'v1.2.3', SHA)
+            self.assertEqual(len(calls), 2)
+
+    def test_a_tag_that_cannot_be_removed_is_named_with_the_first_error(self):
+        def api(path, body=None, method=None):
+            if path != 'git/refs':
+                code = 'HTTP 500' if method == 'DELETE' else 'HTTP 403'
+                raise subprocess.CalledProcessError(1, 'gh', stderr=f'gh: No ({code})')
+        with self.assertRaisesRegex(cut.Refused, 'could not be removed.*HTTP 403'):
+            cut.start(api, 'v1.2.3', SHA)
 
     def test_a_tag_that_cannot_be_made_starts_no_build_and_deletes_nothing(self):
         calls = []

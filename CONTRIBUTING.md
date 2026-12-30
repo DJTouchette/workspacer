@@ -238,14 +238,17 @@ page.
    does not cover them.
 2. **Fold the notes** with `node scripts/changelog-section.mjs --fold`, read the
    `[Unreleased]` section of `CHANGELOG.md` through, then promote it by
-   renaming the heading to `## [X.Y.Z] - YYYY-MM-DD`. Do **not** leave an
+   renaming the heading to `## [X.Y.Z] - YYYY-MM-DD`. If that version already has
+   a section, because it was prepared before and not released, join the two: only
+   the first would reach the release page. Do **not** leave an
    empty `[Unreleased]` behind. Start the next one when the first entry exists, directly below
    the file's prose header.
 3. **Bump `VERSION`** to `X.Y.Z`, run `make check-version`, and commit it with
    the CHANGELOG edit.
 4. **Start the build:** on github.com, open **Actions → Cut release**, press
    **Run workflow** and keep `main`. It tags `main`'s newest commit as `vX.Y.Z`
-   and starts `release.yml` on that tag. It refuses, and says why, unless
+   and starts `release.yml` on that tag. Merge nothing else until it has: a new
+   commit needs its own green checks. It refuses, and says why, unless
    `ci` and `native-client` are green on that commit, every note is in the
    version's section and the tag is new. Do not make the tag on the Releases
    page: that publishes a release before its files exist. By hand, the same is
@@ -296,8 +299,9 @@ gh workflow run release.yml -f nightly=true
 ```
 
 or use **Actions → release → Run workflow** and tick `nightly`. A plain
-`workflow_dispatch` **without** `nightly=true` is only a build smoke-test: it
-uploads artifacts and publishes nothing.
+`workflow_dispatch` of a branch **without** `nightly=true` is only a build
+smoke-test: it uploads artifacts and publishes nothing. On a `v*` tag it builds
+that tag's draft release, as pushing the tag does.
 
 Nightly is a prerelease on the fixed `nightly` tag, rolled publish-last so a
 failed build leaves yesterday's nightly live. A native nightly build (its
