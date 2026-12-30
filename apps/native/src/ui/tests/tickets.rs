@@ -164,6 +164,22 @@ fn my_tickets_open_into_details_and_go_to_the_agent(cx: &mut TestAppContext) {
     assert_eq!(screen, Screen::Conversation);
 }
 
+/// An issue on GitHub says so where the agent and the user read it.
+#[test]
+fn a_github_issue_names_github() {
+    let mut issue = summary("acme/web#12", "Login fails on Safari");
+    issue["provider"] = json!("github");
+    issue["url"] = json!("https://github.com/acme/web/issues/12");
+    issue["description"] = json!("Steps");
+    let ticket = wks_native::workspace::tickets::Ticket::parse(&issue).unwrap();
+    let brief = crate::ui::workspace::tickets::ticket_brief(&ticket);
+    assert!(brief.contains("quoted from GitHub"), "{brief}");
+    assert!(
+        brief.contains("https://github.com/acme/web/issues/12"),
+        "{brief}"
+    );
+}
+
 /// Jira is set up but signed out, GitLab works: its issues show, under their
 /// own names and the reason the others are missing.
 #[gpui::test]
@@ -419,6 +435,46 @@ fn a_connection_without_tickets_says_so(cx: &mut TestAppContext) {
     refresh(&mut visual);
     assert!(visual.debug_bounds("tickets-unavailable").is_some());
     assert!(visual.debug_bounds("tickets-setup").is_none());
+}
+
+/// On GitHub `acme/web#12` may be a pull request: what cannot be read as a
+/// ticket still opens there.
+#[gpui::test]
+fn a_ticket_that_cannot_be_read_still_opens_on_its_tracker(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_feature(Screen::Tickets, window, cx);
+        })
+    });
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        json!([{"id": "github", "label": "GitHub", "site": "https://github.com",
+            "projects": ["acme/web"], "available": true, "signedIn": true,
+            "transport": "gh", "user": "dana"}]),
+    );
+    for (key, opens) in [("acme/web#12", true), ("other/app#1", false)] {
+        workspace.update(&mut visual, |this, cx| {
+            this.tickets.selected = Some(key.into());
+            cx.notify();
+        });
+        let request = WorkspaceRequest::Ticket { key: key.into() };
+        request_failed(
+            &workspace,
+            &mut visual,
+            ContextRequest::Workspace(request),
+            20 + u64::from(!opens),
+            "GitHub has no ticket",
+        );
+        visual.update(|window, _| window.clear_debug_bounds());
+        refresh(&mut visual);
+        let button = visual.debug_bounds("ticket-open-unread");
+        assert_eq!(button.is_some(), opens, "{key}");
+    }
 }
 
 fn request_failed(

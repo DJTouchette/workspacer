@@ -1,4 +1,4 @@
-//! Tickets from the hub's issue trackers (Jira, GitLab, Gitea): the list assigned to the
+//! Tickets from the hub's issue trackers (Jira, GitHub, GitLab, Gitea): the list assigned to the
 //! user (`tickets.mine`), one ticket's details (`tickets.get`), the tracker's
 //! status (`tickets.providers`) and attachments (`tickets.attachment`), as
 //! the Tickets page shows them.
@@ -39,6 +39,7 @@ pub fn tracker_label(id: &str) -> &'static str {
     match id {
         "gitlab" => "GitLab",
         "gitea" => "Gitea",
+        "github" => "GitHub",
         _ => "Jira",
     }
 }
@@ -48,6 +49,7 @@ pub fn open_label(tracker: &str) -> &'static str {
     match tracker {
         "GitLab" => "Open in GitLab",
         "Gitea" => "Open in Gitea",
+        "GitHub" => "Open in GitHub",
         _ => "Open in Jira",
     }
 }
@@ -55,7 +57,7 @@ pub fn open_label(tracker: &str) -> &'static str {
 /// One ticket as a list row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// The tracker it is on: `jira`, `gitlab` or `gitea`.
+    /// The tracker it is on: `jira`, `gitlab`, `gitea` or `github`.
     pub provider: String,
     /// `PROJ-123`, or `owner/repo#12`.
     pub key: String,
@@ -253,7 +255,7 @@ impl Ticket {
 /// `tickets.providers`: how the hub reaches the tracker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tracker {
-    /// `jira`, `gitlab` or `gitea`.
+    /// `jira`, `gitlab`, `gitea` or `github`.
     pub id: String,
     pub label: String,
     /// The tracker's site, when configured.
@@ -325,7 +327,7 @@ impl Trackers {
         self.0.iter().find(|t| t.available && t.signed_in)
     }
 
-    /// The tracker a ticket or project is on: a GitLab or Gitea repository is
+    /// The tracker a ticket or project is on: a repository is
     /// one its settings list, anything else is Jira's.
     pub fn of(&self, key: &str) -> Option<&Tracker> {
         let project = project_of(key);
@@ -335,7 +337,7 @@ impl Trackers {
         }
         self.0
             .iter()
-            .find(|t| !matches!(t.id.as_str(), "gitlab" | "gitea"))
+            .find(|t| !matches!(t.id.as_str(), "gitlab" | "gitea" | "github"))
     }
 
     /// The page of the ticket `key` on its tracker, when the site is known.
@@ -668,6 +670,7 @@ mod tests {
         let trackers = Trackers::parse(&serde_json::json!([
             {"id": "gitlab", "site": "https://git.test", "projects": ["team/sub/app"]},
             {"id": "gitea", "site": "https://tea.test/", "projects": ["me/app"]},
+            {"id": "github", "site": "https://github.com", "projects": ["acme/web"]},
             {"id": "jira", "site": "https://acme.atlassian.net", "projects": ["PROJ"]},
         ]))
         .unwrap();
@@ -678,6 +681,7 @@ mod tests {
                 "https://git.test/Team/sub/app/-/issues/12",
             ),
             ("me/app#3", "https://tea.test/me/app/issues/3"),
+            ("acme/web#4", "https://github.com/acme/web/issues/4"),
             ("OPS-7", "https://acme.atlassian.net/browse/OPS-7"),
         ] {
             assert_eq!(page(key).as_deref(), Some(url));
@@ -686,6 +690,11 @@ mod tests {
         assert_eq!(project_of("my-team/app#1"), "my-team/app");
         assert_eq!(project_of("A_B-12"), "A_B");
         assert_eq!(trackers.of("me/app").unwrap().id, "gitea");
+        for tracker in &trackers.0 {
+            let label = tracker_label(&tracker.id);
+            assert_eq!(open_label(label), format!("Open in {label}"));
+            assert_eq!(label.to_lowercase(), tracker.id);
+        }
     }
 
     #[test]

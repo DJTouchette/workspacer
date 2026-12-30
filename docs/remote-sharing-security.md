@@ -193,7 +193,7 @@ level each one gave. It cannot take the keys away and use them later. Pair a
 page you open from a machine you trust, and give a lower level where that is
 enough. Revoking the phone on one machine does not touch the others.
 
-**Ticket changes.** Approving what agents propose to change in Jira is one of
+**Ticket changes.** Approving what agents propose to change in Jira or an issue tracker is one of
 two owner decisions a device can be given. `remote.setTicketApprovals {id, enabled}`
 (owner only; Settings → Remote → Paired devices) sets it on one device session
 of operator scope; every device starts without it. The broker reads the stored

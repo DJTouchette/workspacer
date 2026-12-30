@@ -22,7 +22,10 @@ use super::{
     write::{Effect, Outcome, Prepared, Write, no_such_move, rejected, unread},
 };
 use crate::services::workspace::{
-    pull_requests::remote::{Kind, encode},
+    pull_requests::{
+        credentials::install_hint,
+        remote::{Kind, encode},
+    },
     servers::{self, Server},
 };
 use anyhow::{Result, anyhow, bail};
@@ -41,7 +44,7 @@ const CLOSE: &str = "1";
 const REOPEN: &str = "2";
 /// The only type of ticket there is.
 const ISSUE: &str = "1";
-const ASSIGNEE: &str = "assignee";
+pub(super) const ASSIGNEE: &str = "assignee";
 
 /// `tickets.<tracker>` with the server it is on.
 #[derive(Clone, Debug, Default)]
@@ -55,15 +58,48 @@ pub(crate) struct Settings {
 
 pub(super) fn kind(on: TrackerId) -> Kind {
     match on {
+        TrackerId::Github => Kind::Github,
         TrackerId::Gitlab => Kind::Gitlab,
         _ => Kind::Gitea,
     }
 }
 
+/// Where `on` is: GitHub's site is `tickets.github.site`, which only GitHub
+/// Enterprise needs, and `gh` holds the sign-in; the others' is in
+/// `gitServers`.
+fn server(config: &Value, on: TrackerId, home: Option<&Path>) -> Result<Option<Server>> {
+    if on != TrackerId::Github {
+        return servers::read(config, kind(on), home);
+    }
+    let setting = on.site_setting();
+    let site = match config["tickets"]["github"]["site"].as_str().map(str::trim) {
+        None | Some("") => "https://github.com".to_owned(),
+        Some(site) => servers::site_url(site, setting)?,
+    };
+    let host = site.strip_prefix("https://").unwrap_or(&site).to_owned();
+    if host.trim_start_matches("http://").contains('/') {
+        bail!("{setting} must be the server's root, like https://github.acme.com");
+    }
+    let host = match host.as_str() {
+        "www.github.com" | "api.github.com" => "github.com".to_owned(),
+        _ => host,
+    };
+    Ok(Some(Server {
+        kind: Kind::Github,
+        host,
+        token_file: None,
+    }))
+}
+
+/// How to sign in to `on`.
+pub(super) fn hint(on: TrackerId) -> String {
+    install_hint(kind(on))
+}
+
 impl Settings {
     pub(crate) fn read(config: &Value, on: TrackerId, home: Option<&Path>) -> Self {
         let mut settings = Self::default();
-        match servers::read(config, kind(on), home) {
+        match server(config, on, home) {
             Ok(server) => settings.server = server,
             Err(error) => settings.problems.push(error.to_string()),
         }
@@ -193,10 +229,7 @@ impl Forge {
     }
 
     fn no_repository(&self, project: &str) -> String {
-        format!(
-            "{} has no repository {project}, or you cannot see it",
-            self.on.label()
-        )
+        no_repository(self.on, project)
     }
 
     fn login(&self, user: &Value) -> String {
@@ -453,34 +486,75 @@ impl Forge {
 
     /// Who a new issue is assigned to: its form's one field.
     async fn assignee(&self, answers: &Answers) -> Result<Option<Value>, Outcome> {
-        if let Some(unknown) = answers.keys().find(|id| *id != ASSIGNEE) {
-            let name = self.on.label();
-            return Err(rejected(format!(
-                "{name} does not take the field {unknown} here"
-            )));
+        if !assigned_to_me(self.on, answers)? {
+            return Ok(None);
         }
-        let answer = match answers.get(ASSIGNEE) {
-            None => "",
-            Some(FieldAnswer::Text(text)) => text.trim(),
-            Some(FieldAnswer::List(_)) => "?",
-        };
-        match answer {
-            "" | "unassigned" => Ok(None),
-            "me" => self
-                .me()
-                .await
-                .map(Some)
-                .map_err(|error| unread(self.on, error)),
-            _ => Err(rejected("Assignee: must be me or unassigned")),
-        }
+        let me = self.me().await;
+        me.map(Some).map_err(|error| unread(self.on, error))
     }
+}
+
+pub(super) fn no_repository(on: TrackerId, project: &str) -> String {
+    format!(
+        "{} has no repository {project}, or you cannot see it",
+        on.label()
+    )
+}
+
+pub(super) fn no_field(on: TrackerId, field: &str) -> Outcome {
+    rejected(format!(
+        "{} does not take the field {field} here",
+        on.label()
+    ))
+}
+
+/// Whether a new issue is to be the user's own: its form's one field.
+pub(super) fn assigned_to_me(on: TrackerId, answers: &Answers) -> Result<bool, Outcome> {
+    if let Some(unknown) = answers.keys().find(|id| *id != ASSIGNEE) {
+        return Err(no_field(on, unknown));
+    }
+    let answer = match answers.get(ASSIGNEE) {
+        None => "",
+        Some(FieldAnswer::Text(text)) => text.trim(),
+        Some(FieldAnswer::List(_)) => "?",
+    };
+    match answer {
+        "" | "unassigned" => Ok(false),
+        "me" => Ok(true),
+        _ => Err(rejected("Assignee: must be me or unassigned")),
+    }
+}
+
+/// The listed repositories whose name has `query` in it.
+pub(super) fn listed(on: TrackerId, projects: &[String], query: &str) -> Vec<Project> {
+    let needle = query.to_lowercase();
+    projects
+        .iter()
+        .filter(|project| project.to_lowercase().contains(&needle))
+        .map(|project| Project {
+            key: project.clone(),
+            name: format!("{} issues", on.label()),
+        })
+        .collect()
+}
+
+/// The type `wanted` (an id or a name) names, of the one there is.
+pub(super) fn only_type(project: &str, wanted: &str) -> Result<IssueType> {
+    let only = issue_type();
+    if wanted != only.id && !wanted.eq_ignore_ascii_case(&only.name) {
+        bail!(
+            "{project} has no ticket type `{wanted}`; it has {}",
+            only.name
+        );
+    }
+    Ok(only)
 }
 
 fn message(body: &str) -> String {
     crate::services::workspace::pull_requests::http::message(body)
 }
 
-fn text(value: &Value, key: &str) -> String {
+pub(super) fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
@@ -488,7 +562,7 @@ fn status(closed: bool) -> &'static str {
     if closed { "Closed" } else { "Open" }
 }
 
-fn category(closed: bool) -> StatusCategory {
+pub(super) fn category(closed: bool) -> StatusCategory {
     if closed {
         StatusCategory::Done
     } else {
@@ -496,7 +570,7 @@ fn category(closed: bool) -> StatusCategory {
     }
 }
 
-fn issue_type() -> IssueType {
+pub(super) fn issue_type() -> IssueType {
     IssueType {
         id: ISSUE.into(),
         name: "Issue".into(),
@@ -651,17 +725,7 @@ impl TicketProvider for Forge {
     }
 
     async fn projects(&self, query: &str) -> Result<(Vec<Project>, bool)> {
-        let needle = query.to_lowercase();
-        let projects = self
-            .projects
-            .iter()
-            .filter(|project| project.to_lowercase().contains(&needle))
-            .map(|project| Project {
-                key: project.clone(),
-                name: format!("{} issues", self.on.label()),
-            })
-            .collect();
-        Ok((projects, false))
+        Ok((listed(self.on, &self.projects, query), false))
     }
 
     async fn issue_types(&self, _: &str) -> Result<Vec<IssueType>> {
@@ -669,13 +733,7 @@ impl TicketProvider for Forge {
     }
 
     async fn create_form(&self, project: &str, wanted: &str) -> Result<CreateForm> {
-        let only = issue_type();
-        if wanted != only.id && !wanted.eq_ignore_ascii_case(&only.name) {
-            bail!(
-                "{project} has no ticket type `{wanted}`; it has {}",
-                only.name
-            );
-        }
+        let only = only_type(project, wanted)?;
         // Proves that it is there, before anything is written for it.
         if let Err(error) = self.read(&self.project_path(project), &[]).await {
             if error.is::<Missing>() {
@@ -786,10 +844,7 @@ impl TicketProvider for Forge {
                     return Err(no_such_move(self.on, key));
                 };
                 if let Some(field) = fields.keys().next() {
-                    return Err(rejected(format!(
-                        "{} does not take the field {field} here",
-                        self.on.label()
-                    )));
+                    return Err(no_field(self.on, field));
                 }
                 Ok(Prepared {
                     method: if self.gitlab() {
@@ -881,7 +936,7 @@ impl Forge {
     }
 }
 
-fn first(mut tickets: Vec<Summary>, more: bool, limit: usize) -> List {
+pub(super) fn first(mut tickets: Vec<Summary>, more: bool, limit: usize) -> List {
     let truncated = more || tickets.len() > limit;
     tickets.truncate(limit);
     List {
