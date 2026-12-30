@@ -161,6 +161,11 @@ pub(super) async fn probe(bus: &str, token: &str) -> Answer {
 fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
+/// Whether this command was started in a session, whatever installation it is
+/// told to use.
+pub(super) fn in_session() -> bool {
+    variable(SESSION_ID_ENV).is_some()
+}
 /// The session this command was started in. Naming another installation with
 /// `--config-dir` steps out of it.
 pub(super) fn current_session(args: &CommandLine) -> Option<String> {

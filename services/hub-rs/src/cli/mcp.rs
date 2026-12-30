@@ -271,16 +271,16 @@ impl Agents {
     fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Turn>> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    fn told(&self) -> std::sync::MutexGuard<'_, HashMap<String, Value>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
     /// Whether this caller already knows that `row`'s request waits for the
     /// user: then it is waited out, not reported again.
     fn knows(&self, row: &Value) -> bool {
-        let request = match &row["pendingRequestId"] {
-            Value::Null => row["browserAsk"]["id"].clone(),
-            id => id.clone(),
-        };
+        // Not every provider gives its requests ids, and some use one again.
+        let request = json!([row["pendingRequestId"], agents::wanted(row)]);
         let id = agents::id_of(row).to_owned();
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        !request.is_null() && told.insert(id, request.clone()) == Some(request)
+        self.told().insert(id, request.clone()) == Some(request)
     }
     /// Wait for the turn, telling the caller every so often that it goes on.
     /// A caller that gives up ends the waiting, never the agent.
@@ -299,7 +299,13 @@ impl Agents {
             let doing = match turn.look(&mut watch).await? {
                 Some(Outcome::NeedsYou(row)) if self.knows(&row) => "waits for the user",
                 Some(outcome) => break outcome,
-                None => "is working",
+                None => {
+                    if !turn.asks() {
+                        // Settled: the next one is news, even if it is alike.
+                        self.told().remove(&turn.id);
+                    }
+                    "is working"
+                }
             };
             if let Some(token) = &token
                 && sent.is_none_or(|at| at.elapsed() >= PROGRESS)
@@ -322,7 +328,12 @@ impl Agents {
         };
         watch.close();
         if !matches!(outcome, Outcome::NeedsYou(_)) {
-            self.asked().remove(&turn.id);
+            self.told().remove(&turn.id);
+            // Not one the caller has sent since.
+            let mut asked = self.asked();
+            if asked.get(&turn.id).is_some_and(|last| last.same(&turn)) {
+                asked.remove(&turn.id);
+            }
         }
         Ok(match outcome {
             Outcome::Finished => {
@@ -487,7 +498,7 @@ pub(super) async fn serve(args: &CommandLine) -> Result<i32> {
         command: super::Command::Mcp,
     };
     let agents = Agents {
-        inside: target::current_session(&args).is_some(),
+        inside: target::in_session(),
         args,
         asked: Mutex::default(),
         told: Mutex::default(),

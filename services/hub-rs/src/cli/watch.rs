@@ -430,6 +430,14 @@ impl Turn {
             ..Self::new(&self.id)
         }
     }
+    /// Whether `other` waits for the answer to the same message.
+    pub fn same(&self, other: &Self) -> bool {
+        self.id == other.id && self.message == other.message
+    }
+    /// Whether the last look found a request that waits for the user.
+    pub fn asks(&self) -> bool {
+        self.asked
+    }
     /// Wait for the answer to this message, not to one that got there first.
     pub fn to(mut self, text: &str, uuid: &str) -> Self {
         self.message = Some((text.to_owned(), uuid.to_owned()));
@@ -661,7 +669,8 @@ mod tests {
             .to("go", "u");
         let again = turn.again();
         assert_eq!((again.since, again.epoch), (Some(9), Some(7)));
-        assert_eq!(again.message, turn.message);
+        assert!(again.same(&turn));
+        assert!(!again.same(&Turn::new("a").to("go", "another")));
     }
     #[test]
     fn a_message_is_outstanding_until_its_receipt_settles() {

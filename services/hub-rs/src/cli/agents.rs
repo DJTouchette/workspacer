@@ -485,7 +485,9 @@ pub(super) fn wanted(row: &Value) -> String {
         );
     }
     let Some(questions) = row["pendingQuestions"].as_array() else {
-        return format!("  {}\n", asked_for(row));
+        let pending = &row["pendingApproval"];
+        let name = pending["toolName"].as_str().unwrap_or("a tool");
+        return format!("  {}\n", transcript::tool(name, &pending["toolInput"]));
     };
     let mut out = String::new();
     for question in questions {
@@ -614,13 +616,14 @@ pub(super) async fn run(
         return Err(stop(exit::USAGE, "--timeout goes with --wait or --follow"));
     }
     let message = prompt(&run.prompt, "prompt")?;
-    let deadline = deadline(run.timeout);
     let Asked {
         target,
         turn,
         short,
         about,
+        began,
     } = launch(args, run, &message, err).await?;
+    let deadline = run.timeout.map(|timeout| began + timeout);
     if run.follow {
         return follow(args, &target, turn, &short, None, false, deadline, out, err).await;
     }
@@ -642,6 +645,8 @@ pub(super) struct Asked {
     pub short: String,
     /// What `--json` says of the session.
     pub about: Value,
+    /// When there was a hub to ask: a time limit counts from here.
+    pub began: Instant,
 }
 /// Start an agent on `message`: every launch from the command line or from
 /// `workspacer mcp`. `err` is told what the user should know of it.
@@ -711,6 +716,7 @@ pub(super) async fn launch<W: Write + ?Sized>(
             "Using the desktop app's hub: the agent pauses when the app quits"
         )?;
     }
+    let began = Instant::now();
     let client = target.connect().await?;
     if let Some(profile) = &run.profile {
         params["profileId"] = find_profile(&client, profile).await?.into();
@@ -831,6 +837,7 @@ pub(super) async fn launch<W: Write + ?Sized>(
         target,
         short,
         about,
+        began,
     })
 }
 /// Where the agent works, as the hub is told it.
@@ -1199,6 +1206,7 @@ pub(super) async fn send(
         turn,
         short,
         about,
+        ..
     } = message(target, picked, &text, send.now, send.wait, err).await?;
     if send.wait {
         return finish(args, &target, turn, &short, deadline, about, out, err).await;
@@ -1220,6 +1228,7 @@ pub(super) async fn message<W: Write + ?Sized>(
     wait: bool,
     err: &mut W,
 ) -> Result<Asked> {
+    let began = Instant::now();
     let Picked { client, row, short } = picked;
     let id = id_of(&row).to_owned();
     if target.session.as_deref() == Some(&id) {
@@ -1277,6 +1286,7 @@ pub(super) async fn message<W: Write + ?Sized>(
         target,
         short,
         about,
+        began,
     })
 }
 
@@ -1498,7 +1508,7 @@ async fn settle(
 fn asked_for(row: &Value) -> String {
     let pending = &row["pendingApproval"];
     transcript::tool(
-        pending["toolName"].as_str().unwrap_or("a tool"),
+        pending["toolName"].as_str().unwrap_or("the request"),
         &pending["toolInput"],
     )
 }

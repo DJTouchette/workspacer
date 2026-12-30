@@ -72,9 +72,13 @@ about the others by their own rules.
 
 Sessions have `spawn_agent` and the rest from their hub, with its rules for children.
 There `workspacer mcp` offers no tools, so an agent has one way to start another, and
-the ones started from outside cannot use this server to start more. It knows by
-`WORKSPACER_SESSION_ID`, which the hub gives every session. A hub run with `--no-mcp`
-gives its sessions neither, so there the tools are offered.
+the ones started from outside cannot use this server to start more.
+
+It knows by `WORKSPACER_SESSION_ID`, which the hub gives every session. Codex passes a
+server only the variables its settings name, so there the entry needs
+`env_vars = ["WORKSPACER_SESSION_ID"]`; without it a session's Codex is offered the
+tools as if it were outside. A hub run with `--no-mcp` gives its sessions neither its
+own tools nor the variable, so there these tools are offered.
 
 ## How it is built
 

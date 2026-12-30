@@ -186,6 +186,31 @@ fn another_agent_is_a_tool() {
     let said = caller.says("wait", json!({"id":id}), "echo: slow three\n");
     assert!(!said.contains("news"), "{said}");
 
+    // The end of one wait does not forget what was sent during it.
+    let first = caller.begin("send", json!({"id":id,"message":"slow four"}));
+    std::thread::sleep(Duration::from_millis(500));
+    caller.says(
+        "send",
+        json!({"id":id,"message":"slow five","wait":false}),
+        "Sent to",
+    );
+    let (said, _) = caller.end(first);
+    assert!(said.starts_with("echo: slow four\n"), "{said}");
+    // Three at once cannot be told apart, so let this one be answered.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !caller
+        .call("read", json!({"id":id}))
+        .0
+        .contains("echo: slow five")
+    {
+        assert!(Instant::now() < deadline, "no answer");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    machine.cli(&["wait", &id]).is(0);
+    machine.cli(&["send", &id, "--wait", "news"]).is(0);
+    let said = caller.says("wait", json!({"id":id}), "echo: slow five\n");
+    assert!(!said.contains("news"), "{said}");
+
     // An approval is the user's: it is reported once, then waited out.
     let said = caller.says(
         "start",
@@ -241,8 +266,8 @@ fn another_agent_is_a_tool() {
     caller.leave();
     assert_eq!(machine.state("busy"), "working");
     let mut other = Caller::new(&machine, &[]);
-    other.says("read", json!({"id":id}), "echo: slow three");
-    other.says("wait", json!({"id":id}), "echo: slow three");
+    other.says("read", json!({"id":id}), "echo: news");
+    other.says("wait", json!({"id":id}), "echo: news");
     other.says("stop", json!({"id":"busy"}), "stopped");
     assert_eq!(machine.state("busy"), "ended");
     other.leave();
