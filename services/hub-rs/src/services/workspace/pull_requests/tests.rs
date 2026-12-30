@@ -1,7 +1,7 @@
 //! Both providers against a local stand-in for their APIs, and detection
 //! against a real repository.
 use super::{
-    Service,
+    ProjectGit, Service,
     links::Links,
     model::{CheckState, Decision, Mergeable, State},
     project_git,
@@ -604,7 +604,11 @@ async fn a_worktree_has_its_projects_git_settings() {
         &main,
         &["worktree", "add", "-q", "-b", "wks/1", &key("trees/1")],
     );
-    std::fs::create_dir(at("trees/1/new")).unwrap();
+    for new in ["trees/1/new", "trees/1/web/new"] {
+        std::fs::create_dir(at(new)).unwrap();
+    }
+    let tree = key("trees/2");
+    git(&main, &["worktree", "add", "-q", "-b", "wks/2", &tree]);
     // A clone of the same server that no project covers.
     let other = at("code/other");
     std::fs::create_dir_all(&other).unwrap();
@@ -616,6 +620,11 @@ async fn a_worktree_has_its_projects_git_settings() {
     let projects = json!({"projects": {
         key("code/app"): {"git": {"provider": "github", "remote": "team"}},
         key("code/app/web"): {"git": {"provider": "github", "remote": "origin"}},
+        // The app notes where sessions were started, which chooses nothing.
+        key("trees"): {"lastOpened": 1},
+        key("trees/1"): {"lastOpened": 2},
+        // A worktree can have a choice of its own.
+        key("trees/2"): {"git": {"provider": "github", "remote": "origin"}},
     }});
     std::fs::write(&config, projects.to_string()).unwrap();
     let config = Arc::new(Config::open(config));
@@ -624,8 +633,10 @@ async fn a_worktree_has_its_projects_git_settings() {
         ("code/app", "code/app", "team/app"),
         ("trees/1", "code/app", "team/app"),
         ("trees/1/web", "code/app/web", "me/app"),
-        // Only this worktree has the folder.
+        // Only this worktree has these folders.
         ("trees/1/new", "code/app", "team/app"),
+        ("trees/1/web/new", "code/app/web", "me/app"),
+        ("trees/2", "trees/2", "me/app"),
     ] {
         let found = service.detect(&at(folder)).await.unwrap();
         assert_eq!(found.settings.provider, Some(Kind::Github), "{folder}");
@@ -638,6 +649,18 @@ async fn a_worktree_has_its_projects_git_settings() {
     }
     let found = service.detect(&other).await.unwrap();
     assert_eq!((found.settings.project, found.repo), (None, None));
+
+    // A folder that only says it is a worktree of the project is not one:
+    // its own files say where its remotes are.
+    let forged = at("forged");
+    std::fs::create_dir_all(forged.join("fake")).unwrap();
+    std::fs::write(forged.join(".git"), "gitdir: fake\n").unwrap();
+    std::fs::write(forged.join("fake/gitdir"), "../.git\n").unwrap();
+    for space in ["", " "] {
+        let common = format!("{space}{}\n", key("code/app/.git"));
+        std::fs::write(forged.join("fake/commondir"), common).unwrap();
+        assert_eq!(service.project_git(&forged), ProjectGit::default());
+    }
 }
 
 #[test]

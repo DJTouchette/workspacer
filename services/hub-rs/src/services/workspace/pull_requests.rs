@@ -3,7 +3,7 @@
 //! The provider for a working directory comes from its project's `git`
 //! settings in config.yaml (`projects.<path>.git.provider`: `github`,
 //! `azure-devops`, `gitlab`, `gitea`, or absent for automatic; a worktree
-//! outside every project has its main checkout's) and otherwise from the git
+//! without any has its main checkout's) and otherwise from the git
 //! remote's host. Credentials come from the provider CLIs, and
 //! for GitLab and Gitea from `gitServers` (see `credentials`). Bus methods:
 //!
@@ -391,6 +391,12 @@ pub(crate) struct ProjectGit {
     pub remote: Option<String>,
 }
 
+impl ProjectGit {
+    fn chosen(&self) -> bool {
+        self.provider.is_some() || self.remote.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Detected {
     pub settings: ProjectGit,
@@ -575,18 +581,22 @@ impl Service {
     }
 
     /// The `git` settings of the project that contains `cwd` (the deepest
-    /// one, when projects nest). A linked worktree outside every project has
-    /// those of its repository's main checkout.
+    /// one, when projects nest). A linked worktree without any has those
+    /// of its repository's main checkout: that a session was started in a
+    /// folder makes it a project too, with nothing chosen.
     pub(crate) fn project_git(&self, cwd: &Path) -> ProjectGit {
         let Some(config) = &self.config else {
             return ProjectGit::default();
         };
         let config = config.get();
         let found = project_git(&config, cwd);
-        if found.project.is_some() {
+        if found.chosen() {
             return found;
         }
-        main_folder(cwd).map_or(found, |main| project_git(&config, &main))
+        main_folder(cwd)
+            .map(|main| project_git(&config, &main))
+            .filter(|main| main.chosen() || found.project.is_none())
+            .unwrap_or(found)
     }
 
     /// The repository a remote names. One on a configured server is that
@@ -1186,13 +1196,12 @@ fn cwd(cwd: &Option<ProjectPath>) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Where `cwd`, in a linked worktree, is in the main checkout. A folder only
-/// the worktree has counts as its top.
+/// Where `cwd`, in a linked worktree, would be in the main checkout, which
+/// may be on a branch without that folder.
 fn main_folder(cwd: &Path) -> Option<PathBuf> {
-    main_checkout(cwd).or_else(|| {
-        let (top, _) = linked_worktree(cwd).ok()??;
-        main_checkout(&top)
-    })
+    let (top, _) = linked_worktree(cwd).ok()??;
+    let inside = std::fs::canonicalize(cwd).ok()?;
+    Some(main_checkout(&top)?.join(inside.strip_prefix(&top).ok()?))
 }
 
 /// Reads `projects.<key>.git` for the project containing `cwd`.
