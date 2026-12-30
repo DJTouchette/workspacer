@@ -432,10 +432,21 @@ fn title_island_springs_into_notices_and_lets_go(cx: &mut TestAppContext) {
     show(&mut visual, "");
     assert_eq!(visual.debug_bounds("title-bar").unwrap(), capsule);
 
+    // The test holds the clock, so a slow machine sees the same frames.
+    let hold = |visual: &mut VisualTestContext, at: Option<std::time::Instant>| {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.hold_island_clock(at);
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+    };
     visual.update(|_, cx| workspace.update(cx, |this, _| this.settings.reduce_motion = false));
-    let then = std::time::Instant::now();
+    let start = std::time::Instant::now();
+    hold(&mut visual, Some(start));
     show(&mut visual, notice);
-    assert!(workspace.read_with(&visual, |this, _| this.island_moving_at(then)));
+    assert!(workspace.read_with(&visual, |this, _| this.island_moving()));
     // Half-way: the island is part-grown down and out about its center,
     // and the transcript is pushed by just that much.
     island(&mut visual, |this| this.freeze_island(0.5));
@@ -473,10 +484,13 @@ fn title_island_springs_into_notices_and_lets_go(cx: &mut TestAppContext) {
     // Dismissed: the words stay a moment as a ghost, holding the room
     // and no longer clickable; then the capsule is back exactly.
     let dismiss = visual.debug_bounds("dismiss-status-notice").unwrap();
-    let then = std::time::Instant::now();
     visual.simulate_click(dismiss.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(workspace.read_with(&visual, |this, _| this.island_moving_at(then)));
+    hold(
+        &mut visual,
+        Some(start + std::time::Duration::from_millis(40)),
+    );
+    assert!(workspace.read_with(&visual, |this, _| this.island_moving()));
     let leaving = visual.debug_bounds("title-island").unwrap();
     assert_eq!(
         leaving.size.height, snapped.size.height,
@@ -493,6 +507,7 @@ fn title_island_springs_into_notices_and_lets_go(cx: &mut TestAppContext) {
 
     // In real time it settles by itself and stops asking for frames.
     // (Once the slot moves on, the same words are news again.)
+    hold(&mut visual, None);
     show(&mut visual, "");
     show(&mut visual, notice);
     std::thread::sleep(std::time::Duration::from_millis(900));
