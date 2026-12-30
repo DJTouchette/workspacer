@@ -1,6 +1,7 @@
 //! Tickets from the user's issue trackers, as they signed in to them: Jira
 //! (`tickets.jira` in config.yaml, see `jira`) and the issues of repositories
-//! on GitLab and Gitea (`tickets.gitlab`, `tickets.gitea`, see `forge`).
+//! on GitHub (`tickets.github`, see `github`), GitLab and Gitea
+//! (`tickets.gitlab`, `tickets.gitea`, see `forge`).
 //! `tracker` is what they have in common, and how a key says which it is on.
 //! Bus methods:
 //!
@@ -39,6 +40,7 @@ pub(crate) mod adf;
 pub(crate) mod changes;
 mod forge;
 mod forms;
+mod github;
 pub(crate) mod jira;
 pub(crate) mod ledger;
 pub(crate) mod markdown;
@@ -48,12 +50,16 @@ pub(crate) mod tracker;
 pub(crate) mod write;
 
 use crate::runtime::params::lenient;
-use crate::services::workspace::servers;
+use crate::services::workspace::{
+    pull_requests::{credentials::Credentials, remote::Kind},
+    servers,
+};
 use crate::{Caller, Registrar};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use forge::Forge;
 use forms::Answers;
+use github::Github;
 use jira::{Jira, Settings, Transport};
 use ledger::Ledger;
 use model::{List, Summary};
@@ -70,6 +76,9 @@ const DEFAULT_LIMIT: usize = 50;
 /// the client waits 90 seconds for the whole answer.
 const REPOSITORIES_WITHIN: Duration = Duration::from_secs(40);
 
+/// The trackers whose tickets are the issues of repositories the user listed.
+const REPOSITORIES: [TrackerId; 3] = [TrackerId::Gitlab, TrackerId::Gitea, TrackerId::Github];
+
 pub(crate) struct Service {
     client: reqwest::Client,
     /// Sends writes (see [`write::client`]).
@@ -78,9 +87,17 @@ pub(crate) struct Service {
     pub(crate) ledger: Ledger,
     config: Option<Arc<crate::services::shell::config::Config>>,
     home: Option<PathBuf>,
+    /// GitHub's sign-in, shared with pull requests.
+    credentials: Arc<Credentials>,
     /// Tests: fixed settings and transport instead of config and this
     /// machine's environment.
     fixed: Option<(Settings, Arc<Transport>)>,
+}
+
+/// Whether `url` is a page of `site`.
+fn under(site: &str, url: &str) -> bool {
+    url.strip_prefix(site)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 impl Service {
@@ -88,6 +105,7 @@ impl Service {
         config: Arc<crate::services::shell::config::Config>,
         home: Option<PathBuf>,
         config_dir: &std::path::Path,
+        credentials: Arc<Credentials>,
     ) -> Self {
         Self {
             client: client(),
@@ -95,6 +113,7 @@ impl Service {
             ledger: Ledger::open(Some(config_dir.join("ticket-writes.json"))),
             config: Some(config),
             home,
+            credentials,
             fixed: None,
         }
     }
@@ -107,6 +126,7 @@ impl Service {
             ledger: Ledger::open(None),
             config: None,
             home: None,
+            credentials: Arc::new(Credentials::fixed(Default::default())),
             fixed: Some((settings, Arc::new(transport))),
         }
     }
@@ -127,22 +147,31 @@ impl Service {
 
     fn forge(&self, on: TrackerId) -> forge::Settings {
         let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
-        let mut settings = forge::Settings::read(&config, on, self.home.as_deref());
-        if on == TrackerId::Gitea && !settings.projects.is_empty() {
-            // A key does not say which server it is on: the first has it.
-            let gitlab = forge::Settings::read(&config, TrackerId::Gitlab, None);
+        self.forge_in(&config, on)
+    }
+
+    fn forge_in(&self, config: &Value, on: TrackerId) -> forge::Settings {
+        let mut settings = forge::Settings::read(config, on, self.home.as_deref());
+        // A key does not say which server it is on: the first has it.
+        for first in REPOSITORIES.into_iter().take_while(|first| *first != on) {
+            if settings.projects.is_empty() {
+                break;
+            }
+            let others = forge::Settings::read(config, first, None);
             settings.projects.retain(|project| {
-                let twice = gitlab.lists(project).is_some();
+                let twice = others.lists(project).is_some();
                 if twice {
                     settings.problems.push(format!(
-                        "tickets.gitea.projects: {project} is also in tickets.gitlab.projects, which it is read from"
+                        "tickets.{}.projects: {project} is also in tickets.{}.projects, which it is read from",
+                        on.id(),
+                        first.id()
                     ));
                 }
                 !twice
             });
         }
         if settings.server.is_none() && settings.problems.is_empty() {
-            settings.problems.push(servers::hint(forge::kind(on)));
+            settings.problems.push(forge::hint(on));
         }
         settings
     }
@@ -151,9 +180,9 @@ impl Service {
     /// settings (acli), so it is left out only for somebody who uses another
     /// and shows no sign of using it.
     fn trackers(&self) -> Vec<TrackerId> {
-        let mut found: Vec<TrackerId> = TrackerId::ALL
+        let mut found: Vec<TrackerId> = REPOSITORIES
             .into_iter()
-            .filter(|on| *on != TrackerId::Jira && !self.forge(*on).projects.is_empty())
+            .filter(|on| !self.forge(*on).projects.is_empty())
             .collect();
         if found.is_empty() || self.fixed.is_some() || self.uses_jira() {
             found.insert(0, TrackerId::Jira);
@@ -176,13 +205,13 @@ impl Service {
             Some((project, number)) => (project, format!("#{number}")),
             None => (subject, String::new()),
         };
-        for on in [TrackerId::Gitlab, TrackerId::Gitea] {
+        for on in REPOSITORIES {
             if let Some(known) = self.forge(on).lists(project) {
                 return Ok((on, format!("{known}{number}")));
             }
         }
         bail!(
-            "{project} is not one of the repositories whose issues are tickets here; the user can add it to tickets.gitlab.projects or tickets.gitea.projects"
+            "{project} is not one of the repositories whose issues are tickets here; the user can add it in Settings, or to tickets.github.projects (or tickets.gitlab, tickets.gitea) in config.yaml"
         )
     }
 
@@ -196,17 +225,42 @@ impl Service {
         key: &str,
         url: Option<&str>,
     ) -> Option<String> {
-        let on_site = |url: &str| {
-            site.is_none_or(|site| {
-                url.strip_prefix(site)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-        };
+        let on_site = |url: &str| site.is_none_or(|site| under(site, url));
         if on == TrackerId::Jira {
             return (!key.contains('/') && url.is_none_or(on_site)).then(|| key.to_owned());
         }
         let (found, key) = self.route(key).ok().filter(|_| key.contains('/'))?;
         (found == on && site.is_some() && url.is_some_and(on_site)).then_some(key)
+    }
+
+    /// For each ticket (key and web address) sessions have attached, whether
+    /// its changes are read at all: links to other people's issues are
+    /// attached too. Every session row asks, so the settings are read once.
+    pub(crate) fn follows(&self, tickets: &[(String, Option<String>)]) -> Vec<bool> {
+        let listed = |key: &str| key.contains('/');
+        let forges = if tickets.iter().any(|(key, _)| listed(key)) {
+            let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
+            REPOSITORIES
+                .map(|on| self.forge_in(&config, on))
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        tickets
+            .iter()
+            .map(|(key, url)| {
+                // Jira's keys are taken without a look at its settings.
+                if !listed(key) {
+                    return true;
+                }
+                let project = key.split_once('#').map_or(key.as_str(), |(p, _)| p);
+                let forge = forges.iter().find(|forge| forge.lists(project).is_some());
+                let site = forge.and_then(|forge| forge.site().ok());
+                site.zip(url.as_deref())
+                    .is_some_and(|(site, url)| under(&site, url))
+            })
+            .collect()
     }
 
     /// `write`, checked and spelled as its tracker does.
@@ -244,6 +298,19 @@ impl Service {
             .await?;
         }
         let settings = self.forge(on);
+        if on == TrackerId::Github {
+            let site = settings.site()?;
+            let host = settings.server.context("no server")?.host;
+            let auth = self.credentials.get(Kind::Github, &host).await?;
+            return Ok(Tracker::Github(Github {
+                client,
+                credentials: self.credentials.clone(),
+                host,
+                site,
+                projects: settings.projects,
+                auth: std::sync::Mutex::new(auth),
+            }));
+        }
         tokio::task::spawn_blocking(move || {
             let site = settings.site()?;
             let server = settings.server.as_ref().context("no server")?;
@@ -281,29 +348,38 @@ impl Service {
 
     /// `tickets.providers {servers: true}`, for Settings' test button: the
     /// GitLab and Gitea servers that are set up, whether or not their issues
-    /// are tickets, with the listed repositories that cannot be read among
-    /// the problems.
+    /// are tickets, and GitHub when some of its are, with the listed
+    /// repositories that cannot be read among the problems.
     async fn git_servers(&self, caller: &Caller) -> Result<Value> {
         if !write::owns(caller) {
             bail!("Only the server's owner can test its git servers.");
         }
         let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
         let set_up = |on: &TrackerId| {
-            let server = servers::read(&config, forge::kind(*on), self.home.as_deref());
+            let server = match on {
+                TrackerId::Github => Ok(None),
+                _ => servers::read(&config, forge::kind(*on), self.home.as_deref()),
+            };
             let projects = config["tickets"][on.id()]["projects"].as_array();
             !matches!(server, Ok(None)) || projects.is_some_and(|p| !p.is_empty())
         };
-        let entries = [TrackerId::Gitlab, TrackerId::Gitea]
+        let entries = REPOSITORIES
             .into_iter()
             .filter(set_up)
             .map(|on| async move {
                 let mut entry = self.provider(on, caller).await;
                 if entry["signedIn"] == true
-                    && let Ok(Tracker::Forge(server)) = self.tracker(on).await
+                    && let Ok(tracker) = self.tracker(on).await
                     && let Some(problems) = entry["problems"].as_array_mut()
                 {
                     // One slow server must not cost the answer about the other.
-                    let read = tokio::time::timeout(REPOSITORIES_WITHIN, server.unreadable());
+                    let read = tokio::time::timeout(REPOSITORIES_WITHIN, async {
+                        match &tracker {
+                            Tracker::Jira(_) => Vec::new(),
+                            Tracker::Forge(server) => server.unreadable().await,
+                            Tracker::Github(github) => github.unreadable().await,
+                        }
+                    });
                     let unreadable = read.await.unwrap_or_else(|_| {
                         vec![format!(
                             "{} took too long to say which repositories it can read",
@@ -334,7 +410,7 @@ impl Service {
                     settings.site().ok(),
                     settings.projects,
                     settings.problems,
-                    servers::hint(forge::kind(on)),
+                    forge::hint(on),
                 )
             }
         };
@@ -362,6 +438,7 @@ impl Service {
                 matches!(*jira.transport, Transport::Rest { .. }),
             ),
             Tracker::Forge(_) => ("token", false),
+            Tracker::Github(_) => ("gh", false),
         };
         value["transport"] = json!(transport);
         value["attachments"] = json!(attachments);
@@ -444,12 +521,13 @@ impl Service {
         if !several {
             return Ok(lists.pop().unwrap_or_default());
         }
+        // A tracker that answered may still miss some of its repositories.
+        let partly = lists.iter_mut().filter_map(|list| list.problem.take());
+        let mut unread: Vec<String> = partly.collect();
+        unread.extend(problems.iter().map(|error| format!("{error:#}")));
         let mut all = List {
             truncated: lists.iter().any(|list| list.truncated),
-            problem: (!problems.is_empty()).then(|| {
-                let problems: Vec<String> = problems.iter().map(|e| format!("{e:#}")).collect();
-                problems.join("; ")
-            }),
+            problem: (!unread.is_empty()).then(|| unread.join("; ")),
             tickets: lists.into_iter().flat_map(|list| list.tickets).collect(),
         };
         // A number's exact hits stay before what only starts with it.
@@ -841,7 +919,9 @@ fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
 }
 
 #[cfg(test)]
-mod forge_tests;
+pub(crate) mod forge_tests;
+#[cfg(test)]
+mod github_tests;
 #[cfg(test)]
 mod proposal_tests;
 #[cfg(test)]

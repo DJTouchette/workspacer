@@ -617,22 +617,7 @@ impl Workspace {
         if self.defer_terminal(agent) {
             return;
         }
-        self.set_terminal_palette(cx);
-        let controller = self.controller.clone();
-        let view = self
-            .terminal
-            .views
-            .entry(agent.to_owned())
-            .or_insert_with(|| cx.new(|cx| TerminalView::new(agent.to_owned(), controller, cx)))
-            .clone();
-        let (cols, rows) = {
-            let view = view.read(cx);
-            if view.sent.0 > 0 {
-                view.sent
-            } else {
-                (term::DEFAULT_COLS, term::DEFAULT_ROWS)
-            }
-        };
+        let (cols, rows) = self.terminal_grid(agent, cx);
         self.command(
             Command::Terminal(term::Command::Open {
                 agent: agent.to_owned(),
@@ -642,6 +627,49 @@ impl Workspace {
             }),
             cx,
         );
+    }
+
+    /// The size of the grid that shows the terminal `key`, made if there is
+    /// none yet.
+    fn terminal_grid(&mut self, key: &str, cx: &mut Context<Self>) -> (u16, u16) {
+        self.set_terminal_palette(cx);
+        let controller = self.controller.clone();
+        let view = self
+            .terminal
+            .views
+            .entry(key.to_owned())
+            .or_insert_with(|| cx.new(|cx| TerminalView::new(key.to_owned(), controller, cx)));
+        Some(view.read(cx).sent)
+            .filter(|sent| sent.0 > 0)
+            .unwrap_or((term::DEFAULT_COLS, term::DEFAULT_ROWS))
+    }
+
+    /// Run a project's saved command in a window of its own terminal, or
+    /// show the one it runs in.
+    pub(in crate::ui) fn run_project_command(
+        &mut self,
+        run: term::SavedRun,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = run.key();
+        let (cols, rows) = self.terminal_grid(&key, cx);
+        self.command(
+            Command::Terminal(term::Command::Run {
+                agent: key.clone(),
+                cols,
+                rows,
+            }),
+            cx,
+        );
+        if self.terminal_popped_out(&key)
+            && let Some((handle, _)) = &self.terminal.popout
+        {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        let title = format!("{} — {}", run.name, self.project_name(&run.project));
+        self.open_terminal_window(key, title, window, cx);
     }
 
     pub(in crate::ui) fn hide_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1341,6 +1369,17 @@ impl Workspace {
             );
         }
         self.start_terminal(&key, "", cx);
+        self.open_terminal_window(key, title, window, cx);
+    }
+
+    /// Give the started terminal `key` the terminal window.
+    fn open_terminal_window(
+        &mut self,
+        key: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(view) = self.terminal.views.get(key.as_str()).cloned() else {
             return;
         };
@@ -1361,13 +1400,13 @@ impl Workspace {
                     match opened {
                         Ok(handle) => ws.terminal.popout = Some((handle, key)),
                         Err(error) => {
-                            if term::setup_step(&key).is_some() {
+                            if term::sign_in_profile(&key).is_none() {
                                 ws.extras.notice = format!("Couldn’t open the window: {error}");
                             } else {
                                 ws.extras.profiles.sign_in_error =
                                     format!("Couldn’t open the sign-in window: {error}");
                             }
-                            ws.command(Command::Terminal(term::Command::Close { agent: key }), cx);
+                            ws.release_popped_terminal(key, cx);
                         }
                     }
                     cx.notify();
@@ -1461,7 +1500,7 @@ struct TerminalWindow {
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<TerminalPalette>().0;
-        let (status, cwd) = self
+        let (status, cwd, error) = self
             .workspace
             .upgrade()
             .and_then(|ws| {
@@ -1479,15 +1518,17 @@ impl Render for TerminalWindow {
                         Status::Exited if term::one_off(&self.agent) => {
                             "Finished — close this window"
                         }
+                        Status::Exited if term::SavedRun::of(&self.agent).is_some() => "Ended",
                         Status::Exited => "Shell exited — dock it to start a new one",
                         Status::Failed => "Unavailable",
                         Status::Starting | Status::Attaching => "Connecting…",
                         Status::Detached => "Detached",
                     },
                     t.cwd,
+                    t.error,
                 )
             })
-            .unwrap_or(("Connecting…", String::new()));
+            .unwrap_or(("Connecting…", String::new(), None));
         let id = window.window_handle().window_id();
         div()
             .id("terminal-window")
@@ -1534,37 +1575,49 @@ impl Render for TerminalWindow {
                             .text_color(rgb(p.muted))
                             .child(status),
                     )
-                    .when(!term::one_off(&self.agent), |d| {
-                        d.child(
-                            div()
-                                .id("terminal-window-dock")
-                                .debug_selector(|| "terminal-window-dock".into())
-                                .px_2()
-                                .py_1()
-                                .rounded(px(p.control_radius))
-                                .text_size(px(scale::META))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.selected)))
-                                .child("Dock under the chat")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let workspace = this.workspace.clone();
-                                    cx.defer(move |cx| {
-                                        let Some(workspace) = workspace.upgrade() else {
-                                            return;
-                                        };
-                                        let Some(main) = workspace.read(cx).main_window else {
-                                            return;
-                                        };
-                                        let _ = main.update(cx, |_, window, cx| {
-                                            workspace.update(cx, |ws, cx| {
-                                                ws.dock_terminal(id, window, cx)
-                                            })
+                    .when(
+                        !term::one_off(&self.agent) && term::SavedRun::of(&self.agent).is_none(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("terminal-window-dock")
+                                    .debug_selector(|| "terminal-window-dock".into())
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(p.control_radius))
+                                    .text_size(px(scale::META))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.selected)))
+                                    .child("Dock under the chat")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let workspace = this.workspace.clone();
+                                        cx.defer(move |cx| {
+                                            let Some(workspace) = workspace.upgrade() else {
+                                                return;
+                                            };
+                                            let Some(main) = workspace.read(cx).main_window else {
+                                                return;
+                                            };
+                                            let _ = main.update(cx, |_, window, cx| {
+                                                workspace.update(cx, |ws, cx| {
+                                                    ws.dock_terminal(id, window, cx)
+                                                })
+                                            });
                                         });
-                                    });
-                                })),
-                        )
-                    }),
+                                    })),
+                            )
+                        },
+                    ),
             )
+            .children(error.map(|error| {
+                div()
+                    .debug_selector(|| "terminal-window-error".into())
+                    .px_3()
+                    .py_1()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.warning))
+                    .child(error)
+            }))
             .child(
                 div()
                     .flex_1()
