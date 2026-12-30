@@ -414,3 +414,66 @@ fn a_new_connection_reads_the_review_again(cx: &mut TestAppContext) {
         ["branch diff 5dfbc77 src/new.rs src/old.rs false"]
     );
 }
+
+/// Changes left open while a phone or an agent works in its folder looks at
+/// it now and then, and reads the rest only when it has moved.
+#[gpui::test]
+fn changes_left_open_follow_what_others_do(cx: &mut TestAppContext) {
+    use crate::ui::workspace::review::watch::{BEHIND, EVERY};
+    let mut f = Fixture::open(cx, None);
+    f.workspace
+        .update(&mut f.visual, |this, _| this.demo = false);
+    f.status();
+    f.branch(None, 0);
+    f.reads();
+    let notice = |f: &mut Fixture| {
+        f.workspace
+            .update(&mut f.visual, |this, _| this.extras.notice.to_string())
+    };
+    f.workspace.update(&mut f.visual, |this, _| {
+        this.extras.notice = "Committed abc.".into();
+    });
+    let wait = |f: &mut Fixture, times: u32| {
+        for _ in 0..times {
+            f.visual.executor().advance_clock(EVERY);
+            f.visual.run_until_parked();
+        }
+    };
+
+    wait(&mut f, BEHIND);
+    assert!(f.reads().iter().any(|read| read == "status"));
+    f.status();
+    assert_eq!(f.reads(), Vec::<String>::new(), "nothing moved");
+    assert_eq!(notice(&mut f), "Committed abc.");
+
+    // Committed and pushed from the phone.
+    wait(&mut f, BEHIND);
+    assert!(f.reads().iter().all(|read| read == "status"));
+    f.answer(
+        WorkspaceRequest::Changes { cwd: CWD.into() },
+        serde_json::json!({"branch": "fix", "upstream": "origin/fix", "ahead": 0, "behind": 0,
+            "head": "def", "root": CWD, "files": []}),
+    );
+    assert_eq!(
+        f.reads(),
+        ["branch -"],
+        "what the branch changes is read again"
+    );
+    f.visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    f.visual.run_until_parked();
+    assert!(f.visual.debug_bounds("changes-refresh").is_some());
+    assert!(
+        f.visual.debug_bounds("review-stage-src/lib.rs").is_none(),
+        "the committed file is no longer listed"
+    );
+    assert_eq!(notice(&mut f), "Committed abc.");
+
+    // Not while something else is on screen.
+    f.show(Screen::Conversation);
+    f.reads();
+    wait(&mut f, BEHIND * 2);
+    assert!(!f.reads().iter().any(|read| read == "status"));
+}

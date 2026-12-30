@@ -20,6 +20,7 @@ mod comments;
 mod create_pr;
 pub(in crate::ui) mod gutter;
 mod stage_lines;
+pub(in crate::ui) mod watch;
 pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
 pub(in crate::ui) use comments::counted;
 #[cfg(test)]
@@ -79,6 +80,7 @@ pub(in crate::ui) struct ReviewUi {
     pub comments: comments::CommentsUi,
     /// Discards to take back, and whether the hub can change lines.
     pub lines: stage_lines::LinesUi,
+    watch: watch::Watch,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -99,6 +101,7 @@ pub(in crate::ui) struct ReviewUi {
     list_scroll: gpui::UniformListScrollHandle,
 }
 
+#[derive(PartialEq)]
 struct Status {
     cwd: String,
     root: String,
@@ -113,7 +116,7 @@ struct Status {
 }
 
 /// One row of `git status`, with its paths resolved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Change {
     path: String,
     old_path: Option<String>,
@@ -640,7 +643,7 @@ impl Workspace {
         let value = slot.value.clone().unwrap_or_default();
         let root = value.root.clone().unwrap_or_else(|| cwd.clone());
         let changes = Arc::new(review_changes_of(&value, &root));
-        self.review.status = Some(Status {
+        let status = Status {
             cwd: cwd.clone(),
             root: root.clone(),
             branch: value.branch.clone(),
@@ -650,7 +653,28 @@ impl Workspace {
             head: value.head.clone(),
             base: value.base.clone(),
             changes: changes.clone(),
-        });
+        };
+        let quiet = std::mem::take(&mut self.review.watch.quiet);
+        if quiet && self.review.status.as_ref() == Some(&status) {
+            return;
+        }
+        self.review.status = Some(status);
+        // What the user was told last is still about what they did.
+        let notice = quiet.then(|| self.extras.notice.clone());
+        self.show_changes(&cwd, &root, changes, cx);
+        if let Some(notice) = notice {
+            self.extras.notice = notice;
+            self.review_moved(&cwd, cx);
+        }
+    }
+
+    fn show_changes(
+        &mut self,
+        cwd: &str,
+        root: &str,
+        changes: Arc<Vec<Change>>,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_pr_proposal(cx);
         self.check_changed_comments();
         let keep = self
@@ -690,7 +714,7 @@ impl Workspace {
             None => self.review.selected = None,
         }
         if self.review.mode == Mode::Files {
-            self.explore(&root, cx);
+            self.explore(root, cx);
         }
     }
 
