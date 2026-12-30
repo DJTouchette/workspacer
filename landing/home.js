@@ -250,7 +250,7 @@
     rows.agents.after(child);
     var out = $('#child-out');
     out.innerHTML = '<div class="card strip pop"><span class="tile">' + $('.prov svg', rows.phone).outerHTML + '</span><span class="strip-main"><strong>Count the words</strong><span class="meta">Codex \u00b7 agents \u00b7 working</span></span></div>';
-    tally();
+    tally(); pill();
     if (!narrow.matches) { var l = $('#list'); l.scrollTop = Math.max(0, rows.agents.offsetTop - l.offsetTop - 60); }
     setTimeout(function () {
       var n = chapters.reduce(function (t, c) { return t + visible(c).trim().split(/\s+/).length; }, 0);
@@ -260,7 +260,7 @@
       out.innerHTML = '<div class="card wake pop"><div class="wake-top"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><div><p class="kind">Worker finished</p><strong>Count the words</strong></div><span class="tag green">Finished</span></div><p>' +
         n.toLocaleString('en') + ' words in ' + order.length + ' chapters. About ' + Math.round(n / 230) + ' minutes, if you read all of it.</p></div>';
       spawn.hidden = true;
-      tally();
+      tally(); pill();
     }, still.matches ? 900 : 3400);
   });
 
