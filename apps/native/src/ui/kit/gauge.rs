@@ -434,7 +434,7 @@ impl Workspace {
 
     #[cfg(test)]
     pub(in crate::ui) fn gauge_moving(&self) -> bool {
-        self.gauge_motion.moving(Instant::now())
+        self.gauge_motion.moving(self.island_motion.now())
     }
 
     /// Whether the last frame drew the capsule's hairline. (GPUI keeps an

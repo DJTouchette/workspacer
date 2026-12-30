@@ -1129,7 +1129,14 @@ fn context_hairline_springs_to_new_readings_and_snaps_across_chats(cx: &mut Test
     let (workspace, mut visual, _, _updates) = fixture(cx);
     show_view(&workspace, &mut visual, with_context("a", Some(30.)));
     assert!(!workspace.read_with(&visual, |this, _| this.gauge_moving()));
-    visual.update(|_, cx| workspace.update(cx, |this, _| this.settings.reduce_motion = false));
+    // The test holds the clock, so a slow machine sees the same frames and
+    // only a snap, not time passing, can bring the fill to rest.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, _| {
+            this.settings.reduce_motion = false;
+            this.hold_island_clock(Some(std::time::Instant::now()));
+        })
+    });
     show_view(&workspace, &mut visual, with_context("a", Some(60.)));
     assert!(workspace.read_with(&visual, |this, _| this.gauge_moving()));
     let mut other = with_context("b", None);
