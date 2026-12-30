@@ -741,7 +741,7 @@ impl Workspace {
                 row,
             ));
         }
-        let now = std::time::Instant::now();
+        let now = self.island_motion.now();
         let motion = !self.settings.reduce_motion;
         let (notices, mut elements): (Vec<Notice>, Vec<AnyElement>) = rows.into_iter().unzip();
         // A chat switch shows the other chat's notices where they belong.
@@ -902,7 +902,7 @@ impl Workspace {
                             .opacity(shown)
                             .child(content)
                             .child(measure(row_view, move |this: &mut Self, bounds, _| {
-                                let now = std::time::Instant::now();
+                                let now = this.island_motion.now();
                                 this.island_motion.measured(slot, bounds.size.height, now)
                             })),
                     )

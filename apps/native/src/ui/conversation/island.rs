@@ -278,6 +278,9 @@ pub(in crate::ui) struct IslandMotion {
     /// The conversation these rows belong to; another one starts at rest.
     chat: Option<u64>,
     motion: bool,
+    /// The moment tests hold every frame at, instead of the real clock.
+    #[cfg(test)]
+    held: Option<Instant>,
 }
 
 impl Default for IslandMotion {
@@ -288,11 +291,22 @@ impl Default for IslandMotion {
             glow: None,
             chat: None,
             motion: true,
+            #[cfg(test)]
+            held: None,
         }
     }
 }
 
 impl IslandMotion {
+    /// The moment to draw at.
+    pub(in crate::ui) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(held) = self.held {
+            return held;
+        }
+        Instant::now()
+    }
+
     /// Brings the rows in line with what the island shows now.
     pub(in crate::ui) fn sync(
         &mut self,
@@ -459,13 +473,13 @@ impl IslandMotion {
 
     #[cfg(test)]
     pub(in crate::ui) fn settle(&mut self) {
-        self.rest(Instant::now());
+        self.rest(self.now());
     }
 
     /// Holds every row and the island part-grown, for a frame mid-motion.
     #[cfg(test)]
     pub(in crate::ui) fn freeze(&mut self, presence: f32) {
-        let until = Instant::now() + Duration::from_secs(3600);
+        let until = self.now() + Duration::from_secs(3600);
         for row in &mut self.rows {
             row.presence.hold(presence, until);
         }
@@ -679,14 +693,18 @@ impl Workspace {
 
     #[cfg(test)]
     pub(in crate::ui) fn island_moving(&self) -> bool {
-        self.island_moving_at(Instant::now())
+        self.island_motion.moving(self.island_motion.now())
     }
 
-    /// Whether it moves at `then`. Drawing a window can take a slow machine
-    /// longer than the motion lasts.
+    /// Draws every frame at `at` until told otherwise (`None`: in real time
+    /// again). Drawing a window can take a slow machine longer than the
+    /// motion lasts.
+    /// Hold it only while the shape is still: part-grown, the capsule's
+    /// measured width can flip by half a pixel and redraw forever.
+    /// `freeze_island` can do the same at some values.
     #[cfg(test)]
-    pub(in crate::ui) fn island_moving_at(&self, then: Instant) -> bool {
-        self.island_motion.moving(then)
+    pub(in crate::ui) fn hold_island_clock(&mut self, at: Option<Instant>) {
+        self.island_motion.held = at;
     }
 
     #[cfg(test)]
