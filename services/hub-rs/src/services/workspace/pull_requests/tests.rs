@@ -607,6 +607,9 @@ async fn a_worktree_has_its_projects_git_settings() {
     for new in ["trees/1/new", "trees/1/web/new"] {
         std::fs::create_dir(at(new)).unwrap();
     }
+    std::fs::create_dir(at("code/app/docs")).unwrap();
+    let tree = key("code/app/.claude/3");
+    git(&main, &["worktree", "add", "-q", "-b", "wks/3", &tree]);
     let tree = key("trees/2");
     git(&main, &["worktree", "add", "-q", "-b", "wks/2", &tree]);
     // A clone of the same server that no project covers.
@@ -621,6 +624,7 @@ async fn a_worktree_has_its_projects_git_settings() {
         key("code/app"): {"git": {"provider": "github", "remote": "team"}},
         key("code/app/web"): {"git": {"provider": "github", "remote": "origin"}},
         // The app notes where sessions were started, which chooses nothing.
+        key("code/app/docs"): {"lastOpened": 3},
         key("trees"): {"lastOpened": 1},
         key("trees/1"): {"lastOpened": 2},
         // A worktree can have a choice of its own.
@@ -637,6 +641,10 @@ async fn a_worktree_has_its_projects_git_settings() {
         ("trees/1/new", "code/app", "team/app"),
         ("trees/1/web/new", "code/app/web", "me/app"),
         ("trees/2", "trees/2", "me/app"),
+        ("code/app/docs", "code/app", "team/app"),
+        // A worktree inside the project's folder is no other place in it.
+        ("code/app/.claude/3", "code/app", "team/app"),
+        ("code/app/.claude/3/web", "code/app/web", "me/app"),
     ] {
         let found = service.detect(&at(folder)).await.unwrap();
         assert_eq!(found.settings.provider, Some(Kind::Github), "{folder}");

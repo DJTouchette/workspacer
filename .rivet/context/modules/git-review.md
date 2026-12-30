@@ -460,9 +460,10 @@ request service or a ticket service.
   the project's. `Service::project_git` falls back to the main checkout
   (`worktrees::main_checkout`). Without that, a GitHub Enterprise remote in a
   worktree is not recognised as GitHub, and `git.remote` is ignored.
-- Being in a project says nothing: the app writes a bare `lastOpened` entry for
-  each folder a session is started in, worktrees and the home folder included. Only
-  an entry with a provider or a remote counts as the worktree's own choice.
+- The app writes a bare `lastOpened` entry for each folder a session is started
+  in, worktrees and the home folder included. Only an entry with a provider or a
+  remote counts, and the deepest of those wins. For a worktree, one on a folder
+  above it is not its own: the main checkout's comes first.
 - A resolved Windows folder starts with `\\?\` and a project's key does not:
   `project_git` compares both through `paths::plain_path`.
 
