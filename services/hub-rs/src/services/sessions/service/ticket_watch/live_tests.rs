@@ -30,7 +30,12 @@ async fn watch(live: Live, on: TrackerId) -> Result<()> {
         .as_u64()
         .unwrap();
     let key = format!("{}#{number}", live.project);
-    let service = Arc::new(Service::new(live.config("dj"), None, live.dir()));
+    let service = Arc::new(Service::new(
+        live.config("dj"),
+        None,
+        live.dir(),
+        crate::services::workspace::tickets::forge_tests::signed_in(""),
+    ));
     let references: Arc<SessionReferences> = Default::default();
     // As the user pastes it from the browser.
     let draft = Draft {

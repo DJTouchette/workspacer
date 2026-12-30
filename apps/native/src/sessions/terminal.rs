@@ -330,6 +330,13 @@ pub enum Command {
         cols: u16,
         rows: u16,
     },
+    /// Run a project's saved command in the terminal its key names ([`SavedRun`]).
+    /// One that still runs is shown; at its prompt it is typed again.
+    Run {
+        agent: String,
+        cols: u16,
+        rows: u16,
+    },
     /// Shells remembered from an earlier run of this client on this hub.
     Adopt(BTreeMap<String, String>),
     /// The window's list, after another of its chats changed it: the shell
@@ -423,6 +430,47 @@ pub fn one_off_params(
     params["cols"] = cols.into();
     params["rows"] = rows.into();
     Some((params, named))
+}
+
+/// A project's saved command and the folder it runs in: the key of the
+/// terminal it has to itself. Its shell belongs to the hub like an agent's:
+/// hiding or closing what shows it leaves it running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRun {
+    /// The project, or a worktree of it.
+    pub cwd: String,
+    pub project: String,
+    /// The command's name; the hub holds its text.
+    pub name: String,
+}
+
+const RUN_PREFIX: &str = "run:";
+
+impl SavedRun {
+    pub fn key(&self) -> String {
+        let parts = serde_json::json!([self.cwd, self.project, self.name]);
+        format!("{RUN_PREFIX}{parts}")
+    }
+
+    /// The command a terminal's key names; `None` for any other terminal.
+    pub fn of(key: &str) -> Option<Self> {
+        let (cwd, project, name) = serde_json::from_str(key.strip_prefix(RUN_PREFIX)?).ok()?;
+        Some(Self { cwd, project, name })
+    }
+
+    /// `terminals.run` parameters.
+    pub fn params(
+        &self,
+        (cols, rows): (u16, u16),
+        shell: &str,
+        restart: bool,
+    ) -> serde_json::Value {
+        let mut params = create_params(&self.cwd, cols, rows, shell);
+        params["project"] = self.project.as_str().into();
+        params["name"] = self.name.as_str().into();
+        params["restart"] = restart.into();
+        params
+    }
 }
 
 /// Where this client remembers each agent's shell on one hub, so a restart

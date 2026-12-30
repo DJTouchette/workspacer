@@ -271,6 +271,7 @@
     "sessions.windowsSandboxSetup",
     "terminals.create",
     "terminals.open",
+    "terminals.run",
     "tickets.approveProposal",
     "tickets.attachment",
     "tickets.comment",

@@ -309,8 +309,8 @@ pub(in crate::ui) struct Extras {
     pub jira_applied: Option<wks_native::shell::hub_settings::JiraSettings>,
     /// Settings' list of ACP agents and the form open on one of them.
     pub acp: crate::ui::shell::acp_agents::AcpUi,
-    /// The GitLab and Gitea forms, in the order of `GitServer::ALL`.
-    pub git_servers: [crate::ui::shell::git_servers::GitServerForm; 2],
+    /// The GitLab, Gitea and GitHub forms, in the order of `GitServer::ALL`.
+    pub git_servers: [crate::ui::shell::git_servers::GitServerForm; 3],
     /// Settings' "Assistant name" field (`agents.lookout.name`), and the
     /// hub's name last copied into it, so a status event never overwrites
     /// an edit in progress unless the name itself changed.

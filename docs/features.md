@@ -24,6 +24,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Access levels | Ask to approve (the default), Accept edits, Auto, Plan mode, Full access. Codex has the first and the last, and two of its own: Read only (asks before it changes a file or goes online) and Own folder only (never asks; changes files in its own folder and the temp folder, and the rest is refused, which the chat says). Copilot never asks for approval | Working |
 | Agents that start agents | `spawn_agent` starts a child on any provider above, in its own worktree if asked. The child sits under its parent, which is woken when it finishes, is blocked or is stopped | Working |
 | Isolated worktrees | A switch in New session, and `--worktree` on the command line. The project's setup commands run in the new worktree; set them in the folder's settings on the Projects page (`projects.<path>.worktreeSetup`). Workspacer never deletes a worktree or a branch | Partial (UI and wire tests only so far) |
+| Project commands | Commands you run often, such as a dev server, saved by name in a folder's settings on the Projects page and run there with a button (`scripts.<path>`). Each has a terminal of its own, which keeps running when its window closes. Never read from the repository, and only the hub's owner can change them | Working |
 | Continue with another provider | "Continue with Codex…" and "Continue with Claude…" start the other agent in the same folder from a written summary | Working |
 | Pause and resume | A quiet Claude or Codex session pauses after 30 minutes, or what you choose under Settings → Background, and resumes on your next message. Stopped Claude, Codex, Antigravity and ACP sessions can be resumed from History. Copilot cannot | Working |
 | Agents that outlive the app | Each agent runs under `wks-shim`, so an update or a crash of the app does not stop it. The server download has it too, for a crash of the hub | Working |
@@ -90,7 +91,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks (with the end of their logs), conflicts and the merge while it is idle. It can answer threads, read more of a log and run a failed check again | Working |
 | Review pull requests | The ones waiting for your review and your own, with their diffs. Comment on lines or on the whole, approve or request changes. "Review with an agent" checks it out in a worktree without its hooks or project settings, and drafts only. See [pull-requests.md](pull-requests.md) | Partial (tested against stand-ins only) |
 | Merge a pull request | Merge now or when the required checks pass, with a method the repository allows, and mark a draft ready. [What each provider can't do](pull-requests.md#what-each-provider-cant-do) | Partial (tried against real GitLab and Gitea servers, but only against stand-ins for GitHub and Azure DevOps) |
-| Tickets from Jira, GitLab or Gitea | Read, comment, move and create tickets. "Start work" fills in a session from one. A linked session's agent is told what others change. See [tickets.md](tickets.md) | Partial (tested against real GitLab and Gitea servers, but only against a stand-in for Jira) |
+| Tickets from Jira, GitHub, GitLab or Gitea | Read, comment, move and create tickets. "Start work" fills in a session from one. A linked session's agent is told what others change. See [tickets.md](tickets.md) | Partial (tested against real GitLab and Gitea servers, but only against stand-ins for Jira and GitHub) |
 | Ticket changes from agents | An agent proposes, you approve the exact version shown, in the app or on a phone you allowed to. This covers Workspacer's tools, and not an agent's own shell | Partial (as above) |
 | Files and terminal | A file tree with a code editor and Markdown preview, and one shell per session in its folder | Working |
 
@@ -145,8 +146,8 @@ had is listed under [What is not here](#what-is-not-here).
 
 ## What is not here
 
-- Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
-  and Gitea (so not Linear, GitHub Issues or Azure Boards).
+- Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitHub,
+  GitLab and Gitea (so not Linear or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.
 - A sandbox. Worktrees separate branches.
 - Plugins in the app. The hub can load them, but the native app does not support

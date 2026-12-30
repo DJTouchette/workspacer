@@ -12,6 +12,7 @@ use crate::workspace::git::{
     DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus, Numstat, StartsFrom, StatusFile,
     TurnChanges, Worktree, WorktreeBases, Worktrees,
 };
+use crate::workspace::project_commands;
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
 use crate::workspace::projects::{DirEntry, DirListing, Icons, Inspection, Listing};
@@ -84,6 +85,13 @@ pub fn registry(snapshot: &Value) -> Registry {
         favourites: strings(&snapshot["favourites"]),
         recent: strings(&snapshot["recent"]),
         configured: strings(&snapshot["configured"]),
+        commands: snapshot["commands"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(dir, entry)| (dir.clone(), project_commands::parse(entry)))
+            .filter(|(_, saved)| *saved != Default::default())
+            .collect(),
         worktree_root: snapshot["worktreeRoot"].as_str().unwrap_or("").to_owned(),
     }
 }
