@@ -119,6 +119,11 @@ fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
             continue;
         }
         command_seen = true;
+        if arg == "status" {
+            // Open pages ask for it over and over: refreshing the index
+            // would take the lock an agent's `git add` or commit needs.
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
         if DIFF_FAMILY.contains(&arg.as_str()) {
             command.arg("--no-ext-diff");
             // Clients read a file's name after `a/` and `b/`, whatever

@@ -20,6 +20,7 @@ mod comments;
 mod create_pr;
 pub(in crate::ui) mod gutter;
 mod stage_lines;
+pub(in crate::ui) mod watch;
 pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
 pub(in crate::ui) use comments::counted;
 #[cfg(test)]
@@ -79,6 +80,7 @@ pub(in crate::ui) struct ReviewUi {
     pub comments: comments::CommentsUi,
     /// Discards to take back, and whether the hub can change lines.
     pub lines: stage_lines::LinesUi,
+    watch: watch::Watch,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -99,6 +101,7 @@ pub(in crate::ui) struct ReviewUi {
     list_scroll: gpui::UniformListScrollHandle,
 }
 
+#[derive(PartialEq)]
 struct Status {
     cwd: String,
     root: String,
@@ -115,7 +118,7 @@ struct Status {
 }
 
 /// One row of `git status`, with its paths resolved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Change {
     path: String,
     old_path: Option<String>,
@@ -652,7 +655,7 @@ impl Workspace {
         let value = slot.value.clone().unwrap_or_default();
         let root = value.root.clone().unwrap_or_else(|| cwd.clone());
         let changes = Arc::new(review_changes_of(&value, &root));
-        self.review.status = Some(Status {
+        let status = Status {
             cwd: cwd.clone(),
             root: root.clone(),
             branch: value.branch.clone(),
@@ -663,7 +666,29 @@ impl Workspace {
             base: value.base.clone(),
             changes: changes.clone(),
             unread: false,
-        });
+        };
+        let quiet = std::mem::take(&mut self.review.watch.quiet);
+        if quiet && let Some(shown) = &mut self.review.status {
+            // Read again, whatever failed before.
+            shown.unread = false;
+            if *shown == status {
+                return;
+            }
+        }
+        let commits = self
+            .review_status_for(&cwd)
+            .is_none_or(|was| (&was.head, &was.branch) != (&status.head, &status.branch));
+        self.review.status = Some(status);
+        // What the user was told last is still about what they did.
+        let notice = quiet.then(|| self.extras.notice.clone());
+        self.show_changes(&root, changes, cx);
+        if let Some(notice) = notice {
+            self.extras.notice = notice;
+            self.review_moved(&cwd, commits, cx);
+        }
+    }
+
+    fn show_changes(&mut self, root: &str, changes: Arc<Vec<Change>>, cx: &mut Context<Self>) {
         self.sync_pr_proposal(cx);
         self.check_changed_comments();
         let keep = self
@@ -703,7 +728,7 @@ impl Workspace {
             None => self.review.selected = None,
         }
         if self.review.mode == Mode::Files {
-            self.explore(&root, cx);
+            self.explore(root, cx);
         }
     }
 
@@ -882,7 +907,7 @@ impl Workspace {
             .children(notice)
             // Said in the panel itself, with what to do about it.
             .when(self.untracked_folder().is_none(), |d| {
-                d.child(self.feature_message("changes"))
+                d.child(self.changes_message())
             })
             .child(self.feature_message("git-action"))
             .children(self.render_discarded(cx))
@@ -1520,7 +1545,7 @@ impl Workspace {
     /// Why the changes are not known.
     fn changes_unread(&self) -> &'static str {
         let slot = &self.view.workspace.changes;
-        if slot.failure().is_some() {
+        if slot.failure().is_some() || self.look_failed().is_some() {
             "The changes could not be read."
         } else if !self.view.shell.connected {
             "Not connected to the hub."
