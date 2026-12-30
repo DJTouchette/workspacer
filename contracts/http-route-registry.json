@@ -959,6 +959,34 @@
     },
     {
       "server": "hub",
+      "pattern": "/auth/device",
+      "file": "services/hub-rs/src/server/web.rs",
+      "verbs": {
+        "GET": "device::challenge",
+        "POST": "device::pair"
+      },
+      "proofs": {
+        "GET": "device-key",
+        "POST": "device-key"
+      },
+      "disposition": "tiered-payload",
+      "reason": "a phone page another hub served, pairing a key. POST redeems a single-use pairing code for a hashed, expiring device session that answers only to the public key sent with it, from the page origin that sent it; failures are rate limited, counted apart from /auth/pair, and no secret is echoed. GET answers a one-minute challenge to the page a live device was paired from, and nothing else. Neither reads a cookie, and the CORS answer never allows credentials"
+    },
+    {
+      "server": "hub",
+      "pattern": "/auth/device/forget",
+      "file": "services/hub-rs/src/server/web.rs",
+      "verbs": {
+        "POST": "device::forget"
+      },
+      "proofs": {
+        "POST": "device-key"
+      },
+      "disposition": "tiered-payload",
+      "reason": "signs such a device out: a signature by its key, made for this purpose over this hub's one-time challenge, revokes its own record and nothing else"
+    },
+    {
+      "server": "hub",
       "pattern": "/bus",
       "file": "services/hub-rs/src/server.rs",
       "verbs": {

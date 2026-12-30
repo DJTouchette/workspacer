@@ -1,4 +1,4 @@
-use crate::auth::{Identity, Kind, Store};
+use crate::auth::{Identity, Kind};
 use crate::protocol::{Event, Frame, matches, now};
 use anyhow::{Result, anyhow, bail};
 use futures_util::future::BoxFuture;
@@ -548,7 +548,7 @@ impl Handle {
     pub(crate) async fn connect_facade(&self, token: String) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
         self.ask(Command::Connect(
-            Some((token, false)),
+            Some((token.into(), false)),
             ConnectMode::Facade,
             reply,
         ))
@@ -646,12 +646,26 @@ impl Handle {
     ) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
         self.ask(Command::Connect(
-            Some((token, federated)),
+            Some((token.into(), federated)),
             if identity {
                 ConnectMode::UserIdentity
             } else {
                 ConnectMode::User
             },
+            reply,
+        ))
+        .await?;
+        result
+            .await
+            .map_err(|_| anyhow!("hub stopped while connecting"))?
+    }
+    /// A paired device that just proved it holds the key of record `id`
+    /// (`server::device`). The caller verified the proof.
+    pub(crate) async fn connect_keyed_device(&self, id: String) -> Result<Connection> {
+        let (reply, result) = oneshot::channel();
+        self.ask(Command::Connect(
+            Some((crate::auth::Credential::DeviceKey(id), false)),
+            ConnectMode::User,
             reply,
         ))
         .await?;

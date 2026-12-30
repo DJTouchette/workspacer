@@ -176,6 +176,19 @@ pub fn pair(tokens: &Path, code: &str) -> Result<Option<(String, auth::Record)>>
     auth::mint_paired(tokens, grant).map(Some)
 }
 
+/// Redeem `code` for a device that proves itself with `key`
+/// (`server::device`): its record, or `None` for a code that does not redeem.
+pub(crate) fn pair_keyed(
+    tokens: &Path,
+    code: &str,
+    key: &auth::DeviceKey,
+) -> Result<Option<auth::Record>> {
+    let Some(grant) = redeem(tokens, code)? else {
+        return Ok(None);
+    };
+    auth::mint_keyed(tokens, grant, key).map(Some)
+}
+
 /// Failed pairing attempts one peer may make in [`WINDOW`] before
 /// `/auth/pair` answers it 429. Codes are 144 random bits, so this is not
 /// what stops a guess; it keeps a misbehaving client from turning the route
