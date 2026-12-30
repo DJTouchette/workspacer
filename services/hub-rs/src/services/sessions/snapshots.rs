@@ -125,6 +125,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("previous_turn_ended_at", "previousTurnEndedAt"),
         // How its last turn ended: `{outcome, reason?, at}`.
         ("last_turn", "lastTurn"),
+        // When it last asked, began, ended or was written to (unix ms).
+        ("surfaced_at", "surfacedAt"),
         // Silent since (unix ms), and the interrupt nobody answered.
         ("quiet_since", "quietSince"),
         ("interrupt_unanswered", "interruptUnanswered"),

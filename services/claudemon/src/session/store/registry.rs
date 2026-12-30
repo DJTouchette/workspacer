@@ -211,6 +211,14 @@ impl SessionStore {
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.created_at) {
                     st.started_at = t;
                 }
+                // Not on record itself. Its last turn's end is what it was,
+                // or else its last sign of life: a later resume moves neither.
+                st.surfaced_at = s
+                    .last_turn
+                    .as_ref()
+                    .map(|turn| turn.at)
+                    .or(Some(s.last_event_at.saturating_mul(1000)))
+                    .filter(|at| *at > 0);
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.last_event_at) {
                     st.updated_at = t;
                 }
@@ -405,6 +413,7 @@ impl SessionStore {
             if !same || entry.last_turn.as_ref() == Some(&recorded) {
                 return;
             }
+            entry.surfaced_at = Some(recorded.at);
             entry.last_turn = Some(recorded);
             entry.clone()
         };

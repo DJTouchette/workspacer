@@ -738,6 +738,15 @@ rather than the mode change.
 - The message queue's hold is derived from `lastTurn`, never stored; only its
   release (`released`) and "continue at the reset" (`atReset`) are.
 
+## When a session surfaces
+
+`surfaced_at` / `surfacedAt` (epoch ms) is when something last happened on a
+Session that somebody follows: a message reached the agent, a turn began or
+ended, or a card opened. `SessionState::note_rest` and `note_message` are the
+only live writers. Order a list by this and not by `updated_at`, which moves
+with every bit of output and makes working rows swap places. It is not on
+record: `hydrate` rebuilds it from the last turn's end, else the last event.
+
 ## Silent and deaf agents
 
 `session/store/silence.rs` keeps when each session last gave a sign of life:

@@ -325,3 +325,57 @@ fn a_replay_keeps_when_the_recorded_turn_ended() {
     store.keep_turn_end("r", recorded.clone());
     assert_ne!(store.get("r").unwrap().last_turn, Some(recorded));
 }
+
+/// What a list is ordered by: it moves when a turn begins, asks, is answered
+/// into and ends, and never for the work in between.
+#[test]
+fn a_session_surfaces_on_events_and_not_on_output() {
+    let mut agent = Agent::working();
+    // Dates it in the past, so that any new time shows.
+    fn settle(agent: &Agent) {
+        agent.store.states.get_mut("a").unwrap().surfaced_at = Some(1);
+    }
+    let moved = |agent: &Agent| agent.store.get("a").unwrap().surfaced_at != Some(1);
+    assert!(agent.store.get("a").unwrap().surfaced_at.is_some());
+
+    settle(&agent);
+    agent.says(vec![text("Still at it.")]);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert!(!moved(&agent), "output");
+
+    let card = || Pending::Question {
+        questions: Vec::new(),
+        raw: json!({"pending_id":"q"}),
+    };
+    let park = || PendingWrite::Park(PendingOwner::Primary, card());
+    agent
+        .store
+        .set_managed_mode("a", SessionMode::Question, park());
+    assert!(moved(&agent), "it asked");
+    settle(&agent);
+    agent
+        .store
+        .set_managed_mode("a", SessionMode::Question, park());
+    assert!(!moved(&agent), "the same card, said again");
+
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Input,
+        PendingWrite::Resolve(PendingOwner::Primary),
+    );
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(row.last_turn.unwrap().at), "it ended");
+
+    settle(&agent);
+    agent.store.states.get_mut("a").unwrap().note_message();
+    assert!(moved(&agent), "a message");
+
+    settle(&agent);
+    agent.store.states.get_mut("a").unwrap().mode = SessionMode::Input;
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Stopped,
+        PendingWrite::Resolve(PendingOwner::Primary),
+    );
+    assert!(!moved(&agent), "an idle session ended");
+}

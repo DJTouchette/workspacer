@@ -72,6 +72,7 @@
         "at": { "type": "integer", "description": "Unix ms." }
       }
     },
+    "surfaced_at": { "type": "integer", "description": "Unix ms something last happened that somebody follows: a message reached the agent, a turn began or ended, or it asked for an approval or an answer. Output in between does not change it. Absent before the first of them and from engines that do not say." },
     "quiet_since": { "type": "integer", "description": "Unix ms of the running turn's last sign of life. Present once it has been silent for minutes with no command or subagent of its own running and no card open; gone at the next sign." },
     "interrupt_unanswered": { "type": "integer", "description": "Unix ms an interrupt was sent that the turn it was meant for still runs under 10 seconds later. Gone when that turn ends." },
     "background_tasks": { "type": "integer", "minimum": 0 },

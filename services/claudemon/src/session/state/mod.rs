@@ -285,6 +285,13 @@ pub struct SessionState {
     /// until its next turn begins.
     #[serde(default)]
     pub last_turn: Option<TurnEnd>,
+    /// When something last happened here that somebody follows (epoch ms): a
+    /// message reached the agent, a turn began or ended, or it asked for an
+    /// approval or an answer. Its output in between never moves this, so a
+    /// list ordered by it holds still while agents work. Absent before the
+    /// first of them.
+    #[serde(default)]
+    pub surfaced_at: Option<i64>,
     /// Since when the running turn has shown no sign of life (epoch ms): no
     /// output, and no command of its own running. `None` until that has
     /// lasted a few minutes; see `SessionStore::mark_quiet`.
@@ -414,6 +421,11 @@ pub struct SessionState {
     pub provider_status: super::provider_status::ProviderStatus,
 }
 
+/// Now (epoch ms).
+fn now_ms() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
 impl SessionState {
     pub fn new(session_id: String, cwd: Option<String>) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -450,6 +462,7 @@ impl SessionState {
             previous_turn_ended_at: None,
             rested_at: None,
             last_turn: None,
+            surfaced_at: None,
             quiet_since: None,
             interrupt_unanswered: None,
             turn: TurnFacts::default(),
@@ -841,22 +854,29 @@ impl SessionState {
         self.mode == SessionMode::Stopped && self.is_unused()
     }
 
-    /// The mode was `before` and may have changed: note a turn's end.
+    /// The mode was `before` and may have changed: note a turn's start or
+    /// end, and a card that opened.
     pub(crate) fn note_rest(&mut self, before: SessionMode) {
         let worked = super::checkpoints::is_working(before);
         if !worked {
             if super::checkpoints::is_working(self.mode) {
                 self.last_turn = None;
                 self.turn = TurnFacts::default();
+                self.surfaced_at = Some(now_ms());
             }
             return;
+        }
+        if self.mode != before && matches!(self.mode, SessionMode::Approval | SessionMode::Question)
+        {
+            self.surfaced_at = Some(now_ms());
         }
         if !matches!(self.mode, SessionMode::Input | SessionMode::Stopped) {
             return;
         }
         self.quiet_since = None;
         self.interrupt_unanswered = None;
-        let now = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        let now = now_ms();
+        self.surfaced_at = Some(now);
         if self.mode == SessionMode::Input {
             self.rested_at = Some(now);
         }
@@ -901,6 +921,7 @@ impl SessionState {
     /// one before it is over, even if the prompt came back only just now.
     pub(crate) fn note_message(&mut self) {
         self.provider_status.prompt_suggestion = None;
+        self.surfaced_at = Some(now_ms());
         if self.mode == SessionMode::Input {
             self.previous_turn_ended_at = self.rested_at.take().or(self.previous_turn_ended_at);
         }
