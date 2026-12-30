@@ -10,6 +10,7 @@ use super::{
     changes::{Detail, Rows},
     forge::Forge,
     forms::{CreateForm, IssueType, Move, Project},
+    github::Github,
     jira::{self, Jira},
     model::{List, Summary, Ticket},
     write::{Outcome, Prepared, Write},
@@ -30,10 +31,12 @@ pub(crate) enum TrackerId {
     Jira,
     Gitlab,
     Gitea,
+    Github,
 }
 
 impl TrackerId {
-    pub(crate) const ALL: [Self; 3] = [Self::Jira, Self::Gitlab, Self::Gitea];
+    /// A repository listed for several is on the first of them.
+    pub(crate) const ALL: [Self; 4] = [Self::Jira, Self::Gitlab, Self::Gitea, Self::Github];
 
     /// As in config.yaml and on the bus.
     pub(crate) fn id(self) -> &'static str {
@@ -41,6 +44,7 @@ impl TrackerId {
             Self::Jira => "jira",
             Self::Gitlab => "gitlab",
             Self::Gitea => "gitea",
+            Self::Github => "github",
         }
     }
 
@@ -49,6 +53,7 @@ impl TrackerId {
             Self::Jira => "Jira",
             Self::Gitlab => "GitLab",
             Self::Gitea => "Gitea",
+            Self::Github => "GitHub",
         }
     }
 
@@ -58,6 +63,7 @@ impl TrackerId {
             Self::Jira => "tickets.jira.site",
             Self::Gitlab => "gitServers.gitlab.site",
             Self::Gitea => "gitServers.gitea.site",
+            Self::Github => "tickets.github.site",
         }
     }
 
@@ -67,7 +73,9 @@ impl TrackerId {
             (Self::Gitlab, Some((project, number))) => {
                 format!("{site}/{project}/-/issues/{number}")
             }
-            (Self::Gitea, Some((project, number))) => format!("{site}/{project}/issues/{number}"),
+            (Self::Gitea | Self::Github, Some((project, number))) => {
+                format!("{site}/{project}/issues/{number}")
+            }
             _ => format!("{site}/browse/{key}"),
         }
     }
@@ -215,6 +223,7 @@ pub(crate) trait TicketProvider: Send + Sync {
 pub(crate) enum Tracker {
     Jira(Jira),
     Forge(Forge),
+    Github(Github),
 }
 
 /// Run `$body` with `$tracker`'s implementation bound to `$provider`.
@@ -223,6 +232,7 @@ macro_rules! with_tracker {
         match $tracker {
             $crate::services::workspace::tickets::tracker::Tracker::Jira($provider) => $body,
             $crate::services::workspace::tickets::tracker::Tracker::Forge($provider) => $body,
+            $crate::services::workspace::tickets::tracker::Tracker::Github($provider) => $body,
         }
     };
 }
@@ -231,7 +241,7 @@ pub(super) use with_tracker;
 /// One answer, read whole (up to [`RESPONSE_LIMIT`]).
 pub(super) struct Answer {
     pub status: reqwest::StatusCode,
-    /// The `Retry-After` header.
+    /// How long the tracker asks to wait, if it does.
     pub retry_after: Option<Duration>,
     pub body: String,
 }
@@ -244,12 +254,18 @@ pub(super) async fn answer(by: TrackerId, request: reqwest::RequestBuilder) -> R
         anyhow::Error::new(error).context(message)
     };
     let mut response = request.send().await.map_err(failed)?;
-    let status = response.status();
-    let retry_after = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(retry_after);
+    let mut status = response.status();
+    let header = |name: &str| response.headers().get(name)?.to_str().ok();
+    let retry_after = header("retry-after").and_then(retry_after).or_else(|| {
+        used_up(
+            header("x-ratelimit-remaining")?,
+            header("x-ratelimit-reset")?,
+        )
+    });
+    // GitHub may refuse for its limits the way it refuses for permissions.
+    if by == TrackerId::Github && status == 403 && retry_after.is_some() {
+        status = reqwest::StatusCode::TOO_MANY_REQUESTS;
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         if bytes.len() + chunk.len() > RESPONSE_LIMIT {
@@ -306,6 +322,17 @@ fn retry_after(value: &str) -> Option<Duration> {
     let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
     let wait = at.signed_duration_since(chrono::Utc::now());
     Some(wait.to_std().unwrap_or_default())
+}
+
+/// How long until GitHub's limit starts anew (`reset`, epoch seconds), when
+/// nothing is left of it.
+fn used_up(remaining: &str, reset: &str) -> Option<Duration> {
+    if remaining.trim() != "0" {
+        return None;
+    }
+    let reset: i64 = reset.trim().parse().ok()?;
+    let left = reset.saturating_sub(chrono::Utc::now().timestamp());
+    Some(Duration::from_secs(u64::try_from(left).unwrap_or_default()))
 }
 
 /// The tracker is rate limiting this account.

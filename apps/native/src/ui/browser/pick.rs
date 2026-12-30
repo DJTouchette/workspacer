@@ -58,6 +58,10 @@ impl BrowserPane {
         } else {
             self.session.clone()
         };
+        // It goes with a picture, which only a session here takes.
+        if wks_native::topology::federation::host_of(&session).is_some() {
+            return Err(wks_native::topology::federation::REMOTE_ONLY_THERE);
+        }
         if !ws.view.may_call(methods::BROWSER_PICK) {
             return Err("This hub is too old to point at an element");
         }

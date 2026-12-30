@@ -146,6 +146,27 @@ const DECIDES_SITES: &str = "decidesSites";
 /// gives it when pairing; without it, as on every device paired before it
 /// existed, those messages are refused.
 const DRIVES_FULL_ACCESS: &str = "drivesFullAccess";
+/// The token-store key of a linked hub's right to show and use the browsers of
+/// this machine's agents. The owner gives it here, where the browsers are
+/// (`workspacer token browsers`), and no credential has it otherwise.
+const SHOWS_BROWSERS: &str = "showsBrowsers";
+/// The methods that right opens. Not the answer for a site, which is given
+/// where the agent runs, and nothing of recordings or of the owner's browser.
+pub const LINKED_BROWSER: [&str; 4] = [
+    workspacer_kernel::methods::BROWSER_WATCH,
+    workspacer_kernel::methods::BROWSER_UNWATCH,
+    workspacer_kernel::methods::BROWSER_NAVIGATE,
+    workspacer_kernel::methods::BROWSER_INPUT,
+];
+/// Whose browser an event of `topic` shows, as far as the topic says.
+fn browser_shown(topic: &str) -> Option<&str> {
+    topic.strip_prefix(workspacer_kernel::events::BROWSER_FRAME_PREFIX)
+}
+/// Whether `session`'s browser may be shown to a linked hub at all: an agent's
+/// here, never the owner's own nor one that is itself on a linked machine.
+pub(crate) fn linkable_browser(session: &str) -> bool {
+    !session.is_empty() && session != crate::services::browser::YOU && !session.starts_with("hub:")
+}
 /// The token-store key of what kind of device a session was paired from.
 const DEVICE: &str = "device";
 /// What [`device_kind`] can answer, and so all a name is ever built from.
@@ -307,6 +328,31 @@ impl Record {
             );
         }
         self.metadata.insert(DRIVES_FULL_ACCESS.into(), true.into());
+        Ok(())
+    }
+
+    /// Whether a linked hub that holds this credential may show and use the
+    /// browsers of this machine's agents.
+    pub fn shows_browsers(&self) -> bool {
+        self.metadata.get(SHOWS_BROWSERS) == Some(&Value::Bool(true))
+            && self.scope() == Some(Scope::Operator)
+            && self.unbindable(chrono::Utc::now()).is_none()
+    }
+
+    /// Give this record that right, or take it away. Refused for one that
+    /// could not use it.
+    pub fn set_shows_browsers(&mut self, allowed: bool) -> Result<()> {
+        if !allowed {
+            self.metadata.remove(SHOWS_BROWSERS);
+            return Ok(());
+        }
+        if let Some(reason) = self.unbindable(chrono::Utc::now()) {
+            bail!("{reason}");
+        }
+        if self.scope() != Some(Scope::Operator) {
+            bail!("only a linked hub with Full control (--scope operator) can be shown browsers");
+        }
+        self.metadata.insert(SHOWS_BROWSERS.into(), true.into());
         Ok(())
     }
 
@@ -732,6 +778,30 @@ impl Record {
 /// token, or a token or id prefix as `revoke` takes) to the linked hub that
 /// holds it. A paired device's session is never a Peer's credential.
 pub fn bind_peer(path: &Path, reference: &str, link: Option<PeerLink>) -> Result<Record> {
+    change_record(path, reference, |record| {
+        // Unbinding is always allowed, so a wrong binding can be removed.
+        if link.is_some()
+            && let Some(reason) = record.unbindable(chrono::Utc::now())
+        {
+            bail!("{reason}");
+        }
+        record.set_peer_link(link);
+        Ok(())
+    })
+}
+
+/// Let the linked hub that holds the credential `reference` names show and use
+/// this machine's agents' browsers, or no longer.
+pub fn let_show_browsers(path: &Path, reference: &str, allowed: bool) -> Result<Record> {
+    change_record(path, reference, |record| record.set_shows_browsers(allowed))
+}
+
+/// Change the one record `reference` names, in one store write.
+fn change_record(
+    path: &Path,
+    reference: &str,
+    change: impl FnOnce(&mut Record) -> Result<()>,
+) -> Result<Record> {
     let reference = reference.trim();
     if reference.len() < 8 {
         bail!(
@@ -754,13 +824,7 @@ pub fn bind_peer(path: &Path, reference: &str, link: Option<PeerLink>) -> Result
             _ => bail!("prefix matches more than one token"),
         };
         let record = &mut records[index];
-        // Unbinding is always allowed, so a wrong binding can be removed.
-        if link.is_some()
-            && let Some(reason) = record.unbindable(chrono::Utc::now())
-        {
-            bail!("{reason}");
-        }
-        record.set_peer_link(link);
+        change(record)?;
         Ok(record.clone())
     })
 }
@@ -773,8 +837,12 @@ pub fn mint_bound(
     label: &str,
     link: Option<PeerLink>,
     drives_full_access: bool,
+    shows_browsers: bool,
 ) -> Result<Record> {
     let mut record = new_record(scope, label)?;
+    if shows_browsers {
+        record.set_shows_browsers(true)?;
+    }
     if drives_full_access {
         record.allow_full_access()?;
     }
@@ -1246,11 +1314,32 @@ impl Identity {
         }
         matches!(self.kind, Kind::Plugin { .. })
     }
+    /// A linked hub allowed to show agents' browsers when it connected. The
+    /// broker drops the connection when that changes, and reads the record
+    /// again for each call.
+    fn shows_browsers(&self) -> bool {
+        self.federated && matches!(&self.kind, Kind::Scoped(record) if record.shows_browsers())
+    }
+    /// Whether this event may go to this connection for what it holds. Its
+    /// topic is allowed already ([`Self::may_consume`]).
+    pub fn may_receive(&self, event: &crate::protocol::Event) -> bool {
+        !self.federated
+            || event.topic != workspacer_kernel::events::BROWSER_CHANGED
+            || event
+                .data
+                .as_ref()
+                .and_then(|data| data["sessionId"].as_str())
+                .is_some_and(linkable_browser)
+    }
     pub fn may_consume(&self, topic: &str) -> bool {
         // What a built-in browser shows is the owner's to see, not every
-        // agent's (whose operator token is otherwise trusted).
+        // agent's (whose operator token is otherwise trusted), and a linked
+        // hub's that the owner let show agents' browsers.
         if topic.starts_with("browser.") {
-            return self.authenticated_host();
+            return self.authenticated_host()
+                || (self.shows_browsers()
+                    && (topic == workspacer_kernel::events::BROWSER_CHANGED
+                        || browser_shown(topic).is_some_and(linkable_browser)));
         }
         if topic.starts_with("agent.dispatch.") && topic != "agent.dispatch.update" {
             return self.authenticated_host();
@@ -1307,6 +1396,60 @@ mod desktop_contract_tests {
             assert!(!agent.may_consume(topic), "{topic}");
             assert!(Identity::host("host").may_publish(topic));
             assert!(!agent.may_publish(topic), "{topic}");
+        }
+    }
+
+    #[test]
+    fn a_linked_hub_is_shown_agents_browsers_only_when_the_owner_let_it() {
+        let link = |allowed: bool, scope: Scope| {
+            let mut record = new_record(scope, "studio").unwrap();
+            if allowed {
+                record.metadata.insert(SHOWS_BROWSERS.into(), true.into());
+            }
+            Identity {
+                kind: Kind::Scoped(record),
+                token_id: String::new(),
+                federated: true,
+            }
+        };
+        let changed = |session: &str| {
+            crate::protocol::Event::new(
+                "browser.changed",
+                "hub",
+                serde_json::json!({"sessionId": session}),
+            )
+        };
+        let allowed = link(true, Scope::Operator);
+        for topic in ["browser.changed", "browser.frame.worker"] {
+            assert!(allowed.may_consume(topic), "{topic}");
+            assert!(!allowed.may_publish(topic), "{topic}");
+            assert!(!link(false, Scope::Operator).may_consume(topic));
+            assert!(!link(true, Scope::Triage).may_consume(topic));
+            // The same credential used by anything but a link.
+            let mut direct = link(true, Scope::Operator);
+            direct.federated = false;
+            assert!(!direct.may_consume(topic));
+            // The host's token is nobody's to give rights to.
+            let mut host = Identity::host("host");
+            host.federated = true;
+            assert!(!host.may_consume(topic));
+        }
+        // The owner's own browser, one of a third machine, and recordings.
+        for topic in [
+            "browser.frame._you",
+            "browser.frame.hub:other/worker",
+            "browser.frame.",
+            "browser.recordingsChanged",
+        ] {
+            assert!(!allowed.may_consume(topic), "{topic}");
+        }
+        assert!(allowed.may_receive(&changed("worker")));
+        assert!(!allowed.may_receive(&changed("_you")));
+        assert!(!allowed.may_receive(&changed("hub:other/worker")));
+        assert!(Identity::host("host").may_receive(&changed("_you")));
+        // No other owner-only method comes with it.
+        for method in owner_methods() {
+            assert!(!allowed.may_call(method), "{method}");
         }
     }
 
@@ -1568,12 +1711,27 @@ mod peer_binding_tests {
         // Minting bound refuses what binding refuses, and writes nothing.
         let before = load(&path).unwrap().len();
         assert!(
-            mint_bound(&path, Scope::Provider, "relay 2", Some(link()), false)
-                .map(|_| ())
-                .is_err()
+            mint_bound(
+                &path,
+                Scope::Provider,
+                "relay 2",
+                Some(link()),
+                false,
+                false
+            )
+            .map(|_| ())
+            .is_err()
         );
         assert_eq!(load(&path).unwrap().len(), before);
-        let minted = mint_bound(&path, Scope::Operator, "for desk 2", Some(link()), false).unwrap();
+        let minted = mint_bound(
+            &path,
+            Scope::Operator,
+            "for desk 2",
+            Some(link()),
+            false,
+            false,
+        )
+        .unwrap();
         let stored = load(&path)
             .unwrap()
             .into_iter()

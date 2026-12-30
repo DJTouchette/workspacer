@@ -389,6 +389,9 @@ pub struct Driver {
     /// the claudemon fallback is refused — there is no local daemon that knows
     /// the session. `None` is the local path, unchanged.
     pub hub: Option<HostName>,
+    /// Give a fresh launch a git worktree of its own, or have it refused.
+    /// Only a hub can make one.
+    pub worktree: bool,
 }
 
 impl Driver {
@@ -517,7 +520,9 @@ impl Driver {
         profile: &crate::profiles::Profile,
         resume_session_id: Option<String>,
     ) -> Result<SessionId> {
-        self.spawn_as(cwd, profile, resume_session_id, None).await
+        self.spawn_as(cwd, profile, resume_session_id, None)
+            .await
+            .map(|launch| launch.session_id)
     }
 
     /// Spawn a fresh Claude agent that asks, whatever its profile or the
@@ -555,12 +560,12 @@ impl Driver {
         profile: &crate::profiles::Profile,
         resume_session_id: Option<String>,
         proposed: Option<String>,
-    ) -> Result<SessionId> {
+    ) -> Result<Launched> {
         // A resume names the session it reopens; nothing is proposed for it.
         let proposed = proposed.filter(|_| resume_session_id.is_none());
         let stream = self.transport == crate::config::Transport::Stream;
         let profile_model = crate::profiles::profile_model(profile);
-        match &self.bus {
+        let session_id = match &self.bus {
             Some(b) => {
                 let mut params = json!({
                     "cwd": cwd,
@@ -573,8 +578,14 @@ impl Driver {
                 if let Some(model) = profile_model {
                     add_model(&mut params, "claude", model);
                 }
+                self.ask_worktree(&mut params);
                 let res = call_proposing(b, params, proposed.as_deref()).await?;
-                launched_id(res)
+                let worktree = self.got_worktree(&res).await?;
+                return Ok(Launched {
+                    session_id: launched_id(res)?,
+                    message_error: None,
+                    worktree,
+                });
             }
             None if stream => {
                 let session_id = resume_session_id
@@ -591,7 +602,7 @@ impl Driver {
                         &crate::profiles::stream_extra_args(profile),
                         &crate::profiles::build_env(profile),
                     )
-                    .await
+                    .await?
             }
             None => {
                 let resume = resume_session_id.is_some();
@@ -602,9 +613,57 @@ impl Driver {
                 let env = crate::profiles::build_env(profile);
                 self.claudemon
                     .spawn(argv, cwd, env, &session_id, profile_model)
-                    .await
+                    .await?
             }
+        };
+        Ok(Launched {
+            session_id,
+            message_error: None,
+            worktree: None,
+        })
+    }
+
+    fn ask_worktree(&self, params: &mut Value) {
+        if self.worktree {
+            params["worktree"] = json!(true);
+            // Never in the project's own folder instead.
+            params["requireWorktree"] = json!(true);
         }
+    }
+
+    /// What `receipt` says of the worktree that was asked for. An
+    /// older hub does not know that it was required and starts the agent in
+    /// the project's folder: that one is stopped.
+    async fn got_worktree(&self, receipt: &Value) -> Result<Option<Worktree>> {
+        if !self.worktree {
+            return Ok(None);
+        }
+        let got = &receipt["worktree"];
+        if got["allocated"] != true {
+            let why = got["error"].as_str().unwrap_or("the hub gave no reason");
+            let stopped = match receipt["sessionId"].as_str() {
+                Some(sid) => self.signal(sid, "SIGTERM").await.is_ok(),
+                None => false,
+            };
+            return Err(if stopped {
+                Stopped(why.to_string()).into()
+            } else {
+                anyhow!(
+                    "no worktree could be made ({why}), and the agent could not be stopped: \
+                     it may be running in the project's own folder"
+                )
+            });
+        }
+        let failed = &got["setup"]["failed"];
+        Ok(Some(Worktree {
+            branch: got["branch"].as_str().unwrap_or("its own").to_string(),
+            setup_failed: failed.is_object().then(|| {
+                failed["error"]
+                    .as_str()
+                    .unwrap_or("see the hub's log")
+                    .into()
+            }),
+        }))
     }
 
     /// Write raw keystroke bytes into a session's PTY. On the bus they go as
@@ -761,7 +820,7 @@ impl Driver {
     /// direct path, whose spawn takes none. A receipt that names the key with
     /// anything but `true` means the hub already tried and could not confirm
     /// delivery: sending again could deliver it twice, so the reason comes
-    /// back in [`ManagedLaunch::message_error`] instead. A message that cannot
+    /// back in [`Launched::message_error`] instead. A message that cannot
     /// be delivered does not fail the spawn.
     ///
     /// `access` names what the agent may do (another provider than Codex is
@@ -777,7 +836,7 @@ impl Driver {
         access: Option<CodexAccess>,
         proposed: Option<&str>,
         message: Option<&str>,
-    ) -> Result<ManagedLaunch> {
+    ) -> Result<Launched> {
         let message = message.filter(|text| !text.trim().is_empty());
         match &self.bus {
             Some(b) => {
@@ -795,7 +854,9 @@ impl Driver {
                     params["permissionMode"] = json!(level.as_str());
                     params["skipPermissions"] = json!(level == CodexAccess::Full);
                 }
+                self.ask_worktree(&mut params);
                 let res = check_ok(call_proposing(b, params, proposed).await?)?;
+                let worktree = self.got_worktree(&res).await?;
                 let receipt = first_message_receipt(&res);
                 let session_id = launched_id(res)?;
                 let message_error = match (message, receipt) {
@@ -808,9 +869,10 @@ impl Driver {
                         .err()
                         .map(|e| e.to_string()),
                 };
-                Ok(ManagedLaunch {
+                Ok(Launched {
                     session_id,
                     message_error,
+                    worktree,
                 })
             }
             None => {
@@ -837,9 +899,10 @@ impl Driver {
                         .err()
                         .map(|e| e.to_string());
                 }
-                Ok(ManagedLaunch {
+                Ok(Launched {
                     session_id,
                     message_error,
+                    worktree: None,
                 })
             }
         }
@@ -859,15 +922,63 @@ fn add_model(params: &mut Value, provider: &str, model: &str) {
     }
 }
 
-/// A managed launch the hub accepted.
+/// A launch that was accepted.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ManagedLaunch {
+pub struct Launched {
     pub session_id: SessionId,
     /// Set when a first message was asked for and is not known to have been
     /// delivered: the hub's reason, or the error of the send made here. The
     /// caller must not send it again on its own; it hands the text back to
     /// the user instead.
     pub message_error: Option<String>,
+    /// The worktree it was given.
+    pub worktree: Option<Worktree>,
+}
+
+/// The git worktree a launch was given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Worktree {
+    pub branch: String,
+    /// Why the project's setup commands did not all run in it.
+    pub setup_failed: Option<String>,
+}
+
+/// The hub started the agent without the worktree that was asked for, and
+/// this client stopped it.
+#[derive(Debug)]
+pub struct Stopped(String);
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no worktree could be made ({}), so the agent was stopped",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Launched {
+    /// `said`, and the worktree if it was given one. What went wrong in it
+    /// comes first and stays longer: the end of a line is what gets cut.
+    pub fn told(&self, said: String) -> crate::app::AppMsg {
+        use crate::app::AppMsg;
+        match &self.worktree {
+            None => AppMsg::Toast(said),
+            Some(Worktree {
+                branch,
+                setup_failed: None,
+            }) => AppMsg::Toast(format!("{said} on branch {branch}")),
+            Some(Worktree {
+                branch,
+                setup_failed: Some(error),
+            }) => AppMsg::Notice(format!(
+                "Worktree setup failed: {error} · {said} on branch {branch}"
+            )),
+        }
+    }
 }
 
 /// What a `launch.spawn` receipt says about the first message.
@@ -1153,6 +1264,7 @@ mod tests {
             claudemon: crate::claudemon::Claudemon::new("http://unused".into()),
             bus: Some(client),
             hub: None,
+            worktree: false,
         }
     }
 
@@ -1453,7 +1565,7 @@ mod tests {
             .spawn_as("/w".into(), &profile, None, Some("mine".into()))
             .await
             .expect("spawn ok");
-        assert_eq!(sid, "mine");
+        assert_eq!(sid.session_id, "mine");
         let (_, params) = next_call(&mut rx).await;
         assert_eq!(params["sessionId"], json!("mine"));
 
@@ -1490,7 +1602,10 @@ mod tests {
             .spawn_as("/w".into(), &profile, None, Some("mine".into()))
             .await
             .expect("the retry succeeds");
-        assert_eq!(sid, "hub-minted", "the caller goes by the id returned");
+        assert_eq!(
+            sid.session_id, "hub-minted",
+            "the caller goes by the id returned"
+        );
         let (_, first) = next_call(&mut rx).await;
         let (_, second) = next_call(&mut rx).await;
         assert_eq!(first["sessionId"], json!("mine"));
@@ -1586,6 +1701,67 @@ mod tests {
         .expect("answered by the drain")
         .expect_err("the hub speaks another protocol");
         assert!(err.is::<OutcomeUnknown>(), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_worktree_is_required_and_an_agent_started_without_one_is_stopped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let got = json!({ "allocated": true, "branch": "wks/fix" });
+        let mut half = got.clone();
+        half["setup"] = json!({ "failed": { "error": "npm ci: exit 1" } });
+        let missed = json!({ "allocated": false, "error": "not a repository" });
+        let mut rx = scripted_hub(
+            listener,
+            vec![
+                json!({ "sessionId": "a", "worktree": got }),
+                json!({ "sessionId": "b", "messageQueued": true, "worktree": half }),
+                json!({ "sessionId": "c", "worktree": missed }),
+                json!({ "ok": true }),
+            ],
+        );
+        let mut drv = bus_driver(addr);
+        drv.worktree = true;
+        let profile = crate::profiles::Profile::default_profile();
+        let launch = drv
+            .spawn_as("/w".into(), &profile, None, None)
+            .await
+            .unwrap();
+        let said = |launch: &Launched| match launch.told("Spawned agent".into()) {
+            crate::app::AppMsg::Toast(text) => ("toast", text),
+            crate::app::AppMsg::Notice(text) => ("notice", text),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            said(&launch),
+            ("toast", "Spawned agent on branch wks/fix".into())
+        );
+        let (_, params) = next_call(&mut rx).await;
+        assert_eq!(params["worktree"], json!(true));
+        assert_eq!(params["requireWorktree"], json!(true));
+
+        let managed = || drv.spawn_managed_as("codex", "/w", None, None, false, None, None, None);
+        assert_eq!(
+            said(&managed().await.unwrap()),
+            (
+                "notice",
+                "Worktree setup failed: npm ci: exit 1 · Spawned agent on branch wks/fix".into()
+            )
+        );
+        let (_, params) = next_call(&mut rx).await;
+        assert_eq!(params["requireWorktree"], json!(true));
+
+        // A hub from before `requireWorktree`.
+        let err = managed().await.unwrap_err();
+        assert!(err.is::<Stopped>());
+        assert_eq!(
+            err.to_string(),
+            "no worktree could be made (not a repository), so the agent was stopped"
+        );
+        next_call(&mut rx).await;
+        let (method, params) = next_call(&mut rx).await;
+        assert_eq!(method, "sessions.signal");
+        assert_eq!(params["sessionId"], json!("c"));
     }
 
     #[tokio::test]

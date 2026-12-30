@@ -489,6 +489,11 @@ impl Service {
         }
     }
 
+    /// The sign-ins, which GitHub's issues are read with too.
+    pub(crate) fn credentials(&self) -> Arc<Credentials> {
+        self.credentials.clone()
+    }
+
     /// How Sessions links a session to a pull request `pr.create` opened.
     /// The first one set stays.
     pub(crate) fn set_opened_linker(&self, linker: create::OpenedLinker) {

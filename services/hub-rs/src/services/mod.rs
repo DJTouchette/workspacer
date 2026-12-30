@@ -238,12 +238,13 @@ impl Services {
         };
         // Tickets, and the changes to them that agents propose (the session
         // service tells an agent what the user decided).
-        let (tickets, ticket_proposals) = match (&configured, &config) {
-            (Some(directory), Some(config)) => {
+        let (tickets, ticket_proposals) = match (&configured, &config, &pull_requests) {
+            (Some(directory), Some(config), Some(pull_requests)) => {
                 let (tickets, proposals) = workspace::open_tickets(
                     directory,
                     config.clone(),
                     host.home_dir.clone(),
+                    pull_requests.credentials(),
                     sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone()),
                     handle.clone(),
                 );
@@ -399,6 +400,12 @@ impl Services {
             .map(|directory| sessions::ViewSets::open(directory, &handle));
         if let (Some(pull_requests), Some(coordinator)) = (&pull_requests, &spawn_coordinator) {
             coordinator.set_reviews(pull_requests.clone());
+        }
+        // Which of the attached tickets report what changes on them.
+        if let (Some(sets), Some(tickets)) = (&view_sets, &tickets) {
+            let tickets = tickets.clone();
+            sets.references
+                .follow(Box::new(move |attached| tickets.follows(attached)));
         }
         // A launch attaches the tickets and links it starts with.
         if let (Some(sets), Some(coordinator)) = (&view_sets, &spawn_coordinator) {

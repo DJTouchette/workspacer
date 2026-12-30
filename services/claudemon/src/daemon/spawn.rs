@@ -496,7 +496,7 @@ fn wire_native_pty(
         !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
     // Neither an agent's own TUI: a person's terminal.
     if !is_claude && payload.rollout_provider.is_none() {
-        crate::shell_jobs::watch(&pty_handle);
+        crate::shell_jobs::watch(&session_id, &pty_handle);
     }
     // daemon → child input pump (mpsc<WrapperMessage> → PTY)
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();

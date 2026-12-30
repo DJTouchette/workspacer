@@ -62,6 +62,7 @@ pub(crate) async fn rest(
             let (status, value) = reply(&request);
             log.lock().unwrap().push(request);
             let wait = value["retryAfter"].as_str().map(str::to_owned);
+            let reset = value["resetsAt"].as_i64();
             let mut response = match value {
                 // Raw bytes for attachment content.
                 Value::String(bytes) if status == 299 => (
@@ -79,6 +80,12 @@ pub(crate) async fn rest(
             if let Some(wait) = wait {
                 let wait = wait.parse().unwrap();
                 response.headers_mut().insert("retry-after", wait);
+            }
+            // GitHub's way to say that nothing is left until then.
+            if let Some(reset) = reset {
+                let headers = response.headers_mut();
+                headers.insert("x-ratelimit-remaining", 0.into());
+                headers.insert("x-ratelimit-reset", reset.into());
             }
             response
         }
@@ -111,6 +118,7 @@ fn someone() -> crate::Caller {
         plugin_id: String::new(),
         token_id: "session".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     }

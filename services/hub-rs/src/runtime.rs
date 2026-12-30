@@ -46,6 +46,9 @@ pub struct Caller {
     /// reads the device's record for each call that asks, so a right taken
     /// away or a device unpaired counts at once.
     pub decider: Option<String>,
+    /// A linked hub the owner lets show and use agents' browsers calls one of
+    /// [`crate::auth::LINKED_BROWSER`]. Read from its record like `decider`.
+    pub shows_browsers: bool,
     /// One of the hub's own services calls (a job, the work queue). It holds
     /// the owner's authority but acts for agents too, so it is not the user.
     pub hub_service: bool,
