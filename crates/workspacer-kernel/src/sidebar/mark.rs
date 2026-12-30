@@ -1,4 +1,4 @@
-//! What a row's mark says at a glance. The Triage view is one list without
+//! What a row's mark says at a glance. The sidebar is one list without
 //! state headings, so the mark, and the counts above the list, are how you see
 //! what needs you, what is working and what is finished.
 use super::list::left_over;

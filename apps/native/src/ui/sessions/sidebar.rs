@@ -308,8 +308,7 @@ impl Workspace {
         rows
     }
 
-    /// How many sessions the sidebar lists, collapsed Later/Done included
-    /// (in the Status view, every row shown).
+    /// How many sessions the sidebar lists, collapsed Later/Done included.
     pub(in crate::ui) fn listed_count(&self, cx: &App) -> usize {
         self.listed_sections(cx).iter().map(|s| s.count).sum()
     }
@@ -477,7 +476,6 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        use wks_native::shell::navigation::SessionSection;
         let p = self.palette();
         // The open list has no heading: only a gap under the pins.
         if section.label().is_empty() {
@@ -485,11 +483,6 @@ impl Workspace {
                 .debug_selector(move || format!("sidebar-section-{ix}"))
                 .h(px(if ix > 0 { 12. } else { 0. }));
         }
-        let color = if section == SessionSection::NeedsYou {
-            p.warning
-        } else {
-            p.muted
-        };
         let heading = div()
             .debug_selector(move || format!("sidebar-section-{ix}"))
             .px_4()
@@ -500,7 +493,7 @@ impl Workspace {
             .gap_2()
             .text_size(px(chrome::scale::OVERLINE))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(color));
+            .text_color(rgb(p.muted));
         let Some(collapsed) = collapsed else {
             return heading
                 .child(section.label())
@@ -1797,8 +1790,7 @@ impl Workspace {
                                 };
                                 let job = session.job_id.is_some();
                                 // Triage: line 1's time on a root, the Mark
-                                // done button, and the Status view's tag
-                                // for a lineage set aside.
+                                // done button, and who placed it.
                                 let root_id = this.view.sessions.roster[root].id.to_string();
                                 let (time_label, triage_tag, can_done) =
                                     this.row_triage(&root_id, depth, time, host.is_some());

@@ -258,6 +258,9 @@ drops from 9 to 8 through the fixture's `sessionSeen.changed`.
 
 ## Sidebar groups: Needs you, Working, Inactive (2026-11-06)
 
+Replaced since by one list with a mark on each row
+(`docs/triage-view-and-lookout.md`).
+
 The docked sidebar groups sessions under short headings with counts. **Needs
 you** (amber: a pending approval or question) comes first, then **Working**
 (mid-turn, starting, or running background tasks), then **Inactive** (ready

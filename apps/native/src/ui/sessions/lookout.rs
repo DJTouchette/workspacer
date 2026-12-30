@@ -1,16 +1,14 @@
-//! The Lookout row: the Triage view's one fixed row above Pinned (a dot at
+//! The Lookout row: the sidebar's one fixed row above Pinned (a dot at
 //! the top of the collapsed rail). It shows the hub's Lookout status
 //! (`lookout.status`, `lookout.changed`); a click opens the Lookout's
 //! Session, or starts one (`lookout.open`) when it is off. The Lookout's own
-//! session row is not listed again below it. The Status view shows none of
-//! this.
+//! session row is not listed again below it.
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::SessionId;
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::lookout::{DEFAULT_ASSISTANT_NAME, LookoutState, LookoutStatus};
-use wks_native::shell::navigation::SidebarView;
 
 /// The Lookout row's height: a little under a session row's.
 const ROW_HEIGHT: f32 = 52.;
@@ -81,12 +79,11 @@ impl Workspace {
         format!("Close {}", self.assistant_name())
     }
 
-    /// Whether the sidebar shows the Lookout row: the Triage view, on a hub
+    /// Whether the sidebar shows the Lookout row: on a hub
     /// that has the Lookout, with no project or host filter, and a search
     /// (if any) that matches the assistant's name or "lookout".
     pub(in crate::ui) fn lookout_shown(&self, cx: &App) -> bool {
-        if self.settings.sidebar_view != SidebarView::Triage
-            || self.view.sessions.lookout().is_none()
+        if self.view.sessions.lookout().is_none()
             || self.project_filter.is_some()
             || self.host_filtered()
         {
@@ -431,7 +428,7 @@ impl Workspace {
         }
     }
 
-    /// The Triage view's Lookout row, above the session list.
+    /// The Lookout row, above the session list.
     pub(in crate::ui) fn render_lookout_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let summary = self.lookout_summary(cx)?;
         let status = self.view.sessions.lookout()?;

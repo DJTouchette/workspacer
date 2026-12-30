@@ -83,16 +83,12 @@ pub enum Request {
         session: String,
         at: i64,
     },
-    /// What every client shares about its sidebar (`sidebar.settings`): the
-    /// view, the first tidy's answer and the cleared children.
+    /// What every client shares about its sidebar (`sidebar.settings`):
+    /// the first tidy's answer and the cleared children.
     Sidebar,
-    /// Change the shared view or the first tidy's answer (`sidebar.set`).
-    /// `hand_over`: this device's old choice, taken only while no client
-    /// has made one.
+    /// Answer the first tidy for every client (`sidebar.set`).
     SetSidebar {
-        view: Option<crate::shell::navigation::SidebarView>,
-        first_tidy_decided: Option<bool>,
-        hand_over: bool,
+        first_tidy_decided: bool,
     },
     /// Hide finished children from every client's list, or bring them back
     /// (`sidebar.clear`). Each keeps its own job.
@@ -110,7 +106,7 @@ pub enum Request {
         change: TriageChange,
     },
     /// Mark many lineages Done at once (`sessionTriage.doneMany`): the
-    /// Triage view's first tidy. The hub resolves each id to its root and
+    /// sidebar's first tidy. The hub resolves each id to its root and
     /// skips pinned roots and lineages waiting on the user; it answers the
     /// document with the roots it `applied` and those it `skipped`, which an
     /// undo restores. Never superseded.
@@ -638,18 +634,8 @@ impl Request {
             Self::Sidebar => {
                 sidebar_document(backend.call(methods::SIDEBAR_SETTINGS, json!({})).await?)
             }
-            Self::SetSidebar {
-                view,
-                first_tidy_decided,
-                hand_over,
-            } => {
-                let mut params = json!({"ifUnset": hand_over});
-                if let Some(view) = view {
-                    params["view"] = json!(view);
-                }
-                if let Some(decided) = first_tidy_decided {
-                    params["firstTidyDecided"] = json!(decided);
-                }
+            Self::SetSidebar { first_tidy_decided } => {
+                let params = json!({"firstTidyDecided": first_tidy_decided});
                 sidebar_document(backend.call(methods::SIDEBAR_SET, params).await?)
             }
             Self::ClearChildren { keys, cleared } => sidebar_document(

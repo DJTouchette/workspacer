@@ -236,10 +236,8 @@ impl Workspace {
             .collect()
     }
 
-    /// The sidebar's sessions, grouped and ordered as it draws them; see
-    /// [`wks_native::shell::navigation::session_sections`] and, in the
-    /// Triage view, [`wks_native::shell::navigation::triage_sections`]. Rows
-    /// of a collapsed section (or past the Done page) are not listed.
+    /// The sidebar's sessions, ordered as it draws them; see
+    /// [`wks_native::shell::navigation::triage_sections`]. Rows of a collapsed section (or past the Done page) are not listed.
     pub(in crate::ui) fn session_sections(
         &self,
         cx: &App,
@@ -348,7 +346,7 @@ impl Workspace {
     }
 
     /// The sidebar's sections as drawn: each with its full count and the
-    /// rows shown (all of them in the Status view).
+    /// rows shown.
     pub(in crate::ui) fn listed_sections(
         &self,
         cx: &App,
@@ -374,7 +372,7 @@ impl Workspace {
         cx: &App,
     ) -> Vec<crate::ui::sessions::sidebar::ListedSection> {
         use crate::ui::sessions::sidebar::{ListedRow, ListedSection, RowTime};
-        use wks_native::shell::navigation::{SessionSection, SidebarView};
+        use wks_native::shell::navigation::SessionSection;
         if self.archive_loading() {
             return Vec::new();
         }
@@ -391,39 +389,6 @@ impl Workspace {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let kept = |ix: &usize| kept.binary_search(ix).is_ok();
         let sessions = &self.view.sessions.roster;
-        if self.settings.sidebar_view == SidebarView::Status {
-            return wks_native::shell::navigation::session_sections(sessions, &visible, |ix| {
-                self.sidebar_unseen(ix)
-            })
-            .into_iter()
-            .map(|(section, rows)| {
-                let mut root = 0;
-                let rows: Vec<ListedRow> = rows
-                    .into_iter()
-                    .filter(|(index, _)| kept(index))
-                    .map(|(index, depth)| {
-                        if depth == 0 {
-                            root = index;
-                        }
-                        ListedRow {
-                            index,
-                            depth,
-                            root,
-                            time: None,
-                        }
-                    })
-                    .collect();
-                ListedSection {
-                    section,
-                    count: rows.len(),
-                    rows,
-                    more: 0,
-                    collapsed: None,
-                }
-            })
-            .filter(|listed| listed.count > 0)
-            .collect();
-        }
         // The Lookout row stands for the Lookout's own Session: it is not
         // listed again below it. Only the one the status names (see
         // `hidden_by_lookout`): old Lookouts and a linked machine's list.

@@ -1,11 +1,9 @@
-//! The Triage view: a device setting that lists sessions by the hub's
+//! The sidebar's one list: sessions by the hub's
 //! shared pins and Later/Done marks (`sessionTriage`), and the actions that
 //! change them.
 use super::*;
 use wks_native::{
-    requests::SessionsRequest,
-    sessions::requests::TriageChange,
-    shell::navigation::{SessionSection, SidebarView},
+    requests::SessionsRequest, sessions::requests::TriageChange, shell::navigation::SessionSection,
 };
 
 fn triage(value: serde_json::Value) -> Option<wks_native::sessions::sets::TriageSet> {
@@ -44,47 +42,15 @@ fn roster() -> View {
     view
 }
 
-fn live(
-    workspace: &Entity<Workspace>,
-    visual: &mut VisualTestContext,
-    view: View,
-    sidebar: SidebarView,
-) {
+fn live(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.settings_path = None;
-            this.settings.sidebar_view = sidebar;
             this.update_view(Arc::new(view), window, cx);
         })
     });
     visual.run_until_parked();
-}
-
-#[gpui::test]
-fn the_sidebar_view_is_picked_in_settings_and_saved_on_this_device(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _commands, _updates) = fixture(cx);
-    let path = std::env::temp_dir().join(format!("native-triage-{}.json", std::process::id()));
-    // Tall enough that Appearance's rows are all on screen.
-    visual.simulate_resize(size(px(1000.), px(2400.)));
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.settings_path = Some(path.clone());
-            this.update_view(Arc::new(state("a")), window, cx);
-        })
-    });
-    visual.simulate_keystrokes("g s");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("setting-sidebar-view").is_some());
-    click(&mut visual, "sidebar-view-1");
-    workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.settings.sidebar_view, SidebarView::Triage)
-    });
-    let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.contains(r#""sidebar_view": "triage""#), "{saved}");
-    let loaded = wks_native::shell::navigation::Settings::load(&path).unwrap();
-    assert_eq!(loaded.sidebar_view, SidebarView::Triage);
-    let _ = std::fs::remove_file(&path);
 }
 
 #[gpui::test]
@@ -97,7 +63,7 @@ fn the_triage_view_lists_the_hubs_document_with_later_and_done_collapsed(cx: &mu
         "later": {"a": {"until": null, "at": 1}},
         "done": {"b": {"at": 1}},
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, cx| {
         let listed: Vec<_> = this
             .listed_sections(cx)
@@ -123,25 +89,6 @@ fn the_triage_view_lists_the_hubs_document_with_later_and_done_collapsed(cx: &mu
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.visible_sessions(cx), vec![3, 0, 1, 2]);
     });
-    // The Status view keeps its board and tags what is set aside.
-    live(&workspace, &mut visual, view, SidebarView::Status);
-    workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.session_sections(cx).len(), 1);
-        assert_eq!(this.session_sections(cx)[0].0, SessionSection::Inactive);
-        assert_eq!(
-            this.row_triage("a", 0, None, false).1.as_deref(),
-            Some("Later")
-        );
-        assert_eq!(
-            this.row_triage("b", 1, None, false).1.as_deref(),
-            Some("Done")
-        );
-        assert_eq!(
-            this.row_triage("d", 0, None, false).1,
-            None,
-            "pins are not tagged"
-        );
-    });
 }
 
 /// A picked count never hides what somebody asks to see: the next session that
@@ -165,7 +112,7 @@ fn a_picked_count_gives_way(cx: &mut TestAppContext) {
     sessions[1].approval = Some(wks_native::wire::dto::session::approval(
         &serde_json::json!({"toolName": "Bash"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let listed = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| this.visible_sessions(cx).len())
     };
@@ -206,9 +153,9 @@ fn a_picked_count_gives_way(cx: &mut TestAppContext) {
     working(&mut visual);
     let mut away = view.clone();
     away.shell.connected = false;
-    live(&workspace, &mut visual, away, SidebarView::Triage);
+    live(&workspace, &mut visual, away);
     assert_eq!(listed(&visual), 3);
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(listed(&visual), 1, "back, and still picked");
 
     // A new session in an idle project: its sessions are what is listed.
@@ -248,7 +195,7 @@ fn counts_narrow_the_list_and_search_opens_the_folds(cx: &mut TestAppContext) {
     view.sessions.set_triage(triage(serde_json::json!({
         "version": 1, "done": {"away": {"at": 1}},
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let listed = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| {
             this.visible_sessions(cx)
@@ -297,7 +244,7 @@ fn done_pages_ten_lineages_then_twenty_five_more(cx: &mut TestAppContext) {
         .set_triage(triage(serde_json::json!({"version": 1, "done": done})));
     // Tall enough for the first page and its "Show more".
     visual.simulate_resize(size(px(2000.), px(1600.)));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     click(&mut visual, "sidebar-section-toggle-done");
     workspace.read_with(&visual, |this, cx| {
         let done = &this.listed_sections(cx)[0];
@@ -322,7 +269,7 @@ fn menu_and_row_actions_send_triage_changes_for_the_lineage_root(cx: &mut TestAp
         "version": 5,
         "pinned": {"a": {"order": 0, "at": 1}, "d": {"order": 1, "at": 1}},
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let _ = effects(&mut commands);
     // Rows: a, d (pinned); b, c (idle).
     let ids = workspace.read_with(&visual, |this, cx| {
@@ -437,7 +384,7 @@ fn writing_to_a_done_lineage_brings_its_root_back(cx: &mut TestAppContext) {
         "version": 1,
         "done": {"b": {"at": 1}},
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     visual.simulate_keystrokes("ctrl-l");
     visual.simulate_input("carry on");
@@ -491,7 +438,7 @@ fn the_open_lineage_stays_listed_in_a_collapsed_section(cx: &mut TestAppContext)
         "done": {"b": {"at": 1}},
         "later": {"a": {"until": null, "at": 1}},
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, cx| {
         // d is idle; b's lineage (holding the open c) stays under Done.
         assert_eq!(this.visible_sessions(cx), vec![3, 1, 2]);
@@ -527,7 +474,7 @@ fn pins_move_among_those_listed_and_quick_moves_wait_their_turn(cx: &mut TestApp
             "b": {"order": 3, "at": 1},
         },
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     // Rows: a, d, b (pinned), c (b's child).
     right_click(&mut visual, "sidebar-session-1");
@@ -570,7 +517,7 @@ fn pins_move_among_those_listed_and_quick_moves_wait_their_turn(cx: &mut TestApp
 fn a_failed_change_says_why_but_a_lost_race_only_re_reads(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = roster();
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let done = TriageChange::Done {
         session: "b".into(),
     };
@@ -604,7 +551,7 @@ fn a_new_window_does_not_replay_earlier_failures(cx: &mut TestAppContext) {
         },
         Some("the hub is busy"),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, _| assert!(this.extras.notice.is_empty()));
     // A failure after the window opened is still said.
     view.sessions.triage_receipts.push_back(receipt(
@@ -628,11 +575,8 @@ fn the_triage_view_redraws_for_its_ages_and_at_the_next_wake(cx: &mut TestAppCon
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let now = wks_native::conversation::timing::now_ms();
     let mut view = roster();
-    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
-    workspace.read_with(&visual, |this, _| {
-        assert!(this.triage.clock.is_none(), "nothing to redraw for")
-    });
-    // A Later tag in the Status view: redraw when it comes back.
+    live(&workspace, &mut visual, view.clone());
+    // Redraw when the soonest Later comes back.
     view.sessions.set_triage(triage(serde_json::json!({
         "version": 1,
         "later": {"a": {"until": now + 5_000, "at": 1}},
@@ -641,10 +585,10 @@ fn the_triage_view_redraws_for_its_ages_and_at_the_next_wake(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.triage.clock.as_ref().map(|c| c.0), Some(now + 5_000))
     });
-    // The Triage view also ticks for ages.
+    // And each minute, for the ages.
     view.sessions
         .set_triage(triage(serde_json::json!({"version": 2})));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         let at = this.triage.clock.as_ref().map(|c| c.0).unwrap();
         assert!(at > now && at <= now + 61_000, "{at}");
@@ -663,7 +607,7 @@ fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
     });
     view.sessions
         .set_triage(triage(serde_json::json!({"version": 1})));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let ix = workspace.read_with(&visual, |this, cx| {
         this.visible_sessions(cx)
             .iter()
@@ -699,7 +643,7 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
             "b": {"at": 1},
         },
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.moved_note("d").as_deref(),
@@ -727,7 +671,7 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
         },
         "later": {"c": {"until": null, "at": 1, "by": "lookout", "reason": long}},
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.moved_note("d"), None);
         assert_eq!(this.moved_note("a").as_deref(), Some("Moved by Juno"));
@@ -737,15 +681,6 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
             set.by_lookout.later["c"].as_deref().map(str::len),
             Some(200),
             "cut to 200"
-        );
-    });
-    // The Status view keeps its own tags and says nothing of the author.
-    live(&workspace, &mut visual, view, SidebarView::Status);
-    workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.moved_note("a"), None);
-        assert_eq!(
-            this.row_triage("a", 0, None, false).1.as_deref(),
-            Some("Done")
         );
     });
 }
@@ -759,7 +694,7 @@ fn a_root_its_merge_moved_says_so(cx: &mut TestAppContext) {
         "done": {"a": {"at": 1, "by": "merge"}},
         "later": {"d": {"until": null, "at": 1, "by": "merge"}},
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.moved_note("a").as_deref(),
@@ -784,7 +719,7 @@ fn a_root_the_assistant_placed_carries_its_custom_name(cx: &mut TestAppContext) 
         "pinned": {"d": {"order": 0, "at": 1, "by": "lookout", "reason": "Keep it close"}},
         "done": {"a": {"at": 1, "by": "lookout"}},
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.moved_note("d").as_deref(),

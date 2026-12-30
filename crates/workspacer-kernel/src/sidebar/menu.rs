@@ -243,12 +243,7 @@ pub enum TriageFacts {
     /// The hub keeps no triage, or this session cannot use it here.
     #[default]
     Off,
-    /// Shown in the Status view: only bringing a lineage back is offered.
-    Status {
-        /// Later or Done.
-        set_aside: bool,
-    },
-    /// Shown in the Triage view.
+    /// It does, and this is where the lineage stands.
     Triage {
         /// Among the pins.
         pinned: bool,
@@ -344,11 +339,6 @@ pub fn items(f: Facts) -> Vec<Item> {
     }
     match f.triage {
         TriageFacts::Off => {}
-        TriageFacts::Status { set_aside } => {
-            if set_aside {
-                rows.push(Item::BringBack);
-            }
-        }
         TriageFacts::Triage {
             pinned,
             first,

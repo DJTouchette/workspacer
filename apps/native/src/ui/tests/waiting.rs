@@ -160,7 +160,6 @@ fn ctrl_j_goes_to_a_failure_and_an_unread_finish_as_needs_you_lists_them(cx: &mu
     ));
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.settings.sidebar_view = wks_native::shell::navigation::SidebarView::Triage;
             this.triage
                 .open
                 .insert(wks_native::shell::navigation::SessionSection::Later);

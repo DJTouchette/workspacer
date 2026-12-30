@@ -1,10 +1,11 @@
 //! What every client of this hub shares about its sidebar besides the lists
-//! themselves: which view it shows (Status or Triage), whether the first tidy
-//! was answered, and which finished children the user cleared.
+//! themselves: whether the first tidy was answered, and which finished
+//! children the user cleared. Also `view`, which only clients from before the
+//! sidebar was one list read or choose: they show Status or Triage by it.
 //!
 //! View state only, like the archive: it never starts, stops or changes a
 //! session. `{version, view, firstTidyDecided, cleared: {key: mark}}`; `view`
-//! is null until a client chooses one. Every accepted change bumps `version`,
+//! is told as `triage` until a client chooses one. Every accepted change bumps `version`,
 //! persists, and publishes the whole document as `sidebar.settingsChanged`.
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use workspacer_kernel::sidebar::{ClearMark, MAX_CLEARED, remember_clear};
 
-/// How the list is grouped.
+/// How an older client groups its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum View {
@@ -47,6 +48,15 @@ pub struct Shared {
     document: Mutex<Document>,
     path: Option<PathBuf>,
     hub: Option<Handle>,
+}
+
+/// `document` as clients read it. A client that offers both views shows its own
+/// default while none is chosen, which was Status: it is told the list every
+/// newer one shows. What is stored stays unchosen.
+fn told(document: &Document) -> Value {
+    let mut out = json!(document);
+    out["view"] = json!(document.view.unwrap_or(View::Triage));
+    out
 }
 
 /// Longest clear key kept: two session-sized ids and their punctuation.
@@ -87,7 +97,7 @@ impl Shared {
     }
 
     pub fn get(&self) -> Value {
-        json!(self.document())
+        told(&self.document())
     }
 
     pub fn set(&self, params: Set) -> Result<Value> {
@@ -144,7 +154,7 @@ impl Shared {
             && let Err(error) = hub.publish(Event::new(
                 workspacer_kernel::events::SIDEBAR_SETTINGS_CHANGED,
                 "hub",
-                json!(*document),
+                told(&document),
             ))
         {
             eprintln!(
@@ -165,7 +175,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sidebar.json");
         let shared = Shared::open(Some(path.clone()), None);
-        assert_eq!(shared.get()["view"], Value::Null);
+        assert_eq!(shared.get()["view"], "triage");
+        assert_eq!(shared.document().view, None, "not a choice anybody made");
         let hand_over = |view| Set {
             view: Some(view),
             if_unset: true,

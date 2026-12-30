@@ -6,23 +6,23 @@
 
 ## Why
 
-The sidebar today is a live status board: **Needs you / Working / Inactive**,
+The sidebar was a live status board (**Needs you / Working / Inactive**),
 decided entirely by what each Session is doing. That is good at "what is
-happening right now" and poor at "what have I dealt with". Everything read
-but not archived piles into Inactive, and the only way to get a Session out of
-sight is Archive, which ends the agent.
+happening right now" and poor at "what have I dealt with": everything read
+but not archived piled into Inactive, and the only way to get a Session out of
+sight was Archive, which ends the agent.
 
-The **Triage view** is a second sidebar presentation, behind a setting, where
-*the user's own decisions* move rows as well as the agents' state. It also
-gives an always-present companion Session, the **Lookout**, a home at the top
-of the list.
+The sidebar is now one list where *the user's own decisions* place rows, and a
+mark on each says what its agent is at. It began as a second presentation, the
+**Triage view**, behind a setting; since the status board was removed it is the
+only one. The always-present companion Session, the **Lookout**, sits at its
+top.
 
 ## Vocabulary
 
 | Term | Meaning | Notes |
 |---|---|---|
-| **Sidebar view** | Status \| Triage, shared by every client of the hub (`sidebar.set`; see `docs/session-roster.md` §9), as is the state it renders. | `Status` is today's sidebar, unchanged. |
-| **Triage view** | The sidebar presentation described here. | |
+| **Triage view** | The sidebar's list, described here. | Its name while there was a second one, the Status view. |
 | **Pin** | Keep a lineage at the top, in an order you choose. | Already the TUI's word (harpoon pins); this makes it hub-shared. |
 | **Later** | Hide a lineage until a time ("Later: tomorrow 9:00"), or until you bring it back. | Verb: *Do later*. |
 | **Done** | Hide a lineage from the main list **without ending it**. The agent stays alive. | Verb: *Mark done*. Archive still exists and still ends the Session. |
@@ -536,8 +536,8 @@ are judgments written only by the Lookout.**
 
 ## Settings
 
-- The view is the hub's (`sidebar.set`), defaulting to `Status`. Native keeps a
-  copy in `native-settings.json` for a hub too old to share it.
+- There is no choice of view. The hub still keeps one for older clients
+  (`docs/session-roster.md` §9).
 - Hub `config.yaml`: `agents.lookout.{name, summaries, fullAccess, cwd,
   freshAfterIdleHours, provider, model, summaryProvider, summaryModel}`.
   `fullAccess` (boolean, default true) is described under *What it is*; a
@@ -557,7 +557,6 @@ are judgments written only by the Lookout.**
   go through `services/hub-rs/src/services/shell/config.rs` (defaults in
   `assets/config-defaults.json`). The lock contract only pins the lock file
   protocol, so new keys do not change it.
-- The Lookout row only appears in the Triage view.
 
 ## Build order
 
@@ -570,7 +569,6 @@ are judgments written only by the Lookout.**
    pins).
 4. Lookout role: launch metadata, keep-alive, persisted event log, turn
    summaries, row/dot.
-   Status-view tags for Later/Done.
 5. Lookout notes: store, the three facade tools, native-memory-off launch
    flags per Provider, recycle-on-threshold.
 6. `lookout.ask` over federation with the one-hop guard and rate limit.
@@ -585,9 +583,9 @@ are judgments written only by the Lookout.**
   row. Sessions it spawns belong to the
   user, not to it, so recycling it never orphans work; their outcomes still
   reach its digest.
-- **The Status view stays a live board.** It hides and re-sorts nothing and
-  ignores pins, but shows a muted tag on rows that are Later or Done
-  ("Later · 9:00", "Done"), so switching views never looks like lost triage.
+- **One list, no Status view.** Two lists meant that pins, Later and Done were
+  out of sight for whoever kept the default. The hub still keeps the choice for
+  apps from before (`docs/session-roster.md` §9).
 - **Names: Lookout and Triage.** Lookout is the role; users see the
   assistant's display name (default Juno, see *Name*).
 - **One Lookout per hub.** Nodes roll up into their hub's Lookout. Lookouts on
@@ -950,7 +948,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 
 The event log starts when the hub starts logging, so on day one the
 Lookout knows nothing about the sessions already there, and a long-time
-user switching to the Triage view finds a long list of old ones. Three pieces
+user updating to this list finds many old ones in it. Three pieces
 cover that; none needs a model unless asked.
 
 - **Fleet picture.** `lookout.briefing` and `lookout.ask` carry
@@ -1129,7 +1127,7 @@ cover that; none needs a model unless asked.
   `duplicate` (its lineage came earlier in the call), `pinned` and
   `needsYou` and `unknownState` (`doneMany` only; checked inside the
   write, as for `lookout.triage`), or `unchanged`. A version mismatch
-  refuses the whole call. Clients offer it in the Triage view until one
+  refuses the whole call. Clients offer it until one
   of them has answered (`sidebar.set {firstTidyDecided}`), when at least 5
   lineages have been idle more than 7 days, are not pinned and do not need
   the user, with Undo through `restoreMany` of `applied`.
@@ -1354,7 +1352,7 @@ Lookout (hub side):
 Triage:
 
 - Native and `/m-next` restore Done when the user sends a message, and
-  render the Triage view. The legacy `/m` page and the TUI do not yet.
+  render the list. The legacy `/m` page and the TUI do not yet.
 - `/m-next` draws the list the hub works out (`docs/session-roster.md` §9), so
   it matches native. It can start a Lookout only with an operator token
   (`lookout.open`).

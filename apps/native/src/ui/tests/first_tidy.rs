@@ -8,7 +8,6 @@
 use super::*;
 use serde_json::{Value, json};
 use wks_native::requests::{Policy, RequestState, SessionsRequest};
-use wks_native::shell::navigation::SidebarView;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -78,14 +77,6 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: Vie
     visual.run_until_parked();
 }
 
-fn in_view(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, sidebar: SidebarView) {
-    workspace.update(visual, |this, cx| {
-        this.settings.sidebar_view = sidebar;
-        cx.notify();
-    });
-    visual.run_until_parked();
-}
-
 fn offer(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Option<Vec<String>> {
     workspace.read_with(visual, |this, _| {
         this.first_tidy_offer().map(|mut roots| {
@@ -139,9 +130,6 @@ fn triage_window(
 ) {
     let (workspace, mut visual, commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1600.), px(1200.)));
-    workspace.update(&mut visual, |this, _| {
-        this.settings.sidebar_view = SidebarView::Triage
-    });
     show(&workspace, &mut visual, view);
     (workspace, visual, commands)
 }
@@ -156,12 +144,7 @@ fn offered_for_five_week_old_idle_lineages_and_nothing_else(cx: &mut TestAppCont
     // Four are not enough.
     show(&workspace, &mut visual, fleet(4));
     assert_eq!(offer(&workspace, &visual), None);
-    // Not in the Status view.
     show(&workspace, &mut visual, fleet(6));
-    assert_eq!(offer(&workspace, &visual), Some(olds(6)));
-    in_view(&workspace, &mut visual, SidebarView::Status);
-    assert_eq!(offer(&workspace, &visual), None);
-    in_view(&workspace, &mut visual, SidebarView::Triage);
     assert_eq!(offer(&workspace, &visual), Some(olds(6)));
     // Not while disconnected.
     let mut offline = fleet(6);
@@ -336,7 +319,6 @@ fn not_now_is_remembered_on_this_device(cx: &mut TestAppContext) {
     assert!(loaded.first_tidy_decided);
     workspace.update(&mut visual, |this, _| {
         this.settings = loaded;
-        this.settings.sidebar_view = SidebarView::Triage;
     });
     show(&workspace, &mut visual, fleet(10));
     assert_eq!(offer(&workspace, &visual), None);

@@ -146,7 +146,7 @@ impl SettingsSection {
                 "Defaults for new sessions, per-provider options, and shared hub policy."
             }
             Self::Assistant => {
-                "The assistant at the top of the Triage view: its name, memory and skills."
+                "The assistant at the top of the sidebar: its name, memory and skills."
             }
             Self::Background => "What the hub does on its own.",
             Self::Integrations => {
@@ -203,7 +203,7 @@ impl SettingsSection {
             group(
                 "LAYOUT",
                 DEVICE,
-                &["sidebar-view", "window-layout", "side-by-side", "tool-rail"],
+                &["window-layout", "side-by-side", "tool-rail"],
             ),
             group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
         ];
@@ -722,31 +722,10 @@ impl Workspace {
             ),
         ));
         entries.push(Entry::new(
-            S::General,
-            "sidebar-view",
-            "Sidebar view",
-            "Status groups sessions by what they're doing. Triage puts Juno, the assistant that watches your sessions, at the top, and lets you pin, set aside and mark sessions done; the view, pins and marks are shared by every client of this hub.",
-            "sidebar view status triage pin pinned later snooze done inbox list sort group sessions juno assistant lookout",
-            Layout::Row,
-            self.segmented(
-                "sidebar-view",
-                wks_native::shell::navigation::SidebarView::ALL
-                    .into_iter()
-                    .map(|view| (view, view.label().to_owned()))
-                    .collect(),
-                self.settings.sidebar_view,
-                |this, view, window, cx| {
-                    this.choose_sidebar_view(view, cx);
-                    window.refresh();
-                },
-                cx,
-            ),
-        ));
-        entries.push(Entry::new(
             S::Assistant,
             "assistant-name",
             "Assistant name",
-            "What the assistant at the top of the Triage view is called, everywhere you read it. Every client of this hub uses it.",
+            "What the assistant at the top of the sidebar is called, everywhere you read it. Every client of this hub uses it.",
             "assistant name rename lookout juno companion triage helper",
             Layout::Block,
             self.render_assistant_name(cx),

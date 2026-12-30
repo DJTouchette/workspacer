@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use workspacer_kernel::model_name::{model_display_name, model_provider, session_model_name};
 use workspacer_kernel::sidebar::list::{
-    self, FIRST_TIDY_MIN, SessionSection, TriageLineage, session_cleared, session_sections,
+    self, FIRST_TIDY_MIN, SessionSection, TriageLineage, event_at, session_cleared,
     stale_idle_roots, triage_sections, unseen_since,
 };
 use workspacer_kernel::sidebar::mark::Mark;
@@ -260,7 +260,7 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
         .collect();
     let archived = |ix: usize| context.archived.contains(&sessions[ix].key);
     let listed = list::listable(sessions, archived, |ix| cleared(settings, &sessions[ix]));
-    // The assistant's row stands for its own session in the Triage view.
+    // The assistant's row stands for its own session in the list.
     let triaged = |visible: &[usize]| {
         let visible: Vec<usize> = visible
             .iter()
@@ -275,15 +275,7 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
             context.now,
         )
     };
-    let triage_view = settings.view == Some(View::Triage);
-    let sections: Vec<(SessionSection, Vec<TriageLineage>)> = if triage_view {
-        triaged(&listed)
-    } else {
-        session_sections(sessions, &listed, |ix| facts[ix].unseen_since.is_some())
-            .into_iter()
-            .map(|(section, rows)| (section, lineages(rows)))
-            .collect()
-    };
+    let sections = triaged(&listed);
     let pins: Vec<&str> = sections
         .iter()
         .filter(|(section, _)| *section == SessionSection::Pinned)
@@ -295,7 +287,6 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
         context,
         facts: &facts,
         pins: &pins,
-        triage_view,
     };
     let mut rows = BTreeMap::new();
     for lineage in sections.iter().flat_map(|(_, lineages)| lineages) {
@@ -305,14 +296,8 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
         }
     }
     let mut head = Map::new();
-    head.insert(
-        "view".into(),
-        json!(if triage_view {
-            View::Triage
-        } else {
-            View::Status
-        }),
-    );
+    // The only list there is; pages from before that still ask which.
+    head.insert("view".into(), json!(View::Triage));
     head.insert(
         "sections".into(),
         sections
@@ -340,21 +325,24 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
             .map(|(name, reachable)| json!({"name": name, "reachable": reachable}))
             .collect(),
     );
-    // Listed nowhere else in that view, so its row shows what it is doing.
-    if triage_view
-        && let Some(ix) = sessions
-            .iter()
-            .position(|s| Some(&s.key) == context.assistant.as_ref())
+    // Listed nowhere else, so its row shows what it is doing. A phone paired
+    // with several machines lists another's as a session, by `row`.
+    if let Some(ix) = sessions
+        .iter()
+        .position(|s| Some(&s.key) == context.assistant.as_ref())
     {
         head.insert(
             "assistant".into(),
             json!({
                 "working": facts[ix].working,
                 "unseen": !facts[ix].working && facts[ix].unseen_since.is_some(),
+                "id": sessions[ix].id,
+                "at": event_at(&sessions[ix]),
+                "row": draw.row(ix, 0, &sessions[ix]),
             }),
         );
     }
-    if triage_view && !settings.first_tidy_decided {
+    if !settings.first_tidy_decided {
         // Whatever was cleared still counts, as it does on native.
         let all = list::listable(sessions, archived, |_| false);
         let roots: Vec<&str> = stale_idle_roots(&triaged(&all), context.now)
@@ -369,30 +357,12 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
     Built { head, rows }
 }
 
-/// A Status section's rows as lineages: each root starts one.
-fn lineages(rows: Vec<(usize, usize)>) -> Vec<TriageLineage> {
-    let mut out: Vec<TriageLineage> = Vec::new();
-    for (ix, depth) in rows {
-        match out.last_mut() {
-            Some(last) if depth > 0 => last.rows.push((ix, depth)),
-            _ => out.push(TriageLineage {
-                rows: vec![(ix, depth)],
-                resurfaced: None,
-                quiet: false,
-                later: None,
-            }),
-        }
-    }
-    out
-}
-
 struct Draw<'a> {
     sessions: &'a [Session],
     context: &'a Context,
     facts: &'a [Facts<'a>],
     /// The listed pins, in order.
     pins: &'a [&'a str],
-    triage_view: bool,
 }
 
 impl Draw<'_> {
@@ -494,28 +464,18 @@ impl Draw<'_> {
             put("clearChildren", json!(finished));
         }
         if root.host.is_none() {
-            let state = self.context.triage.state(&root.key, self.context.now);
             let note = self.context.triage.lookout_note(
                 &root.key,
                 self.context.now,
                 &self.context.assistant_name,
             );
-            if !self.triage_view {
-                match state {
-                    Some(Triage::Later(later)) => put("later", json!({"until": later.until})),
-                    Some(Triage::Done(_)) => put("done", json!(true)),
-                    _ => {}
-                }
-            }
             if depth == 0 && self.context.triage.merged(&root.key, self.context.now) {
                 put("why", json!(MERGED_NOTE));
                 put("merged", json!(true));
             }
             if let Some(note) = note.filter(|_| depth == 0) {
                 put("why", json!(note));
-                if self.triage_view {
-                    put("by", json!(self.context.assistant_name));
-                }
+                put("by", json!(self.context.assistant_name));
             }
         }
         let subagents: Vec<Value> = session
@@ -552,9 +512,11 @@ impl Draw<'_> {
         let life = session.life();
         let triage = &self.context.triage;
         let state = triage.state(&root.key, self.context.now);
-        let triage = if session.host.is_some() {
+        // The assistant is in no section, so it has no place to change.
+        let assistant = self.context.assistant.as_ref() == Some(&session.key);
+        let triage = if session.host.is_some() || assistant {
             TriageFacts::Off
-        } else if self.triage_view {
+        } else {
             TriageFacts::Triage {
                 pinned: triage.pinned.contains_key(root.key.as_str()),
                 first: self.pins.first().is_none_or(|id| *id == root.key),
@@ -563,10 +525,6 @@ impl Draw<'_> {
                 done: matches!(state, Some(Triage::Done(_))),
                 // Each client drops the ones its own clock has passed.
                 presets: [true; 5],
-            }
-        } else {
-            TriageFacts::Status {
-                set_aside: matches!(state, Some(Triage::Later(_) | Triage::Done(_))),
             }
         };
         menu::items(menu::Facts {

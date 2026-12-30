@@ -1,8 +1,8 @@
-//! Finished turns nobody opened: the hub's `sessionSeen` marks put a session
-//! in Needs you as Finished, and looking at it on a focused window clears the
+//! Finished turns nobody opened: the hub's `sessionSeen` marks show a session
+//! as Finished, and looking at it on a focused window clears the
 //! mark once.
 use super::*;
-use wks_native::{requests::SessionsRequest, shell::navigation::SessionSection};
+use wks_native::{kernel::sidebar::mark::Mark, requests::SessionsRequest};
 
 pub(super) fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
     let unseen: serde_json::Map<_, _> = ids
@@ -15,6 +15,14 @@ pub(super) fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions:
         )
         .unwrap(),
     )
+}
+
+fn marked(this: &Workspace) -> Vec<Option<Mark>> {
+    let roster = &this.view.sessions.roster;
+    roster
+        .iter()
+        .map(|session| this.row_mark(session))
+        .collect()
 }
 
 fn marks(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
@@ -41,10 +49,8 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
     let mut view = state("a");
     view.sessions.set_unseen(unseen(1, &["a", "b"]));
     show(view.clone(), &mut visual);
-    workspace.read_with(&visual, |this, cx| {
-        let sections = this.session_sections(cx);
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].0, SessionSection::NeedsYou);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(marked(this), [Some(Mark::Finished); 2]);
         let p = this.palette();
         assert_eq!(
             this.status_of(&this.view.sessions.roster[1], p).0,
@@ -62,30 +68,28 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
         "not again for the same turn"
     );
 
-    // The hub clears it: a, seen, is Idle and Inactive; b still needs you.
+    // The hub clears it: a, seen, is Idle; b still needs you.
     view.sessions.set_unseen(unseen(2, &["b"]));
     show(view.clone(), &mut visual);
-    workspace.read_with(&visual, |this, cx| {
+    workspace.read_with(&visual, |this, _| {
         let p = this.palette();
         assert_eq!(this.status_of(&this.view.sessions.roster[0], p).0, "Idle");
-        let sections = this.session_sections(cx);
-        assert_eq!(sections[0], (SessionSection::NeedsYou, vec![(1, 0)]));
-        assert_eq!(sections[1], (SessionSection::Inactive, vec![(0, 0)]));
+        assert_eq!(marked(this), [None, Some(Mark::Finished)]);
     });
-    // A session that is working again is Working, whatever its old mark.
+    // A session at work again is marked so, whatever its old mark.
     let mut working = view.clone();
     Arc::make_mut(&mut working.sessions.roster)[1].mode = Some("responding".into());
     show(working, &mut visual);
-    workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.session_sections(cx)[0].0, SessionSection::Working);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(marked(this)[1], Some(Mark::Working));
     });
     assert!(marks(&mut commands).is_empty());
 }
 
 /// The session being looked at on a focused window never reads Finished
 /// while the hub clears its mark: once this window has asked for that turn
-/// to be marked seen, it is seen here too, so the row does not flash into
-/// Needs you for the round trip.
+/// to be marked seen, it is seen here too, so the row does not flash
+/// its mark for the round trip.
 #[gpui::test]
 fn the_watched_session_does_not_flash_finished(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -102,13 +106,12 @@ fn the_watched_session_does_not_flash_finished(cx: &mut TestAppContext) {
     view.sessions.set_unseen(unseen(1, &["a", "b"]));
     show(view.clone(), &mut visual);
     assert_eq!(marks(&mut commands), ["a"]);
-    workspace.read_with(&visual, |this, cx| {
+    workspace.read_with(&visual, |this, _| {
         let p = this.palette();
         let s = &this.view.sessions.roster;
         assert_eq!(this.status_of(&s[0], p).0, "Idle", "being looked at");
         assert_eq!(this.status_of(&s[1], p).0, "Finished");
-        let sections = this.session_sections(cx);
-        assert_eq!(sections[0], (SessionSection::NeedsYou, vec![(1, 0)]));
+        assert_eq!(marked(this), [None, Some(Mark::Finished)]);
     });
     // A later turn of the same session, finished while the window is away,
     // is Finished again.
@@ -206,13 +209,11 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
         visual.run_until_parked();
     };
     show(view.clone(), &mut visual);
-    workspace.read_with(&visual, |this, cx| {
+    workspace.read_with(&visual, |this, _| {
         let p = this.palette();
         let s = &this.view.sessions.roster;
-        // Neither unopened turn is in Needs you while its work goes on.
-        let sections = this.session_sections(cx);
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].0, SessionSection::Working);
+        // An unopened turn whose agents still work is not finished yet.
+        assert_eq!(marked(this)[1], Some(Mark::Working));
         assert_eq!(this.status_of(&s[1], p), ("Agents working", p.busy));
         assert!(this.shows_working(&s[1]));
         assert_eq!(this.status_of(&s[0], p).0, "Finished");
@@ -222,13 +223,13 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     view.sessions.set_unseen(unseen(2, &["b"]));
     Arc::make_mut(&mut view.sessions.roster)[2].mode = Some("input".into());
     show(view.clone(), &mut visual);
-    workspace.read_with(&visual, |this, cx| {
+    workspace.read_with(&visual, |this, _| {
         let p = this.palette();
         let s = &this.view.sessions.roster;
         assert_eq!(this.status_of(&s[0], p), ("Background task", p.busy));
         assert_eq!(this.status_of(&s[1], p).0, "Finished");
         assert!(!this.shows_working(&s[1]));
-        assert_eq!(this.session_sections(cx)[0].0, SessionSection::NeedsYou);
+        assert_eq!(marked(this)[1], Some(Mark::Finished));
     });
     // Offline, the last fleet seen proves nothing.
     view.shell.connected = false;

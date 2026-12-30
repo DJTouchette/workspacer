@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Map;
-use shared::View;
 
 /// A fleet and everything the hub holds about it.
 fn case() -> (Fleet, Context, Value) {
@@ -95,15 +94,9 @@ fn drawn(built: &Built) -> Value {
 
 #[test]
 fn the_shared_cases_hold() {
-    let (fleet, mut context, mut case) = case();
-    let status = build(&fleet.sessions, &context);
-    context.settings.view = Some(View::Triage);
-    let triage = build(&fleet.sessions, &context);
-    let got = json!({
-        "status": {"sections": outline(&status), "rows": drawn(&status)},
-        "triage": {"sections": outline(&triage), "menus": drawn(&triage).as_object().unwrap()
-            .iter().map(|(id, row)| (id.clone(), row["menu"].clone())).collect::<Map<_, _>>()},
-    });
+    let (fleet, context, mut case) = case();
+    let list = build(&fleet.sessions, &context);
+    let got = json!({"sections": outline(&list), "rows": drawn(&list)});
     if std::env::var_os("UPDATE_SIDEBAR_CASES").is_some() {
         case["expected"] = got;
         let path = concat!(
@@ -220,4 +213,28 @@ fn a_fleet_is_read_only_when_something_needs_it() {
     fleet.linked(BTreeMap::new());
     assert!(!fleet.answered("box", rows(json!([{"sessionId":"a"}]))));
     assert!(fleet.sessions.is_empty());
+}
+
+/// The assistant's session is in no section here, and its row is told beside
+/// them: a phone paired with this machine and others lists it.
+#[test]
+fn the_assistants_own_session_is_told_beside_the_list() {
+    let session = |id: &str| {
+        let mut session = Session::new(id.into(), id, None);
+        session.merge(&json!({"sessionId":id,"mode":"input","label":id}));
+        session
+    };
+    let context = Context {
+        assistant: Some("look".into()),
+        ..Context::default()
+    };
+    let built = document::build(&[session("look"), session("a")], &context);
+    assert_eq!(built.rows.keys().collect::<Vec<_>>(), ["a"]);
+    let own = &built.head["assistant"];
+    assert_eq!(
+        (&own["id"], &own["row"]["title"]),
+        (&json!("look"), &json!("look"))
+    );
+    let menu = own["row"]["menu"].as_array().unwrap();
+    assert!(menu.contains(&json!("rename")) && !menu.contains(&json!("pin")));
 }
