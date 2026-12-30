@@ -3,6 +3,7 @@
 //! a message send.
 
 use super::*;
+use crate::composer::{pasted, pasted_line, Motion};
 
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -383,33 +384,115 @@ impl App {
     // ── cross-agent content search ────────────────────────────────────────
 
     pub(in crate::app) fn handle_insert_key(&mut self, key: KeyEvent) {
+        let held = |mods| key.modifiers.contains(mods);
+        // Ctrl+Alt together is AltGr on Windows consoles
+        // (`@ { } [ ] \ | ~ €`): text.
+        let alt_gr = held(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let (ctrl, alt) = (
+            held(KeyModifiers::CONTROL) && !alt_gr,
+            held(KeyModifiers::ALT) && !alt_gr,
+        );
+        let by_word = ctrl || alt;
         match key.code {
             KeyCode::Esc => self.insert_mode = false,
+            // Shift+Enter only where the terminal tells it from Enter.
+            KeyCode::Enter if alt || held(KeyModifiers::SHIFT) => self.input.insert("\n"),
             KeyCode::Enter => self.send_input(),
-            KeyCode::Backspace => {
-                self.input.pop();
-            }
+            KeyCode::Backspace if by_word => self.input.delete(Motion::WordLeft),
+            KeyCode::Backspace => self.input.delete(Motion::Left),
+            KeyCode::Delete if by_word => self.input.delete(Motion::WordRight),
+            KeyCode::Delete => self.input.delete(Motion::Right),
+            KeyCode::Left if by_word => self.input.go(Motion::WordLeft),
+            KeyCode::Left => self.input.go(Motion::Left),
+            KeyCode::Right if by_word => self.input.go(Motion::WordRight),
+            KeyCode::Right => self.input.go(Motion::Right),
+            KeyCode::Up => self.input.up(),
+            KeyCode::Down => self.input.down(),
+            KeyCode::Home if ctrl => self.input.go(Motion::Start),
+            KeyCode::Home => self.input.go(Motion::LineStart),
+            KeyCode::End if ctrl => self.input.go(Motion::End),
+            KeyCode::End => self.input.go(Motion::LineEnd),
             // Ctrl/Alt chords are never text: a global one that keeps the
             // user in this composer (Ctrl-C asks to quit, Ctrl-K opens the
-            // palette) runs; any other is ignored. Ctrl+Alt together is
-            // AltGr on Windows consoles (`@ { } [ ] \ | ~ €`): text.
-            KeyCode::Char(_)
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && !key
-                        .modifiers
-                        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            // palette) runs, a few edit as in a shell, any other is ignored.
+            KeyCode::Char(c) if by_word => {
                 let chord = Chord::from_event(&key);
                 if let Some(action @ (Action::Quit | Action::Palette)) =
                     self.keymap.action(Context::Global, chord)
                 {
                     self.dispatch_action(action);
+                    return;
+                }
+                match c {
+                    // A new line in every terminal.
+                    'j' if ctrl => self.input.insert("\n"),
+                    'a' if ctrl => self.input.go(Motion::LineStart),
+                    'e' if ctrl => self.input.go(Motion::LineEnd),
+                    'b' if alt => self.input.go(Motion::WordLeft),
+                    'f' if alt => self.input.go(Motion::WordRight),
+                    // Ctrl+Backspace, in most terminals.
+                    'h' if ctrl => self.input.delete(Motion::WordLeft),
+                    'w' if ctrl => self.input.delete(Motion::WordLeft),
+                    'u' if ctrl => self.input.delete(Motion::LineStart),
+                    _ => {}
                 }
             }
-            KeyCode::Char(c) => self.input.push(c),
+            KeyCode::Char(c) => self.input.insert(c.encode_utf8(&mut [0; 4])),
             _ => {}
+        }
+    }
+
+    /// Text pasted into the terminal, for whatever [`App::handle_key`] would
+    /// give a typed letter to. It is only ever text: where letters are
+    /// commands, nothing of it runs.
+    pub fn handle_paste(&mut self, text: &str) {
+        self.armed_before = None;
+        self.armed = None;
+        let line = pasted_line(text);
+        if self.help {
+        } else if let Some(form) = self.spawn_form.as_mut() {
+            form.cwd.push_str(&line);
+            form.completions.clear();
+        } else if let Some(palette) = self.palette.as_mut() {
+            palette.query.push_str(&line);
+            palette.refilter();
+        } else if let Some(picker) = self.picker.as_mut() {
+            picker.query.push_str(&line);
+            picker.rematch();
+        } else if let Some(search) = self.search.as_mut() {
+            search.query.push_str(&line);
+            search.rematch();
+        } else if let Some(form) = self.deny_note.as_mut() {
+            form.input.push_str(&line);
+        } else if let Some(form) = self.rename.as_mut() {
+            form.input.push_str(&line);
+        } else if let Some(notes) = self.notes_view.as_mut() {
+            if notes.editing {
+                notes.text.push_str(&pasted(text));
+            }
+        } else if self.nodes_view.is_some()
+            || self.cleanup_chooser
+            || self.side_focused()
+            || self.runs_open.is_some()
+        {
+        } else if self.filter_editing {
+            self.filter.get_or_insert_default().push_str(&line);
+            self.apply_filter();
+        } else if let Some(command) = self.cmdline.as_mut() {
+            command.push_str(&line);
+        } else if self.term_attached() {
+            self.paste_into_terminal(text);
+        } else if self.insert_mode && matches!(self.view, View::Agent { .. }) {
+            self.input.insert(&pasted(text));
+        } else if self.key_context() == Context::AgentTranscript {
+            // Outside insert mode it goes to the composer all the same.
+            self.pending_keys.clear();
+            self.dispatch_action(Action::InsertMode);
+            if self.insert_mode {
+                self.input.insert(&pasted(text));
+            }
+        } else if self.key_context() == Context::AgentTerminal {
+            self.set_toast("attach to the terminal (i) to paste into it");
         }
     }
 
@@ -444,6 +527,13 @@ impl App {
                 return;
             }
             self.input.clear();
+            // An answer is typed into a terminal agent's own question, where
+            // a new line or a tab is a key.
+            let text = if self.is_stream_session(&sid) {
+                text
+            } else {
+                text.replace(['\n', '\t'], " ")
+            };
             if qs.len() > 1 {
                 self.question_record_and_advance(&sid, &qs, text);
                 return;
@@ -858,6 +948,158 @@ mod tests {
             app.input, "hi",
             "characters land in the composer, not the keymap"
         );
+    }
+
+    /// `s1`'s transcript, its composer open and holding `text`.
+    async fn composing(text: &str) -> App {
+        let mut app = app_in_agent_view(1).await;
+        app.chat_mode = ChatMode::Transcript;
+        app.insert_mode = true;
+        app.input = text.into();
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+        app.handle_key(KeyEvent::new(code, mods));
+    }
+
+    #[tokio::test]
+    async fn the_composers_cursor_moves_and_edits_where_it_is() {
+        const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+        const ALT: KeyModifiers = KeyModifiers::ALT;
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        let cases = [
+            (KeyCode::Left, NONE, "one tw_o"),
+            (KeyCode::Left, CTRL, "one _two"),
+            (KeyCode::Left, ALT, "one _two"),
+            (KeyCode::Char('b'), ALT, "one _two"),
+            (KeyCode::Home, NONE, "_one two"),
+            (KeyCode::Char('a'), CTRL, "_one two"),
+            (KeyCode::Up, NONE, "_one two"),
+            (KeyCode::Backspace, NONE, "one tw_"),
+            (KeyCode::Backspace, CTRL, "one _"),
+            (KeyCode::Char('w'), CTRL, "one _"),
+            (KeyCode::Char('h'), CTRL, "one _"),
+            (KeyCode::Char('u'), CTRL, "_"),
+        ];
+        for (code, mods, want) in cases {
+            let mut app = composing("one two").await;
+            press(&mut app, code, mods);
+            app.handle_key(ch('_'));
+            assert_eq!(app.input, want, "{code:?} {mods:?}");
+        }
+        let cases = [
+            (KeyCode::Right, NONE, "o_ne two"),
+            (KeyCode::Right, CTRL, "one_ two"),
+            (KeyCode::Char('f'), ALT, "one_ two"),
+            (KeyCode::End, NONE, "one two_"),
+            (KeyCode::Char('e'), CTRL, "one two_"),
+            (KeyCode::Down, NONE, "one two_"),
+            (KeyCode::Delete, NONE, "_ne two"),
+            (KeyCode::Delete, CTRL, "_ two"),
+        ];
+        for (code, mods, want) in cases {
+            let mut app = composing("one two").await;
+            app.handle_key(self::code(KeyCode::Home));
+            press(&mut app, code, mods);
+            app.handle_key(ch('_'));
+            assert_eq!(app.input, want, "{code:?} {mods:?}");
+        }
+    }
+
+    /// A terminal agent's question gets the answer typed in, line breaks and all.
+    #[tokio::test]
+    async fn an_answer_to_a_terminal_agent_is_one_line() {
+        for (transport, want) in [("pty", "one two"), ("stream", "one\ntwo")] {
+            let mut app = test_app();
+            let mut agent = agent_asking_many("s1");
+            agent.transport = serde_json::from_value(transport.into()).unwrap();
+            app.set_agents(vec![agent]);
+            app.selected = 1;
+            app.input = "one\ntwo".into();
+            app.send_input();
+            let answers = &app.question_flow.as_ref().unwrap().answers;
+            assert_eq!(answers[0].as_deref(), Some(want));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_line_is_typed_and_only_plain_enter_sends() {
+        for (code, mods) in [
+            (KeyCode::Enter, KeyModifiers::ALT),
+            (KeyCode::Enter, KeyModifiers::SHIFT),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = composing("one").await;
+            press(&mut app, code, mods);
+            feed(&mut app, "two");
+            assert_eq!(app.input, "one\ntwo", "{code:?} {mods:?}");
+            app.handle_key(self::code(KeyCode::Enter));
+            assert!(app.input.is_empty());
+            assert_eq!(app.pending_echo.as_deref(), Some("one\ntwo"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paste_goes_in_at_the_cursor_and_is_not_sent() {
+        let mut app = composing("ab").await;
+        app.handle_key(code(KeyCode::Left));
+        app.handle_paste("1\r\n2\r");
+        assert_eq!(app.input, "a1\n2\nb");
+        assert_eq!(app.pending_echo, None);
+    }
+
+    /// Where letters are commands a paste runs none of them. In a chat it
+    /// goes to the composer.
+    #[tokio::test]
+    async fn a_paste_never_runs_commands() {
+        let mut app = app_in_agent_view(1).await;
+        app.chat_mode = ChatMode::Transcript;
+        app.handle_paste("q\nX");
+        assert!(app.insert_mode && !app.should_quit);
+        assert_eq!(app.input, "q\nX");
+
+        let mut app = app_with_agents(1);
+        app.handle_paste("qcX\r");
+        assert!(!app.should_quit && app.spawn_form.is_none() && app.input.is_empty());
+
+        let mut app = app_in_agent_view(1).await;
+        app.chat_mode = ChatMode::Terminal;
+        app.handle_paste("q");
+        assert!(!app.should_quit && app.input.is_empty());
+        assert!(app.toast().is_some_and(|t| t.contains("attach")));
+    }
+
+    #[tokio::test]
+    async fn a_paste_goes_to_the_field_being_typed_in() {
+        let mut app = app_with_agents(1);
+        app.handle_key(ch('c'));
+        app.spawn_form.as_mut().unwrap().cwd.clear();
+        app.handle_paste("/srv/app\n");
+        assert_eq!(app.spawn_form.as_ref().unwrap().cwd, "/srv/app");
+        app.spawn_form = None;
+
+        app.handle_key(ch('/'));
+        app.handle_paste("s1\n");
+        assert_eq!(app.filter.as_deref(), Some("s1"));
+        app.handle_key(code(KeyCode::Esc));
+
+        app.handle_key(ch(':'));
+        app.handle_paste("q\n");
+        assert_eq!(app.cmdline.as_deref(), Some("q"), "typed, not run");
+        app.handle_key(code(KeyCode::Esc));
+
+        app.handle_key(ctrl('k'));
+        app.handle_paste("Go to s1");
+        assert_eq!(app.palette.as_ref().unwrap().query, "Go to s1");
+        assert_eq!(app.palette.as_ref().unwrap().filtered.len(), 1);
+        app.handle_key(code(KeyCode::Esc));
+
+        app.handle_key(ch('N'));
+        app.handle_paste("not editing");
+        app.handle_key(ch('i'));
+        app.handle_paste("a\nb");
+        assert_eq!(app.notes_view.as_ref().unwrap().text, "a\nb");
     }
 
     #[tokio::test]

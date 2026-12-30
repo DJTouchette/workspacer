@@ -238,6 +238,7 @@ mod tests {
             cwd: cwd.into(),
             profile_idx: 0,
             provider_idx: 0,
+            worktree: false,
             completions: Vec::new(),
             initial_prompt: None,
             relaunch_of: None,

@@ -1782,6 +1782,60 @@ fn wks_hub_still_accepts_the_removed_webapp_directory() {
     assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
 }
 
+/// Showing browsers to a linked hub is said out loud, listed, and only for a
+/// credential with Full control.
+#[tokio::test]
+async fn token_browsers_lets_one_link_and_takes_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let tokens = root.path().join("tokens.json");
+    let run = |words: &[&str]| {
+        let mut argv = vec!["workspacer-rust", "token"];
+        argv.extend(words);
+        argv.extend(["--tokens-file", tokens.to_str().unwrap()]);
+        CommandLine::try_parse_from(argv).unwrap()
+    };
+    let (mut out, mut err) = (vec![], vec![]);
+    let link = auth::mint(&tokens, Scope::Operator, "for desk").unwrap();
+    let narrow = auth::mint(&tokens, Scope::View, "for tv").unwrap();
+    let id: String = link.id().chars().take(12).collect();
+    let narrow_id: String = narrow.id().chars().take(12).collect();
+    let refused = execute(&run(&["browsers", &narrow_id]), &mut out, &mut err).await;
+    assert!(refused.is_err());
+    let wrong = ["create", "--scope", "view", "--label", "tv", "--browsers"];
+    assert!(execute(&run(&wrong), &mut out, &mut err).await.is_err());
+    assert_eq!(auth::load(&tokens).unwrap().len(), 2);
+    for (words, now) in [
+        (vec!["browsers", id.as_str()], true),
+        (vec!["browsers", id.as_str(), "--off"], false),
+    ] {
+        out.clear();
+        execute(&run(&words), &mut out, &mut err).await.unwrap();
+        out.clear();
+        let list = run(&["list", "--json"]);
+        execute(&list, &mut out, &mut err).await.unwrap();
+        let rows: Value = serde_json::from_slice(&out).unwrap();
+        let rows = rows.as_array().unwrap();
+        let shown = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap()["browsers"].clone();
+        assert_eq!(shown(&id), json!(now));
+        assert_eq!(shown(&narrow_id), json!(false));
+    }
+    let create = [
+        "create",
+        "--scope",
+        "operator",
+        "--label",
+        "lab",
+        "--browsers",
+    ];
+    execute(&run(&create), &mut out, &mut err).await.unwrap();
+    let records = auth::load(&tokens).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.label == "lab" && r.shows_browsers())
+    );
+}
+
 /// `wks-hub` has no TLS, so it refuses a plain-HTTP listener off this
 /// machine and the tailnet unless explicitly allowed, like `serve`.
 #[test]

@@ -132,7 +132,7 @@ that an advertised/allowed method necessarily has a healthy registered provider.
 ## Terminals over a link
 
 A link carries no terminal output until a connection here attaches to one
-(`src/federation/terminals.rs`). `Routes::forward_for` intercepts
+(`src/federation/shown.rs`). `Routes::forward_for` intercepts
 `sessions.attachTerminal`, `terminalKeepalive` and `detachTerminal`: to the peer
 the whole link is one viewer, so viewers here are counted here, each with the
 lease it would have there. The link's topics are `FORWARD_TOPICS` plus
@@ -148,6 +148,25 @@ terminal output only while it is less than half full, so noise ends in
 `pty.desync` and a fresh attach, not in lost session events. A new link starts
 with no viewers; clients attach again on `hub.peer.connected` (not on its
 `resync`), or when a keepalive answers `ok: false`.
+
+## Browsers over a link
+
+`auth::LINKED_BROWSER` (`browser.watch`, `unwatch`, `navigate`, `input`) are the
+only `browser.*` methods a link may call, and only while its credential on the
+peer carries `showsBrowsers` (`workspacer token browsers <id>`, operator
+credentials only, off by default). Three places enforce it, all on the peer:
+`browser/handlers.rs` (`shown`), the broker's live look at the stored record for
+each call, and `Identity::may_receive` for `browser.changed` and
+`browser.frame.*`. `_you` and a `hub:` id are never shown. Taking the right away
+counts for the next call, and closes the open link with the next browser event
+(or the sweep), which connects again without it. Here the methods stay owner-only: an agent of this hub with
+Full control cannot reach them.
+
+A picture comes only while a connection here watches (`federation/shown.rs`,
+like terminals), under `browser.frame.hub:<peer>/<id>`; at most two wait for a
+link. A new link starts with none; a client's next `watch` asks again. Sites are
+answered on the peer. `pick` stays there too, since its picture would have to
+go with a message, and attachments do not cross a link.
 
 ## What a link carries
 
@@ -293,7 +312,7 @@ there (a peer does not take our `resumePaused`, so a plain message never wakes
 it, and the link needs `dispatch`). Whether such a session is Paused comes from
 its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine without a
 session key (file save, card diffs, uploads, archive, seen marks, fork) are
-refused in the controller (`remote_runs_here`), and the UI turns off browser, attachments, archive, pull request and handoff with the
+refused in the controller (`remote_runs_here`), and the UI turns off attachments, archive, pull request and handoff with the
 `REMOTE_ONLY_THERE` tooltip.
 
 A peer's **folders and files** are keyed the same way: `federation::place`
@@ -328,6 +347,11 @@ one call with a keyed `cwd` that is no read, its answer's id is keyed, and
 input, resize and keepalive follow that key. The default shell is read from the
 peer's own config. A shell is refused when its folder and its session are not
 on the same machine, so none ever starts here for a session there.
+
+Its agent's **browser** is `BrowserState` under the peer key. `Step::Listed` is
+this hub's own list and leaves peer entries alone; one goes when it is hidden.
+A refused watch is said even with nothing open (`explain_browser`), and
+`available` is about this machine only.
 
 The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the

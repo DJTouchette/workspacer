@@ -257,6 +257,7 @@ pub(super) async fn run(
         mcp_ready,
         jobs: tokio::task::JoinSet::new(),
         last_revalidation: Instant::now(),
+        tokens_read: None,
     };
     tracing::info!(
         stage = "ready",

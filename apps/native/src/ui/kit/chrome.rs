@@ -1275,17 +1275,6 @@ impl Workspace {
     ) -> Div {
         let selected = self.view.sessions.selected.is_some();
         let model_enabled = enabled && self.supported_session();
-        // The browser is on a linked machine's session's own machine: off
-        // here, saying so.
-        let remote = self.selected_remote();
-        let local = selected && !remote;
-        let here = |label: &'static str| {
-            if remote {
-                wks_native::topology::federation::REMOTE_ONLY_THERE
-            } else {
-                label
-            }
-        };
         // A capsule too narrow for every tool leaves some to the command
         // palette and their keys, rather than drawing past its edge. Each
         // number below is how many others are kept first.
@@ -1362,16 +1351,16 @@ impl Workspace {
                     if self.browser_showing() {
                         "Hide browser (Ctrl+Shift+B)"
                     } else {
-                        here("Browser (Ctrl+Shift+B)")
+                        "Browser (Ctrl+Shift+B)"
                     },
                     IconName::Globe,
-                    local || self.browser_showing(),
+                    selected || self.browser_showing(),
                 )
                 .debug_selector(|| "open-browser".into())
                 .when(self.browser_showing(), |d| {
                     d.text_color(rgb(self.palette().accent))
                 })
-                .when(local || self.browser_showing(), |d| {
+                .when(selected || self.browser_showing(), |d| {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.toggle_browser(window, cx)
