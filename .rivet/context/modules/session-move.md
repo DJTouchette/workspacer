@@ -39,7 +39,8 @@ target is that hub, the other one linked hub; both directions run the same
 steps. For the part that is here the driver calls `parts.rs` directly, for the
 other one over the link as `hub:<peer>/moves.*`. No link back is needed.
 
-`look`, `folders` (the check) -> `brief` -> `have` -> `pack` -> `receive` ->
+`look`, `folders`, and once the project is known `have` and `look` with it
+(the check) -> `brief` -> `have` -> `pack` -> `receive` ->
 `read`/`write` -> `unpack` -> `start` -> `release`. The brief comes before the
 pack, because the agent that writes it may change files.
 
@@ -87,6 +88,16 @@ not know which commits will be sent, and with them the local tags and older Git
 LFS contents that stay. Once packed, `carry` adds a note with what the check's
 notes do not say yet. The session's folder is `Unpacked::folder`, never a path
 joined from the manifest.
+
+**An unrelated project is refused by the check.** `moves.look` with `have` only
+answers whether the source has a commit to build on, as `pack` finds out much
+later: before the agent spends a turn on its notes, and before there is a move
+to continue. A source with an older hub answers the plain look, and one that
+takes too long (`TOGETHER`) is not waited for: then `pack` says it.
+
+**A stopped move that is cancelled is not stopped.** `cancel` puts `state` back
+to `reached` with `cancelling`, so no client offers to continue what is being
+undone. The app reads a row of an older hub the same way.
 
 **A restart continues nothing.** The driver turns unfinished moves into
 `stopped`. Whether a move goes on is what `Driver::running` says, not the saved
@@ -151,6 +162,11 @@ window closes is above it and does the same for itself (`ClosingQuestion`,
 `hold_closing_focus`): one Tab trap, `dialog_tab`, serves whichever is on top.
 Usage, Diagnosis and a narrow window's tasks (`ui/shell/covers.rs`) hold it
 only while neither of those two is open.
+
+**What asks for care is always in sight.** The switch for full access is below
+the part of the dialog that scrolls, and that has a scrollbar whenever there is
+more. Cancel stands alone at the left: a button that goes away when it is
+pressed must not leave Cancel under the pointer.
 
 **Who is offered it.** `offer()` needs both methods, a hub that has listed its
 moves, a session of this computer or of a machine linked directly, and no move

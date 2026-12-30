@@ -920,6 +920,14 @@ async fn cancelling_with_the_other_machine_off_says_what_stays_there() {
     world.session(&world.here);
     let (id, _) = cut_upload(&world).await;
     world.go("sessions.moveCancel", &id).await;
+    // It is not stopped meanwhile, or a client would offer to continue it.
+    let row = world.row(&id).await;
+    assert_eq!(row["cancelling"], true, "{row:#}");
+    assert_eq!(row["state"], "sending", "{row:#}");
+    let why = world
+        .refused("sessions.moveResume", json!({"moveId": id}))
+        .await;
+    assert!(why.contains("being cancelled"), "{why}");
     let row = world.settles_again(&id, "cancelled").await;
     let notes = row["notes"].to_string();
     assert!(
@@ -1132,6 +1140,34 @@ async fn what_cannot_be_moved_is_refused_before_anything_is_sent() {
         world.call("sessions.moves", json!({})).await.unwrap()["moves"],
         json!([])
     );
+    world.here.assert_clean();
+    world.there.assert_clean();
+}
+
+/// Another project of the same name is refused before the agent is asked for
+/// its notes, and no move is left to continue.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unrelated_project_is_refused_before_the_notes_are_written() {
+    let world = World::new().await;
+    world.session(&world.here);
+    let there = &world.there.project;
+    std::fs::remove_dir_all(there.join(".git")).unwrap();
+    git(there, &["init", "-qb", "main"]);
+    git(there, &["add", "."]);
+    git(there, &["commit", "-qm", "another first"]);
+    let ask = json!({"sessionId": SESSION, "to": "box", "project": there});
+    for method in ["sessions.moveCheck", "sessions.move"] {
+        let why = world.refused(method, ask.clone()).await;
+        assert!(why.contains("no commit in common"), "{why}");
+    }
+    // Picked from the list, it was only a suggestion until now.
+    world.here.fake.links.lock().unwrap().clear();
+    let listed = json!({"sessionId": SESSION, "to": "box"});
+    let checked = world.call("sessions.moveCheck", listed).await.unwrap();
+    assert_eq!(checked["project"], Value::Null);
+    assert_eq!(world.here.fake.briefs.load(SeqCst), 0);
+    let moves = world.call("sessions.moves", json!({})).await.unwrap();
+    assert_eq!(moves["moves"], json!([]));
     world.here.assert_clean();
     world.there.assert_clean();
 }

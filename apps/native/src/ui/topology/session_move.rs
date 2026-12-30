@@ -5,7 +5,11 @@
 //! asks for it and reads how it stands, so closing any of it loses nothing.
 use super::*;
 use gpui::{AnyElement, FontWeight, deferred, relative};
-use gpui_component::{Disableable as _, switch::Switch};
+use gpui_component::{
+    Disableable as _,
+    scroll::{Scrollbar, ScrollbarShow},
+    switch::Switch,
+};
 use wks_native::kernel::{SessionId, methods};
 use wks_native::requests::TopologyRequest;
 use wks_native::topology::federation as fed;
@@ -24,10 +28,15 @@ pub(in crate::ui) struct MoveUi {
     pub(in crate::ui) focus: Option<gpui::FocusHandle>,
     /// Finished moves whose card was put away in this chat.
     dismissed: std::collections::BTreeSet<String>,
+    scroll: gpui::ScrollHandle,
 }
 
 #[cfg(test)]
 impl MoveUi {
+    pub(in crate::ui) fn more_than_fits(&self) -> bool {
+        self.scroll.max_offset().height > px(0.)
+    }
+
     pub(in crate::ui) fn full_access(&self) -> Option<bool> {
         match self.dialog.as_ref()? {
             Dialog::Choose(choice) => Some(choice.ask.full_access),
@@ -139,6 +148,7 @@ impl Workspace {
             started: None,
             refused: String::new(),
         }));
+        self.linked.moving.scroll = Default::default();
         // Which machines take work from here may have changed since.
         if offer == Offer::There {
             self.command(Command::Request(TopologyRequest::PeerConfig.into()), cx);
@@ -156,6 +166,7 @@ impl Workspace {
             return;
         }
         self.linked.moving.dialog = Some(Dialog::Follow(id));
+        self.linked.moving.scroll = Default::default();
         self.hold_move_focus(window, cx);
         cx.notify();
     }
@@ -449,31 +460,32 @@ impl Workspace {
         }
     }
 
-    /// Cancel and Continue for a move that is not over, Open for one that is.
+    /// The buttons of a move, `others` among them: Continue while it is stopped,
+    /// Open when it is done. Cancel is apart from them at the other end, so
+    /// that no button takes the place of one that was just pressed and is gone.
     /// Ids are the caller's, since both places can be on screen at once.
     fn move_buttons(
         &self,
         m: &Move,
         [cancel, resume, open]: [&'static str; 3],
+        others: Vec<Stateful<Div>>,
         cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
+    ) -> Div {
         let busy = self.view.topology.move_act.is_loading();
         let can =
             |method| self.view.shell.connected && !self.demo && !busy && self.view.may_call(method);
-        let mut buttons = Vec::new();
-        if m.cancellable() {
+        let mut buttons = others;
+        let cancel = m.cancellable().then(|| {
             let can = can(methods::SESSIONS_MOVE_CANCEL);
             let id = m.id.clone();
-            buttons.push(
-                self.button(cancel, "Cancel the move", can)
-                    .debug_selector(move || cancel.into())
-                    .when(can, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.act_on_move(id.clone(), Act::Cancel, cx);
-                        }))
-                    }),
-            );
-        }
+            self.button(cancel, "Cancel the move", can)
+                .debug_selector(move || cancel.into())
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.act_on_move(id.clone(), Act::Cancel, cx);
+                    }))
+                })
+        });
         if m.stopped() {
             let can = can(methods::SESSIONS_MOVE_RESUME);
             let id = m.id.clone();
@@ -490,7 +502,21 @@ impl Workspace {
         if let (State::Done, Some(session)) = (m.state, &m.new_session) {
             buttons.push(self.open_moved_button(open, "Open", session.clone(), cx));
         }
-        buttons
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .child(div().children(cancel))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .children(buttons),
+            )
     }
 
     /// Beside the chat of a session that is moved, or was: how that goes, and
@@ -559,18 +585,15 @@ impl Workspace {
                                 .child(note)
                         }))
                         .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap_2()
-                                .children(put_away)
-                                .child(details(m.id.clone(), cx))
-                                .children(self.move_buttons(
-                                    m,
-                                    ["move-card-cancel", "move-card-resume", "move-card-open"],
-                                    cx,
-                                )),
+                            self.move_buttons(
+                                m,
+                                ["move-card-cancel", "move-card-resume", "move-card-open"],
+                                put_away
+                                    .into_iter()
+                                    .chain([details(m.id.clone(), cx)])
+                                    .collect(),
+                                cx,
+                            ),
                         ),
                 );
             }
@@ -648,7 +671,7 @@ impl Workspace {
     pub(in crate::ui) fn render_moving(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let focus = self.linked.moving.focus.as_ref()?;
         let p = self.palette();
-        let (title, about, body, footer) = match self.linked.moving.dialog.as_ref()? {
+        let (title, about, body, access, footer) = match self.linked.moving.dialog.as_ref()? {
             Dialog::Choose(choice) => {
                 let session = self.rostered(choice.ask.session.as_str())?;
                 let title = match fed::host_of(session.id.as_str()) {
@@ -660,6 +683,7 @@ impl Workspace {
                     title,
                     about,
                     self.render_move_choice(choice, session, cx),
+                    self.render_move_access(choice, session, cx),
                     self.render_move_choice_footer(choice, cx),
                 )
             }
@@ -675,17 +699,37 @@ impl Workspace {
                         self.rostered(m.session.as_str())
                             .map_or_else(|| m.title.clone(), |s| self.session_title(s)),
                         self.render_move_progress(m),
+                        None,
                         self.render_move_progress_footer(m, cx),
                     ),
                     None => (
                         title,
                         String::new(),
                         div().child(self.render_move_unlisted()),
+                        None,
                         self.move_footer()
                             .child(self.move_close_button("Close", cx)),
                     ),
                 }
             }
+        };
+        // Why it did not start, next to the button that was pressed: the list
+        // it was picked from may fill what is on screen.
+        let refused = match &self.linked.moving.dialog {
+            Some(Dialog::Choose(choice)) if !choice.refused.is_empty() => Some(
+                div()
+                    .id("move-start-error")
+                    .debug_selector(|| "move-start-error".into())
+                    .flex_shrink_0()
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .child(chrome::notice_line(
+                        choice.refused.clone(),
+                        chrome::Tone::Error,
+                        p,
+                    )),
+            ),
+            _ => None,
         };
         let card = div()
             .id("move-dialog")
@@ -730,12 +774,32 @@ impl Workspace {
             )
             .child(
                 div()
-                    .id("move-dialog-body")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("move-dialog-body")
+                            .debug_selector(|| "move-dialog-body".into())
+                            .flex_1()
+                            .min_h_0()
+                            .pr_3()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.linked.moving.scroll)
+                            .child(body),
+                    )
+                    // Always there when there is more than fits.
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&self.linked.moving.scroll)
+                                .scrollbar_show(ScrollbarShow::Always),
+                        ),
+                    ),
             )
+            .children(refused)
+            .children(access)
             .child(footer);
         Some(
             deferred(
@@ -951,42 +1015,6 @@ impl Workspace {
                     ),
             )
         })
-        .when(checked.full_access_now, |d| {
-            d.child(
-                div()
-                    .debug_selector(|| "move-full-access".into())
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(line("Full access there too".into()))
-                            .child(quiet(format!(
-                                "This session runs without asking. The new one asks for permission on {to}, unless you turn this on."
-                            ))),
-                    )
-                    .child(
-                        Switch::new("move-full-access-switch")
-                            .checked(choice.ask.full_access)
-                            .disabled(choice.started.is_some())
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                if let Some(Dialog::Choose(choice)) =
-                                    &mut this.linked.moving.dialog
-                                    && choice.started.is_none()
-                                {
-                                    choice.ask.full_access = *on;
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-        })
         .when(
             choice.started.is_none() && self.view.topology.move_start.is_loading(),
             |d| {
@@ -1000,12 +1028,68 @@ impl Workspace {
                 )
             },
         )
-        .when(!choice.refused.is_empty(), |d| {
-            d.child(
-                chrome::notice_line(choice.refused.clone(), chrome::Tone::Error, p)
-                    .debug_selector(|| "move-start-error".into()),
-            )
-        })
+    }
+
+    /// The new session's access. Outside the part that scrolls: nobody should
+    /// miss it, or start without having seen it.
+    fn render_move_access(
+        &self,
+        choice: &Choice,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let checked = match (self.move_checked(choice), &choice.before) {
+            (Check::Ready(checked), _) => checked,
+            (Check::Asking, Some(before)) => before,
+            _ => return None,
+        };
+        if !checked.full_access_now || !self.view.shell.connected {
+            return None;
+        }
+        let p = self.palette();
+        let to = moving::named(match fed::host_of(session.id.as_str()) {
+            Some(_) => None,
+            None => choice.ask.to.as_deref(),
+        });
+        Some(
+            div()
+                .debug_selector(|| "move-full-access".into())
+                .flex_shrink_0()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(px(scale::BODY)).child("Full access there too"))
+                        .child(
+                            div()
+                                .text_size(px(scale::META))
+                                .text_color(rgb(p.muted))
+                                .child(format!(
+                                    "This session runs without asking. The new one asks for permission on {to}, unless you turn this on."
+                                )),
+                        ),
+                )
+                .child(
+                    Switch::new("move-full-access-switch")
+                        .checked(choice.ask.full_access)
+                        .disabled(choice.started.is_some())
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            if let Some(Dialog::Choose(choice)) = &mut this.linked.moving.dialog
+                                && choice.started.is_none()
+                            {
+                                choice.ask.full_access = *on;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn render_move_machines(&self, choice: &Choice, cx: &mut Context<Self>) -> Div {
@@ -1126,6 +1210,8 @@ impl Workspace {
                                         &mut this.linked.moving.dialog
                                     {
                                         choice.ask.project = Some(path.clone());
+                                        // It was about the one before.
+                                        choice.refused.clear();
                                     }
                                     cx.notify();
                                 }))
@@ -1200,9 +1286,17 @@ impl Workspace {
                 d.child(quiet(format!("On the branch {} there", m.branch)))
             })
             .when(!m.over(), |d| {
-                d.child(quiet(format!(
-                    "You can close this: it goes on, and the session's chat shows how far it is. The session on {from} stays there."
-                )))
+                d.child(quiet(if m.stopped() {
+                    format!(
+                        "Continue goes on where it stopped. The session on {from} stays there, and you can close this meanwhile."
+                    )
+                } else if m.cancelling {
+                    format!("You can close this. The session on {from} stays there.")
+                } else {
+                    format!(
+                        "You can close this: it goes on, and the session's chat shows how far it is. The session on {from} stays there."
+                    )
+                }))
             })
             .when(!m.notes.is_empty(), |d| {
                 d.child(
@@ -1219,8 +1313,12 @@ impl Workspace {
     }
 
     fn render_move_progress_footer(&self, m: &Move, cx: &mut Context<Self>) -> Div {
-        self.move_footer()
-            .child(self.move_close_button("Close", cx))
-            .children(self.move_buttons(m, ["move-cancel", "move-resume", "move-open"], cx))
+        let close = self.move_close_button("Close", cx);
+        self.move_buttons(
+            m,
+            ["move-cancel", "move-resume", "move-open"],
+            vec![close],
+            cx,
+        )
     }
 }
