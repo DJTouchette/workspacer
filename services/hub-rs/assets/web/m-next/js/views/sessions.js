@@ -83,8 +83,8 @@ const depthOf = (depth) => `style="--d:${Math.min(depth, 6)}"`;
 /** A row's mark: a fading bar while it works, else a dot. */
 const markHtml = (m) => `<span class="mk ${m === 'working' ? 'bar' : 'dot'} t-${(MARKS.find(([id]) => id === m) || MARKS[0])[1]}"></span>`;
 /** How many sessions show each mark; a tap lists only those. */
-const countsHtml = (counts) => MARKS.filter(([id]) => counts[id] || only === id).map(([id]) =>
-  `<button class="count${only === id ? ' on' : ''}" data-only="${id}" aria-pressed="${only === id}" aria-label="${counts[id] || 0} ${id}">${markHtml(id)}${counts[id] || 0}</button>`).join('');
+const countsHtml = ({ counts, only }) => MARKS.filter(([id]) => counts[id] || only === id).map(([id]) =>
+  `<button class="count${only === id ? ' on' : ''}" data-only="${id}" aria-pressed="${only === id}" aria-label="${counts[id] || 0} ${id}, show only these">${markHtml(id)}${counts[id] || 0}</button>`).join('');
 /** `r` is one of `shownList`'s rows. */
 function sessionRow(r, now) {
   const { id, row, depth, lineage } = r, root = depth === 0, triage = triageShown();
@@ -148,7 +148,7 @@ function emptyHtml(filtered) {
 /** One block per row. */
 function listBlocks(now = Date.now()) {
   const shown = shownList({ query, host, folder, only, open: opened, done: doneShown });
-  const counts = countsHtml(shown.counts);
+  const counts = countsHtml(shown);
   const parts = [
     `<div class="listhead"><span class="overline">Sessions</span><span class="grow"></span>${shown.filtered || !counts ? `<span class="overline" data-count>${shown.filtered ? `${shown.listed} / ${shown.total}` : shown.listed}</span>` : ''}${counts}</div>`,
     hostFilterHtml(), projectFilterHtml(), lookoutHtml(), firstTidyHtml(),

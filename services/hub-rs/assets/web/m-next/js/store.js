@@ -99,7 +99,7 @@ function tells(id, hub) {
 // leave it out for another reason (a changed model, live_controls.rs).
 const QUEUE_REST = ['queuePaused', 'queueError', 'queueUncertain', 'queueConfirmed', 'queueHeld', 'continuesAt', 'continuedAt'];
 /** What a row told in full leaves out when it no longer holds. */
-const FULL_REST = ['browserAsk', 'plan', 'lastTurn', 'quietSince', 'interruptUnanswered'];
+const FULL_REST = ['browserAsk', 'plan', 'lastTurn', 'quietSince', 'interruptUnanswered', 'surfacedAt'];
 // Two providers serve snapshots: rich desktop rows and sparse headless rows.
 // A sparse row must never clobber detail we already hold — merge it over.
 // `whole`: the row as the hub has it, so what it leaves out is gone.

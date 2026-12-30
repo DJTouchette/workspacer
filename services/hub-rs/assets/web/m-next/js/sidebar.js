@@ -85,19 +85,25 @@ const SECTIONS = {
   triage: [['pinned', 'PINNED'], ['open', ''], ['later', 'LATER'], ['done', 'DONE']],
 };
 function placeIn(view, id, rows) {
-  const has = (what) => rows.some(({ row }) => row[what]), { row: root } = rows[0];
+  const { row: root } = rows[0], marks = rows.map(({ row }) => toldMark(row));
   if (view === 'triage') return id === 'pinned' || id === 'later' || id === 'done' ? id : id === 'inactive' && root.later ? 'later' : id === 'inactive' && root.done ? 'done' : 'open';
   if (id === 'needsYou' || id === 'working') return id;
   // The one list, pins, or another hub's word: by what its rows are at.
-  return id !== 'pinned' && id !== 'open' ? 'inactive' : has('asks') || has('unseen') ? 'needsYou' : has('working') ? 'working' : 'inactive';
+  return id !== 'pinned' && id !== 'open' ? 'inactive' : marks.some((m) => m && m !== 'working') ? 'needsYou' : marks.includes('working') ? 'working' : 'inactive';
 }
 const time = (v) => (typeof v === 'number' ? v : Date.parse(v || '') || 0);
+/** When something last happened on a session of a machine whose list does not
+ *  say (the kernel's `event_at`): never its output, so it holds still. */
+function eventAt(s, row) {
+  const made = time(s.startedAt || s.started_at || s.createdAt || s.created_at);
+  return Math.max(made, time(s.surfacedAt) || time((s.lastTurn || {}).at) || (row.working ? 0 : time(s.lastActivity || s.updatedAt)));
+}
 /** What a lineage is sorted by among those of other machines, newest first. */
 function sortedBy(section, { lineage, rows }) {
   if (section === 'later') return -(lineage.until ?? Infinity);
   const session = (r) => sessions.get(r.id) || {}, root = session(rows[0]);
   if (section === 'working') return time(root.startedAt || root.started_at || root.createdAt || root.created_at);
-  return lineage.at || Math.max(0, ...rows.map((r) => time(session(r).lastActivity || session(r).updatedAt)));
+  return lineage.at || Math.max(0, ...rows.map((r) => eventAt(session(r), r.row)));
 }
 /** What a machine reached as `hub` is called: by its own name where it is known
  *  to be one of the phone's, '' for this page's own. */
@@ -167,15 +173,18 @@ export function hosts() {
 export const rowOf = (id) => { const all = merged(); return all && Object.prototype.hasOwnProperty.call(all.rows, id) ? all.rows[id] : null; };
 /** Every mark a row can carry, in the order the counts are shown. */
 export const MARKS = [['waiting', 'warning'], ['failed', 'error'], ['finished', 'success'], ['working', 'accent']];
-/** What `row` is at: one of MARKS, or '' when it asks nothing. An older
- *  machine's row does not say; its flags and colour do. */
-export function markOf(row) {
-  if (!linkFor(row.at).connected) return '';
+/** What its machine last said `row` is at. An older one does not say; its
+ *  row's flags and colour do. */
+function toldMark(row) {
   if (row.mark) return row.mark;
   if (row.asks) return 'waiting';
-  if (row.unseen) return row.tone === 'error' ? 'failed' : row.tone === 'warning' ? 'waiting' : 'finished';
-  return row.working ? 'working' : '';
+  if (row.tone === 'error' && (row.unseen || row.status === 'Failed')) return 'failed';
+  if (row.unseen && row.tone === 'warning') return 'waiting';
+  return row.working ? 'working' : row.unseen ? 'finished' : '';
 }
+/** What `row` is at: one of MARKS, or '' when it asks nothing or its machine
+ *  cannot be reached. */
+export const markOf = (row) => (linkFor(row.at).connected ? toldMark(row) : '');
 export const triageShown = () => (merged() || {}).view === 'triage';
 /** The words of `row`'s menu, as its own machine has them. */
 export const menuWords = (row) => ((held.get((row && row.at) || '') || {}).doc || {}).menuItems || {};
@@ -237,13 +246,15 @@ const folderKey = (path) => {
   const key = String(path || '').trim().replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
   return /^(\/\/|[a-z]:)/i.test(key) ? key.toLowerCase() : key;
 };
-/** `{sections, listed, total, filtered, counts}` under these filters: `query`,
+/** `{sections, listed, total, filtered, counts, only}` under these filters: `query`,
  *  `host` ('' all, 'local', or a machine), `folder` and `only` (a mark);
  *  `counts` says how many show each mark, whichever is picked. `open` names the unfolded
  *  sections and `done` is how many Done lineages are paged in. A section is
  *  `{id, label, count, collapsed (null when it does not fold), rows, more}`,
  *  a row `{id, row, depth, lineage}`. */
 export function shownList({ query = '', host = '', folder = '', only = '', open = new Set(), done = DONE_PAGE } = {}) {
+  // With no machine in reach no row has a mark, and the last list seen stays.
+  if (!bus.connected && ![...machines.values()].some((m) => m.connected)) only = '';
   const q = query.toLowerCase(), dir = folderKey(folder);
   const filtered = !!(q || host || folder || only), counts = {};
   const place = ({ row }) => (!dir || folderKey(row.cwd) === dir) && (!host || (host === 'local' ? !row.host : row.host === host));
@@ -264,12 +275,12 @@ export function shownList({ query = '', host = '', folder = '', only = '', open 
     if (!lineages.length) continue;
     // A match in Later or Done is shown, not only counted.
     const collapsed = sec.collapsible ? !q && !open.has(sec.id) : null;
-    const page = collapsed ? 0 : sec.id === 'done' ? done : Infinity;
+    const page = collapsed ? 0 : sec.id === 'done' && !q ? done : Infinity;
     const count = lineages.reduce((n, rows) => n + rows.length, 0);
     listed += count;
     sections.push({ id: sec.id, label: sec.label, count, collapsed, rows: lineages.slice(0, page).flat(), more: collapsed ? 0 : Math.max(0, lineages.length - page) });
   }
-  return { sections, listed, total: all ? all.total : 0, filtered, counts };
+  return { sections, listed, total: all ? all.total : 0, filtered, counts, only };
 }
 /** The listed pins' roots, in order. */
 export const listedPins = () => {

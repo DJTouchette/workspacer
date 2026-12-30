@@ -117,6 +117,7 @@ impl Workspace {
             return;
         };
         self.project_filter = Some(group_filter(id));
+        self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         let root = self.worktree_root();

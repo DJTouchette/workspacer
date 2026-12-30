@@ -548,7 +548,7 @@ impl Workspace {
     /// lists only those; another lists all again.
     fn render_mark_counts(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let p = self.palette();
-        let only = self.triage.mark;
+        let only = self.mark_filter();
         self.mark_counts(cx)
             .into_iter()
             .filter(|&(mark, count)| count > 0 || only == Some(mark))
@@ -1185,6 +1185,29 @@ impl Workspace {
                     cx.notify();
                 })))
             })
+            // So are the counts, and the one picked.
+            .when_some(self.mark_filter(), |d, mark| {
+                let tip = format!("Showing {} only · click to show every session", mark.id());
+                d.child(
+                    chrome::interactive_control(div().id("rail-mark-filter"), p, true)
+                        .debug_selector(|| "rail-mark-filter".into())
+                        .size(px(control::HEIGHT_SM))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .bg(rgb(p.selected))
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(session_mark(mark, p))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.triage.mark = None;
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!self.ui_bus.notice.is_empty(), |d| {
                 d.child(
                     self.icon_button(
@@ -1416,7 +1439,7 @@ impl Workspace {
         let filtered = !self.search.read(cx).value().is_empty()
             || self.project_filter.is_some()
             || self.host_filtered()
-            || self.triage.mark.is_some();
+            || self.mark_filter().is_some();
         let counts = self.render_mark_counts(cx);
         let no_visible_sessions = visible_sessions.is_empty();
         div()

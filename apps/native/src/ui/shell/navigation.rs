@@ -353,10 +353,22 @@ impl Workspace {
         &self,
         cx: &App,
     ) -> Vec<crate::ui::sessions::sidebar::ListedSection> {
-        self.sections_marked(self.triage.mark, cx)
+        self.sections_marked(self.mark_filter(), cx)
     }
 
-    fn sections_marked(
+    /// The mark the list is narrowed to. Not while the hub is away: no row
+    /// shows a mark then, and the last list seen is what there is to read.
+    pub(in crate::ui) fn mark_filter(&self) -> Option<Mark> {
+        self.triage.mark.filter(|_| self.view.shell.connected)
+    }
+
+    /// Whether [`Self::mark_filter`] leaves `session` out by its own mark.
+    pub(in crate::ui) fn unmarked(&self, session: &wks_native::sessions::session::Session) -> bool {
+        self.mark_filter()
+            .is_some_and(|mark| self.row_mark(session) != Some(mark))
+    }
+
+    pub(in crate::ui) fn sections_marked(
         &self,
         only: Option<Mark>,
         cx: &App,
@@ -455,7 +467,7 @@ impl Workspace {
                 let count_lineages = lineages.len();
                 let collapsible = section.collapsible();
                 let open = !collapsible || searching || self.triage.open.contains(&section);
-                let page = if section == SessionSection::Done {
+                let page = if section == SessionSection::Done && !searching {
                     self.triage.done_shown
                 } else {
                     usize::MAX
@@ -753,6 +765,7 @@ impl Workspace {
             return;
         }
         self.project_filter = Some(path.clone());
+        self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         if let Some(session) = self
@@ -792,6 +805,7 @@ impl Workspace {
             return;
         }
         self.project_filter = Some(path.clone());
+        self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.show_new_session(window, cx);

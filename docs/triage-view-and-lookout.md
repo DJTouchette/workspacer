@@ -51,8 +51,8 @@ whole lineage.
 (`surfacedAt`, stamped by the engine: a message, a turn's start or end, a new
 approval or question) or the return from Later or Done. Output in between does
 not move a row, and neither does opening it. A session from an engine that does
-not say is placed by its last turn's end, else its last activity at rest
-(kernel `list::event_at`).
+not say is placed by its last turn's end, else its last activity at rest, and
+by when it was made while a turn runs (kernel `list::event_at`).
 
 **Marks replace the state headings** (kernel `mark::Mark`, `mark` on a
 `sidebar.get` row), one per row, at its left edge:
@@ -950,7 +950,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 
 The event log starts when the hub starts logging, so on day one the
 Lookout knows nothing about the sessions already there, and a long-time
-user switching to the Triage view finds a long Idle list. Three pieces
+user switching to the Triage view finds a long list of old ones. Three pieces
 cover that; none needs a model unless asked.
 
 - **Fleet picture.** `lookout.briefing` and `lookout.ask` carry
@@ -959,8 +959,8 @@ cover that; none needs a model unless asked.
   the archive and triage: local lineage roots only (never a Peer's, a
   terminal shell's or the Lookout's own; a session under the Lookout is its
   own root), a lineage only while it has a listed, non-archived member and
-  its root is not archived. `state` is the Triage view's section: `later`
-  (not expired) > `done` > `pinned`, then `needsYou` (a live member waits
+  its root is not archived. `state` is where its root sits: `later`
+  (not expired) > `done` > `pinned`, else what it is doing: `needsYou` (a live member waits
   on the user), `working` or `idle`. `members` counts its listed sessions
   and `lastAt` is the newest row update. Newest activity first, at most 50;
   `fleetTruncated` says there were more.

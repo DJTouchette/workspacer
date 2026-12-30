@@ -374,7 +374,7 @@ tri = await render();
 check('opening Done lists it', tri.html.includes('data-open="c"') && !tri.html.includes('data-tdone="c"'));
 await click(tri.list, { lookout: 'lk' });
 check('tapping the Lookout opens its chat', render.went === '#/s/lk');
-check('the counts say how many show each mark', /data-only="working"[^>]*aria-label="1 working"/.test(tri.html) && !tri.html.includes('data-only="waiting"') && !tri.html.includes('data-count'));
+check('the counts say how many show each mark', /data-only="working"[^>]*aria-label="1 working, show only these"/.test(tri.html) && !tri.html.includes('data-only="waiting"') && !tri.html.includes('data-count'));
 await click(tri.list, { only: 'working' });
 tri = await render();
 check('a count lists only its rows, under their roots', tri.html.includes('data-open="a-kid"') && tri.html.includes('data-open="a"') && !tri.html.includes('data-open="b"') && !tri.html.includes('data-fold') && tri.html.includes('data-count>2 / 4<') && /class="count on" data-only="working"/.test(tri.html), tri.html.match(/data-count>[^<]*/)?.[0]);

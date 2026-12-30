@@ -201,7 +201,7 @@ for (const view of ['status', 'triage']) {
     const s = after.join('|');
     check(/^NEEDS YOU1\|s8\|WORKING/.test(s) && /\|INACTIVE\d+\|/.test(s), say('sections follow the fleet'), s);
     const heading = () => page.evaluate(() => document.querySelector('[data-count]').textContent);
-    const counts = await page.evaluate(() => [...document.querySelectorAll('[data-only]')].map((b) => b.getAttribute('aria-label')).join());
+    const counts = await page.evaluate(() => [...document.querySelectorAll('[data-only]')].map((b) => b.getAttribute('aria-label').split(',')[0]).join());
     check(counts === '1 waiting,9 working', say('the heading counts what its sessions are at'), counts);
     await page.fill('input[type=search]', 'agent s1');
     await sleep(60);
