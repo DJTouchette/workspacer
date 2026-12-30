@@ -437,9 +437,15 @@ fn settle_title(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
 }
 
 fn click(visual: &mut VisualTestContext, selector: &'static str) {
-    let bounds = visual
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} is not on screen"));
+    let mut bounds = visual.debug_bounds(selector);
+    if bounds.is_none() {
+        // A frame that only drew a part again (a cursor blinked) does not say
+        // where the rest is: draw everything once.
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        bounds = visual.debug_bounds(selector);
+    }
+    let bounds = bounds.unwrap_or_else(|| panic!("{selector} is not on screen"));
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     visual.run_until_parked();
 }

@@ -434,6 +434,7 @@ impl Extras {
         let _activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_pr_lookup(cx);
+                this.look_at_review(cx);
             }
         });
         // A pressed button that goes away takes the focus with it, and without

@@ -2534,6 +2534,7 @@ impl Workspace {
             }
         }
         self.watch_servers(window, cx);
+        self.watch_review(window, cx);
         // So are changes made elsewhere: another client, or another window.
         let changes = self.view.shell.config_changes;
         if self.projects.config_changes != changes && !self.view.loading("projects") {

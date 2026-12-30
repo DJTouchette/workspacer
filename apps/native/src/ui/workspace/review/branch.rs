@@ -171,7 +171,7 @@ impl Workspace {
     /// call everything, and the app's own hub lists nothing, so an older hub
     /// is only found by asking: what one machine's answered says nothing of
     /// another's.
-    fn branch_supported_for(&self, cwd: &str) -> bool {
+    pub(super) fn branch_supported_for(&self, cwd: &str) -> bool {
         let slot = &self.view.workspace.branch_changes;
         let asked = match &slot.request {
             Some(WorkspaceRequest::BranchChanges { cwd, .. }) => fed::machine_of(cwd),
@@ -272,6 +272,7 @@ impl Workspace {
 
     /// Read what changed in `cwd` again, for every view that lists it.
     pub(super) fn reread_review(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        self.review.watch.quiet = false;
         self.request(
             WorkspaceRequest::Changes {
                 cwd: cwd.to_owned(),
@@ -310,7 +311,7 @@ impl Workspace {
     }
 
     /// A background read: it leaves the page's notice alone.
-    fn read_branch(&mut self, cwd: &str, cx: &mut Context<Self>) {
+    pub(super) fn read_branch(&mut self, cwd: &str, cx: &mut Context<Self>) {
         let base = self.wanted_base(cwd);
         self.review.branch.asked = Some((cwd.to_owned(), base.clone()));
         self.command(

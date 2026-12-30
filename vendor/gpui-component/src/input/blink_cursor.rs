@@ -37,7 +37,8 @@ impl BlinkCursor {
     /// Start the blinking
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.started = true;
-        self.blink(self.epoch, cx);
+        // Shown at once, wherever the last blinking left it.
+        self.pause(cx);
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
