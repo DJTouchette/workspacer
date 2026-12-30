@@ -361,6 +361,17 @@ fn the_menu_offers_what_the_session_can_take() {
     };
     let copies = ["open", "filter-project", "copy-folder", "copy-id"];
     assert_eq!(ids(offline), copies);
+    // Moving is offered as the client says it can, while the hub is there.
+    let there = Facts {
+        continue_there: true,
+        ..live
+    };
+    assert!(ids(there).contains(&"continue-there") && !ids(there).contains(&"continue-here"));
+    let cut_off = Facts {
+        connected: false,
+        ..there
+    };
+    assert_eq!(ids(cut_off), copies);
     // The Status view only brings a lineage back.
     let aside = Facts {
         triage: TriageFacts::Status { set_aside: true },

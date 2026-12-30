@@ -6,7 +6,9 @@ use crate::topology::federation::{Links, PeerConfig};
 use crate::topology::hosts::{Item, LOCAL, Live, Resources, Snapshot, Targets};
 use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
+use crate::topology::session_move::{Begun, Checked, Moves};
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub struct TopologyState {
@@ -40,6 +42,15 @@ pub struct TopologyState {
     pub push_devices: Slot<Devices, TopologyRequest>,
     /// A test notification to one device, with the devices after it.
     pub push_test: Slot<Tested, TopologyRequest>,
+    /// What moving a session would do, for the choice its request names.
+    pub move_check: Slot<Checked, TopologyRequest>,
+    pub move_start: Slot<Begun, TopologyRequest>,
+    /// The hub's moves; read through [`TopologyState::moves`].
+    pub moves: Slot<Moves, TopologyRequest>,
+    /// The last list of this connection, for when a later read fails.
+    pub last_moves: Option<Arc<Moves>>,
+    /// A move gone on with or cancelled.
+    pub move_act: Slot<Begun, TopologyRequest>,
 }
 
 crate::typed_slots!(TopologyState {
@@ -53,6 +64,10 @@ crate::typed_slots!(TopologyState {
     "peer-action" => peer_action,
     "push-devices" => push_devices,
     "push-test" => push_test,
+    "move-check" => move_check,
+    "move-start" => move_start,
+    "moves" => moves,
+    "move-act" => move_act,
 });
 
 impl TopologyState {
@@ -85,6 +100,33 @@ impl TopologyState {
     /// The newest remote-access state, from a read or a change.
     pub fn remote_state(&self) -> Option<&Remote> {
         newest([&self.remote, &self.remote_action])
+    }
+
+    /// The moves this hub last listed, also while they are read again or
+    /// after that failed. `None` until it answered: a hub that has none
+    /// answers with none.
+    pub fn moves(&self) -> Option<&Moves> {
+        self.moves.value.as_deref().or(self.last_moves.as_deref())
+    }
+
+    /// Why the last read of them failed. It is made again after a while. A
+    /// hub that has no moves, or none for this client, did not fail: asking
+    /// again on this connection gets the same answer.
+    pub fn moves_failure(&self) -> Option<&str> {
+        let slot = &self.moves;
+        let settled = slot.request.is_some() && !slot.loading;
+        (settled && slot.value.is_none())
+            .then(|| {
+                slot.failure()
+                    .unwrap_or("the hub's answer was not understood.")
+            })
+            .filter(|why| !super::hosts::unsupported(why) && !why.contains("not authorized"))
+    }
+
+    /// Another hub's moves are never shown as this one's.
+    pub fn forget_moves(&mut self) {
+        self.moves = Default::default();
+        self.last_moves = None;
     }
 
     /// The newest list of phone-notification devices, from a read or a test.

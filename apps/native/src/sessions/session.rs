@@ -59,6 +59,10 @@ pub struct Session {
     /// a provider switch): the two read as one conversation, this one last.
     /// Empty when it continues none.
     pub continues_from: SessionId,
+    /// The session on another machine that goes on with this one's work, and
+    /// the one there whose work this one goes on with.
+    pub continued_on: Option<crate::topology::session_move::Mark>,
+    pub moved_from: Option<crate::topology::session_move::Mark>,
     /// The project the session is about, where it runs in a worktree made
     /// from it (`projectCwd`); empty otherwise.
     pub project_cwd: String,

@@ -31,6 +31,8 @@ pub(in crate::ui) struct LinkedUi {
     /// The editor answer last looked at, so a successful Add clears the
     /// form once.
     settled: u64,
+    /// Moving a session to or from a linked machine.
+    pub moving: super::session_move::MoveUi,
 }
 
 impl LinkedUi {
@@ -47,6 +49,7 @@ impl LinkedUi {
             dispatch: false,
             confirm_remove: None,
             settled: 0,
+            moving: Default::default(),
         }
     }
 }

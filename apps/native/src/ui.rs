@@ -688,11 +688,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
         KeyBinding::new("cmd-r", Refresh, Some("Workspace")),
-        // What asks before closing, and what lies over the chat: Escape, Tab
-        // between its controls, and nothing of what is behind.
-        KeyBinding::new("escape", NormalMode, Some("ClosingQuestion")),
-        KeyBinding::new("tab", DialogTab, Some("ClosingQuestion || Cover")),
-        KeyBinding::new("shift-tab", DialogTabBack, Some("ClosingQuestion || Cover")),
+        // "Continue on another machine", what asks before closing, and what lies
+        // over the chat: Escape, Tab between its controls, and nothing of what
+        // is behind.
+        KeyBinding::new("escape", NormalMode, Some("MoveDialog || ClosingQuestion")),
+        KeyBinding::new(
+            "tab",
+            DialogTab,
+            Some("MoveDialog || ClosingQuestion || Cover"),
+        ),
+        KeyBinding::new(
+            "shift-tab",
+            DialogTabBack,
+            Some("MoveDialog || ClosingQuestion || Cover"),
+        ),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
         KeyBinding::new("tab", ViewerTab, Some("FileViewer")),
@@ -2423,6 +2432,7 @@ impl Workspace {
         self.sync_earlier(cx);
         if self.owns_window() {
             self.sync_linked(window, cx);
+            self.sync_moving(cx);
         }
         // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
@@ -3489,6 +3499,7 @@ impl Workspace {
             .child(sidebar)
             .children(flyout);
         let diagnosis = self.render_diagnosis(window, cx);
+        let moving = self.render_moving(cx);
         let omni = self.render_omni_palette(window, cx);
         if portrait {
             // Panels dock below the conversation, which keeps the width.
@@ -3506,6 +3517,7 @@ impl Workspace {
             main.child(content).children(docked)
         }
         .children(diagnosis)
+        .children(moving)
         .children(omni)
         .into_any_element()
     }
@@ -3518,6 +3530,7 @@ impl Render for Workspace {
         }
         self.settle_own_window(window);
         self.hold_closing_focus(window, cx);
+        self.hold_move_focus(window, cx);
         self.hold_cover_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);

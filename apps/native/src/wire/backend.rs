@@ -45,6 +45,10 @@ const DRAFT_ANSWER_WITHIN: Duration = Duration::from_secs(95);
 /// `pr.diff`: many pages from the provider (120 s).
 const DIFF_ANSWER_WITHIN: Duration = Duration::from_secs(125);
 
+/// A session's move and its check: two machines look at their folders, each
+/// over the link (the hub gives them 120 s).
+const MOVE_ANSWER_WITHIN: Duration = Duration::from_secs(125);
+
 /// How long the Hosts page waits for one peer's graphs.
 const PEER_HISTORY_WITHIN: Duration = Duration::from_secs(3);
 
@@ -69,6 +73,7 @@ fn answer_within(method: &str) -> Duration {
         | methods::LOOKOUT_OPEN
         | methods::LAUNCH_CONTINUE_OUTSIDE
         | methods::WORKTREES_RESTORE => LAUNCH_ANSWER_WITHIN,
+        methods::SESSIONS_MOVE | methods::SESSIONS_MOVE_CHECK => MOVE_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }
 }
@@ -1009,7 +1014,7 @@ mod answer_tests {
 
     #[cfg(feature = "rust-hub")]
     #[test]
-    fn a_git_write_waits_longer_than_the_hub_gives_it() {
+    fn a_git_write_or_a_move_waits_longer_than_the_hub_gives_it() {
         use workspacer_hub::protocol::{CALL_BUDGET, provider_timeout};
         for method in [
             methods::GIT_COMMIT,
@@ -1018,6 +1023,8 @@ mod answer_tests {
             methods::PR_CREATE,
             methods::PR_DRAFT,
             methods::PR_DIFF,
+            methods::SESSIONS_MOVE_CHECK,
+            methods::SESSIONS_MOVE,
         ] {
             let hub = provider_timeout(method, CALL_BUDGET);
             assert!(hub > CALL_BUDGET && answer_within(method) > hub, "{method}");

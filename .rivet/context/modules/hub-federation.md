@@ -384,7 +384,8 @@ included, and `services/topology/session_move` keeps each move to the
 credential that opened it. A link needs an operator credential there; sending
 work also needs `dispatch` on this side, bringing work here does not. The
 mark `continuedOn` names a link only if this hub has one with that same
-credential (`Routes::peer_presenting`). See [session move](session-move.md).
+credential (`Routes::peer_presenting`). See [session move](session-move.md), also
+for how the app shows it.
 
 ## Credentials, files, and verification
 

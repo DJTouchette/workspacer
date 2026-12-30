@@ -21,6 +21,7 @@ pub(in crate::ui) use wks_native::kernel::sidebar::menu::{Facts, Item, TriageFac
 fn icon(item: Item) -> IconName {
     match item.icon() {
         "arrow-right" => IconName::ArrowRight,
+        "arrow-left" => IconName::ArrowLeft,
         "panel-right" => IconName::PanelRight,
         "external-link" => IconName::ExternalLink,
         "replace" => IconName::Replace,
@@ -179,6 +180,8 @@ impl Workspace {
     }
 
     fn session_menu_facts(&self, session: &Session, root: &str, cx: &App) -> Facts {
+        use wks_native::topology::session_move::Offer;
+        let offer = self.move_offer(session);
         let remote = wks_native::topology::federation::host_of(session.id.as_str()).is_some();
         let triage = self.menu_triage_facts(root, remote, cx);
         let cwd = session.cwd.as_str();
@@ -198,6 +201,8 @@ impl Workspace {
                 && wks_native::sessions::child_agents::session_finished(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
             has_folder: !cwd.is_empty(),
+            continue_there: offer == Some(Offer::There),
+            continue_here: offer == Some(Offer::Here),
             triage,
         }
     }
@@ -347,6 +352,7 @@ impl Workspace {
             ),
             Item::Resume => self.resume_session(&session, window, cx),
             Item::NewHere => self.new_agent_in_project(session.cwd.to_string(), window, cx),
+            Item::ContinueThere | Item::ContinueHere => self.start_moving(id, window, cx),
             Item::FilterProject => {
                 self.project_filter = Some(session.folder());
                 self.search

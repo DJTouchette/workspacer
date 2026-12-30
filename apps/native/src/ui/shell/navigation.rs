@@ -619,7 +619,7 @@ impl Workspace {
     }
 
     fn normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keep_open(cx) || self.close_omni(window, cx) {
+        if self.keep_open(cx) || self.close_omni(window, cx) || self.close_moving(cx) {
             return;
         }
         if self.links.menu.take().is_some() || self.tickets.writes.menu.take().is_some() {
@@ -849,8 +849,13 @@ impl Workspace {
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let owns = self.owns_window();
-        // Its keys are its own: no letter reaches the chat it covers.
-        let dialog = (owns && self.extras.closing.asking.is_some()).then_some("ClosingQuestion");
+        // Their keys are their own: no letter reaches the chat they cover. What
+        // asks before the window closes is above the other one.
+        let dialog = if owns && self.extras.closing.asking.is_some() {
+            Some("ClosingQuestion")
+        } else {
+            self.moving_open().then_some("MoveDialog")
+        };
         let viewer = dialog.is_none()
             && (self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx));
         div()

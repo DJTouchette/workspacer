@@ -1104,7 +1104,14 @@ impl Workspace {
         };
         let has_session = self.selected_session().is_some();
         let assistant = format!("Open {}", self.assistant_name());
-        let commands: [(&str, &str, &str, &str, IconName, bool, Act); 17] = [
+        let offer = self.move_offer_here();
+        let move_on = match offer {
+            Some(wks_native::topology::session_move::Offer::Here) => {
+                "Continue this session on this computer"
+            }
+            _ => "Continue this session on another machine",
+        };
+        let commands: [(&str, &str, &str, &str, IconName, bool, Act); 18] = [
             (
                 "open-beside",
                 "Open a chat beside this one",
@@ -1122,6 +1129,15 @@ impl Workspace {
                 IconName::ExternalLink,
                 has_session,
                 Workspace::open_in_window_here,
+            ),
+            (
+                "continue-on",
+                move_on,
+                "move session linked machine computer laptop desktop host",
+                "",
+                IconName::ArrowRight,
+                offer.is_some(),
+                Workspace::continue_session_here,
             ),
             (
                 "open-assistant",

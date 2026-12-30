@@ -56,6 +56,10 @@ pub enum Item {
     Resume,
     /// Start another agent in its folder.
     NewHere,
+    /// Go on with its work on a linked machine.
+    ContinueThere,
+    /// Go on here with the work of a linked machine's session.
+    ContinueHere,
     /// List only its project.
     FilterProject,
     /// Copy its folder.
@@ -88,7 +92,7 @@ pub enum Item {
 
 impl Item {
     /// Every row a menu can offer.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::Open,
         Self::Beside,
         Self::OwnWindow,
@@ -96,6 +100,8 @@ impl Item {
         Self::Stop,
         Self::Resume,
         Self::NewHere,
+        Self::ContinueThere,
+        Self::ContinueHere,
         Self::FilterProject,
         Self::CopyFolder,
         Self::CopyId,
@@ -126,6 +132,8 @@ impl Item {
             Self::Stop => "Stop current turn",
             Self::Resume => "Resume…",
             Self::NewHere => "New session in this folder",
+            Self::ContinueThere => "Continue on another machine…",
+            Self::ContinueHere => "Continue on this computer…",
             Self::FilterProject => "Show only this project",
             Self::CopyFolder => "Copy folder path",
             Self::CopyId => "Copy session ID",
@@ -157,6 +165,8 @@ impl Item {
             Self::Stop => "stop",
             Self::Resume => "resume",
             Self::NewHere => "new-here",
+            Self::ContinueThere => "continue-there",
+            Self::ContinueHere => "continue-here",
             Self::FilterProject => "filter-project",
             Self::CopyFolder => "copy-folder",
             Self::CopyId => "copy-id",
@@ -188,6 +198,8 @@ impl Item {
             Self::Stop => "circle-x",
             Self::Resume => "redo",
             Self::NewHere => "plus",
+            Self::ContinueThere => "arrow-right",
+            Self::ContinueHere => "arrow-left",
             Self::FilterProject => "search",
             Self::CopyFolder | Self::CopyId => "copy",
             Self::ShowFolder => "folder-open",
@@ -285,6 +297,10 @@ pub struct Facts {
     pub folder_here: bool,
     /// Its row names a folder.
     pub has_folder: bool,
+    /// The client can move it to a linked machine.
+    pub continue_there: bool,
+    /// The client can move it here, to the computer it is connected to.
+    pub continue_here: bool,
     /// Where its lineage stands.
     pub triage: TriageFacts,
 }
@@ -312,6 +328,12 @@ pub fn items(f: Facts) -> Vec<Item> {
     if f.has_folder {
         if live && !f.remote && !f.pinned {
             rows.push(Item::NewHere);
+        }
+        if live && f.continue_there {
+            rows.push(Item::ContinueThere);
+        }
+        if live && f.continue_here {
+            rows.push(Item::ContinueHere);
         }
         rows.push(Item::FilterProject);
         rows.push(Item::CopyFolder);

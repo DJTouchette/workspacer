@@ -4180,3 +4180,226 @@ mod federation_tests {
         assert_eq!(ctl.in_flight.len(), 1, "the stop was sent");
     }
 }
+
+/// Moving sessions between linked machines (`sessions.move*`): the hub's list
+/// is what this client shows, read again whenever something may have changed.
+mod session_move_tests {
+    use super::*;
+    use crate::topology::session_move::{Act, Ask, State};
+
+    async fn connected() -> ControllerLoop {
+        let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+        let mut ctl = ControllerLoop::new(Backend::connect(config).0);
+        ctl.event(Event::Connected).await;
+        ctl
+    }
+
+    fn changed(hub: Option<&str>) -> Event {
+        Event::Data {
+            topic: events::SESSIONS_MOVES_CHANGED.into(),
+            data: json!({}),
+            hub: hub.map(str::to_owned),
+        }
+    }
+
+    /// The hub's answer to the request `key` has out.
+    async fn answer(ctl: &mut ControllerLoop, key: &'static str, result: Result<Value>) {
+        let slot = ctl.view.slot(key).unwrap();
+        let (number, request) = (slot.status().unwrap().number, slot.request().unwrap());
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Request(epoch, number, request, result))
+            .await;
+    }
+
+    fn list(state: &str, sent: u64) -> Value {
+        json!({"moves": [{"moveId": "m1", "sessionId": "s1", "from": "", "to": "studio",
+            "state": state, "reached": "sending", "sentBytes": sent, "totalBytes": 100}]})
+    }
+
+    fn shown(ctl: &ControllerLoop) -> Option<(State, u64)> {
+        let moves = ctl.view.topology.moves()?;
+        moves.0.first().map(|m| (m.state, m.sent))
+    }
+
+    #[tokio::test]
+    async fn the_moves_are_read_on_connect_and_again_after_every_change() {
+        let mut ctl = connected().await;
+        assert!(ctl.view.topology.moves.is_loading());
+        answer(&mut ctl, "moves", Ok(list("sending", 10))).await;
+        assert_eq!(shown(&ctl), Some((State::Sending, 10)));
+
+        // Two events while a read is out: it is let finish, and one more is
+        // made, so steps a second apart never starve the list.
+        ctl.event(changed(None)).await;
+        let first = ctl.view.topology.moves.number;
+        ctl.event(changed(None)).await;
+        ctl.event(changed(None)).await;
+        assert_eq!(ctl.view.topology.moves.number, first);
+        assert_eq!(shown(&ctl), Some((State::Sending, 10)), "kept meanwhile");
+        answer(&mut ctl, "moves", Ok(list("sending", 20))).await;
+        assert_eq!(shown(&ctl), Some((State::Sending, 20)));
+        assert!(ctl.view.topology.moves.is_loading(), "once more");
+        answer(&mut ctl, "moves", Ok(list("sending", 30))).await;
+        assert!(!ctl.view.topology.moves.is_loading());
+
+        // A linked machine's own moves are its own.
+        ctl.event(changed(Some("studio"))).await;
+        assert!(!ctl.view.topology.moves.is_loading());
+
+        // Away and back: what is shown is read anew, from whatever hub this
+        // now is, and never the old list as if it were current.
+        ctl.event(Event::Disconnected("gone".into())).await;
+        ctl.event(Event::Connected).await;
+        assert_eq!(shown(&ctl), None);
+        assert!(ctl.view.topology.moves.is_loading());
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        assert_eq!(shown(&ctl), Some((State::Stopped, 30)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_last_list_and_is_made_again() {
+        let mut ctl = connected().await;
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        ctl.event(changed(None)).await;
+        answer(&mut ctl, "moves", Err(anyhow!("too slow"))).await;
+        let known = Some((State::Stopped, 30));
+        assert_eq!(shown(&ctl), known);
+        assert_eq!(ctl.view.topology.moves_failure(), Some("too slow"));
+        // Not at once, and later each time.
+        ctl.maintain();
+        assert!(!ctl.view.topology.moves.is_loading());
+        let waited = |ctl: &mut ControllerLoop, seconds: u64| {
+            let (since, _) = ctl.moves_failed.as_mut().unwrap();
+            *since = Instant::now() - Duration::from_secs(seconds);
+        };
+        waited(&mut ctl, 6);
+        ctl.maintain();
+        assert!(ctl.view.topology.moves.is_loading());
+        assert_eq!(shown(&ctl), known, "while it is read again");
+        answer(&mut ctl, "moves", Ok(json!("nonsense"))).await;
+        assert_eq!(shown(&ctl), known);
+        assert!(ctl.view.topology.moves_failure().is_some());
+        waited(&mut ctl, 6);
+        ctl.maintain();
+        assert!(!ctl.view.topology.moves.is_loading());
+        waited(&mut ctl, 11);
+        ctl.maintain();
+        answer(&mut ctl, "moves", Ok(json!({"moves": []}))).await;
+        assert_eq!(shown(&ctl), None, "an empty list is an answer");
+        assert_eq!(ctl.view.topology.moves_failure(), None);
+        assert!(ctl.moves_failed.is_none());
+
+        // Another connection shows nothing of this one's.
+        ctl.event(changed(None)).await;
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        ctl.event(Event::Disconnected("gone".into())).await;
+        ctl.event(Event::Connected).await;
+        answer(&mut ctl, "moves", Err(anyhow!("too slow"))).await;
+        assert!(ctl.view.topology.moves().is_none());
+    }
+
+    /// An owner's list of methods is `*`: only the answer tells.
+    #[tokio::test]
+    async fn a_hub_that_has_no_moves_is_asked_once_per_connection() {
+        for why in [
+            "no provider for sessions.moves",
+            "sessions.moves: not authorized. Only you can move a session",
+        ] {
+            let mut ctl = connected().await;
+            let asked = ctl.view.topology.moves.number;
+            assert!(ctl.view.topology.moves.is_loading());
+            answer(&mut ctl, "moves", Err(anyhow!(why))).await;
+            assert_eq!(ctl.view.topology.moves_failure(), None);
+            assert!(ctl.moves_failed.is_none(), "nothing waits to ask again");
+            ctl.maintain();
+            assert_eq!(ctl.view.topology.moves.number, asked);
+            assert!(!ctl.view.topology.moves.is_loading());
+
+            // It may be a newer hub by then.
+            ctl.event(Event::Disconnected("gone".into())).await;
+            ctl.event(Event::Connected).await;
+            assert!(ctl.view.topology.moves.is_loading());
+            answer(&mut ctl, "moves", Ok(list("sending", 10))).await;
+            assert_eq!(shown(&ctl), Some((State::Sending, 10)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hub_without_moves_is_not_asked() {
+        let mut ctl = connected().await;
+        answer(&mut ctl, "moves", Ok(list("sending", 10))).await;
+        ctl.view.shell.methods = Some(Arc::new(vec![methods::SESSIONS_SNAPSHOTS.into()]));
+        ctl.event(changed(None)).await;
+        assert_eq!(shown(&ctl), None);
+        assert!(!ctl.view.topology.moves.is_loading());
+        let ask = Ask::new("s1".into(), Some("studio".into()));
+        ctl.request(TopologyRequest::MoveCheck(ask));
+        assert!(ctl.view.topology.move_check.status().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_the_last_check_answers_and_a_start_is_sent_once() {
+        let mut ctl = connected().await;
+        answer(&mut ctl, "moves", Ok(json!({"moves": []}))).await;
+        let ask = |to: &str| Ask::new("s1".into(), Some(to.into()));
+        ctl.request(TopologyRequest::MoveCheck(ask("studio")));
+        let old = ctl.view.topology.move_check.number;
+        ctl.request(TopologyRequest::MoveCheck(ask("tower")));
+        let late = TopologyRequest::MoveCheck(ask("studio"));
+        let reply = json!({"sessionId": "s1", "project": "/studio/repo"});
+        ctl.complete(Completion::Request(ctl.epoch, old, late.into(), Ok(reply)))
+            .await;
+        assert!(ctl.view.topology.move_check.is_loading(), "the tower's");
+        answer(
+            &mut ctl,
+            "move-check",
+            Err(anyhow!("tower does not answer.")),
+        )
+        .await;
+        assert_eq!(
+            ctl.view.topology.move_check.failure(),
+            Some("tower does not answer.")
+        );
+
+        let start = |to: &str| TopologyRequest::MoveStart(ask(to));
+        assert!(start("studio").never_superseded());
+        assert_eq!(start("studio").sessions(), ["s1"]);
+        ctl.request(start("studio"));
+        let sent = ctl.view.topology.move_start.number;
+        ctl.request(start("tower"));
+        assert_eq!(ctl.view.topology.move_start.number, sent);
+        // Refused or not, the list may have changed.
+        answer(&mut ctl, "move-start", Err(anyhow!("already being moved"))).await;
+        assert!(ctl.view.topology.moves.is_loading());
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        for act in [Act::Resume, Act::Cancel] {
+            let id = "m1".to_owned();
+            ctl.request(TopologyRequest::MoveAct { id, act });
+            answer(&mut ctl, "move-act", Ok(json!({"moveId": "m1"}))).await;
+            assert!(ctl.view.topology.moves.is_loading());
+            answer(&mut ctl, "moves", Ok(list("sending", 30))).await;
+        }
+    }
+
+    /// The row's marks survive a roster read that was asked for before them.
+    #[tokio::test]
+    async fn a_mark_is_kept_over_an_older_roster_read() {
+        let mut ctl = connected().await;
+        let row = json!({"sessionId": "s1", "label": "Here"});
+        ctl.fleet_pending = true;
+        let mut marked = row.clone();
+        marked["continuedOn"] = json!({"hub": "studio", "sessionId": "n1", "at": 5});
+        ctl.event(Event::Data {
+            topic: events::SESSIONS_SNAPSHOT.into(),
+            data: marked,
+            hub: None,
+        })
+        .await;
+        ctl.fleet_read(Ok(json!([row]))).await;
+        let mark = ctl.sessions["s1"].continued_on.clone().unwrap();
+        assert_eq!(
+            (mark.hub.as_deref(), &mark.session[..]),
+            (Some("studio"), "n1")
+        );
+    }
+}

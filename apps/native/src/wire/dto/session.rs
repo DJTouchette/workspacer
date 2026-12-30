@@ -547,6 +547,18 @@ pub struct SessionPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub pending_questions: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub continued_on: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub moved_from: Option<Value>,
     /// Completed tool calls as the session last counted them (`Some(None)`:
     /// none reported). Set from the folded [`Session`], never read off a row.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -623,6 +635,8 @@ impl SessionPatch {
             pending,
             pending_approval,
             pending_questions,
+            continued_on,
+            moved_from,
             tool_calls,
             subagents,
             workflows,
@@ -711,6 +725,14 @@ impl Session {
         }
         if let Some(source) = text(&["continuesFrom"]) {
             self.continues_from = source.into();
+        }
+        for (mark, key) in [
+            (&mut self.continued_on, "continuedOn"),
+            (&mut self.moved_from, "movedFrom"),
+        ] {
+            if let Some(value) = value.get(key) {
+                *mark = crate::topology::session_move::Mark::parse(value);
+            }
         }
         if let Some(job) = text(&["jobId"]) {
             self.job_id = Some(job.into()).filter(|job: &JobId| !job.is_empty());

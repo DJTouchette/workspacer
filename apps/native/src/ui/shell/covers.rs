@@ -25,6 +25,7 @@ impl Workspace {
         self.cover_open(window)
             && !self.omni.open
             && self.extras.closing.asking.is_none()
+            && !self.moving_open()
             && !self.viewer_modal(window)
     }
 
@@ -89,9 +90,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let closing = &self.extras.closing;
-        let focus = match closing.asking.is_some() {
-            true => &closing.focus,
-            false => &self.extras.cover.focus,
+        let focus = if closing.asking.is_some() {
+            &closing.focus
+        } else if self.moving_open() {
+            &self.linked.moving.focus
+        } else {
+            &self.extras.cover.focus
         };
         let Some(focus) = focus.clone() else {
             return;

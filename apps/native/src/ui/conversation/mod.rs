@@ -625,6 +625,11 @@ impl Workspace {
                     .and_then(|session| self.render_session_proposals(session, cx)),
             )
             .children(self.render_child_bar(cx))
+            .children(
+                selected
+                    .filter(|_| self.view.sessions.child.is_none())
+                    .and_then(|session| self.render_move_card(session, compact, cx)),
+            )
             // Closest to the composer: what will be sent from it next.
             .children(selected.and_then(|session| {
                 self.render_queue_panel(session, layout.enabled, compact, window, cx)

@@ -392,6 +392,11 @@ pub(crate) struct ControllerLoop {
     pub(crate) send_notice: Option<SessionId>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
+    /// The moves changed after the read in flight was asked for.
+    pub(crate) moves_again: bool,
+    /// Since when their reads fail, and how many did: made again after a
+    /// growing while.
+    pub(crate) moves_failed: Option<(Instant, u32)>,
     /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
     pub(crate) hosts_watch: bool,
     pub(crate) catalog_number: u64,
@@ -550,6 +555,8 @@ impl ControllerLoop {
             action_number: 0,
             send_notice: None,
             groups_watch: false,
+            moves_again: false,
+            moves_failed: None,
             hosts_watch: false,
             catalog_number: 0,
             catalog_abort: None,
@@ -956,6 +963,20 @@ impl ControllerLoop {
         if self.view.may_call(methods::LOOKOUT_STATUS) {
             self.request(SessionsRequest::Lookout);
         }
+        self.read_moves();
+    }
+
+    /// The hub's moves of sessions between machines. A move under way says so
+    /// every second: a read in flight is let finish, and made again after.
+    fn read_moves(&mut self) {
+        if !self.view.may_call(methods::SESSIONS_MOVES) {
+            self.view.topology.forget_moves();
+            return;
+        }
+        self.moves_again = self.view.topology.moves.is_loading();
+        if !self.moves_again {
+            self.request(TopologyRequest::Moves);
+        }
     }
 
     /// The hub's jobs or their runs changed: read again what this client has
@@ -1014,6 +1035,12 @@ impl ControllerLoop {
         // Installs change rarely; this catches one made while the app runs.
         if own && self.last_installed.elapsed() >= Duration::from_secs(10 * 60) {
             self.fetch_installed();
+        }
+        if let Some((since, tries)) = self.moves_failed
+            && !self.view.topology.moves.is_loading()
+            && since.elapsed() >= Duration::from_secs(5 << tries.saturating_sub(1).min(4))
+        {
+            self.read_moves();
         }
         self.keep_terminals_alive();
         self.keep_browsers();
@@ -1295,6 +1322,7 @@ impl ControllerLoop {
                 }
             }
             FollowUp::PeersChanged => self.fetch_peers(),
+            FollowUp::MovesChanged => self.read_moves(),
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
@@ -1441,6 +1469,8 @@ impl ControllerLoop {
                 self.peer_seeds.clear();
                 self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
+                self.view.topology.forget_moves();
+                self.moves_failed = None;
                 self.fetch_fleet();
                 if own {
                     self.fetch_usage(false);
@@ -1626,6 +1656,8 @@ impl ControllerLoop {
                     if !refused && self.view.may_call(methods::TICKETS_PROPOSALS) {
                         self.request(WorkspaceRequest::TicketProposals);
                     }
+                } else if topic == events::SESSIONS_MOVES_CHANGED {
+                    self.read_moves();
                 } else if topic == events::JOBS_CHANGED {
                     self.reread_jobs();
                 } else if topic == events::SESSION_OPEN_CHANGED {
@@ -1741,6 +1773,14 @@ impl ControllerLoop {
                     && let Some((read, _)) = self.after_write.remove(key)
                 {
                     self.request(read);
+                }
+                if key == "moves" {
+                    let failed = self.view.topology.moves_failure().is_some();
+                    let tries = self.moves_failed.map_or(0, |(_, tries)| tries);
+                    self.moves_failed = failed.then(|| (Instant::now(), tries + 1));
+                    if self.moves_again {
+                        self.read_moves();
+                    }
                 }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;
@@ -1892,6 +1932,7 @@ impl ControllerLoop {
             events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
             events::JOBS_CHANGED.into(),
+            events::SESSIONS_MOVES_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);
