@@ -31,6 +31,7 @@ pub(crate) mod outside;
 pub(crate) mod peer_lookout;
 pub mod roster;
 pub mod row;
+pub(crate) mod running_servers;
 pub mod service;
 pub mod session_archive;
 pub mod session_open;
@@ -178,6 +179,14 @@ pub(crate) async fn install(
         }
     }
     if let Some(terminals) = services.terminals.clone() {
+        if let Some(engine) = &host.engine {
+            running_servers::install(
+                registrar,
+                engine.clone(),
+                terminals.clone(),
+                terminals::home(host),
+            );
+        }
         terminals::install(registrar, terminals);
     }
     if let Some(open) = services.session_open() {

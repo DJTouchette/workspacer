@@ -320,19 +320,19 @@ async fn a_file_that_cannot_be_kept_is_not_discarded() {
     let root = directory.path();
     write(root, "a.txt", "one\n");
     commit(root);
-    for (name, start) in [("a.txt", "one\nmine"), ("new.txt", "mine too")] {
-        // A file where git needs a folder for the copy. The commit's own id
-        // differs each time and may have made that folder already: then other
-        // contents need another one.
+    for (name, text) in [("a.txt", "one\nmine"), ("new.txt", "mine too")] {
+        // A file where git needs a folder for the copy. The commit's hash
+        // changes with the time, and its folder can be the same one: then
+        // other content is tried.
         let (bytes, taken) = (0..100)
             .find_map(|n| {
-                let bytes = format!("{start} {n}\n");
+                let bytes = format!("{text} {n}\n");
                 write(root, name, &bytes);
                 let blob = fixture_git(root, &["hash-object", name]);
                 let taken = root.join(".git/objects").join(&blob[..2]);
                 (!taken.exists()).then_some((bytes, taken))
             })
-            .unwrap();
+            .expect("a free folder");
         std::fs::write(&taken, "").unwrap();
         let target = json!({"cwd":root,"path":name});
         let error = call("git.discard", target.clone()).await.unwrap_err();

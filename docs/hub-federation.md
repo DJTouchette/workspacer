@@ -442,7 +442,10 @@ What shipped, and where reality corrected the proposal:
   from local-directory context by `snapshotIsLocalLiveSession`, and their
   cwd-bound panes (terminal, git review, editor) are hidden. (That was the
   Electron client. The native app shows a remote session's changes and files,
-  read-only, over `hub:<peer>/git.*` and `fs.*`, and its terminal; see the native section of
+  read-only, over `hub:<peer>/git.*` and `fs.*`, and its terminal. It shows the
+  browser of an agent there once that machine's owner has run
+  `workspacer token browsers <id>` on it, see
+  [Remote sharing security](remote-sharing-security.md); for all of it see the native section of
   `.rivet/context/modules/hub-federation.md`.)
 - **Current verification:** the Rust federation integration and qualified-routing
   unit commands above cover real isolated peer links. The original
