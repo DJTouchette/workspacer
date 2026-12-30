@@ -6,12 +6,16 @@ name: release
 # version tag (v*) everything is attached to a draft GitHub Release, along with
 # a standalone headless-server bundle (workspacer-server-<os>-<arch>) and a
 # claudemon-only bundle (workspacer-claudemon-<os>-<arch>) per platform; on
-# PRs that change the packaging, and on manual runs, it's a build smoke-test
-# that just uploads the artifacts.
+# PRs that change the packaging, and on manual runs of a branch, it's a build
+# smoke-test that just uploads the artifacts.
 # v0.170.0 was the last release with an Electron app; the app and its /app web
 # client have since been deleted from the repository.
 #
 # The release version is the root VERSION file (scripts/check-version.mjs).
+#
+# A version tag gets here in two ways: pushed by a person, or made by
+# cut-release.yml, which then starts this workflow on it (a tag made with a
+# workflow's own token starts no push run).
 #
 # Publishing a stable release (the human step after a tag build's draft)
 # fires the `release` event, which runs only the `aur` job: it updates the

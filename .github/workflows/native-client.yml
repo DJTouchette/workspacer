@@ -5,7 +5,9 @@ on:
     paths: ['apps/native/**', 'services/hub-rs/**', 'services/claudemon/**', 'crates/workspacer-kernel/**', 'crates/workspacer-shim/**', 'vendor/portable-pty/**', 'vendor/gpui-component/**', 'vendor/gpui/**', 'contracts/**', 'VERSION', '.github/workflows/native-client.yml']
   push:
     branches: [main]
-    paths: ['apps/native/**', 'services/hub-rs/**', 'services/claudemon/**', 'crates/workspacer-kernel/**', 'crates/workspacer-shim/**', 'vendor/portable-pty/**', 'vendor/gpui-component/**', 'vendor/gpui/**', 'contracts/**', 'VERSION', '.github/workflows/native-client.yml']
+    # CHANGELOG.md changes only when a release is prepared, and Cut release
+    # needs a green run on that very commit.
+    paths: ['apps/native/**', 'services/hub-rs/**', 'services/claudemon/**', 'crates/workspacer-kernel/**', 'crates/workspacer-shim/**', 'vendor/portable-pty/**', 'vendor/gpui-component/**', 'vendor/gpui/**', 'contracts/**', 'VERSION', 'CHANGELOG.md', '.github/workflows/native-client.yml']
   # As in ci.yml: every job in full, and the caches kept fresh.
   schedule:
     - cron: '20 7 * * *'
