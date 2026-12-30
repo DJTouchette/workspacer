@@ -187,6 +187,25 @@ pub fn wrap_plain(s: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// The end of `text` that fits in `width` columns, after a "…" when it is not
+/// all of it: for a field whose end is being typed.
+pub fn tail(text: &str, width: usize) -> String {
+    let columns = |c: char| c.width().unwrap_or(0);
+    if text.chars().map(columns).sum::<usize>() <= width {
+        return text.to_string();
+    }
+    let mut left = width.saturating_sub(1);
+    let mut from = text.len();
+    for (at, c) in text.char_indices().rev() {
+        if columns(c) > left {
+            break;
+        }
+        left -= columns(c);
+        from = at;
+    }
+    format!("…{}", &text[from..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +301,13 @@ mod tests {
         // The code span kept its style on its own line.
         assert_eq!(lines[1].spans[0].style, code);
         assert_eq!(lines[1].spans[0].content.as_ref(), "config");
+    }
+
+    #[test]
+    fn the_tail_keeps_the_end_in_the_width_it_has() {
+        assert_eq!(tail("/a/b", 4), "/a/b");
+        assert_eq!(tail("/a/bc", 4), "…/bc");
+        assert_eq!(tail("/日本語", 6), "…本語", "wide letters are not halved");
+        assert_eq!(tail("abc", 1), "…");
     }
 }

@@ -5,4 +5,4 @@ pub mod markdown;
 pub mod wrap;
 
 pub use markdown::markdown_lines;
-pub use wrap::{truncate_width, wrap_plain};
+pub use wrap::{tail, truncate_width, wrap_plain};
