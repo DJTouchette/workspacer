@@ -96,12 +96,48 @@ check('the Branch view pushes the branch it names', /data-push/.test(bar()));
 folder.branch = 'main'; await work.read(w);
 check('and no other at the same commit', !/data-push/.test(bar()) && /Look again/.test(bar()), bar());
 
+// Its own pull moves the branch: the sheet is read again by itself.
+const pulled = async (after) => {
+  w = await reset({ ahead: 0, behind: 1 });
+  const bar = { set innerHTML(_) {}, querySelector: () => null, querySelectorAll: () => [], childNodes: [] };
+  let again = 0, closed = 0;
+  const view = remoteBar(w, { branch: 'fix', head: 'h1' }, async () => { again++; });
+  view.bind({ querySelector: (q) => (q === '[data-actions]' ? bar : null) }, () => { closed++; });
+  replies.set('git.pull', () => { Object.assign(folder, after); return { ok: true }; });
+  bar.onclick({ target: { closest: () => ({ hasAttribute: (name) => name === 'data-pull' }) } });
+  await settle(); view.stop();
+  return [again, closed];
+};
+check('after its own pull the branch is read again', (await pulled({ head: 'h2', behind: 0 })).join() === '1,1');
+check('not when there was nothing new', (await pulled({ behind: 0 })).join() === '0,0');
+check('nor when another branch is checked out by now', (await pulled({ branch: 'main', head: 'h2' })).join() === '0,0');
+
 w = await reset({ branch: null, head: null, upstream: null, ahead: 0 });
 check('a repository without a commit has not moved', !/Look again/.test(remoteBar(w, { branch: 'main', head: null }, () => {}).html));
 
 // ── refusals and lost answers ─────────────────────────────────────────────
 w = await reset(); replies.set('git.push', () => { throw new Error('Push was rejected because the remote has changes this branch does not have.'); });
 check('a refused push says why', !await work.push(w) && w.said[0] === 'error' && /rejected/.test(w.said[1]) && of('git.push').length === 1);
+// As the hub words it: its own summary, then all that git said.
+const REFUSED = 'Push was rejected because the remote has changes this branch does not have. Pull or rebase, resolve anything needed, then retry.\n\nTo example.com:o/r.git\n';
+const HINTS = "\nerror: failed to push some refs to 'example.com:o/r.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally. See 'git push --help'.";
+w = await reset();
+replies.set('git.push', () => { throw new Error(`${REFUSED} ! [rejected]        fix -> fix (fetch first)${HINTS}`); });
+replies.set('git.fetch', () => { folder.behind = 2; return { remote: 'origin' }; });
+check('a push the server is ahead of says so, without git’s hints', !await work.push(w) && w.said[0] === 'error' && w.said[1] === 'Nothing was pushed: the server has commits this branch does not have.', w.said);
+check('and the server is asked at once', JSON.stringify(of('git.fetch')) === '[{"cwd":"/r/web","refresh":true}]' && w.st.behind === 2 && of('git.push').length === 1, calls);
+const both = remoteBar(w, { branch: 'fix', head: 'h1' }, () => {}).html;
+check('so Pull is there, off, with what to do instead', /data-pull disabled>Pull ↓2</.test(both) && /both moved\. Rebase or merge/.test(both), both);
+folder.ahead = 0; await work.read(w);
+check('and on once there is nothing to push', /data-pull>Pull ↓2</.test(remoteBar(w, { branch: 'fix', head: 'h1' }, () => {}).html));
+w = await reset(); replies.set('git.push', () => { throw new Error(`${REFUSED} ! [rejected]        fix -> fix (non-fast-forward)${HINTS}`); });
+replies.set('git.fetch', () => { throw new Error('could not resolve host'); });
+check('a server that cannot be asked changes nothing of that', !await work.push(w) && /^Nothing was pushed: the server has/.test(w.said[1]) && !w.busy, w.said);
+w = await reset(); replies.set('git.push', () => { throw new Error(`${REFUSED} ! [remote rejected] fix -> fix (protected branch hook declined)${HINTS}`); });
+check('a rule of the server’s is not that, and is told', !await work.push(w) && /protected branch hook declined/.test(w.said[1]) && !/hint:|has changes/.test(w.said[1]) && !of('git.fetch').length, w.said);
+w = await reset({ ahead: 0, behind: 1 }); replies.set('git.pull', () => { throw new Error('This branch and its upstream have both moved, so it cannot be fast-forwarded. Rebase or merge in a terminal, then retry.\n\nhint: Diverging branches can\'t be fast-forwarded\nfatal: Not possible to fast-forward, aborting.'); });
+check('a refused pull is short too', !await work.pull(w) && w.said[1] === 'This branch and its upstream have both moved, so nothing was pulled.', w.said);
+
 w = await reset(); replies.set('git.commit', () => { throw new Error('Conflict markers are still in a.js. Resolve and stage it again, then commit.'); });
 await work.commit(w, 'Docs');
 check('markers can be meant', w.markers === true);
