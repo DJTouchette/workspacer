@@ -414,6 +414,7 @@ pub(in crate::ui) struct Extras {
     pub recent: history::RecentUi,
     /// The error the Diagnose panel is open on (see `super::diagnose`).
     pub diagnosis: Option<wks_native::shell::diagnose::Subject>,
+    pub cover: super::covers::Cover,
 }
 impl Extras {
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -674,6 +675,7 @@ impl Extras {
             handoff_seen: 0,
             recent: history::RecentUi::new(window, cx),
             diagnosis: None,
+            cover: Default::default(),
         }
     }
 }

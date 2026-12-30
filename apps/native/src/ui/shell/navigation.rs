@@ -28,6 +28,16 @@ pub(in crate::ui) enum Screen {
     Tickets,
 }
 
+/// What a dialog leaves of the window's keys: Escape and its own Tab.
+fn dialog_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
+    shell
+        .on_action(cx.listener(|this, _: &NormalMode, window, cx| this.normal_mode(window, cx)))
+        .on_action(cx.listener(|this, _: &DialogTab, window, cx| this.dialog_tab(true, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &DialogTabBack, window, cx| this.dialog_tab(false, window, cx)),
+        )
+}
+
 /// From one chat of a split to the next.
 fn step_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
     shell
@@ -84,6 +94,8 @@ fn chat_action<A: gpui::Action>(
             chat.update(cx, |chat, cx| act(chat, action, window, cx));
         } else if this.side_chat_focused(window, cx) || this.render_elsewhere() {
             cx.propagate();
+        } else if this.covered(window) && !action.partial_eq(&NormalMode) {
+            // The chat it is for is hidden behind something.
         } else {
             act(this, action, window, cx);
         }
@@ -604,9 +616,17 @@ impl Workspace {
             self.close_file_viewer(window, cx);
             return;
         }
+        if self.extras.diagnosis.is_some() {
+            self.close_diagnosis(cx);
+            return;
+        }
         if self.usage_open {
             self.usage_open = false;
             cx.notify();
+            return;
+        }
+        if self.extras.cover.holds(window, cx) {
+            self.close_tasks(cx);
             return;
         }
         if self.can_find() && self.close_find(window, cx) {
@@ -807,8 +827,11 @@ impl Workspace {
 
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let viewer = self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx);
         let owns = self.owns_window();
+        // Its keys are its own: no letter reaches the chat it covers.
+        let dialog = (owns && self.extras.closing.asking.is_some()).then_some("ClosingQuestion");
+        let viewer = dialog.is_none()
+            && (self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx));
         div()
             .relative()
             // Deferred, so they paint over the sidebar and content added later.
@@ -836,7 +859,9 @@ impl Workspace {
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
             .children(self.render_comment_editor(cx))
-            .key_context(if viewer {
+            .key_context(if let Some(dialog) = dialog {
+                dialog
+            } else if viewer {
                 "FileViewer"
             } else {
                 let normal = self.settings.vim_navigation && self.focus.is_focused(window);
@@ -883,7 +908,9 @@ impl Workspace {
             // workspace's actions exist: no binding matches the composer,
             // sidebar or conversation, and only the viewer's own keys work.
             .map(|shell| {
-                if viewer {
+                if dialog.is_some() {
+                    dialog_keys(shell, cx)
+                } else if viewer {
                     // But the way out of a file over one of several chats.
                     shell.when(owns, |shell| step_keys(shell, cx))
                 } else {

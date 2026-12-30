@@ -173,6 +173,8 @@ const ELSEWHERE: &[&str] = &[
     "SubmitAnswers",
     "AnswerEnter",
     "ViewerTab",
+    "DialogTab",
+    "DialogTabBack",
     "ViewerToggleSource",
     "ViewerFind",
     "ViewerSave",

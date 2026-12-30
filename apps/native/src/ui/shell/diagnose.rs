@@ -77,7 +77,7 @@ impl Workspace {
         })
     }
 
-    fn close_diagnosis(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_diagnosis(&mut self, cx: &mut Context<Self>) {
         self.extras.diagnosis = None;
         cx.notify();
     }
@@ -238,6 +238,7 @@ impl Workspace {
                     .child(body),
             )
             .children(footer);
+        let card = self.cover(card, cx);
         Some(
             gpui::deferred(
                 div()

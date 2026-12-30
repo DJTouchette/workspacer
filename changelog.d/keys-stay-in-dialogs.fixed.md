@@ -1,0 +1,1 @@
+- With Usage, a diagnosis, the background tasks of a narrow window or the question before closing on screen, keys no longer answer a permission request, type or send in the chat behind it; Escape closes a diagnosis and those tasks, and closing the window no longer leaves the command palette on top of the question.
