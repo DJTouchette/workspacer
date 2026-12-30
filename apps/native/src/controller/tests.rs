@@ -3368,6 +3368,55 @@ mod federation_tests {
         assert_eq!(ctl.sessions.len(), 2);
     }
 
+    /// A linked machine's browser is taken only from that machine, is not
+    /// lost when this hub lists its own, and goes when it is hidden.
+    #[tokio::test]
+    async fn a_linked_machines_browser_comes_from_it_alone() {
+        use crate::browser::Command as B;
+        let mut ctl = controller_loop();
+        let from = |hub: &str, session: &str| Event::Data {
+            topic: events::BROWSER_CHANGED.into(),
+            data: json!({"sessionId":session,"open":true}),
+            hub: Some(hub.into()),
+        };
+        let key = "hub:studio/s1";
+        ctl.browser(B::Watch {
+            session: key.into(),
+            size: None,
+            scale: 1.0,
+        })
+        .await;
+        for (hub, session) in [("pc", key), ("studio", "s1"), ("studio", "_you")] {
+            ctl.event(from(hub, session)).await;
+        }
+        assert!(ctl.view.browser.browsers.is_empty());
+        ctl.event(from("studio", key)).await;
+        assert!(ctl.view.browser.browser(key).is_some());
+        ctl.browser_done(crate::browser::browser_controller::Step::Listed(Ok(
+            json!({"available":true,"browsers":[{"sessionId":"s1","open":true}]}),
+        )));
+        let shown: Vec<_> = ctl.view.browser.browsers.keys().cloned().collect();
+        assert_eq!(shown, [key, "s1"]);
+        // Why it may not be watched is said even with nothing open.
+        ctl.browser_done(crate::browser::browser_controller::Step::Watched(
+            key.into(),
+            Err(anyhow::anyhow!("From studio: not yet")),
+        ));
+        assert_eq!(ctl.view.browser.refused[key], "From studio: not yet");
+        ctl.browser(B::Hide {
+            session: key.into(),
+        })
+        .await;
+        assert!(ctl.view.browser.browser(key).is_none() && ctl.view.browser.refused.is_empty());
+        // Nor does it come back with what was still under way.
+        ctl.event(from("studio", key)).await;
+        ctl.browser_done(crate::browser::browser_controller::Step::Navigated(
+            key.into(),
+            Err(anyhow::anyhow!("late")),
+        ));
+        assert!(ctl.view.browser.browser(key).is_none() && ctl.view.browser.refused.is_empty());
+    }
+
     #[tokio::test]
     async fn a_peer_going_away_keeps_its_sessions_and_a_fleet_read_keeps_them_too() {
         let mut ctl = controller_loop();

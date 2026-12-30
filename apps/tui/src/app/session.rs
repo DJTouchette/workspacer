@@ -170,6 +170,7 @@ impl App {
             bus: self.bus.clone(),
             transport,
             hub: None,
+            worktree: false,
         }
     }
 
@@ -287,7 +288,7 @@ impl App {
             if self.composer_for.as_deref() == Some(proposed) {
                 self.composer_for = Some(actual.to_string());
                 if let Some(there) = self.drafts.remove(actual.as_str()) {
-                    self.input = join_text(there, std::mem::take(&mut self.input));
+                    self.input.prepend(&ahead_of(there, &self.input));
                 }
             }
             if let Some(first) = self.unconfirmed_first.remove(proposed) {
@@ -404,6 +405,22 @@ impl App {
         }
     }
 
+    /// A launch started without its worktree and was stopped again: its row
+    /// stays that of a failed launch, whatever the roster lists under its id.
+    pub(in crate::app) fn disown(&mut self, proposed: &str) {
+        let id = SessionId::from(proposed);
+        // Listed already, it had taken the launch's row over.
+        if let Some(at) = self.local_agents.iter().position(|a| a.session_id == id) {
+            let mut row = self.local_agents.remove(at);
+            if !self.starting.iter().any(|a| a.session_id == id) {
+                row.starting = true;
+                row.mode = crate::types::SessionMode::Unknown;
+                self.starting.push(row);
+            }
+        }
+        self.disowned.insert(id);
+    }
+
     /// Match failed launches against the local roster by their proposed id
     /// only: such a launch did start, and its row, chat, composer and tile
     /// become the agent's. Nothing else is taken for it (an agent another
@@ -468,6 +485,20 @@ impl App {
                     .to_string(),
             );
         }
+        // Nobody saw the answer that would have said so.
+        let folder = |cwd: &str| cwd.trim_end_matches('/').to_string();
+        let bare = launch.form.worktree
+            && self.local_agents.iter().any(|a| {
+                a.session_id == actual
+                    && a.cwd
+                        .as_ref()
+                        .is_some_and(|cwd| folder(cwd.as_str()) == folder(&launch.cwd))
+            });
+        let bare = if bare {
+            " WITHOUT a worktree, in the folder itself"
+        } else {
+            ""
+        };
         self.launching.insert(proposed.to_string());
         // Nothing is held for a failed launch: it went to the composer.
         let _ = self.launch_confirmed(proposed, actual.clone());
@@ -489,7 +520,7 @@ impl App {
             ""
         };
         self.set_toast(format!(
-            "The launch in {} started after all{first}{closed}",
+            "The launch in {} started after all{bare}{first}{closed}",
             launch.cwd
         ));
     }
@@ -541,7 +572,7 @@ impl App {
             return;
         };
         let typed = if self.composer_for.as_deref() == Some(proposed) {
-            Some(self.input.clone())
+            Some(self.input.to_string())
         } else {
             self.drafts.get(proposed).cloned()
         };
@@ -603,12 +634,14 @@ impl App {
     }
 
     /// Record a launch being asked for (see [`App::launches`]).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn remember_launch(
         &mut self,
         proposed: &str,
         cwd: &str,
         provider: &Provider,
         profile: Option<&Profile>,
+        worktree: bool,
         initial_prompt: Option<String>,
         prompt_rides: bool,
     ) {
@@ -627,6 +660,7 @@ impl App {
                     cwd: cwd.to_string(),
                     profile_idx,
                     provider_idx,
+                    worktree,
                     completions: Vec::new(),
                     initial_prompt,
                     relaunch_of: None,
@@ -668,15 +702,13 @@ impl App {
             return;
         }
         if let Some(left) = self.composer_for.take() {
-            let typed = std::mem::take(&mut self.input);
+            let typed = self.input.take();
             if !typed.is_empty() {
                 self.add_draft(&left, typed);
             }
         }
-        self.input = now
-            .as_deref()
-            .and_then(|id| self.drafts.remove(id))
-            .unwrap_or_default();
+        let draft = now.as_deref().and_then(|id| self.drafts.remove(id));
+        self.input.set(draft.unwrap_or_default());
         self.composer_for = now;
     }
 
@@ -684,21 +716,13 @@ impl App {
     /// chat's composer, ahead of anything typed there. Returns whether that
     /// chat is the one shown; otherwise it waits as the chat's draft.
     pub(in crate::app) fn hand_back(&mut self, session_id: &str, text: String) -> bool {
-        let join = |text: String, typed: String| {
-            if typed.is_empty() {
-                text
-            } else {
-                format!("{text}\n\n{typed}")
-            }
-        };
         if self.composer_for.as_deref() == Some(session_id) {
-            let typed = std::mem::take(&mut self.input);
-            self.input = join(text, typed);
+            self.input.prepend(&ahead_of(text, &self.input));
             true
         } else {
             let typed = self.drafts.remove(session_id).unwrap_or_default();
             self.drafts
-                .insert(session_id.to_string(), join(text, typed));
+                .insert(session_id.to_string(), ahead_of(text, &typed) + &typed);
             false
         }
     }
@@ -813,5 +837,15 @@ pub(in crate::app) fn join_text(first: String, second: String) -> String {
         (true, _) => second,
         (_, true) => first,
         _ => format!("{first}\n\n{second}"),
+    }
+}
+
+/// `text` as it goes ahead of what is `typed` in a composer: a blank line
+/// between, when both hold something.
+fn ahead_of(text: String, typed: &str) -> String {
+    if text.is_empty() || typed.is_empty() {
+        text
+    } else {
+        text + "\n\n"
     }
 }

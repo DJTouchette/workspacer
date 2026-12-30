@@ -188,6 +188,19 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
         )));
     }
 
+    // Only a hub can make one.
+    if app.has_bus() {
+        let (chosen, what) = match form.worktree {
+            true => ("yes", "a branch and a folder of its own"),
+            false => ("no", "works in the folder itself"),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  worktree ", Style::default().fg(t.dim)),
+            Span::styled(chosen, Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  ctrl-t · {what}"), Style::default().fg(t.dim)),
+        ]));
+    }
+
     // Tab-completion candidates, when the path is ambiguous.
     if !form.completions.is_empty() {
         let joined = form.completions.join("  ");

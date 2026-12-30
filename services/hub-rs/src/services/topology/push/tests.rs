@@ -53,6 +53,7 @@ pub(super) fn caller() -> Caller {
         plugin_id: String::new(),
         token_id: "device-fingerprint".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     }
