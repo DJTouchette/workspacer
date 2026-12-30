@@ -113,6 +113,8 @@ struct Status {
     /// How it stands against the default branch, unless it is that.
     base: Option<AgainstDefault>,
     changes: Arc<Vec<Change>>,
+    /// Reading it again has failed since.
+    unread: bool,
 }
 
 /// One row of `git status`, with its paths resolved.
@@ -632,7 +634,17 @@ impl Workspace {
         let Some(state) = slot.status() else {
             return;
         };
-        if state.loading || state.error.is_some() || state.number <= self.review.seen {
+        if state.loading || state.number <= self.review.seen {
+            return;
+        }
+        if state.error.is_some() {
+            // The branch and the rest stay; see [`Self::changes_known`].
+            if let WorkspaceRequest::Changes { cwd } = state.request
+                && let Some(status) = &mut self.review.status
+                && status.cwd == *cwd
+            {
+                status.unread = true;
+            }
             return;
         }
         self.review.seen = state.number;
@@ -653,10 +665,15 @@ impl Workspace {
             head: value.head.clone(),
             base: value.base.clone(),
             changes: changes.clone(),
+            unread: false,
         };
         let quiet = std::mem::take(&mut self.review.watch.quiet);
-        if quiet && self.review.status.as_ref() == Some(&status) {
-            return;
+        if quiet && let Some(shown) = &mut self.review.status {
+            // Read again, whatever failed before.
+            shown.unread = false;
+            if *shown == status {
+                return;
+            }
         }
         let commits = self
             .review_status_for(&cwd)
@@ -1282,11 +1299,13 @@ impl Workspace {
     fn render_diff_panel(&mut self, changes: &[Change], cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let panel = self.diff_panel_shell();
-        let loaded = self.review_status().is_some();
+        let loaded = self.changes_known().is_some();
         if let Some(cwd) = self.untracked_folder() {
             return self.render_untracked_folder(panel, cwd, cx);
         }
-        let Some(selected) = self.review.selected.clone() else {
+        // What was picked in another folder is not in one that is not read.
+        let selected = self.review.selected.clone().filter(|_| loaded);
+        let Some(selected) = selected else {
             return panel.child(self.diff_placeholder(if loaded && changes.is_empty() {
                 if self.review_elsewhere().is_some() {
                     "No uncommitted changes. Switch to Files to browse the project, or Commits to read what landed."
@@ -1294,7 +1313,10 @@ impl Workspace {
                     "No uncommitted changes. Switch to Files to browse and edit the project, or Commits to read what landed."
                 }
             } else {
-                "Choose a changed file on the right to see its diff."
+                match loaded {
+                    false => self.changes_unread(),
+                    true => "Choose a changed file on the right to see its diff.",
+                }
             }));
         };
         let change = changes.iter().find(|c| c.path == selected).cloned();
@@ -1505,6 +1527,46 @@ impl Workspace {
         )
     }
 
+    /// The tab, with a count only of what was read.
+    pub(in crate::ui) fn changed_label(&self) -> String {
+        match self.changes_known() {
+            Some(status) => format!("Changed ({})", status.changes.len()),
+            None => "Changed".to_owned(),
+        }
+    }
+
+    /// The changes as last read. That there were none does not hold any more
+    /// once reading them again has failed.
+    fn changes_known(&self) -> Option<&Status> {
+        self.review_status()
+            .filter(|status| !(status.unread && status.changes.is_empty()))
+    }
+
+    /// Why the changes are not known.
+    fn changes_unread(&self) -> &'static str {
+        let slot = &self.view.workspace.changes;
+        if slot.failure().is_some() || self.look_failed().is_some() {
+            "The changes could not be read."
+        } else if !self.view.shell.connected {
+            "Not connected to the hub."
+        } else if !self.view.may_call(workspacer_kernel::methods::GIT_STATUS) {
+            "Your access to this hub does not include reading changes."
+        } else {
+            "Reading changes…"
+        }
+    }
+
+    /// What the empty list of changes says: none, or that they are not known.
+    pub(in crate::ui) fn no_changes_text(&self) -> &'static str {
+        if self.untracked_folder().is_some() {
+            "Not a Git repository."
+        } else if self.changes_known().is_some() {
+            "No uncommitted changes."
+        } else {
+            self.changes_unread()
+        }
+    }
+
     fn render_review_files(
         &mut self,
         changes: &Arc<Vec<Change>>,
@@ -1552,7 +1614,7 @@ impl Workspace {
             .child(
                 segment(
                     "review-mode-changed",
-                    format!("Changed ({})", changes.len()),
+                    self.changed_label(),
                     is(Mode::Changed),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.pick_review_mode(Mode::Changed, cx))),
@@ -1826,7 +1888,6 @@ impl Workspace {
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
         let unpublished = status.is_some_and(|s| s.upstream.is_none() && s.branch.is_some());
         let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
-        let loading = self.view.loading("changes");
         let list: AnyElement = if changes.is_empty() {
             div()
                 .flex_1()
@@ -1834,13 +1895,7 @@ impl Workspace {
                 .py_2()
                 .text_size(px(chrome::scale::CAPTION))
                 .text_color(rgb(p.muted))
-                .child(if loading && status.is_none() {
-                    "Reading changes…"
-                } else if self.untracked_folder().is_some() {
-                    "Not a Git repository."
-                } else {
-                    "No uncommitted changes."
-                })
+                .child(self.no_changes_text())
                 .into_any_element()
         } else {
             let rows = changes.clone();

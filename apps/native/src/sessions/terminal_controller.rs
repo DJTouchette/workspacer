@@ -28,6 +28,10 @@ pub(crate) struct Shell {
     /// The window shows this terminal: keep its output streaming.
     pub(crate) wanted: bool,
     pub(crate) attached: bool,
+    /// Its screen was shown here.
+    pub(crate) seen: bool,
+    /// Its screen was emptied for a replay that has not come.
+    pub(crate) blank: bool,
     /// Bumped when the shell is replaced; older completions are ignored.
     pub(crate) generation: u64,
     pub(crate) input: Vec<u8>,
@@ -49,6 +53,8 @@ impl Shell {
             cwd,
             wanted: false,
             attached: false,
+            seen: false,
+            blank: true,
             generation: 0,
             input: Vec::new(),
             input_busy: false,
@@ -312,6 +318,19 @@ impl ControllerLoop {
                         }
                     });
                 }
+                if self.view.sessions.terminals.contains_key(agent.as_str()) {
+                    self.set_terminal(&agent, |t| {
+                        t.replaced = false;
+                        if t.status == Status::Away {
+                            // With no shell yet, none runs in the background.
+                            t.status = match t.shell {
+                                Some(_) => Status::Detached,
+                                None => Status::Failed,
+                            };
+                            t.error = None;
+                        }
+                    });
+                }
                 self.subscribe().await;
             }
             T::Input { agent, bytes } => {
@@ -319,11 +338,17 @@ impl ControllerLoop {
                     return;
                 };
                 // Its machine is out of reach and its screen stands still:
-                // nothing is typed there unseen.
+                // nothing is typed there unseen (see [`Status::Away`]).
+                let away = self
+                    .view
+                    .sessions
+                    .terminals
+                    .get(agent.as_str())
+                    .is_some_and(|t| t.status == Status::Away);
                 if federation::host_of(&agent).is_some()
                     && shell.wanted
-                    && shell.id.is_some()
                     && !shell.attached
+                    && (away || shell.id.is_some())
                 {
                     return;
                 }
@@ -438,6 +463,7 @@ impl ControllerLoop {
         shell.generation = generation;
         shell.id = None;
         shell.attached = false;
+        shell.seen = false;
         shell.input_busy = false;
         shell.resize_busy = false;
         shell.resize_pending = false;
@@ -445,6 +471,7 @@ impl ControllerLoop {
         self.set_terminal(agent, |t| {
             t.status = Status::Starting;
             t.error = None;
+            t.replaced = false;
             t.shell = None;
         });
         let shown = federation::there(&cwd).to_owned();
@@ -525,13 +552,20 @@ impl ControllerLoop {
 
     pub(crate) async fn attach_shell(&mut self, agent: &str) {
         use crate::sessions::terminal::Status;
+        let gone = self.unreachable(agent);
         let Some(shell) = self.shells.get_mut(agent) else {
             return;
         };
         let Some(id) = shell.id.clone() else {
             return;
         };
+        if gone {
+            // Asking would only empty the screen that is still there.
+            self.terminal_away(agent);
+            return;
+        }
         shell.attached = true;
+        shell.blank = true;
         shell.last_keepalive = Instant::now();
         let generation = shell.generation;
         let mut detaching = shell.detaching.subscribe();
@@ -637,6 +671,57 @@ impl ControllerLoop {
                     .await;
                 Completion::Terminal(epoch, agent, generation, ShellStep::Keepalive(result))
             }));
+        }
+    }
+
+    /// Terminals said to be out of reach whose machine is linked: what told
+    /// so was missed, or came before the last answer over the old link.
+    pub(crate) async fn retry_terminals_away(&mut self) {
+        use crate::sessions::terminal::Status;
+        if !self.view.shell.connected {
+            return;
+        }
+        let terminals = &self.view.sessions.terminals;
+        let due: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(agent, s)| {
+                let shown = terminals.get(agent.as_str());
+                s.wanted
+                    && s.last_keepalive.elapsed() >= TERMINAL_KEEPALIVE
+                    && shown.is_some_and(|t| t.status == Status::Away)
+                    && !self.unreachable(agent)
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in due {
+            self.resume_shell(&agent).await;
+        }
+    }
+
+    /// On a machine whose link is known to be down.
+    fn unreachable(&self, agent: &str) -> bool {
+        federation::host_of(agent).is_some_and(|host| !self.view.topology.peers.reachable(host))
+    }
+
+    /// Whether `error` came of the link to the machine `agent` is on.
+    fn unlinked(&self, agent: &str, error: &str) -> bool {
+        self.unreachable(agent)
+            || federation::host_of(agent).is_some() && error.contains(federation::NOT_LINKED)
+    }
+
+    /// Show the shell again, or start the one that could not be started.
+    async fn resume_shell(&mut self, agent: &str) {
+        use crate::sessions::terminal::Status;
+        let terminals = &self.view.sessions.terminals;
+        if self.shells.get(agent).is_some_and(|s| s.id.is_some()) {
+            self.attach_shell(agent).await;
+        } else if let Some(t) = terminals.get(agent).filter(|t| t.status == Status::Away) {
+            let replaced = t.replaced;
+            self.create_shell(agent);
+            self.set_terminal(agent, |t| t.replaced = replaced);
+            let shell = self.shells.get_mut(agent).unwrap();
+            shell.last_keepalive = Instant::now();
         }
     }
 
@@ -769,10 +854,20 @@ impl ControllerLoop {
                         }
                         self.flush_input(&agent);
                     }
-                    Err(error) => self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t start a terminal: {error}"));
-                    }),
+                    Err(error)
+                        if self.shells[&agent].wanted
+                            && crate::sessions::terminal::SavedRun::of(&agent).is_none()
+                            && self.unlinked(&agent, &error.to_string()) =>
+                    {
+                        self.terminal_away(&agent)
+                    }
+                    Err(error) => {
+                        let why = terminal_refusal(&agent, error.to_string());
+                        self.set_terminal(&agent, |t| {
+                            t.status = Status::Failed;
+                            t.error = Some(format!("Couldn’t start a terminal: {why}"));
+                        })
+                    }
                 }
             }
             ShellStep::Again(Ok(value)) => {
@@ -789,6 +884,9 @@ impl ControllerLoop {
                 t.error = Some(format!("Couldn’t run the command: {error}"));
             }),
             ShellStep::Attached(Ok(_)) => {
+                let shell = self.shells.get_mut(&agent).unwrap();
+                shell.seen = true;
+                shell.blank = false;
                 self.set_terminal(&agent, |t| {
                     if t.status == Status::Attaching {
                         t.status = Status::Live;
@@ -799,22 +897,36 @@ impl ControllerLoop {
             ShellStep::Attached(Err(error)) => {
                 let message = error.to_string();
                 let id = self.shells[&agent].id.clone().unwrap_or_default();
-                self.shells.get_mut(&agent).unwrap().attached = false;
-                if message.contains("no PTY") || message.contains("not found") {
+                let shell = self.shells.get_mut(&agent).unwrap();
+                shell.attached = false;
+                let seen = shell.seen;
+                if self.unlinked(&agent, &message) {
+                    self.terminal_away(&agent);
+                } else if message.contains("no PTY") || message.contains("not found") {
                     // A remembered shell that no longer exists: start over.
                     self.shell_is_over(id.clone());
                     self.view.sessions.terminal_feed.forget(&id);
                     if self.shells[&agent].wanted
                         && crate::sessions::terminal::SavedRun::of(&agent).is_none()
                     {
+                        if seen {
+                            // Typed for the one that is gone, maybe in part.
+                            self.shells.get_mut(&agent).unwrap().input.clear();
+                        }
+                        // What was on screen is gone with it: that is said,
+                        // also when this one ends before it was shown.
+                        let terminal = self.view.sessions.terminals.get(agent.as_str());
+                        let replaced = seen || terminal.is_some_and(|t| t.replaced);
                         self.create_shell(&agent);
+                        self.set_terminal(&agent, |t| t.replaced = replaced);
                     } else {
                         self.shell_ended(&agent, &id).await;
                     }
                 } else {
+                    let why = terminal_refusal(&agent, message);
                     self.set_terminal(&agent, |t| {
                         t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t attach to the terminal: {message}"));
+                        t.error = Some(format!("Couldn’t attach to the terminal: {why}"));
                     });
                 }
                 self.subscribe().await;
@@ -822,8 +934,9 @@ impl ControllerLoop {
             ShellStep::Input(result) => {
                 self.shells.get_mut(&agent).unwrap().input_busy = false;
                 if let Err(error) = result {
+                    let why = terminal_refusal(&agent, error.to_string());
                     self.set_terminal(&agent, |t| {
-                        t.error = Some(format!("Input was not delivered: {error}"))
+                        t.error = Some(format!("Input was not delivered: {why}"))
                     });
                 } else if self
                     .view
@@ -892,8 +1005,71 @@ impl ControllerLoop {
             .map(|(agent, _)| agent.clone())
             .collect();
         for agent in shown {
-            self.attach_shell(&agent).await;
+            self.resume_shell(&agent).await;
         }
+    }
+
+    /// The link to `host` is gone: what is shown of it stands still.
+    pub(crate) fn terminals_away_on(&mut self, host: &str) {
+        let shown: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(agent, s)| {
+                // One that was being started then, or whose start has just
+                // failed for it, is started when the machine is back.
+                let known = federation::machine_of(&s.cwd) == Some(host);
+                let saved = crate::sessions::terminal::SavedRun::of(agent).is_some();
+                s.wanted
+                    && federation::host_of(agent) == Some(host)
+                    && (s.id.is_some() || known && !saved)
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in shown {
+            let shown = self.view.sessions.terminals.get(agent.as_str());
+            if shown.is_some_and(|t| t.status == crate::sessions::terminal::Status::Exited) {
+                continue;
+            }
+            self.terminal_away(&agent);
+        }
+    }
+
+    fn terminal_away(&mut self, agent: &str) {
+        let (Some(host), Some(shell)) = (federation::host_of(agent), self.shells.get_mut(agent))
+        else {
+            return;
+        };
+        const LOST: &str = " What you typed last may not have arrived.";
+        let before = self
+            .view
+            .sessions
+            .terminals
+            .get(agent)
+            .and_then(|t| t.error.as_deref())
+            .is_some_and(|e| e.starts_with("Input was not delivered") || e.ends_with(LOST));
+        // Calls still under way answer for the link that is gone.
+        self.shell_generation += 1;
+        shell.generation = self.shell_generation;
+        let typing = before || shell.input_busy || !shell.input.is_empty();
+        let still = shell.seen && !shell.blank;
+        shell.attached = false;
+        shell.input.clear();
+        shell.input_busy = false;
+        shell.resize_pending |= shell.resize_busy;
+        shell.resize_busy = false;
+        let mut error = match still {
+            true => format!(
+                "{host} is not connected. This is the screen as it last was, and what you type is not sent. It goes on when {host} is back."
+            ),
+            false => format!("{host} is not connected. The terminal opens when {host} is back."),
+        };
+        if typing {
+            error += LOST;
+        }
+        self.set_terminal(agent, |t| {
+            t.status = crate::sessions::terminal::Status::Away;
+            t.error = Some(error);
+        });
     }
 
     pub(crate) fn terminals_disconnected(&mut self) {
@@ -934,6 +1110,14 @@ impl ControllerLoop {
             });
         }
     }
+}
+
+/// `error` in words, when a linked machine's terminal takes more access than
+/// there is.
+fn terminal_refusal(agent: &str, error: String) -> String {
+    federation::host_of(agent)
+        .and_then(|host| federation::explain_terminal(host, &error))
+        .unwrap_or(error)
 }
 
 /// `terminals.run`, in the shell new terminals start with.

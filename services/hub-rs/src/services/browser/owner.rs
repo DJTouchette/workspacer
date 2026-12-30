@@ -230,7 +230,9 @@ impl Browsers {
     pub(super) async fn navigate(self: &Arc<Self>, params: Navigate) -> Result<Value> {
         let key = params.session_id.trim();
         if self.known(key)? == Listed::Ended {
-            bail!("This session has ended, so it has no browser. Use your own browser instead.");
+            bail!(
+                "This session is not running, so it has no browser. Use your own browser instead."
+            );
         }
         let given = [
             params.url.is_some(),

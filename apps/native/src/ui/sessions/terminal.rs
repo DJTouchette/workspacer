@@ -15,6 +15,8 @@ const PANEL_SHARE: f32 = 0.4;
 const PANEL_SHARE_TALL: f32 = 0.72;
 /// Wheel lines per notch through scrollback.
 const WHEEL_LINES: f32 = 3.;
+/// Said of [`term::Terminal::replaced`].
+const REPLACED: &str = "The shell that was open here has ended. This is a new one.";
 
 #[derive(Default)]
 pub(in crate::ui) struct TerminalUi {
@@ -1084,6 +1086,7 @@ impl Workspace {
             Some(Status::Live) if run.is_some() => ("Open", p.success),
             Some(Status::Live) => ("Running", p.success),
             Some(Status::Detached) => ("Running in the background", p.muted),
+            Some(Status::Away) => ("Not connected", p.warning),
             Some(Status::Exited) if run.is_some() => ("Ended", p.muted),
             Some(Status::Exited) => ("Shell exited", p.warning),
             Some(Status::Failed) => ("Unavailable", p.error),
@@ -1091,28 +1094,31 @@ impl Workspace {
         let error = state
             .as_ref()
             .and_then(|t| t.error.clone())
-            .or_else(|| view.as_ref().and_then(|v| v.read(cx).error.clone()));
+            .or_else(|| view.as_ref().and_then(|v| v.read(cx).error.clone()))
+            .or_else(|| state.as_ref()?.replaced.then(|| REPLACED.to_owned()));
         let has_shell = state.as_ref().is_some_and(term::Terminal::running);
+        let away = state.as_ref().is_some_and(|t| t.status == Status::Away);
         let can_start = match &run {
             Some(_) => self.can_run_commands(),
             None => self.view.shell.connected && session.is_some(),
         };
+        let can_restart = can_start && state.is_some() && !away;
         let title = session
             .as_ref()
             .map(|s| self.session_title(s))
             .unwrap_or_else(|| "Session".into());
         let machine = federation::host_of(agent.as_str()).map(|host| format!("On {host}"));
-        let header = div()
-            .flex_shrink_0()
-            .h(px(36.))
-            .px_3()
+        // What it is gives way in a narrow chat, so that the buttons stay.
+        let about = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(p.border))
             .child(
                 Icon::new(IconName::SquareTerminal)
+                    .flex_shrink_0()
                     .size(px(icon_size::LG))
                     .text_color(rgb(p.accent)),
             )
@@ -1154,7 +1160,17 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
                     .child(cwd.clone()),
-            )
+            );
+        let header = div()
+            .flex_shrink_0()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(about)
             .child(
                 div()
                     .debug_selector(|| "terminal-status".into())
@@ -1190,10 +1206,10 @@ impl Workspace {
                         "End this shell and start a new one"
                     },
                     IconName::Redo,
-                    can_start && state.is_some(),
+                    can_restart,
                 )
                 .debug_selector(|| "terminal-restart".into())
-                .when(can_start && state.is_some(), |d| {
+                .when(can_restart, |d| {
                     d.on_click(cx.listener(|this, _, window, cx| this.restart_terminal(window, cx)))
                 }),
             )
@@ -1684,9 +1700,10 @@ impl Render for TerminalWindow {
                         Status::Failed => "Unavailable",
                         Status::Starting | Status::Attaching => "Connecting…",
                         Status::Detached => "Detached",
+                        Status::Away => "Not connected",
                     },
                     t.cwd,
-                    t.error,
+                    t.error.or_else(|| t.replaced.then(|| REPLACED.to_owned())),
                 )
             })
             .unwrap_or(("Connecting…", String::new(), None));
@@ -1720,6 +1737,14 @@ impl Render for TerminalWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.title.clone()),
                     )
+                    .children(federation::host_of(&self.agent).map(|host| {
+                        div()
+                            .debug_selector(|| "terminal-window-machine".into())
+                            .flex_shrink_0()
+                            .text_size(px(scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(format!("On {host}"))
+                    }))
                     .child(
                         div()
                             .flex_1()

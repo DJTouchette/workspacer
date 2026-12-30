@@ -148,13 +148,25 @@ fn place_named(params: &Value) -> Result<Option<String>> {
 /// `error` is the hub's: ours names the qualified method, the peer's the bare
 /// one, so it is clear whose access has to change.
 pub fn explain_refusal(host: &str, error: &str) -> Option<String> {
+    let what = match error.contains(methods::TERMINALS_CREATE) {
+        true => TERMINAL,
+        false => ("read files on", "read its files"),
+    };
+    explain_access(host, error, what)
+}
+
+/// The same of any call a terminal there takes.
+pub fn explain_terminal(host: &str, error: &str) -> Option<String> {
+    explain_access(host, error, TERMINAL)
+}
+
+/// What takes Full control, said of the machine and to it.
+const TERMINAL: (&str, &str) = ("open a terminal on", "open a terminal");
+
+fn explain_access(host: &str, error: &str, what: (&str, &str)) -> Option<String> {
     if !error.contains("not authorized: method ") {
         return None;
     }
-    let what = match error.contains(methods::TERMINALS_CREATE) {
-        true => ("open a terminal on", "open a terminal"),
-        false => ("read files on", "read its files"),
-    };
     Some(if error.contains(&format!("\"{PREFIX}{host}/")) {
         format!(
             "This connection may not {} {host}. It needs Full control of the hub.",
@@ -323,6 +335,21 @@ fn linked_browser(method: &str) -> bool {
             | methods::BROWSER_NAVIGATE
             | methods::BROWSER_INPUT
     )
+}
+
+/// What this machine's hub says of a call to a peer it has no link to.
+pub const NOT_LINKED: &str = "federation peer disconnected";
+
+/// Whether `error`, of a call about `host`'s browser, says that it is not
+/// shown here (see [`explain_browser`]), and not that the call failed.
+pub fn browser_withheld(host: &str, error: &str) -> bool {
+    let rest = error.strip_prefix("From ").unwrap_or(error);
+    rest.strip_prefix(host).is_some_and(|rest| {
+        rest.starts_with(match error.starts_with("From ") {
+            true => ": ",
+            false => " does not show its browsers",
+        })
+    })
 }
 
 /// What to say when the peer does not show its browsers to this hub. Its own
@@ -528,6 +555,8 @@ pub struct Link {
     pub power_paused: bool,
     /// Why the hub has no link, if it said.
     pub error: Option<String>,
+    /// The hub here may not send it work, which resuming a session there is.
+    pub no_work: bool,
 }
 
 /// The connected hub's peer links: `federation.peers`, kept current by
@@ -552,6 +581,7 @@ impl Links {
                         Link {
                             connected: row["connected"] == true,
                             power_paused: row["powerPaused"] == true,
+                            no_work: row["dispatch"] == false,
                             error: row["error"]
                                 .as_str()
                                 .filter(|e| !e.is_empty())

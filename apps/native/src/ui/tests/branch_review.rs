@@ -532,6 +532,26 @@ fn changes_left_open_follow_what_others_do(cx: &mut TestAppContext) {
     );
     assert_eq!(notice(&mut f), "Committed abc.");
 
+    // Nothing left to list: not known while it cannot be read, and known
+    // again once a look answers the same.
+    let empty = || {
+        serde_json::json!({"branch": "fix", "ahead": 0, "behind": 0, "head": "def", "root": CWD,
+            "files": []})
+    };
+    let says = |f: &Fixture| {
+        f.workspace
+            .read_with(&f.visual, |this, _| this.no_changes_text())
+    };
+    f.answer(status(), empty());
+    assert_eq!(says(&f), "No uncommitted changes.");
+    under_way(&mut f, false, Some("the hub is busy"));
+    assert_eq!(says(&f), "The changes could not be read.");
+    wait(&mut f, BEHIND);
+    under_way(&mut f, true, None);
+    assert_eq!(says(&f), "The changes could not be read.");
+    f.answer(status(), empty());
+    assert_eq!(says(&f), "No uncommitted changes.");
+
     // Not while something else is on screen.
     f.show(Screen::Conversation);
     f.reads();

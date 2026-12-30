@@ -493,6 +493,13 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     await it.tap('[data-ask="checks"]'); await page.waitForSelector('[data-input], textarea');
     const box = await page.evaluate(() => document.querySelector('textarea').value);
     say(await page.evaluate(() => location.hash) === '#/s/hands' && /^Checks are failing on pull request #7 \(Draw the page\)/.test(box) && /- test: https/.test(box) && !(await it.calls('sessions.send')).length, 'its agent is asked in the message box, not behind your back', box);
+    // Under a message already begun it is out of sight, unless shown.
+    await page.fill('[data-input]', Array.from({ length: 14 }, (_, i) => `My line ${i}`).join('\n'));
+    await it.open('#/pr?u=' + encodeURIComponent('https://github.com/o/app/pull/7') + '&p=github&s=hands', '[data-ask="checks"]');
+    await it.tap('[data-ask="checks"]'); await page.waitForSelector('[data-input]'); await sleep(200);
+    const under = await page.evaluate(() => { const t = document.querySelector('[data-input]'); return { value: t.value, left: t.scrollHeight - t.scrollTop - t.clientHeight, top: t.scrollTop }; });
+    say(/^My line 0\n[^]*My line 13\n\nChecks are failing on/.test(under.value) && under.top > 0 && under.left < 4 && /Added under the message you had begun/.test(await it.text('body')), 'added to a message already begun, it is what you see', JSON.stringify(under));
+    await it.shot('pull-ask-under');
 
     // Opening one.
     await it.open('#/s/code', '[data-island]');

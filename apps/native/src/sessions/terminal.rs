@@ -271,6 +271,9 @@ pub enum Status {
     Live,
     /// Hidden: the shell keeps running but its output is not streamed.
     Detached,
+    /// Its linked machine is not connected: the screen stands still, and
+    /// nothing is typed there.
+    Away,
     /// The shell process ended. Starting again makes a new shell.
     Exited,
     /// The hub refused or the connection failed; see `error`.
@@ -285,6 +288,8 @@ pub struct Terminal {
     pub shell: Option<String>,
     pub status: Status,
     pub error: Option<String>,
+    /// The shell shown was replaced by a new one, which nobody asked for.
+    pub replaced: bool,
     /// Bumped on every attach.
     pub attach: u64,
 }
@@ -293,7 +298,7 @@ impl Terminal {
     pub fn running(&self) -> bool {
         matches!(
             self.status,
-            Status::Starting | Status::Attaching | Status::Live | Status::Detached
+            Status::Starting | Status::Attaching | Status::Live | Status::Detached | Status::Away
         )
     }
 }

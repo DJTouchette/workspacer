@@ -25,16 +25,29 @@ impl Workspace {
             && self.view.shell.connected
     }
 
+    /// Whether this looks right now, without having been asked to.
+    fn looking(&self) -> bool {
+        self.review.watch.quiet && self.view.workspace.changes.is_loading()
+    }
+
+    /// Why the last read failed, while this looks again.
+    pub(super) fn look_failed(&self) -> Option<&str> {
+        self.review
+            .watch
+            .failed
+            .as_deref()
+            .filter(|_| self.looking())
+    }
+
     /// What the page says of the read under way or failed. A look nobody asked
     /// for changes none of it, or everything below would move by a line.
     pub(super) fn changes_message(&self) -> Div {
-        let watch = &self.review.watch;
-        if !(watch.quiet && self.view.workspace.changes.is_loading()) {
-            return self.feature_message("changes");
-        }
-        match &watch.failed {
-            Some(error) => chrome::notice_line(error.clone(), chrome::Tone::Error, self.palette()),
-            None => div(),
+        match self.look_failed() {
+            Some(error) => {
+                chrome::notice_line(error.to_owned(), chrome::Tone::Error, self.palette())
+            }
+            None if self.looking() => div(),
+            None => self.feature_message("changes"),
         }
     }
 

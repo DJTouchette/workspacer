@@ -27,6 +27,9 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** [words, tone] for its state. */
 export const stateOf = (pr) => ({ open: ['Open', 'success'], draft: ['Draft', 'neutral'], merged: ['Merged', 'accent'], closed: ['Closed', 'error'] }[pr.state] || ['Linked', 'neutral']);
 export function checksText(c) {
+  // The list of open ones says how they went, not how many.
+  if (c.state === 'failing' && !c.failed) return ['Checks failed', 'error'];
+  if (c.state === 'pending' && !c.pending && !c.truncated) return ['Checks running', 'muted'];
   switch (c.state) {
     case 'none': return ['No checks', 'muted'];
     case 'failing': return [`${c.failed} of ${plural(c.total, 'check')} failed${c.pending ? `, ${c.pending} still running` : ''}`, 'error'];
@@ -36,10 +39,11 @@ export function checksText(c) {
   }
 }
 /** Checks, reviews and mergeability, a [label, words, tone] each; only what
- *  the hub could read. */
-export function standing(pr) {
+ *  the hub could read. `unread`: it could not be read just now, and what an
+ *  earlier read did not find may be there. */
+export function standing(pr, unread = false) {
   const rows = [];
-  if (pr.checks) rows.push(['Checks', ...checksText(pr.checks)]);
+  if (pr.checks && !(unread && pr.checks.state === 'none')) rows.push(['Checks', ...checksText(pr.checks)]);
   const review = { approved: ['Approved', 'success'], 'changes-requested': ['Changes requested', 'warning'], 'review-required': ['Waiting for a review', 'muted'] }[pr.reviewDecision];
   if (review) rows.push(['Reviews', ...review]);
   // Once it has ended, nobody merges it any more.
@@ -149,11 +153,16 @@ export function resolveConflicts(pr) {
   return `${name[0].toUpperCase()}${name.slice(1)} conflicts with ${into}: ${pr.url}\n\nFetch ${into}, bring it into this branch the way this project does (merge or rebase), and resolve the conflicts so that both sides' changes still work. `
     + 'Run the tests they touch, push the branch, and tell me how you settled each one.';
 }
+const added = new Set();
 /** Put `text` in the session's message box, under what is written there. */
 export function handOver(sessionId, text) {
   const begun = (drafts.get(sessionId) || '').trimEnd();
+  if (begun) added.add(sessionId);
   drafts.set(sessionId, begun ? `${begun}\n\n${text}` : text);
 }
+
+/** Whether something was just put under a message begun there; said once. */
+export const wasAdded = (sessionId) => added.delete(sessionId);
 
 // ── opening one ─────────────────────────────────────────────────────────
 const there = (s, method) => qualify(s.sessionId, method);

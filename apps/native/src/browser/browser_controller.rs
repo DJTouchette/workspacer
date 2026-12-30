@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::{Browser, Command, Go, Recordings, input};
 use crate::controller::*;
 use crate::kernel::{events, methods};
-use crate::topology::federation::host_of;
+use crate::topology::federation::{browser_withheld, host_of};
 use crate::wire::dto::{browser as dto, decode::Ack};
 
 /// How often a shown browser's 20 second lease is renewed.
@@ -29,7 +29,7 @@ pub(crate) struct Shown {
     /// meanwhile keeps what it set.
     size_due: bool,
     /// A watch is in flight; `again` when what it says is out of date.
-    busy: bool,
+    pub(crate) busy: bool,
     again: bool,
     renewed: Instant,
     /// What is said of this browser is that it may not be watched.
@@ -118,6 +118,54 @@ impl ControllerLoop {
             // Keys typed at a page that is gone must not reach the next one.
             self.view.browser.feed.forget(session);
         }
+    }
+
+    /// The link to `host` is gone, and the leases with it: its pages stand
+    /// still, and what was typed at them is not kept for another time.
+    pub(crate) fn browsers_away_on(&mut self, host: &str) {
+        for session in self.browsers_shown_on(host) {
+            self.view.browser.feed.forget(&session);
+            self.refuse(&session, None);
+        }
+    }
+
+    /// It is back, or was never gone (`resync`). The new link shows nothing
+    /// yet, and a page at rest sends no picture by itself.
+    pub(crate) fn rewatch_browsers_on(&mut self, host: &str, resync: bool) {
+        for session in self.browsers_shown_on(host) {
+            if !resync && let Some(shown) = self.browsers.shown.get_mut(&session) {
+                shown.size_due = shown.size.is_some();
+            }
+            self.watch_browser(&session);
+        }
+    }
+
+    fn browsers_shown_on(&self, host: &str) -> Vec<String> {
+        let shown = self.browsers.shown.keys();
+        shown
+            .filter(|session| host_of(session) == Some(host))
+            .cloned()
+            .collect()
+    }
+
+    /// `error` says that a linked machine does not let its browser be seen
+    /// here (any more): then nothing of it stays on screen, or looks as if it
+    /// could be used.
+    fn withheld(&mut self, session: &str, error: &str) -> bool {
+        let of = host_of(session).is_some_and(|host| browser_withheld(host, error));
+        if of && let Some(shown) = self.browsers.shown.get_mut(session) {
+            shown.unwatched = true;
+            self.view.browser.feed.forget(session);
+            self.dirty |= self.view.browser.browsers.remove(session).is_some();
+            self.refuse(session, Some(error.to_owned()));
+        }
+        of
+    }
+
+    /// The link to its machine is down, which the pane says already: a call
+    /// that failed for it leaves no error behind for when it is back.
+    fn browser_away(&self, session: &str) -> bool {
+        host_of(session).is_some_and(|host| !self.view.topology.peers.reachable(host))
     }
 
     /// Topics the browser pane follows.
@@ -485,6 +533,7 @@ impl ControllerLoop {
                             self.adopt_browser(state);
                         }
                     }
+                    Err(error) if self.withheld(&session, &error.to_string()) => {}
                     // Nothing is open yet: that is not a failure to show.
                     Err(error) if refused || self.browser_open(&session) => {
                         self.refuse(&session, Some(error.to_string()))
@@ -503,6 +552,8 @@ impl ControllerLoop {
                         }
                         None
                     }
+                    Err(error) if self.withheld(&session, &error.to_string()) => return,
+                    Err(_) if self.browser_away(&session) => None,
                     Err(error) => Some(error.to_string()),
                 };
                 if host_of(&session).is_none() || self.browsers.shown.contains_key(&session) {
@@ -513,6 +564,8 @@ impl ControllerLoop {
                 self.browsers.input_busy.remove(&session);
                 const LOST: &str = "Input was not delivered: ";
                 match result {
+                    Err(error) if self.withheld(&session, &error.to_string()) => {}
+                    Err(_) if self.browser_away(&session) => {}
                     Err(error) => self.refuse(&session, Some(format!("{LOST}{error}"))),
                     Ok(_) => {
                         let lost = self.view.browser.refused.get(&session);
