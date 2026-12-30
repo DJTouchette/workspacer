@@ -973,7 +973,7 @@ pub fn setup_failure(failed: &Value) -> String {
         Some(command) if !command.is_empty() => {
             // Short enough for the reason to begin before 80 columns end.
             let command = crate::types::truncate(command, 12);
-            // Older hubs leave it out, as does one ended by a signal.
+            // Older hubs leave it out, and a command that timed out has none.
             let command = match failed["exitCode"].as_i64() {
                 Some(code) => format!("`{command}` exit {code}"),
                 None => format!("`{command}`"),

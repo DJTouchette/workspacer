@@ -52,7 +52,8 @@ const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct Output {
     ok: bool,
-    /// `None` when a signal ended it.
+    /// `None` when a signal ended the process itself: a shell reports one
+    /// that ended its command as a code, such as 137.
     code: Option<i32>,
     stdout: String,
     stderr: String,
