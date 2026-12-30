@@ -8,6 +8,7 @@
 //   #/machines            Other machines this phone is paired with
 //   #/tickets[/<id>]      Ticket changes agents propose
 //   #/pr?u=<address>[&s=<id>]  A pull request    #/pr/new?s=<id>  Open one
+//   #/prs                 Pull requests that wait for you, and yours
 import { bus, start, on as onBus, machines } from './bus.js';
 import * as others from './machines.js';
 import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, online } from './store.js';
@@ -24,6 +25,7 @@ import * as jobsView from './views/jobs.js';
 import * as ticketsView from './views/tickets.js';
 import * as pullView from './views/pull.js';
 import * as newPullView from './views/newpull.js';
+import * as pullsView from './views/pulls.js';
 import * as settingsView from './views/settings.js';
 import * as briefsView from './views/briefs.js';
 import * as machinesView from './views/machines.js';
@@ -78,6 +80,7 @@ function route() {
   else if (head === 'jobs') view = jobsView.mount(place, ctx);
   else if (head === 'tickets') view = ticketsView.mount(place, ctx, id || '');
   else if (head === 'pr') view = (id === 'new' ? newPullView : pullView).mount(place, ctx, params);
+  else if (head === 'prs') view = pullsView.mount(place, ctx);
   else if (head === 'settings') view = settingsView.mount(place, ctx);
   else if (head === 'machines') view = machinesView.mount(place, ctx);
   else if (head === 'briefs') view = briefsView.mount(place, ctx);

@@ -25,10 +25,10 @@
 //! - `pr.inbox {projects?}` — open pull requests waiting for the user's
 //!   review, and the user's own, across their projects (see `inbox`)
 //! - `pr.submitReview {url, verdict, body, commit, requestId}` — the user's
-//!   review; the server owner only (see `review`)
+//!   review; the server owner only, also on their paired device (see `once`)
 //! - `pr.merge {url, action, method?, overChecks?, commit, requestId}` and
 //!   `pr.markReady {url, commit, requestId}` — merge it, now or when the
-//!   branch's rules are met, and end a draft; the server owner only (see
+//!   branch's rules are met, and end a draft; the same people only (see
 //!   `merge`). `pr.get`'s `merge` says what is possible
 //! - `pr.checkLog {url, check?, before?, lines?}` — lines of a failed check's
 //!   log, masked; `pr.rerunCheck {url, check?}` — run it again (see
@@ -370,6 +370,8 @@ pub(crate) mod inbox;
 mod line_comments;
 mod merge;
 mod once;
+#[cfg(test)]
+pub(crate) use once::in_person;
 pub(crate) mod review;
 
 /// A project's `git` settings.
