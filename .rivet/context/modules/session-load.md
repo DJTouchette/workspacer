@@ -49,7 +49,8 @@ and a background server loses its parent.
   subtracts that. Windows has no such number, and short processes there are
   missed.
 - `proc_pid_rusage` counts in Mach time: on Apple silicon not nanoseconds.
-- Nothing is read until somebody asks, and use is the difference between two
+- Nothing is read until somebody asks (the hub does, every 5 s; with no agent
+  that costs nothing), and use is the difference between two
   calls: the first says `null`, and so does the first after a minute without.
 
 Memory is each process's own (Linux: resident less shared; macOS: footprint;
