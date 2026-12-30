@@ -19,6 +19,7 @@ pub(super) mod kept_drafts;
 pub(super) mod lookout;
 pub(super) mod message_queue;
 pub(super) mod outside;
+pub(super) mod project_commands;
 pub(super) mod questions;
 pub(super) mod references;
 pub(super) mod sent;
