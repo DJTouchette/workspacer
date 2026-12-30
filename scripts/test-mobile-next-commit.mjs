@@ -132,9 +132,13 @@ folder.ahead = 0; await work.read(w);
 check('and on once there is nothing to push', /data-pull>Pull ↓2</.test(remoteBar(w, { branch: 'fix', head: 'h1' }, () => {}).html));
 w = await reset(); replies.set('git.push', () => { throw new Error(`${REFUSED} ! [rejected]        fix -> fix (non-fast-forward)${HINTS}`); });
 replies.set('git.fetch', () => { throw new Error('could not resolve host'); });
-check('a server that cannot be asked changes nothing of that', !await work.push(w) && /^Nothing was pushed: the server has/.test(w.said[1]) && !w.busy, w.said);
+check('a server that cannot be asked changes nothing of that, and what to do is said', !await work.push(w) && /^Nothing was pushed: the server has.*ask the agent to\.$/.test(w.said[1]) && !w.busy, w.said);
 w = await reset(); replies.set('git.push', () => { throw new Error(`${REFUSED} ! [remote rejected] fix -> fix (protected branch hook declined)${HINTS}`); });
 check('a rule of the server’s is not that, and is told', !await work.push(w) && /protected branch hook declined/.test(w.said[1]) && !/hint:|has changes/.test(w.said[1]) && !of('git.fetch').length, w.said);
+w = await reset({ upstream: null, ahead: 0 }); replies.set('git.fetch', () => ({ remote: 'origin' })); replies.set('git.push', () => { throw new Error(`${REFUSED} ! [rejected]        h1 -> fix (fetch first)${HINTS}`); });
+check('nor is a branch that tracks none left without', !await work.push(w) && /ask the agent to\.$/.test(w.said[1]), w.said);
+w = await reset(); replies.set('git.push', () => { throw new Error(`${REFUSED}remote: hint: run make fmt, then push\nremote: fetch first\n ! [remote rejected] h1 -> fix/non-fast-forward (pre-receive hook declined)${HINTS}`); });
+check('a hook’s own words are kept, whatever they are', !await work.push(w) && /run make fmt/.test(w.said[1]) && /hook declined/.test(w.said[1]) && !/^hint:/m.test(w.said[1]), w.said);
 w = await reset({ ahead: 0, behind: 1 }); replies.set('git.pull', () => { throw new Error('This branch and its upstream have both moved, so it cannot be fast-forwarded. Rebase or merge in a terminal, then retry.\n\nhint: Diverging branches can\'t be fast-forwarded\nfatal: Not possible to fast-forward, aborting.'); });
 check('a refused pull is short too', !await work.pull(w) && w.said[1] === 'This branch and its upstream have both moved, so nothing was pulled.', w.said);
 

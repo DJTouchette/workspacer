@@ -3,7 +3,7 @@
 // and Pull under it. What they do is in js/work.js.
 import { onChange, drafts, sessions } from '../store.js';
 import { esc, ic, spinner } from '../util.js';
-import { sheet, setHtml, nav } from '../ui.js';
+import { sheet, setHtml, nav, notice } from '../ui.js';
 import { mayRead, mayOpen, over, web, short, pageOf, newPageOf } from '../pulls.js';
 import * as work from '../work.js';
 
@@ -167,7 +167,8 @@ export function remoteBar(w, { branch, head }, again) {
           const said = w.said;
           close();
           await again();
-          if (!w.busy && !w.said) { w.said = said; w.redraw(); }
+          if (!said || w.busy || w.said) return;
+          if (w.shown) { w.said = said; w.redraw(); } else notice(said[1], said[0]);
         });
       };
       const pr = el.querySelector('[data-pull-page]');
