@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Map;
-use shared::View;
 
 /// A fleet and everything the hub holds about it.
 fn case() -> (Fleet, Context, Value) {
@@ -95,15 +94,9 @@ fn drawn(built: &Built) -> Value {
 
 #[test]
 fn the_shared_cases_hold() {
-    let (fleet, mut context, mut case) = case();
-    let status = build(&fleet.sessions, &context);
-    context.settings.view = Some(View::Triage);
-    let triage = build(&fleet.sessions, &context);
-    let got = json!({
-        "status": {"sections": outline(&status), "rows": drawn(&status)},
-        "triage": {"sections": outline(&triage), "menus": drawn(&triage).as_object().unwrap()
-            .iter().map(|(id, row)| (id.clone(), row["menu"].clone())).collect::<Map<_, _>>()},
-    });
+    let (fleet, context, mut case) = case();
+    let list = build(&fleet.sessions, &context);
+    let got = json!({"sections": outline(&list), "rows": drawn(&list)});
     if std::env::var_os("UPDATE_SIDEBAR_CASES").is_some() {
         case["expected"] = got;
         let path = concat!(

@@ -1,16 +1,15 @@
-//! The Triage view's first tidy: a one-time card at the top of the list
-//! (below the Lookout row) offering to move lineages that have sat in Idle
-//! for more than a week to Done, in one hub change
+//! The first tidy: a one-time card at the top of the list (below the Lookout
+//! row) offering to move lineages that have been idle for more than a week to Done, in one hub change
 //! (`sessionTriage.doneMany`), with a short Undo
 //! (`sessionTriage.restoreMany`) of exactly the roots the hub moved.
 //!
 //! Offered once per device: moving, or "Not now", is remembered in this
-//! device's settings and the card never returns. It is not offered in the
-//! Status view, while disconnected, or by a hub without the bulk methods.
+//! device's settings and the card never returns. It is not offered
+//! while disconnected, or by a hub without the bulk methods.
 use super::*;
 use wks_native::kernel::methods::SESSION_TRIAGE_DONE_MANY;
 use wks_native::requests::SessionsRequest;
-use wks_native::shell::navigation::{FIRST_TIDY_MIN, SidebarView};
+use wks_native::shell::navigation::FIRST_TIDY_MIN;
 
 /// How long the Undo after a tidy stays up.
 pub(in crate::ui) const UNDO_MS: i64 = 10_000;
@@ -88,7 +87,6 @@ impl Workspace {
         let sessions = &self.view.sessions;
         if self.demo
             || !self.view.shell.connected
-            || self.settings.sidebar_view != SidebarView::Triage
             || self.settings.first_tidy_decided
             || self.first_tidy.unsupported
             || !self.view.may_call(SESSION_TRIAGE_DONE_MANY)
@@ -245,7 +243,7 @@ impl Workspace {
         }
         let roots = self.first_tidy_offer()?;
         let text = format!(
-            "{} sessions have been idle for more than a week. Move them to Done?",
+            "Your sessions are one list now. {} of them have been idle for more than a week. Move them to Done?",
             roots.len()
         );
         Some(

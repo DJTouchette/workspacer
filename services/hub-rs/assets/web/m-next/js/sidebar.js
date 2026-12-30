@@ -78,18 +78,12 @@ onBus('other-reconcile', (m) => loadSidebar(m.key));
 // ── several machines, one list ────────────────────────────────────────────
 // Each machine's list keeps its own order and words. A session is taken from
 // the machine that tells of it (store.js `tells`), so one reached two ways is
-// drawn once. The sections are those of this page's own view; a machine that
-// shows the other view has its rows put where they belong in this one.
-const SECTIONS = {
-  status: [['needsYou', 'NEEDS YOU'], ['working', 'WORKING'], ['inactive', 'INACTIVE']],
-  triage: [['pinned', 'PINNED'], ['open', ''], ['later', 'LATER'], ['done', 'DONE']],
-};
-function placeIn(view, id, rows) {
-  const { row: root } = rows[0], marks = rows.map(({ row }) => toldMark(row));
-  if (view === 'triage') return id === 'pinned' || id === 'later' || id === 'done' ? id : id === 'inactive' && root.later ? 'later' : id === 'inactive' && root.done ? 'done' : 'open';
-  if (id === 'needsYou' || id === 'working') return id;
-  // The one list, pins, or another hub's word: by what its rows are at.
-  return id !== 'pinned' && id !== 'open' ? 'inactive' : marks.some((m) => m && m !== 'working') ? 'needsYou' : marks.includes('working') ? 'working' : 'inactive';
+// drawn once. A machine on an older hub may still group its rows by state:
+// they are put where they belong here.
+const SECTIONS = [['pinned', 'PINNED'], ['open', ''], ['later', 'LATER'], ['done', 'DONE']];
+function placeIn(id, root) {
+  if (id === 'pinned' || id === 'later' || id === 'done') return id;
+  return id !== 'inactive' ? 'open' : root.later ? 'later' : root.done ? 'done' : 'open';
 }
 const time = (v) => (typeof v === 'number' ? v : Date.parse(v || '') || 0);
 /** When something last happened on a session of a machine whose list does not
@@ -101,15 +95,14 @@ function eventAt(s, row) {
 /** What a lineage is sorted by among those of other machines, newest first. */
 function sortedBy(section, { lineage, rows }) {
   if (section === 'later') return -(lineage.until ?? Infinity);
-  const session = (r) => sessions.get(r.id) || {}, root = session(rows[0]);
-  if (section === 'working') return time(root.startedAt || root.started_at || root.createdAt || root.created_at);
+  const session = (r) => sessions.get(r.id) || {};
   return lineage.at || Math.max(0, ...rows.map((r) => eventAt(session(r), r.row)));
 }
 /** What a machine reached as `hub` is called: by its own name where it is known
  *  to be one of the phone's, '' for this page's own. */
 const hostOf = (hub, name) => (!linkedAs.has(hub) ? name : linkedAs.get(hub) ? machines.get(linkedAs.get(hub))?.name ?? name : '');
 let one = null, oneAt = '';
-/** `{view, sections, total, rows}`: this page's own list, or all as one. */
+/** `{sections, total, rows}`: this page's own list, or all as one. */
 function merged() {
   if (!machines.size) return sidebar;
   const at = `${rev}/${ownersMoved}/${sessions.size}`;
@@ -127,8 +120,7 @@ function merged() {
       if (!from.has(id) || far < from.get(id).far) from.set(id, { key, hub, far });
     }
   }
-  const view = (sidebar || docs[0][1].doc).view === 'triage' ? 'triage' : 'status';
-  const rows = {}, places = new Map(SECTIONS[view].map(([id, label]) => [id, { id, label, collapsible: id === 'later' || id === 'done', lineages: [] }]));
+  const rows = {}, places = new Map(SECTIONS.map(([id, label]) => [id, { id, label, collapsible: id === 'later' || id === 'done', lineages: [] }]));
   let total = 0;
   for (const [key, { doc }] of docs) {
     const mine = new Map();
@@ -141,10 +133,9 @@ function merged() {
           host: hostOf(hubOfRow(key, doc.rows[id]), doc.rows[id].host || (key ? machines.get(key).name : '')) } }));
         for (const r of kin) rows[r.id] = r.row;
         total += kin.length;
-        const place = placeIn(view, sec.id, kin);
-        if (!places.has(place)) places.set(place, { ...sec, lineages: [] });
+        const place = placeIn(sec.id, kin[0].row), aside = place === 'later' && !('until' in lineage) ? { until: (kin[0].row.later || {}).until } : {};
         if (!mine.has(place)) mine.set(place, []);
-        mine.get(place).push({ lineage: { ...lineage, rows: kin.map(({ id, depth }) => ({ id, depth })) }, rows: kin });
+        mine.get(place).push({ lineage: { ...lineage, ...aside, rows: kin.map(({ id, depth }) => ({ id, depth })) }, rows: kin });
       }
     }
     // Each list is in its own order already: put together, neither moves.
@@ -157,7 +148,7 @@ function merged() {
     }
   }
   const sections = [...places.values()].filter((s) => s.lineages.length).map((s) => ({ ...s, lineages: s.lineages.map((l) => l.lineage) }));
-  return (one = { view, sections, total, rows });
+  return (one = { sections, total, rows });
 }
 /** The machines to choose between: this page's linked ones, those the phone is
  *  paired with, and theirs; one known two ways, once. */
@@ -185,15 +176,11 @@ function toldMark(row) {
 /** What `row` is at: one of MARKS, or '' when it asks nothing or its machine
  *  cannot be reached. */
 export const markOf = (row) => (linkFor(row.at).connected ? toldMark(row) : '');
-export const triageShown = () => (merged() || {}).view === 'triage';
 /** The words of `row`'s menu, as its own machine has them. */
 export const menuWords = (row) => ((held.get((row && row.at) || '') || {}).doc || {}).menuItems || {};
 
 // ── what the clients share ────────────────────────────────────────────────
 const shared = (params) => call('sidebar.set', params).then(() => '', errText);
-/** Status or Triage, for every client of this hub. */
-export const setView = (view) => shared({ view });
-export const canSetView = () => !!sidebar && can('sidebar.set');
 /** Hide finished children everywhere, by the keys their rows carry; `id`: the
  *  session's, whose machine lists them. */
 export const clearChildren = (keys, id = '') => call(ownMethod((rowOf(id) || {}).at, 'sidebar.clear'), { keys }).then(() => '', errText);
@@ -203,9 +190,9 @@ export const clearChildren = (keys, id = '') => call(ownMethod((rowOf(id) || {})
 const OLD_VIEW = 'wks.mnext.sidebarView', OLD_TIDY = 'wks.mnext.firstTidy', OLD_CLEARED = 'wks.mnext.clearedChildren';
 function handOver() {
   const give = (key, method, params) => call(method, params).then(() => localStorage.removeItem(key), () => {});
-  const view = localStorage.getItem(OLD_VIEW), cleared = localStorage.getItem(OLD_CLEARED);
+  const cleared = localStorage.getItem(OLD_CLEARED);
+  localStorage.removeItem(OLD_VIEW);
   if (can('sidebar.set')) {
-    if (view) give(OLD_VIEW, 'sidebar.set', { view: view === 'triage' ? 'triage' : 'status', ifUnset: true });
     if (localStorage.getItem(OLD_TIDY)) give(OLD_TIDY, 'sidebar.set', { firstTidyDecided: true });
   }
   if (cleared && can('sidebar.clear')) {
@@ -314,8 +301,6 @@ function wake(until, now) {
 const unset = (until) => until === null || until === undefined;
 /** "until 9:00", "until Tue", or "until brought back". */
 export const untilLabel = (until, now = Date.now()) => 'until ' + (unset(until) ? 'brought back' : wake(until, now));
-/** The Status view's tag for a lineage set aside: "Later · 9:00". */
-export const laterTag = (until, now = Date.now()) => (unset(until) ? 'Later' : 'Later · ' + wake(until, now));
 /** When a menu's Do later choice comes due by this clock: ms, null for until
  *  brought back, undefined once its time has passed. */
 export function laterUntil(item, now = Date.now()) {
@@ -333,7 +318,7 @@ const TIDY_UNDO_MS = 10000;
 export let tidyUndo = null;             // {ids, skipped}
 let tidyTimer = null, tidyBusy = false;
 export const tidyOffer = () =>
-  (sidebar && triageShown() && bus.connected && !tidyBusy && !tidyUndo && can('sessionTriage.doneMany') && list(sidebar.tidy).length ? sidebar.tidy : null);
+  (sidebar && bus.connected && !tidyBusy && !tidyUndo && can('sessionTriage.doneMany') && list(sidebar.tidy).length ? sidebar.tidy : null);
 export const dismissTidy = () => shared({ firstTidyDecided: true });
 /** Move the offered roots to Done. Resolves `{err, applied, skipped}`. */
 export async function runTidy(roots) {

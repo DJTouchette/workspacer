@@ -1,7 +1,7 @@
 //! The rules on their own. Whole fleets are held to
 //! `contracts/sidebar-cases.json` by the hub's and the native app's tests.
 use super::list::{
-    lineage_filter, listable, session_sections, stale_idle_roots, triage_sections, unseen_since,
+    lineage_filter, listable, needs_you, stale_idle_roots, triage_sections, unseen_since,
     SessionSection, FIRST_TIDY_IDLE_MS,
 };
 use super::mark::Mark;
@@ -89,37 +89,26 @@ impl Row for Fake {
     }
 }
 
-fn names(fleet: &[Fake], rows: &[(usize, usize)]) -> Vec<(&'static str, usize)> {
-    rows.iter()
-        .map(|&(ix, depth)| (fleet[ix].id, depth))
-        .collect()
-}
-
 #[test]
-fn a_lineage_sits_in_its_most_urgent_members_section() {
+fn a_lineage_stays_together_with_its_newest_made_child_first() {
     let mut fleet = vec![
-        row("old", "", SessionMode::Input, 1),
-        row("lead", "", SessionMode::Input, 2),
+        row("lead", "", SessionMode::Stopped, 1),
         row("first", "lead", SessionMode::Input, 3),
         row("asks", "lead", SessionMode::Responding, 4),
         row("busy", "", SessionMode::Responding, 5),
-        row("recent", "", SessionMode::Input, 0),
     ];
-    fleet[3].approval = true;
-    fleet[5].active = 9;
+    fleet[2].approval = true;
     let all: Vec<usize> = (0..fleet.len()).collect();
-    let sections: Vec<_> = session_sections(&fleet, &all, |_| false)
-        .into_iter()
-        .map(|(section, rows)| (section.id(), names(&fleet, &rows)))
+    let sections = triage_sections(&fleet, &all, |_| false, &TriageSet::default(), 10);
+    let rows: Vec<_> = sections
+        .iter()
+        .flat_map(|(section, lineages)| lineages.iter().map(|l| (section.id(), &l.rows[..])))
         .collect();
     assert_eq!(
-        sections,
+        rows,
         [
-            // Newest made child first, under its parent.
-            ("needsYou", vec![("lead", 0), ("asks", 1), ("first", 1)]),
-            ("working", vec![("busy", 0)]),
-            // Latest activity first.
-            ("inactive", vec![("recent", 0), ("old", 0)]),
+            ("open", &[(3, 0)][..]),
+            ("open", &[(0, 0), (2, 1), (1, 1)][..])
         ]
     );
 }
@@ -244,10 +233,7 @@ fn a_held_page_waits_on_the_user() {
         (word.label, word.tone.as_str()),
         ("Allow a site?", "warning")
     );
-    assert_eq!(
-        SessionSection::of(&session, false),
-        SessionSection::NeedsYou
-    );
+    assert!(needs_you(&session, false));
 }
 
 #[test]
@@ -294,14 +280,7 @@ fn a_turn_that_did_not_finish_says_so_until_the_next_one() {
         // Whoever looked at it, a failure needs you until the next turn.
         let since = unseen_since(&idle, None, None);
         assert_eq!(since, needs.then_some(9), "{outcome:?}");
-        assert_eq!(
-            SessionSection::of(&idle, since.is_some()),
-            if needs {
-                SessionSection::NeedsYou
-            } else {
-                SessionSection::Inactive
-            }
-        );
+        assert_eq!(needs_you(&idle, since.is_some()), needs, "{outcome:?}");
         let again = ended(outcome, SessionMode::Responding);
         assert_eq!(word(&again, plain).0, "Working");
         assert_eq!(unseen_since(&again, None, None), None);
@@ -382,12 +361,6 @@ fn the_menu_offers_what_the_session_can_take() {
         ..there
     };
     assert_eq!(ids(cut_off), copies);
-    // The Status view only brings a lineage back.
-    let aside = Facts {
-        triage: TriageFacts::Status { set_aside: true },
-        ..live
-    };
-    assert!(ids(aside).contains(&"bring-back") && !ids(aside).contains(&"pin"));
 }
 
 #[test]
@@ -396,9 +369,6 @@ fn ids_on_the_wire_are_unique() {
     assert_eq!(ids.len(), Item::ALL.len());
     let sections = [
         SessionSection::Pinned,
-        SessionSection::NeedsYou,
-        SessionSection::Working,
-        SessionSection::Inactive,
         SessionSection::Open,
         SessionSection::Later,
         SessionSection::Done,

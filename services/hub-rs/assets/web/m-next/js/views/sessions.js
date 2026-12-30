@@ -9,7 +9,7 @@ import {
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
-  sidebar, hosts, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE, MARKS, markOf,
+  sidebar, hosts, rowOf, shownList, clearChildren, ageLabel, untilLabel, DONE_PAGE, DONE_MORE, MARKS, markOf,
   tidyOffer, tidyUndo, runTidy, dismissTidy, undoTidy, movedText,
 } from '../sidebar.js';
 import { projectList, sameDir } from '../projects.js';
@@ -53,7 +53,7 @@ function firstTidyHtml() {
   }
   const roots = tidyOffer();
   if (!roots) return '';
-  return `<div class="card banner" data-first-tidy>${ic('info', 's16 t-accent')}<div class="tx"><span>${roots.length} sessions have been idle for more than a week. Move them to Done?</span>` +
+  return `<div class="card banner" data-first-tidy>${ic('info', 's16 t-accent')}<div class="tx"><span>Your sessions are one list now. ${roots.length} of them have been idle for more than a week. Move them to Done?</span>` +
     `<span class="acts-inline"><button class="btn sm" data-tidy>${ic('check', 's14')}Move to Done</button><button class="btn sm" data-tidy-not-now>${ic('x', 's14')}Not now</button></span></div></div>`;
 }
 
@@ -87,7 +87,7 @@ const countsHtml = ({ counts, only }) => MARKS.filter(([id]) => counts[id] || on
   `<button class="count${only === id ? ' on' : ''}" data-only="${id}" aria-pressed="${only === id}" aria-label="${counts[id] || 0} ${id}, show only these">${markHtml(id)}${counts[id] || 0}</button>`).join('');
 /** `r` is one of `shownList`'s rows. */
 function sessionRow(r, now) {
-  const { id, row, depth, lineage } = r, root = depth === 0, triage = triageShown();
+  const { id, row, depth, lineage } = r, root = depth === 0;
   const { at } = row, off = !linkFor(at).connected, gone = (!!row.host && row.tone === 'disabled') || (off && !!machines.size);
   // Beside other machines, this page's own is named too.
   const where = row.host || (machines.size ? homeName() : '');
@@ -95,8 +95,8 @@ function sessionRow(r, now) {
   const [word, tone] = off ? ['Offline', 'muted'] : [row.status, working && row.tone === 'busy' ? 'accent' : row.tone];
   // Nothing to do here: it steps back, so the rows that ask stand out.
   const quiet = !shows && !gone && tone === 'muted';
-  const when = !triage || !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
-  const tag = triage ? (root && row.merged ? 'Merged' : root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
+  const when = !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
+  const tag = root && row.merged ? 'Merged' : root && row.by ? `by ${row.by}` : '';
   // The sidebar's hover buttons, in its order.
   const acts = [];
   if (row.clearChildren && can('sidebar.clear', at)) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);
@@ -124,10 +124,10 @@ function subagentRow(c, parent, depth, at) {
     </button>
   </div>`;
 }
-/** The assistant's row: the Triage view, unfiltered. A tap opens its chat, or
+/** The assistant's row, over an unfiltered list. A tap opens its chat, or
  *  starts it where this token may. */
 function lookoutHtml() {
-  const row = triageShown() && !host && !folder ? lookoutRow() : null;
+  const row = !host && !folder ? lookoutRow() : null;
   const q = query.toLowerCase();
   if (!row || (q && !'lookout'.includes(q) && !row.name.toLowerCase().includes(q))) return '';
   const own = (sidebar && sidebar.assistant) || {};
@@ -159,7 +159,7 @@ function listBlocks(now = Date.now()) {
     if (!sec.label) { if (sec !== shown.sections[0]) parts.push('<div class="listgap"></div>'); }
     const words = `${esc(sec.label)}<span class="n">${sec.count}</span>`;
     if (sec.label) parts.push(sec.collapsed === null
-      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${esc(sec.id)}"><span class="overline">${words}</span></div>`
+      ? `<div class="secthead" data-section="${esc(sec.id)}"><span class="overline">${words}</span></div>`
       : `<button class="secthead fold" data-fold="${esc(sec.id)}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
     for (const r of sec.rows) {
       parts.push(sessionRow(r, now));
@@ -257,16 +257,32 @@ export function mount(root, ctx) {
     if (!rowOf(wrap.dataset.id)) return;   // a subagent has none, as on native
     closeSwipe();
     swallowClick(wrap, 700);
+    if (finger) holdClicks();
     openSessionMenu(wrap.dataset.id, { go: ctx.go, filter: show });
+  }
+  /** The finger that opened a menu is still down, and a long menu lies under
+   *  it: lifting it chooses nothing. */
+  let finger = false;
+  function holdClicks() {
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    const free = () => {
+      for (const type of ['pointerup', 'pointercancel', 'pointerdown']) document.removeEventListener(type, lifted, true);
+      document.removeEventListener('click', swallow, true);
+    };
+    // Its click comes right after; a new touch means it went unseen.
+    const lifted = (ev) => { if (ev.type === 'pointerdown') free(); else setTimeout(free, 50); };
+    for (const type of ['pointerup', 'pointercancel', 'pointerdown']) document.addEventListener(type, lifted, true);
+    document.addEventListener('click', swallow, true);
   }
   list.addEventListener('pointerdown', (e) => {
     endPress();
+    finger = e.pointerType === 'touch';
     const wrap = e.isPrimary !== false && e.button !== 2 && e.target.closest('[data-swipe]');
     if (!wrap || e.target.closest('.acts')) return;
     press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => menuFor(wrap), 480) };
   });
   list.addEventListener('pointermove', (e) => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 9) endPress(); });
-  for (const type of ['pointerup', 'pointercancel']) list.addEventListener(type, endPress);
+  for (const type of ['pointerup', 'pointercancel']) list.addEventListener(type, () => { finger = false; endPress(); });
   list.addEventListener('scroll', endPress, { passive: true });
   // A mouse, a keyboard's menu key, and Android's own long press.
   list.addEventListener('contextmenu', (e) => {

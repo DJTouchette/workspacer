@@ -3,7 +3,6 @@
 use super::*;
 use wks_native::kernel::SessionId;
 use wks_native::sessions::session::AlertKind;
-use wks_native::shell::navigation::SessionSection;
 use wks_native::shell::ui_requests::{Effect, Intent, TerminalRequest, effect};
 #[derive(Default)]
 pub(in crate::ui) struct UiState {
@@ -580,7 +579,7 @@ impl Workspace {
     /// asks something, failed or was cut off, or finished unread. One set
     /// aside or done is passed over unless it asks something.
     pub(in crate::ui) fn next_needing_you(&self, cx: &App) -> Option<SessionId> {
-        // The Lookout's own Session is behind its row in the Triage view:
+        // The Lookout's own Session is behind its row:
         // its questions come first.
         let mut rows: Vec<_> = self
             .lookout_needing_answer(cx)
@@ -595,8 +594,10 @@ impl Workspace {
                 let session = &self.view.sessions.roster[ix];
                 // Later and Done are what `collapsible` names.
                 let unseen = !section.collapsible() && self.sidebar_unseen(ix);
-                let needs = SessionSection::of(session, unseen) == SessionSection::NeedsYou;
-                (session, needs)
+                (
+                    session,
+                    wks_native::kernel::sidebar::list::needs_you(session, unseen),
+                )
             }));
         }
         // On from the window it last brought forward, if it did.

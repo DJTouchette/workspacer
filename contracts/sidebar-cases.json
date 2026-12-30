@@ -1,594 +1,10 @@
 {
   "_comment": "One fleet and the sidebar every client draws from it. The hub (services/sessions/sidebar, which the phone page draws) and the native app each fold `rows` and `sets` with their own adapter and must reach `expected`. `sections` lists every row as '<id> <depth>'.",
   "expected": {
-    "status": {
-      "rows": {
-        "again": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "stop",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Working",
-          "title": "Failed, then went on",
-          "tone": "busy",
-          "working": true
-        },
-        "ask": {
-          "line": "Bash: npm test",
-          "mark": "waiting",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "Opus 5.6",
-          "project": "The Shop",
-          "status": "Needs approval",
-          "title": "Asks first",
-          "tone": "warning",
-          "working": false
-        },
-        "barred": {
-          "line": "Auto mode blocked Bash: git push origin main (Pushing to main skips review)",
-          "mark": "waiting",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Blocked",
-          "title": "Refused by Auto mode",
-          "tone": "warning",
-          "working": false
-        },
-        "carry": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Idle",
-          "title": "Carries on",
-          "tone": "muted",
-          "working": false
-        },
-        "crashed": {
-          "mark": "failed",
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Failed",
-          "title": "Its process died",
-          "tone": "error",
-          "working": false
-        },
-        "cut": {
-          "line": "it was cut off before it finished",
-          "mark": "waiting",
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Interrupted",
-          "title": "Cut off by quitting",
-          "tone": "warning",
-          "working": false
-        },
-        "done": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "bring-back",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Idle",
-          "title": "All done",
-          "tone": "muted",
-          "working": false
-        },
-        "ended": {
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Ended",
-          "title": "Ended",
-          "tone": "muted",
-          "working": false
-        },
-        "failed": {
-          "line": "API Error: 529 overloaded",
-          "mark": "failed",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Failed",
-          "title": "Failed, opened since",
-          "tone": "error",
-          "working": false
-        },
-        "fin": {
-          "line": "Both tests pass now.",
-          "mark": "finished",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Finished",
-          "title": "Finished, not opened",
-          "tone": "success",
-          "working": false
-        },
-        "halted": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Stopped",
-          "title": "Stopped by hand",
-          "tone": "muted",
-          "working": false
-        },
-        "helper": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "stop",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Working",
-          "title": "Helper",
-          "tone": "busy",
-          "working": true
-        },
-        "helper-done": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "clear"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Idle",
-          "title": "Helper, finished",
-          "tone": "muted",
-          "working": false
-        },
-        "later": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "bring-back",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Idle",
-          "title": "For later",
-          "tone": "muted",
-          "working": false
-        },
-        "lead": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Agents working",
-          "title": "Lead",
-          "tone": "busy",
-          "working": true
-        },
-        "limited": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Limit",
-          "title": "Hit a limit",
-          "tone": "muted",
-          "working": false
-        },
-        "paused": {
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Paused",
-          "title": "Paused",
-          "tone": "accent",
-          "working": false
-        },
-        "pin": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "site",
-          "status": "Idle",
-          "title": "Pinned",
-          "tone": "muted",
-          "working": false
-        },
-        "pin2": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Idle",
-          "title": "Pinned second",
-          "tone": "muted",
-          "working": false
-        },
-        "quiet": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Agents working",
-          "subagents": [
-            [
-              "explore",
-              "Working",
-              "busy",
-              "claude",
-              ""
-            ],
-            [
-              "Read the docs",
-              "Completed",
-              "success",
-              "claude",
-              "Haiku 5.5"
-            ],
-            [
-              "Lost one",
-              "Unavailable",
-              "error",
-              "claude",
-              ""
-            ]
-          ],
-          "title": "Idle",
-          "tone": "busy",
-          "working": true
-        },
-        "refused": {
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Couldn’t start",
-          "title": "Could not start",
-          "tone": "error",
-          "working": false
-        },
-        "resuming": {
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Paused",
-          "title": "Resuming",
-          "tone": "accent",
-          "working": false
-        },
-        "shell": {
-          "mark": "finished",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Finished",
-          "title": "Left a server running",
-          "tone": "success",
-          "working": false
-        },
-        "site": {
-          "line": "Open https://example.com in its browser?",
-          "mark": "waiting",
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Allow a site?",
-          "title": "Reads the web",
-          "tone": "warning",
-          "working": false
-        },
-        "think": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "stop",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "Opus 5.6",
-          "project": "The Shop",
-          "quietSince": 1700000000250,
-          "status": "Working",
-          "title": "Mid turn",
-          "tone": "busy",
-          "working": true
-        },
-        "tool": {
-          "mark": "working",
-          "menu": [
-            "open",
-            "rename",
-            "stop",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "GPT-5.5",
-          "project": "The Shop",
-          "status": "Working",
-          "title": "Runs a tool",
-          "tone": "busy",
-          "working": true
-        },
-        "untitled": {
-          "menu": [
-            "open",
-            "rename",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "unnamed",
-          "status": "Idle",
-          "title": "unnamed",
-          "tone": "muted",
-          "working": false
-        },
-        "unused": {
-          "menu": [
-            "open",
-            "rename",
-            "resume",
-            "new-here",
-            "filter-project",
-            "copy-folder",
-            "copy-id",
-            "archive"
-          ],
-          "model": "",
-          "project": "The Shop",
-          "status": "Ended",
-          "title": "Never used",
-          "tone": "muted",
-          "working": false
-        }
-      },
-      "sections": [
-        {
-          "id": "needsYou",
-          "label": "NEEDS YOU",
-          "rows": [
-            "crashed 0",
-            "barred 0",
-            "cut 0",
-            "failed 0",
-            "fin 0",
-            "site 0",
-            "ask 0"
-          ]
-        },
-        {
-          "id": "working",
-          "label": "WORKING",
-          "rows": [
-            "again 0",
-            "quiet 0",
-            "shell 0",
-            "lead 0",
-            "helper-done 1",
-            "helper 1",
-            "tool 0",
-            "think 0"
-          ]
-        },
-        {
-          "id": "inactive",
-          "label": "INACTIVE",
-          "rows": [
-            "halted 0",
-            "limited 0",
-            "resuming 0",
-            "untitled 0",
-            "carry 0",
-            "done 0",
-            "later 0",
-            "pin2 0",
-            "pin 0",
-            "unused 0",
-            "ended 0",
-            "paused 0",
-            "refused 0"
-          ]
-        }
-      ]
-    },
-    "triage": {
-      "menus": {
-        "again": [
+    "rows": {
+      "again": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "stop",
@@ -605,7 +21,17 @@
           "done",
           "archive"
         ],
-        "ask": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Working",
+        "title": "Failed, then went on",
+        "tone": "busy",
+        "working": true
+      },
+      "ask": {
+        "line": "Bash: npm test",
+        "mark": "waiting",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -621,7 +47,17 @@
           "done",
           "archive"
         ],
-        "barred": [
+        "model": "Opus 5.6",
+        "project": "The Shop",
+        "status": "Needs approval",
+        "title": "Asks first",
+        "tone": "warning",
+        "working": false
+      },
+      "barred": {
+        "line": "Auto mode blocked Bash: git push origin main (Pushing to main skips review)",
+        "mark": "waiting",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -637,7 +73,15 @@
           "done",
           "archive"
         ],
-        "carry": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Blocked",
+        "title": "Refused by Auto mode",
+        "tone": "warning",
+        "working": false
+      },
+      "carry": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -653,7 +97,16 @@
           "done",
           "archive"
         ],
-        "crashed": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Idle",
+        "title": "Carries on",
+        "tone": "muted",
+        "working": false
+      },
+      "crashed": {
+        "mark": "failed",
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -670,7 +123,17 @@
           "done",
           "archive"
         ],
-        "cut": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Failed",
+        "title": "Its process died",
+        "tone": "error",
+        "working": false
+      },
+      "cut": {
+        "line": "it was cut off before it finished",
+        "mark": "waiting",
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -687,7 +150,15 @@
           "done",
           "archive"
         ],
-        "done": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Interrupted",
+        "title": "Cut off by quitting",
+        "tone": "warning",
+        "working": false
+      },
+      "done": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -703,7 +174,15 @@
           "later-open",
           "archive"
         ],
-        "ended": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Idle",
+        "title": "All done",
+        "tone": "muted",
+        "working": false
+      },
+      "ended": {
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -720,7 +199,17 @@
           "done",
           "archive"
         ],
-        "failed": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Ended",
+        "title": "Ended",
+        "tone": "muted",
+        "working": false
+      },
+      "failed": {
+        "line": "API Error: 529 overloaded",
+        "mark": "failed",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -736,7 +225,17 @@
           "done",
           "archive"
         ],
-        "fin": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Failed",
+        "title": "Failed, opened since",
+        "tone": "error",
+        "working": false
+      },
+      "fin": {
+        "line": "Both tests pass now.",
+        "mark": "finished",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -752,7 +251,15 @@
           "done",
           "archive"
         ],
-        "halted": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Finished",
+        "title": "Finished, not opened",
+        "tone": "success",
+        "working": false
+      },
+      "halted": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -768,7 +275,16 @@
           "done",
           "archive"
         ],
-        "helper": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Stopped",
+        "title": "Stopped by hand",
+        "tone": "muted",
+        "working": false
+      },
+      "helper": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "stop",
@@ -785,7 +301,15 @@
           "done",
           "archive"
         ],
-        "helper-done": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Working",
+        "title": "Helper",
+        "tone": "busy",
+        "working": true
+      },
+      "helper-done": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -801,7 +325,15 @@
           "done",
           "clear"
         ],
-        "later": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Idle",
+        "title": "Helper, finished",
+        "tone": "muted",
+        "working": false
+      },
+      "later": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -813,7 +345,16 @@
           "done",
           "archive"
         ],
-        "lead": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Idle",
+        "title": "For later",
+        "tone": "muted",
+        "working": false
+      },
+      "lead": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -829,7 +370,15 @@
           "done",
           "archive"
         ],
-        "limited": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Agents working",
+        "title": "Lead",
+        "tone": "busy",
+        "working": true
+      },
+      "limited": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -845,7 +394,15 @@
           "done",
           "archive"
         ],
-        "paused": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Limit",
+        "title": "Hit a limit",
+        "tone": "muted",
+        "working": false
+      },
+      "paused": {
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -862,7 +419,15 @@
           "done",
           "archive"
         ],
-        "pin": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Paused",
+        "title": "Paused",
+        "tone": "accent",
+        "working": false
+      },
+      "pin": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -879,7 +444,15 @@
           "done",
           "archive"
         ],
-        "pin2": [
+        "model": "",
+        "project": "site",
+        "status": "Idle",
+        "title": "Pinned",
+        "tone": "muted",
+        "working": false
+      },
+      "pin2": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -896,7 +469,16 @@
           "done",
           "archive"
         ],
-        "quiet": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Idle",
+        "title": "Pinned second",
+        "tone": "muted",
+        "working": false
+      },
+      "quiet": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -912,7 +494,38 @@
           "done",
           "archive"
         ],
-        "refused": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Agents working",
+        "subagents": [
+          [
+            "explore",
+            "Working",
+            "busy",
+            "claude",
+            ""
+          ],
+          [
+            "Read the docs",
+            "Completed",
+            "success",
+            "claude",
+            "Haiku 5.5"
+          ],
+          [
+            "Lost one",
+            "Unavailable",
+            "error",
+            "claude",
+            ""
+          ]
+        ],
+        "title": "Idle",
+        "tone": "busy",
+        "working": true
+      },
+      "refused": {
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -929,7 +542,15 @@
           "done",
           "archive"
         ],
-        "resuming": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Couldn’t start",
+        "title": "Could not start",
+        "tone": "error",
+        "working": false
+      },
+      "resuming": {
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -946,7 +567,16 @@
           "done",
           "archive"
         ],
-        "shell": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Paused",
+        "title": "Resuming",
+        "tone": "accent",
+        "working": false
+      },
+      "shell": {
+        "mark": "finished",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -962,7 +592,17 @@
           "done",
           "archive"
         ],
-        "site": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Finished",
+        "title": "Left a server running",
+        "tone": "success",
+        "working": false
+      },
+      "site": {
+        "line": "Open https://example.com in its browser?",
+        "mark": "waiting",
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -978,7 +618,16 @@
           "done",
           "archive"
         ],
-        "think": [
+        "model": "",
+        "project": "The Shop",
+        "status": "Allow a site?",
+        "title": "Reads the web",
+        "tone": "warning",
+        "working": false
+      },
+      "think": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "stop",
@@ -995,7 +644,17 @@
           "done",
           "archive"
         ],
-        "tool": [
+        "model": "Opus 5.6",
+        "project": "The Shop",
+        "quietSince": 1700000000250,
+        "status": "Working",
+        "title": "Mid turn",
+        "tone": "busy",
+        "working": true
+      },
+      "tool": {
+        "mark": "working",
+        "menu": [
           "open",
           "rename",
           "stop",
@@ -1012,7 +671,15 @@
           "done",
           "archive"
         ],
-        "untitled": [
+        "model": "GPT-5.5",
+        "project": "The Shop",
+        "status": "Working",
+        "title": "Runs a tool",
+        "tone": "busy",
+        "working": true
+      },
+      "untitled": {
+        "menu": [
           "open",
           "rename",
           "new-here",
@@ -1028,7 +695,15 @@
           "done",
           "archive"
         ],
-        "unused": [
+        "model": "",
+        "project": "unnamed",
+        "status": "Idle",
+        "title": "unnamed",
+        "tone": "muted",
+        "working": false
+      },
+      "unused": {
+        "menu": [
           "open",
           "rename",
           "resume",
@@ -1044,63 +719,69 @@
           "later-open",
           "done",
           "archive"
+        ],
+        "model": "",
+        "project": "The Shop",
+        "status": "Ended",
+        "title": "Never used",
+        "tone": "muted",
+        "working": false
+      }
+    },
+    "sections": [
+      {
+        "id": "pinned",
+        "label": "PINNED",
+        "rows": [
+          "pin 0",
+          "pin2 0"
         ]
       },
-      "sections": [
-        {
-          "id": "pinned",
-          "label": "PINNED",
-          "rows": [
-            "pin 0",
-            "pin2 0"
-          ]
-        },
-        {
-          "id": "open",
-          "label": "",
-          "rows": [
-            "ask 0",
-            "quiet 0",
-            "lead 0",
-            "helper-done 1",
-            "helper 1",
-            "fin 0",
-            "again 0",
-            "crashed 0",
-            "barred 0",
-            "cut 0",
-            "think 0",
-            "halted 0",
-            "limited 0",
-            "failed 0",
-            "resuming 0",
-            "untitled 0",
-            "carry 0",
-            "unused 0",
-            "ended 0",
-            "paused 0",
-            "refused 0",
-            "shell 0",
-            "tool 0",
-            "site 0"
-          ]
-        },
-        {
-          "id": "later",
-          "label": "LATER",
-          "rows": [
-            "later 0"
-          ]
-        },
-        {
-          "id": "done",
-          "label": "DONE",
-          "rows": [
-            "done 0"
-          ]
-        }
-      ]
-    }
+      {
+        "id": "open",
+        "label": "",
+        "rows": [
+          "ask 0",
+          "quiet 0",
+          "lead 0",
+          "helper-done 1",
+          "helper 1",
+          "fin 0",
+          "again 0",
+          "crashed 0",
+          "barred 0",
+          "cut 0",
+          "think 0",
+          "halted 0",
+          "limited 0",
+          "failed 0",
+          "resuming 0",
+          "untitled 0",
+          "carry 0",
+          "unused 0",
+          "ended 0",
+          "paused 0",
+          "refused 0",
+          "shell 0",
+          "tool 0",
+          "site 0"
+        ]
+      },
+      {
+        "id": "later",
+        "label": "LATER",
+        "rows": [
+          "later 0"
+        ]
+      },
+      {
+        "id": "done",
+        "label": "DONE",
+        "rows": [
+          "done 0"
+        ]
+      }
+    ]
   },
   "projects": {
     "/work/shop": {

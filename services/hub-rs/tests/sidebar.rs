@@ -69,8 +69,8 @@ async fn one_sidebar_for_every_client() {
         handle.publish_wait(event).await.unwrap();
     }
     let doc = sidebar(&client, |doc| doc["rows"].get("kid").is_some()).await;
-    assert_eq!(doc["view"], "status");
-    assert_eq!(doc["sections"][0]["id"], "working");
+    assert_eq!(doc["view"], "triage");
+    assert_eq!(doc["sections"][0]["id"], "open");
     assert_eq!(
         doc["sections"][0]["lineages"][0]["rows"],
         json!([{"id":"lead","depth":0},{"id":"kid","depth":1}])
@@ -82,37 +82,38 @@ async fn one_sidebar_for_every_client() {
     let same = client.call("sidebar.get", known).await.unwrap();
     assert_eq!(same, json!({"version": doc["version"], "same": true}));
 
-    // One client clears the finished child and picks a view; both see it.
+    // One client clears the finished child; both see it. An older app
+    // still picks a view: it is kept for it, and the list stays the one.
     let keys = json!({"keys":["session:kid"]});
     other.call("sidebar.clear", keys).await.unwrap();
-    let set = json!({"view":"triage"});
+    let settings = client.call("sidebar.settings", json!({})).await.unwrap();
+    assert_eq!(settings["view"], "triage", "what an older app is told");
+    let set = json!({"view":"status"});
     other.call("sidebar.set", set).await.unwrap();
     let seen = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut settings = Value::Null;
-        loop {
+        let (mut settings, mut list) = (Value::Null, Value::Null);
+        while settings["view"] != "status" || list["total"] != 1 {
             let event = events.recv().await.unwrap();
             let data = event.data.unwrap_or_default();
             match event.topic.as_str() {
                 "sidebar.settingsChanged" => settings = data,
-                "sidebar.changed"
-                    if data["view"] == "triage" && data["total"] == 1 && !settings.is_null() =>
-                {
-                    return (data, settings);
-                }
+                "sidebar.changed" => list = data,
                 _ => {}
             }
         }
+        list
     })
     .await
     .unwrap();
-    assert!(seen.0["base"].as_i64() < seen.0["version"].as_i64());
-    let doc = sidebar(&client, |doc| doc["view"] == "triage").await;
+    assert!(seen["base"].as_i64() < seen["version"].as_i64());
+    let doc = sidebar(&client, |doc| doc["total"] == 1).await;
+    assert_eq!(doc["view"], "triage");
     assert!(doc["rows"].get("kid").is_none(), "{doc}");
     // An older client's own choice does not replace one already made.
-    let late = json!({"view":"status","ifUnset":true});
+    let late = json!({"view":"triage","ifUnset":true});
     client.call("sidebar.set", late).await.unwrap();
     let settings = client.call("sidebar.settings", json!({})).await.unwrap();
-    assert_eq!(settings["view"], "triage");
+    assert_eq!(settings["view"], "status");
     assert!(settings["cleared"].get("session:kid").is_some());
 
     // The child works again: it comes back, and stays back.
@@ -134,7 +135,7 @@ async fn one_sidebar_for_every_client() {
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     let settings = client.call("sidebar.settings", json!({})).await.unwrap();
-    assert_eq!(settings["view"], "triage", "kept across a restart");
+    assert_eq!(settings["view"], "status", "kept across a restart");
     drop(client);
     shutdown(hub).await;
 }

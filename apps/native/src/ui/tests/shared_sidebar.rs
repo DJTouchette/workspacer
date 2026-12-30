@@ -4,7 +4,7 @@
 use super::*;
 use serde_json::{Map, Value, json};
 use wks_native::requests::{ContextRequest, SessionsRequest};
-use wks_native::shell::navigation::{SessionSection, SidebarView};
+use wks_native::shell::navigation::SessionSection;
 use wks_native::wire::dto::session_sets;
 
 fn sidebar_requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
@@ -69,41 +69,35 @@ fn the_window_draws_the_hubs_own_list(cx: &mut TestAppContext) {
     sessions.set_open(session_sets::open_set(&sets["open"]).ok());
     sessions.set_unseen(session_sets::unseen_set(&sets["seen"]).ok());
     sessions.set_triage(session_sets::triage_set(&sets["triage"]).ok());
-    let settings = |view: &str| json!({"version":1,"view":view,"firstTidyDecided":true,"cleared":sets["cleared"]});
-    let mut got = json!({});
-    for (name, choice) in [("status", "status"), ("triage", "triage")] {
-        let mut view = view.clone();
-        view.sessions
-            .set_sidebar(session_sets::sidebar_set(&settings(choice)).ok());
-        visual.update(|window, cx| {
-            workspace.update(cx, |this, cx| {
-                this.update_view(Arc::new(view), window, cx);
-                // Both start closed.
-                this.demo = false;
-                this.triage.open = [SessionSection::Later, SessionSection::Done].into();
-            })
-        });
-        visual.run_until_parked();
-        workspace.read_with(&visual, |this, cx| {
-            got[name] = drawn(this, cx);
-        });
-    }
+    sessions.set_sidebar(
+        session_sets::sidebar_set(
+            &json!({"version":1,"firstTidyDecided":true,"cleared":sets["cleared"]}),
+        )
+        .ok(),
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view), window, cx);
+            // Both start closed.
+            this.demo = false;
+            this.triage.open = [SessionSection::Later, SessionSection::Done].into();
+        })
+    });
+    visual.run_until_parked();
+    let got = workspace.read_with(&visual, drawn);
     let expected = &case["expected"];
-    for name in ["status", "triage"] {
-        assert_eq!(got[name]["sections"], expected[name]["sections"], "{name}");
-    }
-    for (id, row) in expected["status"]["rows"].as_object().unwrap() {
-        assert_eq!(&got["status"]["rows"][id], row, "{id}");
-    }
-    for (id, menu) in expected["triage"]["menus"].as_object().unwrap() {
-        // "This evening" is offered only while it is still ahead.
-        let timeless = |menu: &Value| {
-            let mut items = menu.as_array().unwrap().clone();
-            items.retain(|item| item != "later-evening");
-            items
-        };
-        let own = &got["triage"]["rows"][id]["menu"];
-        assert_eq!(timeless(own), timeless(menu), "{id}");
+    assert_eq!(got["sections"], expected["sections"]);
+    // "This evening" is offered only while it is still ahead.
+    let timeless = |row: &Value| {
+        let mut row = row.clone();
+        row["menu"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item != "later-evening");
+        row
+    };
+    for (id, row) in expected["rows"].as_object().unwrap() {
+        assert_eq!(timeless(&got["rows"][id]), timeless(row), "{id}");
     }
 }
 
@@ -191,53 +185,6 @@ fn row_of(this: &Workspace, session: &Session, root: &str, p: super::Palette, cx
     row
 }
 
-/// The view is the hub's: a choice made elsewhere is followed here, one made
-/// here is sent, and the hub's older copy does not flip it back meanwhile.
-#[gpui::test]
-fn the_sidebar_view_is_the_hubs(cx: &mut TestAppContext) {
-    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let mut view = state("a");
-    view.sessions.set_sidebar(shared(1, json!("triage")));
-    show(&workspace, view.clone(), &mut visual);
-    let chosen = |visual: &mut VisualTestContext| {
-        workspace.read_with(visual, |this, _| this.settings.sidebar_view)
-    };
-    assert_eq!(chosen(&mut visual), SidebarView::Triage);
-    assert!(sidebar_requests(&mut commands).is_empty());
-    visual.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            this.choose_sidebar_view(SidebarView::Status, cx)
-        })
-    });
-    assert_eq!(
-        sidebar_requests(&mut commands),
-        words(&[SessionsRequest::SetSidebar {
-            view: Some(SidebarView::Status),
-            first_tidy_decided: None,
-            hand_over: false,
-        }])
-    );
-    show(&workspace, view.clone(), &mut visual);
-    assert_eq!(chosen(&mut visual), SidebarView::Status, "not flipped back");
-    // Refused: the hub's stands, and the user is told.
-    view.sessions.sidebar_set = wks_native::requests::Slot {
-        answered: 0,
-        number: 1,
-        request: None,
-        loading: false,
-        value: None,
-        error: Some("disk full".into()),
-    };
-    show(&workspace, view, &mut visual);
-    assert_eq!(chosen(&mut visual), SidebarView::Triage);
-    workspace.read_with(&visual, |this, _| {
-        assert_eq!(
-            this.extras.notice,
-            "Could not change the sidebar view: disk full"
-        );
-    });
-}
-
 /// What this device kept for itself goes to a hub that can keep it, once,
 /// and never over a choice the hub already has.
 #[gpui::test]
@@ -245,7 +192,6 @@ fn a_devices_own_choices_are_handed_over_once(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|_, cx| {
         workspace.update(cx, |this, _| {
-            this.settings.sidebar_view = SidebarView::Triage;
             this.settings.first_tidy_decided = true;
             this.settings
                 .cleared_children
@@ -264,9 +210,7 @@ fn a_devices_own_choices_are_handed_over_once(cx: &mut TestAppContext) {
         sidebar_requests(&mut commands),
         words(&[
             SessionsRequest::SetSidebar {
-                view: Some(SidebarView::Triage),
-                first_tidy_decided: Some(true),
-                hand_over: true,
+                first_tidy_decided: true,
             },
             SessionsRequest::ClearChildren {
                 keys: vec!["session:x".into()],
@@ -277,7 +221,6 @@ fn a_devices_own_choices_are_handed_over_once(cx: &mut TestAppContext) {
     show(&workspace, view, &mut visual);
     assert!(sidebar_requests(&mut commands).is_empty(), "once");
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.settings.sidebar_view, SidebarView::Triage);
         assert!(this.settings.cleared_children.is_empty());
     });
 }

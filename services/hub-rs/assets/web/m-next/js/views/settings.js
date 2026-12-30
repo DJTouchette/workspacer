@@ -8,7 +8,7 @@ import { peers, proposals, seesJobs, sessions, refresh,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
-import { sidebar, canSetView, setView, rowOf } from '../sidebar.js';
+import { sidebar, rowOf } from '../sidebar.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -32,7 +32,7 @@ export function mount(root, ctx) {
     if (!lookout) return '';
     const name = esc(assistantName());
     return canRenameAssistant()
-      ? `<button class="gi" data-assistant-name><span class="tx">Assistant<span class="s">Shown at the top of the Triage view, on every device</span></span><span class="v">${name} ${ic('chevron-right', 's14')}</span></button>`
+      ? `<button class="gi" data-assistant-name><span class="tx">Assistant<span class="s">Shown at the top of the sidebar, on every device</span></span><span class="v">${name} ${ic('chevron-right', 's14')}</span></button>`
       : `<div class="gi" data-assistant-name-readonly><span class="tx">Assistant: ${name}<span class="s">Rename it in the desktop app</span></span></div>`;
   };
   const renameSheet = () => sheet(`<div class="sh"><h3>Assistant name</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
@@ -165,8 +165,6 @@ export function mount(root, ctx) {
         <button class="gi" data-size><span class="tx">Text size<span class="s">Conversation text</span></span><span class="v">${textSize()} ${ic('chevron-right', 's14')}</span></button>
         <div class="gi"><span class="tx">Reduce motion<span class="s">Sheets and the island change at once</span></span>${toggle(reduceMotion(), 'data-motion', 'Reduce motion')}</div>
         <div class="gi"><span class="tx">Simplified chat<span class="s">How long each reply took, as “Worked for 4 min”. Tap it for the turn’s tool calls and progress notes. ${simpleShared() ? 'Shared with your other devices' : 'Saved on this phone'}</span></span>${toggle(simpleChat(), 'data-simple', 'Simplified chat')}</div>
-        ${canSetView() ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebar.view === 'triage' ? 'Pin, set aside and mark sessions done' : 'Sessions grouped by what they’re doing'}. Shared by every client of this hub</span></span>
-          <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebar.view === v}" class="${sidebar.view === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}
         ${summariesRow()}
         ${memoryRows()}
@@ -228,7 +226,6 @@ export function mount(root, ctx) {
       const err = await setSimpleChat(!simpleChat());
       if (err) notice(err, 'error');
     }
-    else if (b.dataset.sidebarView) setView(b.dataset.sidebarView).then((err) => { if (err) notice('Could not change the view: ' + err, 'error'); });
     else if (b.hasAttribute('data-assistant-name')) renameSheet();
     else if (b.hasAttribute('data-summaries')) {
       const err = await setSummaries(!summariesOn());

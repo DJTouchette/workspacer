@@ -296,8 +296,7 @@ approval does. The hub keeps that as shared view state too, in
 - **Rendering.** A marked session that is not busy reads **Finished** (**Limit**
   after a usage limit, which it keeps reading once opened) and has the
   mark for it at its edge (see "Marks" in
-  [triage-view-and-lookout.md](triage-view-and-lookout.md); the Status view
-  lists it under Needs you). Once seen, an idle session has no mark. A decision or a new turn outranks the mark. Native marks the open
+  [triage-view-and-lookout.md](triage-view-and-lookout.md)). Once seen, an idle session has no mark. A decision or a new turn outranks the mark. Native marks the open
   conversation seen when its window is focused, once per finished turn, and
   `/m-next` the open chat while the page is visible. The older web pages and
   the CLI do not read the marks yet.
@@ -324,8 +323,7 @@ middle of a turn too. The hub keeps one time per session for that
 
 ### 8. Pinned, Later and Done (`sessionTriage`)
 
-The **Triage view** (Settings → Sidebar view, native and `/m-next`) lets the
-user decide where a lineage sits. The hub keeps that as shared view state in
+The sidebar (native and `/m-next`) lets the user decide where a lineage sits. The hub keeps that as shared view state in
 `session-triage.json`:
 `{version, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
 keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
@@ -335,7 +333,7 @@ keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
   view tier. Every change publishes the whole document as
   `sessionTriage.changed`. `ifVersion` refuses a stale writer.
 - **Done is not Archive.** A Done session keeps running and is still listed;
-  it moves to the bottom of the Triage view.
+  it moves to the bottom of the sidebar.
 - **Resurfaced by the hub only** (`services/hub-rs/src/services/sessions/session_triage.rs`),
   from the same observed local rows as `sessionSeen` (paired workers'
   proxy rows included): a request the user has not seen, or a turn that
@@ -345,8 +343,7 @@ keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
   message into the lineage. Peer rows never touch it.
 - **Dropped with the session.** Archive, cleanup and forget remove a session's
   triage entries; undoing an archive does not restore them.
-- **Rendering.** Native and `/m-next`. The Status view shows a muted
-  Later/Done tag and is otherwise unchanged.
+- **Rendering.** Native and `/m-next`.
 
 ### 9. One sidebar (`sidebar.get`)
 
@@ -365,9 +362,14 @@ result. `contracts/sidebar-cases.json` holds both to one answer.
   of version `base`. A client holding another version reads the list again.
   Published only while somebody has read the list in the last five minutes.
 - **Shared by every client** (`sidebar.settings`, `sidebar.settingsChanged`;
-  written by `sidebar.set` and `sidebar.clear`, triage tier): the view, whether
-  the first tidy was answered, and the cleared children. Each used to be kept
+  written by `sidebar.set` and `sidebar.clear`, triage tier): whether the
+  first tidy was answered, and the cleared children. Each used to be kept
   per device; a client hands its old choices over once.
+- **`view` is for older clients.** Apps up to 0.171 draw a Status or a Triage
+  list by `sidebar.settings`' `view`, and one may still set it. While nobody has
+  chosen, the hub says `triage`, so they show the list everyone else does (the
+  stored value stays null). `sidebar.get` always answers with the one list and
+  `view: "triage"`, whatever was chosen; newer clients read neither.
 - **Per device:** the host and project filters, the search, which of Later and
   Done is open, the clock's 12 or 24 hours.
 

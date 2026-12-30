@@ -57,17 +57,6 @@ where
     }
 }
 
-/// The Status view's muted tag for a lineage set aside: `"Later · 9:00"`.
-pub fn later_tag<Tz: TimeZone>(until: Option<i64>, now: &DateTime<Tz>, twelve_hour: bool) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    match until {
-        Some(_) => format!("Later · {}", wake(until, now, twelve_hour)),
-        None => "Later".into(),
-    }
-}
-
 fn local<Tz: TimeZone>(at: i64, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
     DateTime::from_timestamp_millis(at).map(|t| t.with_timezone(&now.timezone()))
 }
@@ -151,11 +140,6 @@ mod tests {
             "until Jan 5"
         );
         assert_eq!(until_label(None, &now, false), "until brought back");
-        assert_eq!(
-            later_tag(ms("2026-12-17T09:00:00+02:00"), &now, false),
-            "Later · 9:00"
-        );
-        assert_eq!(later_tag(None, &now, false), "Later");
     }
 
     #[test]

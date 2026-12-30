@@ -1,9 +1,10 @@
 /** The sidebar a scripted hub serves in the /m-next tests: enough of the
  *  hub's `sidebar.get` answer for a fleet of idle, working and asking rows.
  *  The real rules are crates/workspacer-kernel/src/sidebar, held to
- *  contracts/sidebar-cases.json. Self-contained, so a page can be given its
+ *  contracts/sidebar-cases.json. `view: 'status'` answers as a hub from before
+ *  the sidebar was one list. Self-contained, so a page can be given its
  *  source. */
-export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hidden = [], hosts = [], unseen = [], ...head } = {}) {
+export function sidebarOf(fleet, { version = 1, view = 'triage', triage = {}, hidden = [], hosts = [], unseen = [], ...head } = {}) {
   const marks = (kind) => triage[kind] || {};
   const shown = fleet.filter((s) => !hidden.includes(s.sessionId));
   const byId = new Map(shown.map((s) => [s.sessionId, s]));
@@ -50,6 +51,7 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
           child ? 'clear' : 'archive'],
         ...(child ? { clear: `session:${id}` } : {}),
         ...(site(s) ? { line: `Open ${site(s)} in its browser?` } : {}),
+        ...(view === 'triage' ? {} : marks('later')[root] ? { later: { until: marks('later')[root].until } } : marks('done')[root] ? { done: true } : {}),
         ...(unseen.includes(id) ? { unseen: true } : {}),
         ...(s.host ? { host: s.host } : {}),
       };

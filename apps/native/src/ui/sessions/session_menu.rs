@@ -213,11 +213,6 @@ impl Workspace {
             return TriageFacts::Off;
         }
         let state = self.triage_state(root);
-        if self.settings.sidebar_view == wks_native::shell::navigation::SidebarView::Status {
-            return TriageFacts::Status {
-                set_aside: matches!(state, Some(Triage::Later(_) | Triage::Done(_))),
-            };
-        }
         let set = self.view.sessions.triage_set();
         // Moves are among the pins listed: a pin a filter hides keeps its
         // place after them.
@@ -549,12 +544,6 @@ mod tests {
         let later = items(triage(false, false, false, true, false, true));
         assert!(later.contains(&Item::BringBack) && later.contains(&Item::Done));
         assert!(!later.iter().any(|item| matches!(item, Item::Later(_))));
-        // The Status view only brings a set-aside lineage back.
-        let status = items(Facts {
-            triage: TriageFacts::Status { set_aside: true },
-            ..live()
-        });
-        assert!(status.contains(&Item::BringBack) && !status.contains(&Item::Pin));
         assert!(!items(live()).contains(&Item::BringBack));
     }
 

@@ -65,8 +65,6 @@ impl UnseenSet {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidebarSet {
     pub version: i64,
-    /// `None` until a client chooses one.
-    pub view: Option<crate::shell::navigation::SidebarView>,
     /// The first tidy was answered: it is not offered again.
     pub first_tidy_decided: bool,
     /// Finished children cleared from the list, by clear key.

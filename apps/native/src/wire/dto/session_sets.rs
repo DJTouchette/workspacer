@@ -76,20 +76,14 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
 }
 
 /// A `sidebar.settings` document: `{version, view, firstTidyDecided,
-/// cleared: {key: mark}}`. A malformed mark is skipped.
+/// cleared: {key: mark}}`; `view` is for older clients. A malformed mark is skipped.
 pub fn sidebar_set(value: &Value) -> Result<SidebarSet> {
-    use crate::shell::navigation::SidebarView;
     ensure!(
         value["version"].as_i64().is_some() && value["cleared"].is_object(),
         "The hub returned no sidebar settings."
     );
     Ok(SidebarSet {
         version: value["version"].as_i64().unwrap_or(0),
-        view: match value["view"].as_str() {
-            Some("status") => Some(SidebarView::Status),
-            Some("triage") => Some(SidebarView::Triage),
-            _ => None,
-        },
         first_tidy_decided: value["firstTidyDecided"] == true,
         cleared: value["cleared"]
             .as_object()

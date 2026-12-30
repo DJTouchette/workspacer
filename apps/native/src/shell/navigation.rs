@@ -41,38 +41,6 @@ impl WindowLayout {
     }
 }
 
-/// How the sidebar presents sessions. Status is a live board of what each
-/// session is doing; Triage adds the user's own pins and Later/Done marks
-/// (hub-shared state, `sessionTriage`). The choice is the hub's too (`sidebar`);
-/// this device keeps a copy for while it is offline and for older hubs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SidebarView {
-    #[default]
-    Status,
-    Triage,
-}
-/// Any value but `"triage"` reads as Status, so a value this build does not
-/// know never fails loading the whole settings file.
-impl<'de> Deserialize<'de> for SidebarView {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        Ok(match value.as_str() {
-            Some("triage") => Self::Triage,
-            _ => Self::Status,
-        })
-    }
-}
-impl SidebarView {
-    pub const ALL: [Self; 2] = [Self::Status, Self::Triage];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Status => "Status",
-            Self::Triage => "Triage",
-        }
-    }
-}
-
 /// The tall layout's share of the window given to a panel docked below the
 /// conversation (file viewer, background tasks).
 pub const PORTRAIT_DOCK_SHARE: f32 = 0.45;
@@ -108,9 +76,7 @@ pub struct Settings {
     pub window_layout: WindowLayout,
     /// Share of a tall window's height for the panel docked below the chat.
     pub portrait_dock_share: f32,
-    /// Status board or Triage list.
-    pub sidebar_view: SidebarView,
-    /// The Triage view's one-time "move week-old idle sessions to Done"
+    /// The sidebar's one-time "move week-old idle sessions to Done"
     /// offer was answered (moved, or Not now): it is not offered again. The
     /// hub shares the answer (`sidebar`).
     pub first_tidy_decided: bool,
@@ -212,7 +178,6 @@ impl Default for Settings {
             sidebar_width: 304.,
             window_layout: WindowLayout::Auto,
             portrait_dock_share: PORTRAIT_DOCK_SHARE,
-            sidebar_view: SidebarView::Status,
             first_tidy_decided: false,
             vim_navigation: true,
             enter_sends: false,
@@ -901,8 +866,8 @@ pub fn sidebar_width(preferred: f32, viewport: f32) -> f32 {
 /// serve the phone's list, so a change here shows on both.
 pub use crate::kernel::sidebar::list::{
     FIRST_TIDY_IDLE_MS, FIRST_TIDY_MIN, SessionSection, TriageLineage, ancestors, cleared_hidden,
-    continued, lineage_filter, listable, session_activity, session_created, session_sections,
-    session_tree, stale_idle_roots, triage_sections,
+    continued, lineage_filter, listable, session_activity, session_created, session_tree,
+    stale_idle_roots, triage_sections,
 };
 
 /// The ids of the sessions `session` continues, oldest first: the listed
@@ -1067,91 +1032,6 @@ mod sidebar_tests {
         s.telemetry.last_activity_ms = Some(activity);
         s
     }
-    fn order(sessions: &[Session]) -> Vec<(SessionSection, Vec<&str>)> {
-        let all: Vec<usize> = (0..sessions.len()).collect();
-        session_sections(sessions, &all, |_| false)
-            .into_iter()
-            .map(|(section, rows)| {
-                (
-                    section,
-                    rows.iter()
-                        .map(|&(ix, _)| sessions[ix].id.as_str())
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-    #[test]
-    fn sections_put_needs_you_first_and_inactive_last() {
-        let mut asking = timed("asking", "", "input", 10, 10);
-        asking.questions = Some(crate::wire::dto::session::question_set(
-            &serde_json::json!([{"question": "Which?"}]),
-        ));
-        let mut approving = timed("approving", "", "working", 30, 30);
-        approving.approval = Some(crate::wire::dto::session::approval(
-            &serde_json::json!({"toolName": "Bash"}),
-        ));
-        let sessions = vec![
-            timed("old-idle", "", "input", 1, 50),
-            timed("ended-recently", "", "stopped", 2, 90),
-            timed("older-work", "", "working", 5, 5),
-            asking,
-            timed("newer-work", "", "thinking", 20, 20),
-            approving,
-            timed("ended-long-ago", "", "ended", 40, 41),
-        ];
-        assert_eq!(
-            order(&sessions),
-            vec![
-                (SessionSection::NeedsYou, vec!["approving", "asking"]),
-                (SessionSection::Working, vec!["newer-work", "older-work"]),
-                (
-                    SessionSection::Inactive,
-                    vec!["ended-recently", "old-idle", "ended-long-ago"]
-                ),
-            ]
-        );
-    }
-    #[test]
-    fn a_lineage_moves_together_into_its_most_urgent_section() {
-        let mut child = timed("child", "mgr", "input", 30, 30);
-        child.approval = Some(crate::wire::dto::session::approval(
-            &serde_json::json!({"toolName": "Edit"}),
-        ));
-        let sessions = vec![
-            timed("mgr", "", "stopped", 10, 12),
-            timed("sibling", "mgr", "stopped", 20, 20),
-            child,
-            timed("loner", "", "working", 50, 50),
-        ];
-        let sections = session_sections(&sessions, &[0, 1, 2, 3], |_| false);
-        assert_eq!(sections[0].0, SessionSection::NeedsYou);
-        // Children keep their parent, newest made first, one level deeper.
-        assert_eq!(sections[0].1, vec![(0, 0), (2, 1), (1, 1)]);
-        assert_eq!(sections[1], (SessionSection::Working, vec![(3, 0)]));
-    }
-    #[test]
-    fn a_finished_turn_nobody_opened_needs_you_until_it_is_seen_or_works_again() {
-        let sessions = vec![
-            timed("seen-idle", "", "input", 30, 30),
-            timed("unseen-idle", "", "input", 10, 40),
-            timed("unseen-ended", "", "stopped", 20, 50),
-            timed("unseen-working-again", "", "responding", 5, 60),
-        ];
-        let all: Vec<usize> = (0..sessions.len()).collect();
-        let sections = session_sections(&sessions, &all, |ix| ix > 0);
-        let ids = |rows: &[(usize, usize)]| -> Vec<&str> {
-            rows.iter()
-                .map(|&(ix, _)| sessions[ix].id.as_str())
-                .collect()
-        };
-        assert_eq!(sections[0].0, SessionSection::NeedsYou);
-        // Newest made first, like decisions.
-        assert_eq!(ids(&sections[0].1), ["unseen-ended", "unseen-idle"]);
-        assert_eq!(sections[1].0, SessionSection::Working);
-        assert_eq!(ids(&sections[1].1), ["unseen-working-again"]);
-        assert_eq!(sections[2], (SessionSection::Inactive, vec![(0, 0)]));
-    }
     #[test]
     fn idle_lineages_rank_by_their_latest_member_and_missing_times_keep_hub_order() {
         let sessions = vec![
@@ -1162,9 +1042,9 @@ mod sidebar_tests {
             session("untimed-b", ""),
         ];
         assert_eq!(
-            order(&sessions),
+            triaged(&sessions, &Default::default(), 1000),
             vec![(
-                SessionSection::Inactive,
+                SessionSection::Open,
                 vec![
                     "quiet-parent",
                     "busy-child",
@@ -1481,25 +1361,6 @@ mod sidebar_tests {
             Some(990),
             "its age is its activity"
         );
-    }
-    #[test]
-    fn the_sidebar_view_defaults_to_status_and_saves_by_name() {
-        assert_eq!(Settings::default().sidebar_view, SidebarView::Status);
-        let read: Settings = serde_json::from_str(r#"{"sidebar_view":"triage"}"#).unwrap();
-        assert_eq!(read.sidebar_view, SidebarView::Triage);
-        assert_eq!(
-            serde_json::to_value(&read).unwrap()["sidebar_view"],
-            "triage"
-        );
-        // A value from a newer build (or a typo) falls back to Status rather
-        // than failing to load the whole settings file.
-        for unknown in [r#""inbox""#, "3", "null", r#"{"x":1}"#] {
-            let read: Settings =
-                serde_json::from_str(&format!(r#"{{"sidebar_view":{unknown},"text_size":17}}"#))
-                    .unwrap();
-            assert_eq!(read.sidebar_view, SidebarView::Status, "{unknown}");
-            assert_eq!(read.text_size, 17);
-        }
     }
     #[test]
     fn width_defaults_and_limits_leave_room_for_content() {

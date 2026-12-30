@@ -83,8 +83,8 @@ fn a_row_that_needs_you_says_what_for_and_is_taller(cx: &mut TestAppContext) {
         line(&workspace, &visual, "b").as_deref(),
         Some("Bash: npm test")
     );
-    let text = bounds_of(&mut visual, "sidebar-line-0");
-    let row = bounds_of(&mut visual, "sidebar-session-0");
+    let text = bounds_of(&mut visual, "sidebar-line-1");
+    let row = bounds_of(&mut visual, "sidebar-session-1");
     assert!(row.size.height > plain);
     assert!(
         text.bottom() <= row.bottom(),

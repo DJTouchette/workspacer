@@ -1,13 +1,13 @@
-//! The Triage view's actions and row words: pins, Do later, Mark done and
+//! The sidebar's actions and row words: pins, Do later, Mark done and
 //! Bring back, all sent to the hub's shared triage document
 //! (`sessionTriage.*`) and keyed by lineage root.
 use super::sidebar::RowTime;
 use super::*;
 use wks_native::sessions::requests::TriageChange;
 use wks_native::sessions::sets::{MERGED_NOTE, MERGED_TAG, Triage};
-use wks_native::shell::navigation::{SessionSection, SidebarView};
+use wks_native::shell::navigation::SessionSection;
 
-/// How often an open Triage view redraws for its rows' ages.
+/// How often the sidebar redraws for its rows' ages.
 const AGE_TICK_MS: i64 = 60_000;
 /// The longest single wait of the redraw clock.
 const MAX_CLOCK_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
@@ -18,7 +18,7 @@ pub(in crate::ui) fn lookout_tag(name: &str) -> String {
     format!("by {name}")
 }
 
-/// The Triage view's window-local state.
+/// The sidebar's window-local triage state.
 pub(in crate::ui) struct TriageUi {
     /// Later/Done sections opened here (both start collapsed).
     pub open: std::collections::BTreeSet<SessionSection>,
@@ -120,11 +120,10 @@ impl Workspace {
         self.arm_triage_clock(cx);
     }
 
-    /// Redraw when the soonest Later comes back, and (in the Triage view)
-    /// each minute for the rows' ages.
+    /// Redraw when the soonest Later comes back, and each minute for the rows'
+    /// ages.
     fn arm_triage_clock(&mut self, cx: &mut Context<Self>) {
         let now = wks_native::conversation::timing::now_ms();
-        let triage_view = self.settings.sidebar_view == SidebarView::Triage;
         let wake = self.view.sessions.triage_set().and_then(|set| {
             set.later
                 .values()
@@ -132,8 +131,7 @@ impl Workspace {
                 .filter(|until| *until > now)
                 .min()
         });
-        let tick = triage_view.then_some(now + AGE_TICK_MS);
-        let Some(next) = wake.into_iter().chain(tick).min() else {
+        let Some(next) = wake.into_iter().chain([now + AGE_TICK_MS]).min() else {
             self.triage.clock = None;
             return;
         };
@@ -183,7 +181,7 @@ impl Workspace {
         }
     }
 
-    /// The pinned roots as the Triage view lists them (after filters).
+    /// The pinned roots as the sidebar lists them (after filters).
     pub(in crate::ui) fn listed_pins(&self, cx: &App) -> Vec<String> {
         self.listed_sections(cx)
             .into_iter()
@@ -223,12 +221,8 @@ impl Workspace {
     }
 
     /// "Moved by Juno: why" for a root whose place the Lookout decided, or
-    /// that its pull request's merge did (Triage view only; the user's own
-    /// marks say nothing).
+    /// that its pull request's merge did (the user's own marks say nothing).
     pub(in crate::ui) fn moved_note(&self, root: &str) -> Option<String> {
-        if self.settings.sidebar_view != SidebarView::Triage {
-            return None;
-        }
         let now = wks_native::conversation::timing::now_ms();
         if self.moved_by_merge(root) {
             return Some(MERGED_NOTE.to_owned());
@@ -244,10 +238,9 @@ impl Workspace {
         set.is_some_and(|set| set.merged(root, now))
     }
 
-    /// A session row's triage words: line 1's time (Triage view, roots),
-    /// the tag on line 2 (the Status view's for a lineage set aside; the
-    /// Triage view's "by Juno" on a root the Lookout placed, whose
-    /// tooltip says why), and whether it offers Mark done.
+    /// A session row's triage words: line 1's time (roots), the tag on
+    /// line 2 ("by Juno" on a root the Lookout placed, whose tooltip says
+    /// why), and whether it offers Mark done.
     pub(in crate::ui) fn row_triage(
         &self,
         root: &str,
@@ -258,18 +251,6 @@ impl Workspace {
         let now = chrono::Local::now();
         let twelve = self.settings.twelve_hour_clock;
         let state = self.triage_state(root);
-        if self.settings.sidebar_view == SidebarView::Status {
-            let tag = match state {
-                Some(Triage::Later(later)) => Some(wks_native::sessions::triage::later_tag(
-                    later.until,
-                    &now,
-                    twelve,
-                )),
-                Some(Triage::Done(_)) => Some("Done".to_owned()),
-                _ => None,
-            };
-            return (None, tag, false);
-        }
         let label = match time {
             Some(RowTime::Age(at)) => Some(wks_native::sessions::triage::age(at, &now)),
             Some(RowTime::Until(until)) => Some(wks_native::sessions::triage::until_label(

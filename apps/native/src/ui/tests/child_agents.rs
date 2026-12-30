@@ -812,10 +812,8 @@ fn worktree_workers_stay_nested_under_their_manager_when_its_project_is_open(
             let mut next = state("manager");
             next.sessions.roster = Arc::new(fleet_sessions());
             this.update_view(Arc::new(next), window, cx);
-            // No filter: every session, workers under their manager. Its
-            // workers are mid-turn, so the fleet sits in Working above the
-            // idle unrelated session.
-            assert_eq!(this.visible_sessions(cx), vec![4, 0, 1, 2, 3]);
+            // No filter: every session, workers under their manager.
+            assert_eq!(this.visible_sessions(cx), vec![3, 4, 0, 1, 2]);
             // The manager's project was the hiding case (sidebar said 1).
             this.project_filter = Some("/home/u/Work/worky/workspacer".into());
             assert_eq!(this.visible_sessions(cx), vec![4, 0, 1, 2]);

@@ -153,52 +153,42 @@ pub fn session_tree(sessions: &[impl Row], visible: &[usize]) -> Vec<(usize, usi
     result
 }
 
+/// Whether the session waits on somebody: an approval or an answer, a turn
+/// that failed or was cut off until somebody goes on with it, or a finished one
+/// nobody has opened since. `unseen`: [`unseen_since`] says so; a finished turn
+/// counts once the session is not busy again, and a background task still
+/// running does not hide a failure.
+pub fn needs_you(session: &impl Row, unseen: bool) -> bool {
+    let life = session.life();
+    !life.stopped() && life.pending()
+        || unseen && (left_over(session).is_some() || !occupied(session))
+}
+
+/// Mid-turn, launching, or running background tasks.
+fn occupied(session: &impl Row) -> bool {
+    let life = session.life();
+    !life.stopped() && (life.working() || life.starting() || session.work().tasks)
+}
+
 /// The sidebar's groups, top to bottom. A lineage (a session and its
-/// descendants) sits in the most urgent group any member belongs to, so
-/// workers never leave their manager.
+/// descendants) sits in one group, so workers never leave their manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SessionSection {
-    /// Triage view: lineages the user pinned, in their order.
+    /// Lineages the user pinned, in their order.
     Pinned,
-    /// Waiting on an approval or an answer, finished a turn nobody has
-    /// opened since, or failed or cut off until somebody goes on with it.
-    NeedsYou,
-    /// Mid-turn, launching, or running background tasks.
-    Working,
-    /// Idle (seen), paused, or ended.
-    Inactive,
-    /// Triage view: every lineage not pinned or set aside, whatever it is
-    /// doing. Its rows' marks say what ([`super::mark::Mark`]); it has no
-    /// heading.
+    /// Every lineage not pinned or set aside, whatever it is doing. Its rows'
+    /// marks say what ([`super::mark::Mark`]); it has no heading.
     Open,
-    /// Triage view: set aside until a time, or until brought back.
+    /// Set aside until a time, or until brought back.
     Later,
-    /// Triage view: hidden without ending its agent.
+    /// Hidden without ending its agent.
     Done,
 }
 
 impl SessionSection {
-    /// `unseen`: [`unseen_since`] says so. It needs you once it is not busy
-    /// again; a background task still running does not hide a failure.
-    pub fn of(session: &impl Row, unseen: bool) -> Self {
-        let life = session.life();
-        let asks = !life.stopped() && life.pending();
-        if asks || unseen && left_over(session).is_some() {
-            Self::NeedsYou
-        } else if !life.stopped() && (life.working() || life.starting() || session.work().tasks) {
-            Self::Working
-        } else if unseen {
-            Self::NeedsYou
-        } else {
-            Self::Inactive
-        }
-    }
     /// Its id on the wire.
     pub fn id(self) -> &'static str {
         match self {
-            Self::NeedsYou => "needsYou",
-            Self::Working => "working",
-            Self::Inactive => "inactive",
             Self::Pinned => "pinned",
             Self::Open => "open",
             Self::Later => "later",
@@ -212,9 +202,6 @@ impl SessionSection {
     /// Its heading; empty for a section that has none.
     pub fn label(self) -> &'static str {
         match self {
-            Self::NeedsYou => "NEEDS YOU",
-            Self::Working => "WORKING",
-            Self::Inactive => "INACTIVE",
             Self::Pinned => "PINNED",
             Self::Open => "",
             Self::Later => "LATER",
@@ -251,49 +238,6 @@ pub fn event_at(session: &impl Row) -> Option<i64> {
         None => session_activity(session),
     });
     said.max(session.created())
-}
-
-/// [`session_tree`] split into [`SessionSection`]s. Lineages in Needs you and
-/// Working are newest made first; Inactive lineages are most recent activity
-/// (by any member) first. Children stay under their parent, newest made
-/// first. Ties and missing times keep the hub's order. Empty sections are
-/// left out.
-pub fn session_sections(
-    sessions: &[impl Row],
-    visible: &[usize],
-    unseen: impl Fn(usize) -> bool,
-) -> Vec<(SessionSection, Vec<(usize, usize)>)> {
-    let mut lineages = Vec::new();
-    for (root, rows) in lineages_of(sessions, visible) {
-        let section = rows
-            .iter()
-            .map(|&(ix, _)| SessionSection::of(&sessions[ix], unseen(ix)))
-            .min()
-            .unwrap_or(SessionSection::Inactive);
-        let created = session_created(&sessions[root]).unwrap_or(i64::MIN);
-        let activity = rows
-            .iter()
-            .filter_map(|&(ix, _)| session_activity(&sessions[ix]))
-            .max()
-            .unwrap_or(i64::MIN);
-        lineages.push((section, created, activity, rows));
-    }
-    lineages.sort_by_key(|(section, created, activity, _)| {
-        let key = if *section == SessionSection::Inactive {
-            *activity
-        } else {
-            *created
-        };
-        (*section, std::cmp::Reverse(key))
-    });
-    let mut out: Vec<(SessionSection, Vec<(usize, usize)>)> = Vec::new();
-    for (section, _, _, rows) in lineages {
-        match out.last_mut() {
-            Some((last, list)) if *last == section => list.extend(rows),
-            _ => out.push((section, rows)),
-        }
-    }
-    out
 }
 
 /// The visible sessions as lineages, in the hub's order of their roots:
@@ -343,7 +287,7 @@ fn lineages_of(sessions: &[impl Row], visible: &[usize]) -> Vec<(usize, Vec<(usi
     lineages
 }
 
-/// One lineage as the Triage view lists it.
+/// One lineage as the sidebar lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriageLineage {
     /// `(index, depth)`, root first.
@@ -357,7 +301,7 @@ pub struct TriageLineage {
     pub later: Option<Option<i64>>,
 }
 
-/// The Triage view's sections, top to bottom, each with its lineages:
+/// The sidebar's sections, top to bottom, each with its lineages:
 /// Pinned (in the user's order), Open (one list, whatever each is doing: the
 /// one something last happened on first), Later (soonest back first, "until I
 /// bring it back" last) and Done (most recently done first). A lineage stays
@@ -371,12 +315,6 @@ pub fn triage_sections(
     triage: &TriageSet,
     now: i64,
 ) -> Vec<(SessionSection, Vec<TriageLineage>)> {
-    const ORDER: [SessionSection; 4] = [
-        SessionSection::Pinned,
-        SessionSection::Open,
-        SessionSection::Later,
-        SessionSection::Done,
-    ];
     // (section, sort key, lineage); keys sort ascending, so a newest-first
     // key is negated (in i128, which holds -i64::MIN).
     let newest_first = |at: Option<i64>| -i128::from(at.unwrap_or(i64::MIN));
@@ -403,9 +341,9 @@ pub fn triage_sections(
             ),
             None => (SessionSection::Open, (newest_first(resurfaced), 0), None),
         };
-        let quiet = rows.iter().all(|&(ix, _)| {
-            SessionSection::of(&sessions[ix], unseen(ix)) == SessionSection::Inactive
-        });
+        let quiet = rows
+            .iter()
+            .all(|&(ix, _)| !needs_you(&sessions[ix], unseen(ix)) && !occupied(&sessions[ix]));
         lineages.push((
             section,
             key,
@@ -418,7 +356,7 @@ pub fn triage_sections(
         ));
     }
     // Stable: ties and missing times keep the hub's order.
-    lineages.sort_by_key(|(section, key, _)| (ORDER.iter().position(|s| s == section), *key));
+    lineages.sort_by_key(|(section, key, _)| (*section, *key));
     let mut out: Vec<(SessionSection, Vec<TriageLineage>)> = Vec::new();
     for (section, _, lineage) in lineages {
         match out.last_mut() {
@@ -429,7 +367,7 @@ pub fn triage_sections(
     out
 }
 
-/// Triage view: Done lists this many lineages at first.
+/// Done lists this many lineages at first.
 pub const DONE_PAGE: usize = 10;
 /// Each "Show more" lists this many more.
 pub const DONE_MORE: usize = 25;
@@ -441,11 +379,11 @@ pub const FIRST_TIDY_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The fewest such lineages that make the first tidy worth offering.
 pub const FIRST_TIDY_MIN: usize = 5;
 
-/// The roots the first tidy would move to Done: lineages the Triage view
+/// The roots the first tidy would move to Done: lineages the sidebar
 /// lists as open (not pinned, set aside or done) with no member working or
 /// needing the user, and nothing new on any for more than
 /// [`FIRST_TIDY_IDLE_MS`] before `now`. A lineage with no known time is not
-/// taken to be old. In the Triage view's order.
+/// taken to be old. In the sidebar's order.
 pub fn stale_idle_roots(sections: &[(SessionSection, Vec<TriageLineage>)], now: i64) -> Vec<usize> {
     sections
         .iter()

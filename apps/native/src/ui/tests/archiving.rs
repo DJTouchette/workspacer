@@ -424,22 +424,21 @@ fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     let _ = archive_effects(&mut commands);
-    // At work, it is listed first.
     let listed = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| this.visible_sessions(cx))
     };
-    click(&mut visual, "sidebar-archive-0");
+    click(&mut visual, "sidebar-archive-1");
     assert_eq!(listed(&visual), [0]);
     assert!(archive_effects(&mut commands).is_empty(), "not ended yet");
     click(&mut visual, "archive-undo-button-0");
-    assert_eq!(listed(&visual), [1, 0]);
+    assert_eq!(listed(&visual), [0, 1]);
     visual
         .executor()
         .advance_clock(std::time::Duration::from_secs(30));
     visual.run_until_parked();
     assert!(archive_effects(&mut commands).is_empty(), "never ended");
 
-    click(&mut visual, "sidebar-archive-0");
+    click(&mut visual, "sidebar-archive-1");
     visual
         .executor()
         .advance_clock(std::time::Duration::from_secs(7));

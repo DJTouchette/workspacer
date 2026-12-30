@@ -3,9 +3,7 @@
 //! opens the Lookout's Session or starts one.
 use super::*;
 use wks_native::{
-    requests::SessionsRequest,
-    sessions::lookout::LookoutState,
-    shell::navigation::{SessionSection, SidebarView},
+    requests::SessionsRequest, sessions::lookout::LookoutState, shell::navigation::SessionSection,
 };
 
 pub(super) fn status(
@@ -27,17 +25,11 @@ fn roster_with_lookout() -> View {
     view
 }
 
-fn live(
-    workspace: &Entity<Workspace>,
-    visual: &mut VisualTestContext,
-    view: View,
-    sidebar: SidebarView,
-) {
+fn live(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.settings_path = None;
-            this.settings.sidebar_view = sidebar;
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -88,13 +80,13 @@ fn selections(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String
 }
 
 #[gpui::test]
-fn the_row_shows_only_in_the_triage_view(cx: &mut TestAppContext) {
+fn the_row_sits_above_the_list(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = roster_with_lookout();
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert!(visual.debug_bounds("sidebar-lookout").is_some());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
@@ -104,13 +96,6 @@ fn the_row_shows_only_in_the_triage_view(cx: &mut TestAppContext) {
     let row = visual.debug_bounds("sidebar-lookout").unwrap();
     let first = visual.debug_bounds("sidebar-session-0").unwrap();
     assert!(row.bottom() <= first.top(), "{row:?} {first:?}");
-
-    // The Status view is unchanged: no row, and the Lookout's Session is
-    // listed like any other.
-    live(&workspace, &mut visual, view, SidebarView::Status);
-    workspace.read_with(&visual, |this, cx| assert!(!this.lookout_shown(cx)));
-    assert_eq!(summary(&workspace, &visual), None);
-    assert_eq!(listed_ids(&workspace, &visual), ["a", "b", "look"]);
 }
 
 #[gpui::test]
@@ -141,7 +126,7 @@ fn each_state_has_its_line_and_dot(cx: &mut TestAppContext) {
     ] {
         let mut view = roster_with_lookout();
         view.sessions.set_lookout(status(value));
-        live(&workspace, &mut visual, view, SidebarView::Triage);
+        live(&workspace, &mut visual, view);
         assert_eq!(summary(&workspace, &visual).as_deref(), Some(line));
         let dot: &'static str =
             Box::leak(format!("sidebar-lookout-dot-{state:?}").into_boxed_str());
@@ -162,7 +147,7 @@ fn a_hub_without_the_lookout_shows_no_row(cx: &mut TestAppContext) {
         value: Arc::new(serde_json::Value::Null),
         error: Some("Unknown method: lookout.status".into()),
     });
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert!(visual.debug_bounds("sidebar-lookout").is_none());
     assert_eq!(summary(&workspace, &visual), None);
     assert_eq!(listed_ids(&workspace, &visual), ["a", "b"]);
@@ -178,7 +163,7 @@ fn a_hub_without_the_lookout_shows_no_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_lookouts_own_session_is_not_listed_twice_in_the_triage_view(cx: &mut TestAppContext) {
+fn the_lookouts_own_session_is_not_listed_twice(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = roster_with_lookout();
     // Pinned, even: the row above stands for it.
@@ -191,7 +176,7 @@ fn the_lookouts_own_session_is_not_listed_twice_in_the_triage_view(cx: &mut Test
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(listed_ids(&workspace, &visual), ["b", "a"]);
     workspace.read_with(&visual, |this, cx| {
         let sections: Vec<_> = this
@@ -207,7 +192,7 @@ fn the_lookouts_own_session_is_not_listed_twice_in_the_triage_view(cx: &mut Test
     // A row the status names, without the row's own mark, is hidden too.
     let roster = Arc::make_mut(&mut view.sessions.roster);
     roster.last_mut().unwrap().lookout = false;
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(listed_ids(&workspace, &visual), ["b", "a"]);
 }
 
@@ -218,7 +203,7 @@ fn clicking_a_running_lookout_opens_its_session(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "noticing", "unread": 1}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let _ = effects(&mut commands);
     click(&mut visual, "sidebar-lookout");
     assert_eq!(selections(&mut commands), ["look"]);
@@ -230,7 +215,7 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
     let mut view = state("a");
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     click(&mut visual, "sidebar-lookout");
     let sent = lookout_requests(&mut commands);
@@ -260,7 +245,7 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
         error: None,
     };
     view.put_request(open(5, true, serde_json::Value::Null));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(summary(&workspace, &visual).as_deref(), Some("Starting…"));
     click(&mut visual, "sidebar-lookout");
     assert!(lookout_requests(&mut commands).is_empty());
@@ -272,7 +257,7 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
         false,
         serde_json::json!({"sessionId": "look", "started": true}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(summary(&workspace, &visual).as_deref(), Some("Starting…"));
     assert!(selections(&mut commands).is_empty());
 
@@ -286,13 +271,13 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(selections(&mut commands), ["look"]);
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Nothing needs you")
     );
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert!(selections(&mut commands).is_empty());
 }
 
@@ -302,7 +287,7 @@ fn a_failed_start_is_said_in_the_notice(cx: &mut TestAppContext) {
     let mut view = state("a");
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     view.put_request(RequestState {
         number: 2,
         request: SessionsRequest::OpenLookout {
@@ -315,7 +300,7 @@ fn a_failed_start_is_said_in_the_notice(cx: &mut TestAppContext) {
         value: Arc::new(serde_json::Value::Null),
         error: Some("no provider can run the assistant".into()),
     });
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.extras.notice,
@@ -335,7 +320,7 @@ fn a_changed_event_updates_the_row(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Nothing needs you")
@@ -345,7 +330,7 @@ fn a_changed_event_updates_the_row(cx: &mut TestAppContext) {
         "sessionId": "look", "state": "noticing", "unread": 7,
         "counts": {"needsYou": 0, "working": 2},
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Nothing needs you")
@@ -369,7 +354,7 @@ fn the_collapsed_rail_shows_the_lookout_dot_with_its_line(cx: &mut TestAppContex
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "needsYou", "counts": {"needsYou": 1}}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             this.sidebar_collapsed = true;
@@ -384,9 +369,6 @@ fn the_collapsed_rail_shows_the_lookout_dot_with_its_line(cx: &mut TestAppContex
     let _ = effects(&mut commands);
     click(&mut visual, "sidebar-lookout-rail");
     assert_eq!(selections(&mut commands), ["look"]);
-    // Not in the Status view.
-    live(&workspace, &mut visual, view, SidebarView::Status);
-    workspace.read_with(&visual, |this, cx| assert!(!this.lookout_shown(cx)));
 }
 
 #[gpui::test]
@@ -415,7 +397,7 @@ fn the_rows_menu_closes_a_recorded_lookout(cx: &mut TestAppContext) {
     let mut view = state("a");
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     right_click(&mut visual);
     workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_none()));
     redraw(&mut visual);
@@ -425,7 +407,7 @@ fn the_rows_menu_closes_a_recorded_lookout(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let _ = effects(&mut commands);
     right_click(&mut visual);
     assert!(visual.debug_bounds("lookout-menu").is_some());
@@ -467,7 +449,7 @@ fn start_and_answer(
     let mut view = state("a");
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(workspace, visual, view.clone(), SidebarView::Triage);
+    live(workspace, visual, view.clone());
     let _ = effects(commands);
     click(visual, "sidebar-lookout");
     assert_eq!(lookout_requests(commands).len(), 1);
@@ -475,7 +457,7 @@ fn start_and_answer(
         5,
         serde_json::json!({"sessionId": "look", "started": true}),
     ));
-    live(workspace, visual, view.clone(), SidebarView::Triage);
+    live(workspace, visual, view.clone());
     assert_eq!(summary(workspace, visual).as_deref(), Some("Starting…"));
     view
 }
@@ -515,7 +497,7 @@ fn a_linked_machines_lookout_and_old_lookouts_stay_listed(cx: &mut TestAppContex
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let mut listed = listed_ids(&workspace, &visual);
     listed.sort();
     assert_eq!(listed, ["a", "b", "hub:laptop/look", "old-look"]);
@@ -524,7 +506,7 @@ fn a_linked_machines_lookout_and_old_lookouts_stay_listed(cx: &mut TestAppContex
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "off"}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let mut listed = listed_ids(&workspace, &visual);
     listed.sort();
     assert_eq!(listed, ["a", "b", "hub:laptop/look", "look", "old-look"]);
@@ -543,7 +525,7 @@ fn clicking_a_recorded_lookout_whose_session_ended_asks_the_hub_to_open_it(
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     click(&mut visual, "sidebar-lookout");
     let sent = effects(&mut commands);
@@ -565,13 +547,13 @@ fn clicking_a_recorded_lookout_whose_session_ended_asks_the_hub_to_open_it(
         4,
         serde_json::json!({"sessionId": "look", "started": false}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert!(selections(&mut commands).is_empty());
     Arc::make_mut(&mut view.sessions.roster)
         .last_mut()
         .unwrap()
         .mode = Some("input".into());
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(selections(&mut commands), ["look"]);
 }
 
@@ -590,7 +572,7 @@ fn a_lookout_paused_by_the_idle_shutdown_opens_as_it_is(cx: &mut TestAppContext)
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     click(&mut visual, "sidebar-lookout");
     assert_eq!(lookout_requests(&mut commands).len(), 1);
@@ -598,7 +580,7 @@ fn a_lookout_paused_by_the_idle_shutdown_opens_as_it_is(cx: &mut TestAppContext)
         4,
         serde_json::json!({"sessionId": "look", "started": false}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(selections(&mut commands), ["look"]);
 }
 
@@ -618,7 +600,7 @@ fn the_lookouts_own_question_needs_your_answer_and_next_attention_reaches_it(
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "noticing", "unread": 3}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Needs your answer")
@@ -646,7 +628,7 @@ fn the_lookouts_own_question_needs_your_answer_and_next_attention_reaches_it(
             intent,
             payload,
         });
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(selections(&mut commands), ["look"]);
     workspace.read_with(&visual, |this, _| {
         assert!(this.ui_bus.notice.is_empty(), "{}", this.ui_bus.notice)
@@ -664,7 +646,7 @@ fn the_row_shows_its_own_sessions_work_and_an_unseen_reply(cx: &mut TestAppConte
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert!(visual.debug_bounds("sidebar-lookout-working").is_some());
     assert!(visual.debug_bounds("sidebar-lookout-unseen").is_none());
 
@@ -679,7 +661,7 @@ fn the_row_shows_its_own_sessions_work_and_an_unseen_reply(cx: &mut TestAppConte
         )
         .unwrap(),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert!(visual.debug_bounds("sidebar-lookout-unseen").is_some());
     workspace.read_with(&visual, |this, _| {
         assert!(
@@ -712,18 +694,13 @@ fn a_start_is_given_up_when_another_lookout_is_recorded(cx: &mut TestAppContext)
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "other", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Nothing needs you")
     );
     // Its row arriving later opens nothing.
-    live(
-        &workspace,
-        &mut visual,
-        with_live_lookout(view),
-        SidebarView::Triage,
-    );
+    live(&workspace, &mut visual, with_live_lookout(view));
     assert!(selections(&mut commands).is_empty());
 }
 
@@ -734,11 +711,11 @@ fn a_start_is_given_up_when_it_goes_off_again(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(summary(&workspace, &visual).as_deref(), Some("Starting…"));
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Off — click to start")
@@ -751,7 +728,7 @@ fn a_start_is_not_awaited_on_the_next_connection(cx: &mut TestAppContext) {
     let mut view = start_and_answer(&workspace, &mut visual, &mut commands);
     // Reconnected (without this window seeing the disconnect).
     view.shell.connection += 1;
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Off — click to start")
@@ -759,12 +736,7 @@ fn a_start_is_not_awaited_on_the_next_connection(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(
-        &workspace,
-        &mut visual,
-        with_live_lookout(view),
-        SidebarView::Triage,
-    );
+    live(&workspace, &mut visual, with_live_lookout(view));
     assert!(selections(&mut commands).is_empty());
 }
 
@@ -777,12 +749,7 @@ fn a_slow_start_does_not_take_the_user_away_from_where_they_went(cx: &mut TestAp
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(
-        &workspace,
-        &mut visual,
-        with_live_lookout(view),
-        SidebarView::Triage,
-    );
+    live(&workspace, &mut visual, with_live_lookout(view));
     assert!(selections(&mut commands).is_empty());
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
@@ -797,10 +764,10 @@ fn the_row_is_the_first_keyboard_stop_of_the_triage_list(cx: &mut TestAppContext
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let first = listed_ids(&workspace, &visual)[0].clone();
     view.sessions.selected = Some(first.as_str().into());
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     let step = |visual: &mut VisualTestContext, by: isize| {
         visual.update(|_, cx| workspace.update(cx, |this, cx| this.move_selection(by, cx)));
@@ -811,13 +778,13 @@ fn the_row_is_the_first_keyboard_stop_of_the_triage_list(cx: &mut TestAppContext
     assert_eq!(selections(&mut commands), ["look"]);
     // ↓ from the Lookout reaches the first row.
     view.sessions.selected = Some("look".into());
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     step(&mut visual, 1);
     assert_eq!(selections(&mut commands), std::slice::from_ref(&first));
     // Home goes to it; End to the last row.
     view.sessions.selected = Some(first.as_str().into());
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     visual.update(|_, cx| workspace.update(cx, |this, cx| this.edge(false, cx)));
     visual.run_until_parked();
@@ -826,12 +793,6 @@ fn the_row_is_the_first_keyboard_stop_of_the_triage_list(cx: &mut TestAppContext
     visual.run_until_parked();
     let last = listed_ids(&workspace, &visual).last().unwrap().clone();
     assert_eq!(selections(&mut commands), [last]);
-    // The Status view has no such stop.
-    live(&workspace, &mut visual, view, SidebarView::Status);
-    let _ = effects(&mut commands);
-    visual.update(|_, cx| workspace.update(cx, |this, cx| this.edge(false, cx)));
-    visual.run_until_parked();
-    assert_eq!(selections(&mut commands), ["a"]);
 }
 
 #[gpui::test]
@@ -840,10 +801,10 @@ fn the_keyboard_skips_an_off_lookout_instead_of_starting_one(cx: &mut TestAppCon
     let mut view = roster_with_lookout();
     view.sessions
         .set_lookout(status(serde_json::json!({"state": "off"})));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let listed = listed_ids(&workspace, &visual);
     view.sessions.selected = Some(listed[0].as_str().into());
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let _ = effects(&mut commands);
     // ↑ from the first row wraps to the last row; Home stays on the list.
     visual.update(|_, cx| workspace.update(cx, |this, cx| this.move_selection(-1, cx)));
@@ -880,7 +841,7 @@ fn a_search_shows_the_row_only_when_it_matches_and_filters_hide_it(cx: &mut Test
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let search = |visual: &mut VisualTestContext, text: &'static str| {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
@@ -917,7 +878,7 @@ fn a_failed_close_is_said_in_the_notice_and_a_hidden_row_drops_its_menu(cx: &mut
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     view.put_request(RequestState {
         number: 2,
         request: SessionsRequest::CloseLookout.into(),
@@ -925,7 +886,7 @@ fn a_failed_close_is_said_in_the_notice_and_a_hidden_row_drops_its_menu(cx: &mut
         value: Arc::new(serde_json::Value::Null),
         error: Some("the hub is busy".into()),
     });
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         notice(&workspace, &visual),
         "Could not close Juno: the hub is busy"
@@ -938,7 +899,8 @@ fn a_failed_close_is_said_in_the_notice_and_a_hidden_row_drops_its_menu(cx: &mut
         })
     });
     workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_some()));
-    live(&workspace, &mut visual, view, SidebarView::Status);
+    view.shell.connected = false;
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_none()));
 }
 
@@ -949,7 +911,7 @@ fn a_custom_name_is_what_the_row_rail_menu_and_notices_say(cx: &mut TestAppConte
     view.sessions.set_lookout(status(serde_json::json!({
         "sessionId": "look", "state": "noticing", "unread": 3, "name": "Iris",
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert!(visual.debug_bounds("sidebar-lookout-name").is_some());
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.assistant_name(), "Iris");
@@ -966,7 +928,7 @@ fn a_custom_name_is_what_the_row_rail_menu_and_notices_say(cx: &mut TestAppConte
         value: Arc::new(serde_json::Value::Null),
         error: Some("the hub is busy".into()),
     });
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(
         notice(&workspace, &visual),
         "Could not close Iris: the hub is busy"
@@ -975,7 +937,7 @@ fn a_custom_name_is_what_the_row_rail_menu_and_notices_say(cx: &mut TestAppConte
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look", "state": "noticing", "unread": 3, "name": "Ada",
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.assistant_name(), "Ada");
         assert_eq!(this.lookout_close_label(), "Close Ada");
@@ -994,7 +956,7 @@ fn a_status_without_a_name_reads_as_juno(cx: &mut TestAppContext) {
     ] {
         let mut view = roster_with_lookout();
         view.sessions.set_lookout(status(value));
-        live(&workspace, &mut visual, view, SidebarView::Triage);
+        live(&workspace, &mut visual, view);
         workspace.read_with(&visual, |this, _| {
             assert_eq!(this.assistant_name(), "Juno");
             assert_eq!(
@@ -1013,7 +975,7 @@ fn a_search_finds_the_row_by_its_name_or_by_lookout(cx: &mut TestAppContext) {
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris Two"}),
     ));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     let search = |visual: &mut VisualTestContext, text: &'static str| {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
@@ -1099,18 +1061,18 @@ fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look", "state": "noticing", "unread": 1, "name": "Iris",
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(typed(&visual), "  Ada   Byron ");
     // ...and the hub's new name replaces it.
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look", "state": "noticing", "unread": 1, "name": "Ada Byron",
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(typed(&visual), "Ada Byron");
 
     // A hub without the Lookout: the field cannot save.
     view.sessions.set_lookout(None);
-    live(&workspace, &mut visual, view, SidebarView::Status);
+    live(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| assert!(!this.assistant_name_writable()));
     let _ = effects(&mut commands);
     visual.update(|_, cx| workspace.update(cx, |this, cx| this.save_assistant_name(cx)));
@@ -1234,7 +1196,7 @@ fn the_rows_menu_starts_a_fresh_conversation_and_follows_it(cx: &mut TestAppCont
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     right_click_lookout(&mut visual);
     assert!(visual.debug_bounds("lookout-menu-fresh").is_some());
@@ -1271,7 +1233,7 @@ fn the_rows_menu_starts_a_fresh_conversation_and_follows_it(cx: &mut TestAppCont
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look-2", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert!(selections(&mut commands).is_empty(), "not live yet");
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "look-2".into(),
@@ -1279,9 +1241,9 @@ fn the_rows_menu_starts_a_fresh_conversation_and_follows_it(cx: &mut TestAppCont
         mode: Some("input".into()),
         ..Default::default()
     });
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(selections(&mut commands), ["look-2"]);
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert!(selections(&mut commands).is_empty(), "opened once");
 }
 
@@ -1296,7 +1258,7 @@ fn a_conversation_the_hub_replaced_is_followed_from_the_old_one(cx: &mut TestApp
     view.sessions.set_lookout(status(
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     let _ = effects(&mut commands);
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "look-2".into(),
@@ -1307,14 +1269,14 @@ fn a_conversation_the_hub_replaced_is_followed_from_the_old_one(cx: &mut TestApp
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look-2", "state": "idle",
     })));
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     assert_eq!(selections(&mut commands), ["look-2"]);
     view.sessions.selected = Some("look-2".into());
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
 
     // Somewhere else: a replacement does not take the user away.
     view.sessions.selected = Some("b".into());
-    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    live(&workspace, &mut visual, view.clone());
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "look-3".into(),
         lookout: true,
@@ -1324,7 +1286,7 @@ fn a_conversation_the_hub_replaced_is_followed_from_the_old_one(cx: &mut TestApp
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look-3", "state": "idle",
     })));
-    live(&workspace, &mut visual, view, SidebarView::Triage);
+    live(&workspace, &mut visual, view);
     assert!(selections(&mut commands).is_empty());
 }
 
