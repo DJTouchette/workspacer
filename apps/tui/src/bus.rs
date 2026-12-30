@@ -967,12 +967,12 @@ fn says_no_commit(error: &str) -> bool {
 
 /// The setup command that failed and what it printed. The hub says "command
 /// failed" of one that printed nothing.
-fn setup_failure(failed: &Value) -> String {
+pub fn setup_failure(failed: &Value) -> String {
     let error = failed["error"].as_str().unwrap_or("command failed").trim();
     match failed["command"].as_str().map(str::trim) {
         Some(command) if !command.is_empty() => {
-            // Short enough for the reason to fit behind it at 80 columns.
-            let command = crate::types::truncate(command, 20);
+            // Short enough for the reason to begin before 80 columns end.
+            let command = crate::types::truncate(command, 16);
             match error {
                 "command failed" => format!("`{command}`"),
                 _ => format!("`{command}`: {error}"),
@@ -1021,9 +1021,7 @@ impl Launched {
             Some(Worktree {
                 branch,
                 setup_failed: Some(error),
-            }) => AppMsg::Notice(format!(
-                "Worktree setup failed: {error} · {said} on branch {branch}"
-            )),
+            }) => AppMsg::Notice(format!("Setup failed: {error} · {said} on branch {branch}")),
         }
     }
 }
@@ -1763,7 +1761,7 @@ mod tests {
             ),
             (
                 json!({"command": "npm ci --ignore-scripts", "error": "no lockfile"}),
-                "`npm ci --ignore-scr…`: no lockfile",
+                "`npm ci --ignore…`: no lockfile",
             ),
             (json!({"error": "no lockfile"}), "no lockfile"),
             (json!({}), "command failed"),
@@ -1841,8 +1839,7 @@ mod tests {
             said(&managed().await.unwrap()),
             (
                 "notice",
-                "Worktree setup failed: `npm ci`: no lockfile · Spawned agent on branch wks/fix"
-                    .into()
+                "Setup failed: `npm ci`: no lockfile · Spawned agent on branch wks/fix".into()
             )
         );
         let (_, params) = next_call(&mut rx).await;
