@@ -1,1 +1,0 @@
-- Continuing a session on another machine: a move that is being cancelled no longer offers Continue, and "Cancel the move" no longer appears where another button just was. A project that has nothing to do with the session is refused before the agent writes its notes. The switch for full access is always in sight, and the dialog shows when there is more to scroll to.

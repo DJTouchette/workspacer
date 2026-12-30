@@ -1,1 +1,0 @@
-- Keys no longer answer, type or send in a chat you can't see: one behind Usage, a diagnosis, the question before closing, or the background tasks or browser of a narrow window. Escape now closes a diagnosis and those background tasks.

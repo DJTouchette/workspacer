@@ -1,1 +1,0 @@
-- On the phone, a turn's changes say when code it pulled was left out of them.
