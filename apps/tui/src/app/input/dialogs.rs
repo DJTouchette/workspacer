@@ -241,7 +241,10 @@ impl App {
             return;
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('t') {
+            if key.code == KeyCode::Char('u') {
+                form.cwd.clear();
+                form.completions.clear();
+            } else if key.code == KeyCode::Char('t') {
                 if self.bus.is_some() {
                     form.worktree = !form.worktree;
                 } else {
