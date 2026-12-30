@@ -8,6 +8,11 @@ from the native app. A pull request
 linked to a session is read, watched and answered from that session's Pull
 request page.
 
+A phone paired with Full control does most of this too: its Settings →
+**Pull requests** has the same two lists, and a pull request's page has its
+changes, **Your review** and **Merge**. Comments on lines and **Review with an
+agent** are in the app only.
+
 ## Set up GitLab or Gitea
 
 In the native app, open Settings → Integrations and fill in **GitLab** or
@@ -93,8 +98,9 @@ request for changes, and your text. It names the commit you are reviewing.
 - A review is sent once. If the provider's answer does not arrive, the app
   says the review *may* have been posted, and asks the hub or you before you
   can submit it again. Your text stays in the box.
-- Only the hub's owner can submit a review. Agents, plugins, jobs and other
-  devices you gave a token cannot.
+- Only you can submit a review: in the app, or on a phone you paired with Full
+  control. Agents, plugins, jobs, linked hubs and other devices you gave a
+  token cannot.
 
 ### Comments on lines
 
@@ -146,8 +152,9 @@ As with a review, nothing is sent when new commits arrived since the page was
 read, or when the pull request goes into another branch by now. Each press is
 sent once, and an answer that never came is said to be uncertain. A rule of the
 target branch that is not met stops the merge from here, also when you are an
-administrator who could get past it there. Only the hub's owner can do any
-of this: no agent, plugin, job or other device.
+administrator who could get past it there. Only you can do any of
+this, in the app or on a phone you paired with Full control: no agent, plugin,
+job or other device.
 
 ## Failed checks
 

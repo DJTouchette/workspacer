@@ -40,8 +40,9 @@ pub struct Caller {
     /// `authenticated_host` here too; a catalog-scope relay still never
     /// passes on owner trust (see [`Caller::keeps_host_trusted_config`]).
     pub relay_scope: Option<crate::provider_relay::Scope>,
-    /// The name of the paired device calling, when the owner lets it decide
-    /// what this method decides ([`crate::auth::decision_right`]). The broker
+    /// The name of the paired device calling, when it may decide what this
+    /// method decides: by a right the owner gave it
+    /// ([`crate::auth::decision_right`]), or a pull request by its Full control. The broker
     /// reads the device's record for each call that asks, so a right taken
     /// away or a device unpaired counts at once.
     pub decider: Option<String>,
