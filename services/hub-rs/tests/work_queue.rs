@@ -366,7 +366,9 @@ async fn two_hubs() -> TwoHubs {
     two_hubs_advertising(None).await
 }
 /// `two_hubs`, with the remote answering `fleet.dispatchCapabilities` with
-/// these directory choices (a hub without an execution host has none).
+/// these directory choices (a hub without an execution host has none). Then
+/// "ops" takes no work: it is the same hub as "box", so with both open their
+/// load at two moments would decide which one `any` picks.
 async fn two_hubs_advertising(cwds: Option<Value>) -> TwoHubs {
     use workspacer_hub::{
         auth::{self, Scope},
@@ -381,6 +383,7 @@ async fn two_hubs_advertising(cwds: Option<Value>) -> TwoHubs {
     options.scoped_tokens = Some(tokens);
     std::fs::create_dir(dir.path().join("remote")).unwrap();
     options.work_queue_file = Some(dir.path().join("remote/queue.json"));
+    let ops_takes_work = cwds.is_none();
     if let Some(cwds) = cwds {
         options = options.handler("fleet.dispatchCapabilities", move |_, _| {
             let cwds = cwds.clone();
@@ -410,7 +413,7 @@ async fn two_hubs_advertising(cwds: Option<Value>) -> TwoHubs {
     options.work_queue_file = Some(dir.path().join("local/queue.json"));
     options.federation_peers = vec![
         peer("box", "remote-host-token", true),
-        peer("ops", &operator.token, true),
+        peer("ops", &operator.token, ops_takes_work),
         peer("quiet", "remote-host-token", false),
     ];
     let local = Hub::start(options).unwrap();
