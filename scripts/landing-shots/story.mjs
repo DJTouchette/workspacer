@@ -50,7 +50,7 @@ const CLAUDE = 'sonnet', CODEX = 'gpt-5.6-codex';
 /** What the app calls those models; the phone page is told by the hub. */
 export const MODEL_NAMES = { [CLAUDE]: 'Sonnet', [CODEX]: 'GPT-5.6 Codex' };
 
-/** `row` is laid over the session's row; `view` is the sidebar a client opened on this session gets. */
+/** `row` is laid over the session's row. */
 export const SESSIONS = [
   { id: 's-upload', title: 'Fix uploads after sleep',
     row: { cwd: UPLOADER, model: CLAUDE, mode: 'approval', ambientState: 'waiting_approval', pendingRequestId: 'a1',
@@ -102,7 +102,7 @@ export const SESSIONS = [
   { id: 's-deps', title: 'Update dependencies', row: { cwd: UPLOADER, model: CLAUDE },
     items: talk((now - at(7)) / MIN, you('Update what is safe to update.'), says('Eleven updated, two held back. The notes say why.', { after: 540 })) },
 
-  { id: 'juno', title: 'Juno', view: 'triage', row: { lookout: true, label: 'Juno', model: CLAUDE, cwd: '/home/dev/.workspacer/lookout' },
+  { id: 'juno', title: 'Juno', row: { lookout: true, label: 'Juno', model: CLAUDE, cwd: '/home/dev/.workspacer/lookout' },
     items: talk(4, you('How is the upload fix going? Anything else that needs me?'),
       says('The fix works, and Codex reviewed it. Two agents wait for you:\n\n- **Fix uploads after sleep** wants to run the full test suite\n- **Billing export to CSV** asks how refunds should show\n\n**Faster search on long lists** is finished: the pull request is fixed, and Sam has an answer. Three agents are still working, and nothing is stuck.', { after: 9 })) },
 ];

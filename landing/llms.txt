@@ -7,7 +7,7 @@
 - [Docs](docs.html): how to use Workspacer, one section per topic.
 - [Overview](docs.html#overview) and [getting started](docs.html#getting-started): sessions, hubs and projects; the downloads for each system, first session, closing, updates.
 - [Running agents](docs.html#agents-and-providers): New session, models, access modes, worktrees, [adding ACP agents](docs.html#acp), paused sessions.
-- [The sidebar](docs.html#sidebar): the Status and Triage views, setting work aside, search.
+- [The sidebar](docs.html#sidebar): one list with a mark on each session, pins, setting work aside, search.
 - [The conversation](docs.html#conversation) and [approvals, questions and plans](docs.html#approvals): steering, queueing, commands, the cards an agent waits on.
 - [Undoing a turn](docs.html#undo): what each provider can take back. [Switching to another provider](docs.html#switching): in the same conversation or as a new session, from a summary.
 - [Agents that start agents](docs.html#spawning): the `spawn-agent` skill, child sessions, wakes, other skills.
