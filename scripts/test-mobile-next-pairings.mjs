@@ -122,9 +122,9 @@ function fakeBus({ source, scope, methods }) {
       case 'git.unstage': return staging(p, false);
       case 'git.commit': asShown(p, 'committed'); code.head = 'b'.repeat(40); code.files = code.files.filter((f) => f.unstaged !== ' '); if (code.upstream) code.ahead++; return { ok: true };
       case 'git.push': asShown(p, 'pushed'); code.ahead = 0; if (code.upstream) return { ok: true }; code.upstream = 'origin/' + code.branch; return { ok: true, tracking: code.upstream };
-      case 'git.pull': code.behind = 0; return { ok: true };
+      case 'git.pull': code.behind = 0; code.head = 'e'.repeat(40); code.commits = 4; return { ok: true };
       case 'git.status': if (p.cwd === '/w/code') return { ...JSON.parse(JSON.stringify(code)), root: '/w/code' }; return { branch: 'fix/retry', root: '/w/app', files: [] };
-      case 'git.branchChanges': return { root: '/w/app', branch: p.cwd === '/w/code' ? code.branch : 'fix/retry', head: p.cwd === '/w/code' ? code.head : 'h', base: { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 },
+      case 'git.branchChanges': return { root: '/w/app', branch: p.cwd === '/w/code' ? code.branch : 'fix/retry', head: p.cwd === '/w/code' ? code.head : 'h', base: { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: p.cwd === '/w/code' && code.commits || 1 },
         bases: [{ name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 }], truncated: false, problem: null,
         files: [{ path: 'limits.toml', status: 'M', added: 1, deleted: 1 }, { path: 'src/retry.js', status: 'M', added: 1, deleted: 1 }] };
       case 'git.branchDiff': return { diff: patch(p.path, 'on the branch') };
@@ -366,6 +366,13 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     say((await it.calls('git.push')).length === before && await it.has('[data-again]') && !await it.has('[data-push]'), 'a branch that moved is looked at again', await it.text('[data-actions]'));
     await it.tap('[data-again]'); await page.waitForSelector('.sheet [data-push]');
     say(/Push ↑3/.test(await it.text('[data-push]')), 'and then pushed', await it.text('.sheet'));
+    await it.tap('.sheet [data-close]');
+    // Its own pull is no news: the sheet counts again by itself.
+    await page.evaluate(() => Object.assign(window.__code, { ahead: 0, behind: 3 }));
+    await it.tap('[data-island]'); await it.tap('.qa [data-changes]'); await page.waitForSelector('.sheet [data-pull]');
+    await it.tap('[data-pull]'); await sleep(400);
+    say((await it.calls('git.pull')).length === 1 && /· 4 commits/.test(await it.text('.sheet')) && /Pulled\./.test(await it.text('[data-actions]')) && !await it.has('[data-again]') && !await it.has('[data-pull]'), 'after a pull the branch is counted again', await it.text('.sheet'));
+    await it.shot('commit-pulled');
     await it.tap('.sheet [data-close]');
     await it.quiet('committing');
   }

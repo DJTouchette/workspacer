@@ -109,6 +109,11 @@ hub ignores the fields and no hub knows which files the phone listed. A file sta
 with other contents is not noticed, there or on the desktop. An empty `head` is refused:
 as a push's source it would delete the remote branch.
 
+The hub's summary for a refused push ("the remote has changes this branch does not have")
+is put on every "rejected", a protected branch's or a hook's too. `/m-next` believes it only
+with `non-fast-forward` or `fetch first` on Git's own `! [rejected]` line, and then asks the server again
+(`git.fetch` with `refresh`: without it the hub answers from its last fetch).
+
 ## Branch review (Rust hub and native app)
 
 `git.branchChanges` and `git.branchDiff`
