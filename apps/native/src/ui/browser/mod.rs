@@ -253,8 +253,9 @@ impl Workspace {
                 chat.ask_for_browser(cx);
             } else {
                 chat.show_browser(window, cx);
-                // Unsaved edits may have kept the place.
-                if !chat.browser_on_screen(&id, cx) {
+                // Unsaved edits kept the place. (Not whether the pane is on
+                // screen: a split's chats are only once it is drawn again.)
+                if chat.viewer_in_slot() {
                     return;
                 }
             }

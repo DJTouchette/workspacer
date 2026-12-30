@@ -414,9 +414,22 @@ fn a_page_opens_beside_its_own_chat_of_a_split(cx: &mut TestAppContext) {
     let showing = |f: &Fixture, chat: &Entity<Workspace>| {
         chat.read_with(&f.visual, |this, _| this.browser_showing())
     };
+    // From a page over the split, as Running servers is: b's own connection
+    // is told, though b is not on screen yet.
+    let (controller, mut told_b, _views) = wks_native::controller::Controller::test_channels();
+    b.update(&mut f.visual, |this, _| this.controller = controller);
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.show_screen(Screen::Servers, win, cx)));
+    f.settle();
     open(&mut f, "b");
     assert_eq!(f.split().unwrap().active(), Some("b"));
     assert!(showing(&f, &b) && !showing(&f, &window));
+    use wks_native::browser::Command as B;
+    let sent = effects(&mut told_b);
+    assert!(
+        { sent.iter() }
+            .any(|c| matches!(c, Command::Browser(B::Navigate { session, .. }) if session == "b"))
+    );
     open(&mut f, "d");
     f.show_view(&window, four("d"));
     assert!(showing(&f, &window) && !showing(&f, &b));
