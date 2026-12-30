@@ -244,6 +244,9 @@ impl Workspace {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
+        let over = machine
+            .over_line()
+            .map(|line| caption(line).debug_selector(|| "overload-note-over".into()));
         let note = machine
             .elsewhere_line()
             .or_else(|| machine.together_line())
@@ -293,7 +296,7 @@ impl Workspace {
             return Some(card);
         }
         Some(
-            card.children(note.map(caption)).child(
+            card.children(over.or_else(|| note.map(caption))).child(
                 div()
                     .flex()
                     .flex_wrap()

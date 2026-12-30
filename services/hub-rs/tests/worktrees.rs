@@ -64,6 +64,10 @@ async fn setup_timeout_kills_the_process_group_and_skips_successors() {
             .contains("timed out"),
         "{report}"
     );
+    assert!(
+        report["failed"].get("exitCode").is_none(),
+        "it never exited"
+    );
     assert_eq!(report["skipped"], json!([skipped]));
     assert!(!dir.path().join("skipped").exists());
     tokio::time::sleep(Duration::from_millis(settle)).await;
@@ -112,6 +116,7 @@ async fn actual_allocation_reservation_setup_and_dependency_links() {
         created.result
     );
     assert_eq!(created.result["setup"]["failed"]["command"], fail);
+    assert_eq!(created.result["setup"]["failed"]["exitCode"], 7);
     let cwd = std::path::PathBuf::from(created.result["path"].as_str().unwrap());
     assert!(
         cwd.join("apps/deep/source/node_modules/dependency.js")
