@@ -1041,6 +1041,7 @@ impl Fixture {
             ("tickets", "notifyAgent"),
             ("tickets", "gitlab"),
             ("tickets", "gitea"),
+            ("tickets", "github"),
             ("gitServers", "gitlab"),
             ("gitServers", "gitea"),
             ("sessions", "idleShutdownMinutes"),
