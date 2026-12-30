@@ -21,6 +21,7 @@ fn source(ticket: &Value) -> (&str, &str) {
     match ticket["provider"].as_str() {
         Some("gitlab") => ("gitlab", "GitLab"),
         Some("gitea") => ("gitea", "Gitea"),
+        Some("github") => ("github", "GitHub"),
         _ => ("jira", "Jira"),
     }
 }

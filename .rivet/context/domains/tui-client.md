@@ -86,6 +86,20 @@ together and drawn at most 30 times a second, but keys, resizes and terminal
 output soon after a key (its echo) are drawn at once. Base64 PTY payloads from direct
 SSE and bus topics decode independently into the same terminal emulator.
 
+## Alerts
+
+`alerts.rs` decides which change of a row is news, with the same rules as native's
+`attention_transition` plus the kernel's `delegated`; `App::alert_changes` runs it
+in `fold_fleet` over the list before and after, so a row seen for the first time
+(start, reconnect with an empty list) never alerts. It queues a `Ring` in
+`App::rings`, which only `event_loop::run` hands to the terminal, after a draw:
+nothing else may write to stdout while ratatui owns it. Whether the user is there
+is `Presence`: the terminal's focus events, assumed focused until the first one,
+or under tmux and screen (which pass none on by default) a key in the last minute. The
+header shows `App::alerted` under any live toast, so an alert never hides an
+error that is said once. Session names and questions are agent-written, so all text for an
+escape sequence goes through `alerts::plain`.
+
 ## Driving agents and federation
 
 Keep each `Driver` verb, direct REST method and corresponding hub capability
@@ -94,6 +108,11 @@ preserves queued/applied outcomes. Legacy PTY responses requiring slash commands
 become upgrade-required errors; do not restore an untracked client-side `/model`
 write. New Claude launches carry the TUI's configured transport explicitly.
 Provider permission choices are launch configuration, not Workspacer tool grants.
+
+The spawn form's worktree choice is `Driver::worktree`: it sends `worktree` with
+`requireWorktree`, so the hub refuses rather than falling back to the project's
+folder, and an older hub that fell back anyway has its agent stopped
+(`Driver::got_worktree`), as the CLI does. The base is the hub's default.
 
 `federation.rs` seeds/reseeds peer fleets, accepts sparse rows, preserves richer
 fields and keeps offline tombstones. Live summaries exclude stopped backlog.

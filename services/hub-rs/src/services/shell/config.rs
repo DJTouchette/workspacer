@@ -43,6 +43,7 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         root.remove("queue");
         // The issue tracker: tickets.jira.site/api pick the host the hub
         // sends the Jira token to, tokenFile which file it reads as one.
+        // tickets.github.site is where GitHub's sign-in goes.
         // A bus caller that could set them would receive the token.
         root.remove("tickets");
         // The user's GitLab and Gitea: each gitServers.<kind>.site is the

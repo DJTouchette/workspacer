@@ -3,7 +3,10 @@
 //! summary of the chosen project and a hub-side folder browser.
 use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
+use wks_native::kernel::methods;
 use wks_native::requests::WorkspaceRequest;
+use wks_native::sessions::terminal::SavedRun;
+use wks_native::workspace::project_commands::{self, ProjectCommand};
 use wks_native::workspace::projects::{
     self, GitSettings, Identity, Inspection, KnownProject, Patch, ProjectMark, Source,
 };
@@ -93,6 +96,40 @@ pub(in crate::ui) struct IdentityEditor {
     /// the hub has one of several lines, which such a field would break up.
     pub setup: Option<Entity<InputState>>,
     pub setup_base: Vec<String>,
+    /// The commands run with a button; `None` when the hub holds some these
+    /// fields cannot show whole ([`project_commands::Saved::odd`]).
+    pub commands: Option<Vec<CommandRow>>,
+    pub commands_base: Vec<ProjectCommand>,
+}
+
+/// One saved command in the form.
+pub(in crate::ui) struct CommandRow {
+    pub name: Entity<InputState>,
+    pub command: Entity<InputState>,
+}
+
+impl CommandRow {
+    fn new(saved: &ProjectCommand, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let mut field = |text: &str, placeholder: &'static str| {
+            let text = text.to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(text)
+            })
+        };
+        Self {
+            name: field(&saved.name, "dev"),
+            command: field(&saved.command, "npm run dev"),
+        }
+    }
+
+    fn typed(&self, cx: &App) -> ProjectCommand {
+        ProjectCommand::new(
+            self.name.read(cx).value().trim(),
+            self.command.read(cx).value().trim(),
+        )
+    }
 }
 
 /// Picker rows are this tall; the list shows at most this many before it
@@ -640,7 +677,13 @@ impl Workspace {
                         }
                         .into();
                     }
-                    (None, Patch::Git(_) | Patch::Setup { .. } | Patch::Settings(_)) => {
+                    (
+                        None,
+                        Patch::Git(_)
+                        | Patch::Setup { .. }
+                        | Patch::Commands { .. }
+                        | Patch::Settings(_),
+                    ) => {
                         if self
                             .projects
                             .editor
@@ -805,6 +848,19 @@ impl Workspace {
                     .default_value(setup_base.join("\n"))
             })
         });
+        let project_commands::Saved {
+            commands: commands_base,
+            odd,
+        } = self
+            .known_project(&path)
+            .map(|p| p.commands)
+            .unwrap_or_default();
+        let commands = (!odd).then(|| {
+            commands_base
+                .iter()
+                .map(|saved| CommandRow::new(saved, window, cx))
+                .collect()
+        });
         // What the hub sees in the folder, and whether its CLIs are signed in.
         if self.view.shell.connected && !self.demo {
             self.request(WorkspaceRequest::PrDetect { cwd: path.clone() }, cx);
@@ -821,6 +877,8 @@ impl Workspace {
             remote,
             setup,
             setup_base,
+            commands,
+            commands_base,
         });
         cx.notify();
     }
@@ -897,6 +955,23 @@ impl Workspace {
                 commands: setup,
             });
         }
+        if !reset && let Some(rows) = &editor.commands {
+            let typed: Vec<_> = rows.iter().map(|row| row.typed(cx)).collect();
+            match project_commands::normalized(typed.clone()) {
+                // Untouched ones never stand in the way of another change.
+                _ if typed == editor.commands_base => {}
+                Ok(commands) if commands == editor.commands_base => {}
+                Ok(commands) => changes.push(Patch::Commands {
+                    was: editor.commands_base.clone(),
+                    commands,
+                }),
+                Err(error) => {
+                    self.projects.notice = error.to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let change = match changes.len() {
             0 => {
                 self.projects.notice = "No changes to save.".into();
@@ -941,6 +1016,7 @@ impl Workspace {
             configured: false,
             git: Default::default(),
             setup: Vec::new(),
+            commands: Default::default(),
         });
         let name = editor.name.read(cx).value().trim().to_owned();
         let icon = editor.icon.read(cx).value().trim().to_owned();
@@ -1007,6 +1083,7 @@ impl Workspace {
                         .child(field("Icon", &editor.icon, "project-identity-icon")),
                 )
                 .child(field("Icon URL", &editor.favicon, "project-identity-favicon"))
+                .child(self.render_project_commands(editor, can_write, cx))
                 .child(self.render_project_git(editor, can_write, cx))
                 .child(self.render_project_setup(editor))
                 .child(
@@ -1815,6 +1892,139 @@ pub(in crate::ui) fn section_label(label: &'static str, p: Palette) -> Div {
 }
 
 impl Workspace {
+    /// The project's saved commands: a name, the command and a button that
+    /// runs it. A row runs once it is saved, since the hub runs what it holds.
+    fn render_project_commands(
+        &self,
+        editor: &IdentityEditor,
+        can_write: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let section = div()
+            .debug_selector(|| "project-commands".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(section_label("Commands", p));
+        let Some(rows) = &editor.commands else {
+            return section.child(note(
+                "This project has saved commands that do not fit here, such as one of several lines. Edit scripts in config.yaml on the hub's machine to change them.",
+            ));
+        };
+        let can_run = self.can_run_commands();
+        let rows = rows.iter().enumerate().map(|(ix, row)| {
+            let typed = row.typed(cx);
+            let saved = editor.commands_base.contains(&typed);
+            let run = SavedRun {
+                cwd: editor.path.clone(),
+                project: editor.path.clone(),
+                name: typed.name,
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(140.))
+                        .flex_shrink_0()
+                        .debug_selector(move || format!("project-command-name-{ix}"))
+                        .child(Input::new(&row.name)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(mono_font())
+                        .debug_selector(move || format!("project-command-text-{ix}"))
+                        .child(Input::new(&row.command)),
+                )
+                .child(
+                    self.icon_button(
+                        SharedString::from(format!("project-command-run-{ix}")),
+                        if saved { "Run" } else { "Save to run this" },
+                        Icon::empty().path("lucide/play.svg"),
+                        can_run && saved,
+                    )
+                    .debug_selector(move || format!("project-command-run-{ix}"))
+                    .when(can_run && saved, |d| {
+                        d.on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_project_command(run.clone(), window, cx)
+                        }))
+                    }),
+                )
+                .child(
+                    self.icon_button(
+                        SharedString::from(format!("project-command-remove-{ix}")),
+                        "Remove",
+                        Icon::empty().path("lucide/trash-2.svg"),
+                        can_write,
+                    )
+                    .debug_selector(move || format!("project-command-remove-{ix}"))
+                    .when(can_write, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(rows) = this
+                                .projects
+                                .editor
+                                .as_mut()
+                                .and_then(|editor| editor.commands.as_mut())
+                                && ix < rows.len()
+                            {
+                                rows.remove(ix);
+                            }
+                            cx.notify();
+                        }))
+                    }),
+                )
+        });
+        section
+            .children(rows)
+            .child(
+                div().flex().child(
+                    self.quiet_button(
+                        "project-command-add",
+                        "Add command",
+                        IconName::Plus,
+                        can_write,
+                    )
+                    .debug_selector(|| "project-command-add".into())
+                    .when(can_write, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            let row = CommandRow::new(&Default::default(), window, cx);
+                            row.name.update(cx, |input, cx| input.focus(window, cx));
+                            if let Some(rows) = this
+                                .projects
+                                .editor
+                                .as_mut()
+                                .and_then(|editor| editor.commands.as_mut())
+                            {
+                                rows.push(row);
+                            }
+                            cx.notify();
+                        }))
+                    }),
+                ),
+            )
+            .child(note(
+                "Commands you run often, such as a dev server or the tests. Each runs in this folder on the hub's machine, in a terminal of its own that keeps running when its window closes. Never read from the repository; only the hub's owner can change them.",
+            ))
+    }
+
+    /// Whether this hub runs saved commands for this client.
+    pub(in crate::ui) fn can_run_commands(&self) -> bool {
+        !self.demo && self.view.shell.connected && self.view.may_call(methods::TERMINALS_RUN)
+    }
+
     /// The commands the hub runs in the project's new worktrees.
     fn render_project_setup(&self, editor: &IdentityEditor) -> Div {
         let p = self.palette();
@@ -1846,7 +2056,7 @@ impl Workspace {
                     .child(Input::new(field)),
             )
             .child(note(
-                "Run on the hub's machine in each new worktree, before the agent starts: one command per line, stopping at the first that fails. $SOURCE is this folder and $WORKTREE the new one; script:name runs one of the project's scripts. Only the hub's owner can change them.",
+                "Run on the hub's machine in each new worktree, before the agent starts: one command per line, stopping at the first that fails. $SOURCE is this folder and $WORKTREE the new one; script:name runs one of the commands above. Only the hub's owner can change them.",
             ))
     }
 

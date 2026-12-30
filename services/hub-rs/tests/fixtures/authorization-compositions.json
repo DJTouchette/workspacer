@@ -152,6 +152,7 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
+    "terminals.run",
     "ui.asset",
     "launch.handoffSummaryBrief",
     "federation.resumePeer",

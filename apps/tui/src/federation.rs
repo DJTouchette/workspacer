@@ -31,7 +31,7 @@ use workspacer_kernel::methods;
 use crate::app::AppMsg;
 use crate::bus::BusClient;
 use crate::types::{
-    lenient, Agent, CacheSplit, HostName, Pending, ProjectPath, Provider, Question,
+    lenient, Agent, CacheSplit, Child, HostName, Pending, ProjectPath, Provider, Question,
     RequestedSelection, SessionId, SessionMode, SessionStatus, Transport, Usage,
 };
 
@@ -186,6 +186,8 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
     // The Lookout mark is the launch's: a state-only row omits it.
     next.lookout = next.lookout || prev.lookout;
     next.parent = next.parent.or_else(|| prev.parent.clone());
+    // Not `subagents` and `background_task_list`: the engine leaves out a list
+    // that is empty.
     next
 }
 
@@ -208,6 +210,9 @@ struct SnapshotHead {
     /// The hub's lifecycle stamp; `ended` wins over everything else.
     #[serde(default, deserialize_with = "lenient")]
     status: Option<SessionStatus>,
+    /// The engine's own word, where the hub passes it on.
+    #[serde(default, deserialize_with = "lenient")]
+    mode: Option<SessionMode>,
     #[serde(default, deserialize_with = "lenient")]
     ambient_state: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
@@ -314,6 +319,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         .and_then(Value::as_u64)
         .filter(|w| *w > 0);
 
+    let children = |key: &str| row.get(key).and_then(|v| Vec::<Child>::deserialize(v).ok());
+
     let mode_of = |v: &Value| v.as_str().filter(|m| !m.is_empty()).map(String::from);
 
     Some(Agent {
@@ -352,6 +359,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         quiet_since: field("quietSince", "quiet_since").and_then(Value::as_i64),
         site: site(row),
         last_turn: field("lastTurn", "last_turn").and_then(workspacer_kernel::turn::TurnEnd::read),
+        subagents: children("subagents"),
+        background_task_list: children("background_task_list"),
         hub: Some(HostName::from(hub)),
         hub_offline: false,
         // The harness spells the label `name`; the real snapshot says `label`.
@@ -438,6 +447,8 @@ fn remote_mode(head: &SnapshotHead, pending: Option<&Pending>) -> SessionMode {
         None => {}
     }
     match head.ambient_state.as_deref().unwrap_or("") {
+        // Its turn is over; only a task it left behind still runs.
+        "background" if head.mode == Some(SessionMode::Input) => SessionMode::Input,
         // "working" is the harness's spelling; "background" is a busy subagent.
         "thinking" | "streaming" | "working" | "background" => SessionMode::Responding,
         "waiting_approval" => SessionMode::Approval,
