@@ -222,6 +222,15 @@ impl Workspace {
         let p = self.palette();
         let (address, url) = (server.address(), server.url());
         let session = self.server_session(server).map(|s| s.id.clone());
+        // The session that started it, not one that is only in its folder. One
+        // that has ended has no browser.
+        let starter = { server.session.clone() }.filter(|id| {
+            self.view
+                .sessions
+                .roster
+                .iter()
+                .any(|s| s.id == *id && !s.stopped())
+        });
         let copied = address.clone();
         div()
             .debug_selector(move || format!("server-{ix}"))
@@ -290,9 +299,11 @@ impl Workspace {
                     false,
                 )
                 .debug_selector(move || format!("server-open-{ix}"))
-                // In the user's own browser: the page belongs to no chat.
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_in_own_browser(&url, window, cx)
+                // In its session's browser, or the user's own when no session
+                // started it.
+                .on_click(cx.listener(move |this, _, window, cx| match &starter {
+                    Some(id) => this.open_in_session_browser(id.clone(), &url, window, cx),
+                    None => this.open_in_own_browser(&url, window, cx),
                 })),
             )
             .child(
