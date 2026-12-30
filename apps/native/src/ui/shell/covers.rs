@@ -28,8 +28,19 @@ impl Workspace {
             && !self.viewer_modal(window)
     }
 
+    /// Nothing of this chat is seen: something lies over it, or a browser
+    /// stands in its place.
+    pub(in crate::ui) fn chat_hidden(&self, window: &Window) -> bool {
+        self.covered(window) || self.browser_in_place(window)
+    }
+
+    /// Over the whole window. Its own workspace draws them.
+    fn dialog_open(&self) -> bool {
+        self.owns_window() && (self.usage_open || self.extras.diagnosis.is_some())
+    }
+
     fn cover_open(&self, window: &Window) -> bool {
-        self.usage_open || self.extras.diagnosis.is_some() || self.tasks_over_chat(window)
+        self.dialog_open() || self.tasks_over_chat(window)
     }
 
     /// Hold the keyboard in what is over the chat, and give it back after.
@@ -37,6 +48,8 @@ impl Workspace {
         if !self.cover_open(window) {
             let Cover { focus, before } = std::mem::take(&mut self.extras.cover);
             if focus.is_some_and(|focus| focus.contains_focused(window, cx)) {
+                // What had it may be gone by now, and would hear no key.
+                let before = before.filter(|before| self.focus.contains(before, window));
                 window.focus(before.as_ref().unwrap_or(&self.focus));
             }
             return;
@@ -46,9 +59,7 @@ impl Workspace {
         if focus.contains_focused(window, cx) || !self.covered(window) {
             return;
         }
-        // Over the whole window, or over this chat alone.
-        let whole = self.usage_open || self.extras.diagnosis.is_some();
-        if whole && self.owns_window() || self.sheet_has_keyboard(window, cx) {
+        if self.dialog_open() || self.sheet_has_keyboard(window, cx) {
             self.extras.cover.before = window.focused(cx);
             window.focus(&focus);
         }

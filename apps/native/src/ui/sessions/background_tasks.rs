@@ -752,7 +752,11 @@ impl Workspace {
                             )
                             .debug_selector(|| "task-log-diagnose".into())
                             .flex_shrink_0()
-                            .on_click(cx.listener(|this, _, _, cx| this.diagnose_task_log(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.diagnose_task_log(window, cx)
+                                }),
+                            ),
                         )
                     })
                     .when(running, |d| {
@@ -893,7 +897,7 @@ impl Workspace {
 
     /// Diagnose the open log as it stands now: the task row, the command,
     /// what the daemon is waiting on and the tail of the output.
-    fn diagnose_task_log(&mut self, cx: &mut Context<Self>) {
+    fn diagnose_task_log(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(log) = self.tasks.log.as_ref() else {
             return;
         };
@@ -908,7 +912,7 @@ impl Workspace {
             self.task_session().map(|s| s.provider_id()),
             env!("CARGO_PKG_VERSION"),
         );
-        self.start_diagnosis(subject, cx);
+        self.start_diagnosis(subject, window, cx);
     }
 
     /// Which file the log follows, and the switch to the other one: the

@@ -1,5 +1,7 @@
 //! What lies over the chat has the keyboard: no key answers, types or sends
 //! behind it, and the chat has its keys back afterwards.
+use super::chat_window::move_out;
+use super::split::{Fixture, four};
 use super::*;
 use serde_json::json;
 
@@ -284,4 +286,135 @@ fn what_had_the_keyboard_before_usage_has_it_after(cx: &mut TestAppContext) {
     ui.visual.simulate_input("z");
     let draft = |this: &Workspace, cx: &App| this.composer.read(cx).value().to_string();
     assert!(ui.workspace.read_with(&ui.visual, draft).contains('z'));
+}
+
+/// Too narrow for both, the browser stands where the chat is.
+#[gpui::test]
+fn no_key_reaches_the_chat_behind_a_browser_in_its_place(cx: &mut TestAppContext) {
+    let mut ui = Covered::new(cx, 760.);
+    ui.press("ctrl-shift-b");
+    assert!(ui.seen("browser-slot") && !ui.seen("decision-keys"));
+    // Its own fields keep the keyboard they have.
+    let inside = |ui: &mut Covered| {
+        let workspace = ui.workspace.clone();
+        ui.visual
+            .update(|window, cx| workspace.read(cx).browser_has_focus(window, cx))
+    };
+    let had = inside(&mut ui);
+    ui.redraw();
+    assert_eq!(inside(&mut ui), had);
+    ui.update(|this, window, _| window.focus(&this.focus));
+    // The sidebar is there still, and `j` goes to its next session.
+    assert_eq!(ui.leaks(), ["j"]);
+    ui.update(|this, _, _| this.navigation_selected = None);
+    ui.press("ctrl-shift-b");
+    assert!(!ui.seen("browser-slot"));
+    ui.has_its_keys();
+}
+
+/// Beside a chat with room for both, the browser hides nothing.
+#[gpui::test]
+fn a_browser_beside_the_chat_leaves_it_its_keys(cx: &mut TestAppContext) {
+    let mut ui = Covered::new(cx, 1400.);
+    ui.press("ctrl-shift-b");
+    assert!(ui.seen("browser-slot"));
+    ui.has_its_keys();
+}
+
+/// The notice whose button opened the diagnosis went meanwhile: the shortcuts
+/// work all the same.
+#[gpui::test]
+fn a_button_that_went_does_not_get_the_keyboard_back(cx: &mut TestAppContext) {
+    let mut ui = Covered::new(cx, 1400.);
+    ui.notice();
+    ui.click("diagnose-status");
+    let mut view = (*ui
+        .workspace
+        .read_with(&ui.visual, |this, _| this.view.clone()))
+    .clone();
+    view.shell.notice = "".into();
+    ui.show(view);
+    assert!(!ui.seen("diagnose-status"));
+    ui.press("escape");
+    assert!(!ui.seen("diagnosis-card"));
+    ui.press("ctrl-k");
+    assert!(ui.seen("omni-palette"), "no click needed first");
+}
+
+fn with_error(session: &str) -> View {
+    let mut view = four(session);
+    view.shell.notice = "Couldn't send the message: the hub refused it".into();
+    view
+}
+
+fn typed(chat: &Entity<Workspace>, visual: &mut VisualTestContext) -> String {
+    visual.update(|window, cx| chat.update(cx, |this, cx| this.focus_editor(window, cx)));
+    visual.run_until_parked();
+    visual.simulate_input("typed");
+    chat.read_with(visual, |this, cx| {
+        this.composer.read(cx).value().to_string()
+    })
+}
+
+/// A chat beside the window's own has its diagnosis over the whole window.
+#[gpui::test]
+fn a_chat_beside_asks_the_window_for_a_diagnosis(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let b = f.chat("b");
+    f.show_view(&b, with_error("b"));
+    click(&mut f.visual, "diagnose-status");
+    f.settle();
+    assert!(f.drawn("diagnosis-card"));
+    f.visual.simulate_input("z");
+    assert_eq!(f.text(&b), "");
+    press(&mut f.visual, "escape");
+    assert!(!f.drawn("diagnosis-card"));
+    assert_eq!(typed(&b, &mut f.visual), "typed");
+}
+
+/// So has one in a window of its own, which keeps its keyboard.
+#[gpui::test]
+fn a_chat_in_its_own_window_asks_the_main_one_for_a_diagnosis(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    let (chat, mut own) = move_out(&mut f, "a");
+    own.update(|window, cx| {
+        chat.update(cx, |this, cx| {
+            this.update_view(Arc::new(with_error("a")), window, cx)
+        })
+    });
+    own.run_until_parked();
+    click(&mut own, "diagnose-status");
+    f.settle();
+    assert_eq!(typed(&chat, &mut own), "typed");
+    assert!(f.drawn("diagnosis-card"));
+    assert!(f.visual.update(|window, _| window.is_window_active()));
+    press(&mut f.visual, "escape");
+    assert!(!f.drawn("diagnosis-card"));
+}
+
+/// Closing the palette for the question brings no other window forward.
+#[gpui::test]
+fn the_closing_question_is_in_front_of_a_chat_window(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    move_out(&mut f, "a");
+    let window = f.window.clone();
+    let next = f.selects();
+    f.show(&next[0]);
+    // The main window comes back to the one outside, and says where it is.
+    window.update(&mut f.visual, |this, _| this.navigation_selected = None);
+    f.show("a");
+    assert!(f.drawn("chat-elsewhere"));
+    f.visual.update(|window, _| window.activate_window());
+    press(&mut f.visual, "ctrl-k");
+    assert!(f.drawn("omni-palette"));
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.extras.closing.running = Box::new(|| vec!["npm".into()]);
+            assert!(!this.confirm_window_close(win, cx));
+        })
+    });
+    f.settle();
+    assert!(f.drawn("closing-jobs") && !f.drawn("omni-palette"));
+    assert!(f.visual.update(|window, _| window.is_window_active()));
 }

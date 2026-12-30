@@ -420,6 +420,11 @@ impl Workspace {
         })
     }
 
+    /// The pane stands where the conversation is.
+    pub(in crate::ui) fn browser_in_place(&self, window: &Window) -> bool {
+        self.browser_showing() && self.dock(window).is_none()
+    }
+
     /// Too narrow for both: the pane stands where the conversation is until
     /// it is closed.
     pub(in crate::ui) fn render_browser_in_place(
@@ -427,7 +432,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        (self.browser_showing() && self.dock(window).is_none()).then(|| {
+        self.browser_in_place(window).then(|| {
             div()
                 .id("browser-slot")
                 .debug_selector(|| "browser-slot".into())
