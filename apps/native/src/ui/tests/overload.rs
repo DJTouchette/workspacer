@@ -88,6 +88,21 @@ fn an_overloaded_machine_names_its_heaviest_agents(cx: &mut TestAppContext) {
     assert!(!warned(&workspace, &visual));
 }
 
+/// After a stop the card says so, and points at no agent that is left.
+#[gpui::test]
+fn a_stopped_agent_leaves_no_other_to_blame(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut stopped = sample(Some(5));
+    stopped["sessions"]["uses"] =
+        json!({"cpuPct": 0.2, "memoryMb": 300, "endedCpuPct": 84.0, "endedMemoryMb": 7100});
+    let idle = stopped["sessions"]["heaviest"][2].clone();
+    stopped["sessions"]["heaviest"] = json!([idle]);
+    show(&workspace, &mut visual, view(&stopped));
+    assert!(visual.debug_bounds("overload-banner").is_some());
+    assert!(visual.debug_bounds("overload-note-ended").is_some());
+    assert!(visual.debug_bounds("overload-agent-0").is_none());
+}
+
 #[gpui::test]
 fn stop_asks_first_and_takes_the_builds_along(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

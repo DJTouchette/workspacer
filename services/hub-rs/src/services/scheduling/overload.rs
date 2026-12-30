@@ -8,15 +8,18 @@
 use super::host_resources::Sample;
 use claudemon::session_load::Load;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// CPU use over the last minute, in percent, that starts an overload, and
 /// what it has to fall below again to end it.
 const CPU_FROM: f64 = 90.0;
 const CPU_UNTIL: f64 = 80.0;
-/// Whole samples below this (15 s) end it too: once the load is gone, the
-/// last minute's mean says so late. By then a quarter of that minute is calm,
-/// so the mean cannot start it again at once.
+/// Once what filled the machine has ended, the last minute's mean says so
+/// late. Then this little use, for so many samples (15 s), ends it too. A
+/// build that pauses is no such end: it would warn on and off all day.
 const CPU_CALM: f64 = 50.0;
 const CALM_SAMPLES: u32 = 3;
 /// Memory is short below this share of the total, in percent, but never
@@ -68,19 +71,24 @@ impl Cause {
 pub(crate) struct Overload {
     cpu: Cause,
     memory: Cause,
-    /// Samples in a row with little CPU use.
+    /// Samples in a row with little CPU use since sessions ended.
     calm: u32,
     since: Option<i64>,
 }
 impl Overload {
-    /// Take in a sample. Returns whether what there is to say changed.
-    pub(crate) fn note(&mut self, sample: &Sample) -> bool {
+    /// Take in a sample, and what sessions that have ended account for in its
+    /// one-minute mean ([`Loads::ended_pct`]). Returns whether what there is
+    /// to say changed.
+    pub(crate) fn note(&mut self, sample: &Sample, ended_pct: f64) -> bool {
         let before = self.causes();
         let cpu_limit = if self.cpu.holds { CPU_UNTIL } else { CPU_FROM };
         self.cpu
             .note(sample.usage_avg_pct.map(|usage| usage >= cpu_limit), 1);
-        match sample.usage_pct {
-            Some(usage) if usage < CPU_CALM => self.calm += 1,
+        // By the third calm sample a quarter of the mean's minute is calm, so
+        // it cannot start again at once.
+        let goes_on = sample.usage_avg_pct.map(|usage| usage - ended_pct);
+        match sample.usage_pct.zip(goes_on) {
+            Some((now, goes_on)) if now < CPU_CALM && goes_on < CPU_CALM => self.calm += 1,
             Some(_) => self.calm = 0,
             None => {}
         }
@@ -136,36 +144,83 @@ fn memory_short(sample: &Sample) -> Option<bool> {
 #[derive(Default)]
 pub(crate) struct Loads {
     last: Option<(Instant, Vec<Load>)>,
-    /// Sessions that ended, since when, and the cores they used until then.
-    ended: Vec<(Instant, String, f64)>,
+    /// When each session in `last` was first there.
+    since: HashMap<String, Instant>,
+    /// Those that ended in the last minute.
+    ended: Vec<Ended>,
 }
+
+struct Ended {
+    id: String,
+    at: Instant,
+    ran: Duration,
+    /// What it used, as a mean of its last minute or of all it ran.
+    cores: f64,
+    memory_mb: u64,
+}
+impl Ended {
+    /// Its part of the machine's mean over the minute that ends `now`.
+    fn cores_in_mean(&self, now: Instant) -> f64 {
+        let left = MEAN.saturating_sub(now.duration_since(self.at));
+        self.cores * self.ran.min(left).as_secs_f64() / MEAN.as_secs_f64()
+    }
+}
+
+/// Cores as a share of the whole machine, in percent.
+fn share(in_use: Option<f64>, cores: Option<u64>) -> Option<f64> {
+    let cores = cores.filter(|cores| *cores > 0)? as f64;
+    Some(((in_use? / cores * 1000.0).round() / 10.0).min(100.0))
+}
+
 impl Loads {
     pub(crate) fn set(&mut self, loads: Vec<Load>) {
         self.set_at(Instant::now(), loads);
     }
 
     fn set_at(&mut self, now: Instant, loads: Vec<Load>) {
-        let runs = |id: &str| loads.iter().any(|load| load.id == id);
         self.ended
-            .retain(|(at, id, _)| now.duration_since(*at) < MEAN && !runs(id));
-        if let Some((at, before)) = self.last.take()
-            && now.duration_since(at) < LOADS_KEPT
-        {
-            let gone = before.into_iter().filter(|load| !runs(&load.id));
-            self.ended
-                .extend(gone.filter_map(|load| Some((now, load.id, load.cpu_cores?))));
+            .retain(|ended| now.duration_since(ended.at) < MEAN);
+        let before = { self.last.take() }
+            .filter(|(at, _)| now.duration_since(*at) < LOADS_KEPT)
+            .map_or(Vec::new(), |(_, before)| before);
+        for load in before {
+            if loads.iter().any(|now| now.id == load.id) {
+                continue;
+            }
+            let since = self.since.get(&load.id).copied().unwrap_or(now);
+            self.ended.push(Ended {
+                at: now,
+                ran: now.duration_since(since),
+                cores: load.cpu_cores.unwrap_or(0.0),
+                memory_mb: load.memory_mb,
+                id: load.id,
+            });
         }
+        let started = |load: &Load| self.since.get(&load.id).copied().unwrap_or(now);
+        self.since = { loads.iter() }
+            .map(|load| (load.id.clone(), started(load)))
+            .collect();
         self.last = Some((now, loads));
     }
 
-    /// The cores that ended sessions account for in the last minute's mean:
-    /// less and less of it is from before they ended.
-    fn ended_cores(&self, now: Instant) -> f64 {
-        let ended = self.ended.iter().map(|(at, _, cores)| {
-            let since = now.duration_since(*at).as_secs_f64();
-            cores * (1.0 - since / MEAN.as_secs_f64()).max(0.0)
+    /// What sessions that have ended account for in the machine's one-minute
+    /// CPU mean, in percent of the machine. One that runs again starts afresh
+    /// with the engine, so its earlier part stays here.
+    pub(crate) fn ended_pct(&self, cores: Option<u64>) -> Option<f64> {
+        self.ended_pct_at(Instant::now(), cores)
+    }
+
+    fn ended_pct_at(&self, now: Instant, cores: Option<u64>) -> Option<f64> {
+        let used = self.ended.iter().map(|ended| ended.cores_in_mean(now));
+        share(Some(used.sum()), cores)
+    }
+
+    /// The memory that sessions gave back in the last minute by ending.
+    fn ended_memory_mb(&self, now: Instant) -> u64 {
+        let gone = self.ended.iter().filter(|ended| {
+            now.duration_since(ended.at) < MEAN && !self.since.contains_key(&ended.id)
         });
-        ended.sum()
+        gone.map(|ended| ended.memory_mb).sum()
     }
 
     /// What all sessions use, and the heaviest of them, for `sessions`:
@@ -179,10 +234,7 @@ impl Loads {
         let Some((_, loads)) = known else {
             return (Value::Null, Value::Null);
         };
-        let share = |in_use: Option<f64>| {
-            let cores = cores.filter(|cores| *cores > 0)? as f64;
-            Some(((in_use? / cores * 1000.0).round() / 10.0).min(100.0))
-        };
+        let share = |in_use| share(in_use, cores);
         let mut heaviest: Vec<&Load> = loads.iter().collect();
         let cpu = |load: &Load| load.cpu_cores.unwrap_or(0.0);
         heaviest.sort_by(|a, b| {
@@ -225,8 +277,9 @@ impl Loads {
             (loads.is_empty() || !measured.is_empty()).then(|| measured.iter().sum::<f64>());
         let total = json!({
             "cpuPct": share(in_use),
-            "endedCpuPct": share(Some(self.ended_cores(Instant::now()))),
             "memoryMb": loads.iter().map(|load| load.memory_mb).sum::<u64>(),
+            "endedCpuPct": self.ended_pct(cores),
+            "endedMemoryMb": self.ended_memory_mb(Instant::now()),
         });
         (total, json!(listed))
     }
@@ -248,84 +301,140 @@ mod tests {
     #[test]
     fn a_busy_minute_starts_an_overload_and_half_a_quiet_one_ends_it() {
         let mut overload = Overload::default();
-        assert!(!overload.note(&cpu(1, None)));
-        assert!(!overload.note(&cpu(2, Some(89.0))));
+        assert!(!overload.note(&cpu(1, None), 0.0));
+        assert!(!overload.note(&cpu(2, Some(89.0)), 0.0));
         assert_eq!(overload.wire(), Value::Null);
-        assert!(overload.note(&cpu(3, Some(90.0))));
+        assert!(overload.note(&cpu(3, Some(90.0)), 0.0));
         assert_eq!(overload.wire(), json!({"since": 3, "causes": ["cpu"]}));
         // Just under the limit it goes on, and a reading that is missing or
         // high again starts the quiet spell over or leaves it as it is.
         for at in 4..40 {
-            assert!(!overload.note(&cpu(at, Some(81.0))));
+            assert!(!overload.note(&cpu(at, Some(81.0)), 0.0));
         }
         for usage in [Some(50.0), None, Some(50.0), Some(85.0)] {
-            assert!(!overload.note(&cpu(40, usage)));
+            assert!(!overload.note(&cpu(40, usage), 0.0));
         }
         for at in 41..46 {
-            assert!(!overload.note(&cpu(at, Some(50.0))), "{at}");
+            assert!(!overload.note(&cpu(at, Some(50.0)), 0.0), "{at}");
         }
         assert_eq!(overload.wire()["since"], 3);
-        assert!(overload.note(&cpu(46, Some(50.0))));
+        assert!(overload.note(&cpu(46, Some(50.0)), 0.0));
         assert_eq!(overload.wire(), Value::Null);
     }
 
-    #[test]
-    fn a_load_that_is_gone_ends_it_sooner_and_a_short_pause_does_not() {
-        let mut overload = Overload::default();
-        // As the monitor means them: the last twelve readings.
-        let mut readings: Vec<f64> = Vec::new();
-        let mut after = |usage: f64| {
-            readings.push(usage);
-            let last = &readings[readings.len().saturating_sub(12)..];
-            overload.note(&Sample {
+    /// Feeds an overload CPU readings as the monitor means them, over the
+    /// last twelve, and says whether it holds after each.
+    fn readings(overload: &mut Overload, readings: &[(f64, f64)]) -> Vec<bool> {
+        let mut held = Vec::new();
+        for ix in 0..readings.len() {
+            let last = &readings[(ix + 1).saturating_sub(12)..=ix];
+            let mean = last.iter().map(|(usage, _)| usage).sum::<f64>() / last.len() as f64;
+            let sample = Sample {
                 sampled_at: 1,
-                usage_pct: Some(usage),
-                usage_avg_pct: (last.len() >= 6)
-                    .then(|| last.iter().sum::<f64>() / last.len() as f64),
+                usage_pct: Some(readings[ix].0),
+                usage_avg_pct: (last.len() >= 6).then_some(mean),
                 ..Default::default()
-            });
-            !overload.wire().is_null()
-        };
-        for _ in 0..20 {
-            after(100.0);
+            };
+            overload.note(&sample, readings[ix].1);
+            held.push(!overload.wire().is_null());
         }
-        // A build that links between two rounds.
-        for usage in [20.0, 20.0, 100.0, 20.0, 100.0, 100.0] {
-            assert!(after(usage));
-        }
-        for _ in 0..12 {
-            after(100.0);
-        }
-        assert_eq!([11.0, 11.0, 11.0].map(&mut after), [true, true, false]);
-        // The minute behind it does not start it again, a new one does.
-        for _ in 0..8 {
-            assert!(!after(100.0));
-        }
-        assert!((0..12).any(|_| after(100.0)));
+        held
+    }
+
+    #[test]
+    fn a_stop_ends_it_soon() {
+        // The ended one's part of the mean leaves with its minute.
+        let ended = |ix: usize| 85.0 * (1.0 - ix as f64 / 12.0);
+        let mut samples = vec![(100.0, 0.0); 20];
+        samples.extend((0..3).map(|ix| (11.0, ended(ix))));
+        // Something new fills the machine: not before the mean says so.
+        samples.extend((3..11).map(|ix| (100.0, ended(ix))));
+        let held = readings(&mut Overload::default(), &samples);
+        assert_eq!(held[19..23], [true, true, true, false]);
+        assert!(held[23..].iter().all(|held| !held), "{held:?}");
+        // Half the load goes on, below the limit.
+        let mut half = vec![(95.0, 0.0); 20];
+        half.extend((0..3).map(|ix| (45.0, 50.0 * (1.0 - ix as f64 / 12.0))));
+        assert_eq!(
+            readings(&mut Overload::default(), &half).last(),
+            Some(&false)
+        );
+        // The rest still fills it.
+        let mut full = vec![(100.0, 0.0); 20];
+        full.extend((0..12).map(|ix| (92.0, 8.0 * (1.0 - ix as f64 / 12.0))));
+        assert_eq!(
+            readings(&mut Overload::default(), &full).last(),
+            Some(&true)
+        );
+    }
+
+    #[test]
+    fn a_build_with_quiet_phases_warns_once() {
+        let round = [vec![(100.0, 0.0); 18], vec![(30.0, 0.0); 3]].concat();
+        let held = readings(&mut Overload::default(), &round.repeat(12));
+        let changes = held.windows(2).filter(|pair| pair[0] != pair[1]);
+        assert_eq!(changes.count(), 1);
     }
 
     #[test]
     fn what_an_ended_session_used_counts_until_its_minute_is_over() {
-        let load = |id: &str, cores: f64| Load {
+        let load = |id: &str, cores: f64, memory_mb: u64| Load {
             id: id.into(),
             cpu_cores: Some(cores),
-            memory_mb: 1,
+            memory_mb,
             processes: 1,
             programs: Vec::new(),
         };
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut loads = Loads::default();
-        loads.set_at(at(0), vec![load("build", 6.0), load("idle", 0.1)]);
-        assert_eq!(loads.ended_cores(at(0)), 0.0);
-        loads.set_at(at(5), vec![load("idle", 0.1)]);
-        assert_eq!(loads.ended_cores(at(5)), 6.0);
-        loads.set_at(at(35), vec![load("idle", 0.1)]);
-        assert_eq!(loads.ended_cores(at(35)), 3.0);
-        assert_eq!(loads.ended_cores(at(65)), 0.0);
-        // One that runs again is counted as itself.
-        loads.set_at(at(40), vec![load("build", 1.0), load("idle", 0.1)]);
-        assert_eq!(loads.ended_cores(at(40)), 0.0);
+        let ended = |loads: &Loads, seconds| {
+            (
+                loads.ended_pct_at(at(seconds), Some(8)).unwrap(),
+                loads.ended_memory_mb(at(seconds)),
+            )
+        };
+        let idle = || load("idle", 0.0, 9);
+        loads.set_at(at(0), vec![load("build", 6.0, 500), idle()]);
+        loads.set_at(at(50), vec![load("build", 6.0, 500), idle()]);
+        assert_eq!(ended(&loads, 50), (0.0, 0));
+        loads.set_at(at(100), vec![idle()]);
+        assert_eq!(ended(&loads, 100), (75.0, 500));
+        assert_eq!(ended(&loads, 130), (37.5, 500));
+        assert_eq!(ended(&loads, 160), (0.0, 0));
+        // Running again, it holds its memory itself, and the engine measures
+        // it afresh.
+        loads.set_at(at(130), vec![load("build", 1.0, 400), idle()]);
+        assert_eq!(ended(&loads, 130), (37.5, 0));
+        // It made up only as much of the minute as it ran.
+        loads.set_at(at(145), vec![load("build", 8.0, 400), idle()]);
+        loads.set_at(at(161), vec![idle()]);
+        let (pct, memory) = ended(&loads, 161);
+        assert_eq!((pct, memory), (51.7, 400));
+    }
+
+    #[test]
+    fn a_stop_shows_in_what_is_sent() {
+        let load = Load {
+            id: "a".into(),
+            cpu_cores: Some(4.0),
+            memory_mb: 700,
+            processes: 1,
+            programs: Vec::new(),
+        };
+        let now = Instant::now();
+        let Some(earlier) = now.checked_sub(Duration::from_secs(120)) else {
+            return;
+        };
+        let mut loads = Loads::default();
+        loads.set_at(earlier, vec![load.clone()]);
+        loads.set_at(earlier + Duration::from_secs(50), vec![load.clone()]);
+        loads.set_at(earlier + Duration::from_secs(100), vec![load]);
+        loads.set_at(now, Vec::new());
+        let uses = loads.wire(Some(8), false).0;
+        assert!(uses["endedCpuPct"].as_f64().unwrap() > 45.0, "{uses}");
+        assert_eq!(uses["endedMemoryMb"], 700);
+        assert_eq!(uses["cpuPct"], 0.0);
     }
 
     #[test]
@@ -339,12 +448,12 @@ mod tests {
             ..Default::default()
         };
         let mut overload = Overload::default();
-        assert!(!overload.note(&memory(1, 16_000, 700, None)));
-        assert!(!overload.note(&memory(2, 16_000, 700, None)));
-        assert!(overload.note(&memory(3, 16_000, 700, None)));
+        assert!(!overload.note(&memory(1, 16_000, 700, None), 0.0));
+        assert!(!overload.note(&memory(2, 16_000, 700, None), 0.0));
+        assert!(overload.note(&memory(3, 16_000, 700, None), 0.0));
         assert!(overload.memory_only());
         assert_eq!(overload.wire(), json!({"since": 3, "causes": ["memory"]}));
-        assert!(overload.note(&memory(5, 16_000, 700, None)));
+        assert!(overload.note(&memory(5, 16_000, 700, None), 0.0));
         assert_eq!(
             overload.wire(),
             json!({"since": 3, "causes": ["cpu", "memory"]})
@@ -389,7 +498,7 @@ mod tests {
         let (total, listed) = loads.wire(Some(8), false);
         assert_eq!(
             total,
-            json!({"cpuPct": 81.3, "endedCpuPct": 0.0, "memoryMb": 11_010})
+            json!({"cpuPct": 81.3, "endedCpuPct": 0.0, "endedMemoryMb": 0, "memoryMb": 11_010})
         );
         assert_eq!(
             listed[0],
@@ -406,7 +515,7 @@ mod tests {
         assert_eq!(ids(loads.wire(Some(8), true).1), ["model", "build", "new"]);
         assert_eq!(
             loads.wire(None, false).0,
-            json!({"cpuPct": null, "endedCpuPct": null, "memoryMb": 11_010})
+            json!({"cpuPct": null, "endedCpuPct": null, "endedMemoryMb": 0, "memoryMb": 11_010})
         );
         // No sessions is an answer.
         let mut none = Loads::default();
@@ -414,7 +523,7 @@ mod tests {
         assert_eq!(
             none.wire(Some(8), false),
             (
-                json!({"cpuPct": 0.0, "endedCpuPct": 0.0, "memoryMb": 0}),
+                json!({"cpuPct": 0.0, "endedCpuPct": 0.0, "endedMemoryMb": 0, "memoryMb": 0}),
                 json!([])
             )
         );

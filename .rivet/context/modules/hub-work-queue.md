@@ -103,7 +103,8 @@ for an engine that is slow because the machine is.
 The machine's CPU figure is a mean of the last minute, and a session's figure is
 gone the moment the session is. Never subtract one from the other without
 `sessions.uses.endedCpuPct`: right after a stop the rest looks like "something
-else on this machine".
+else on this machine". Low CPU use alone does not end an overload early either:
+builds have quiet phases, and the warning would come and go with them.
 
 On macOS `sysinfo`'s available memory is free + inactive + purgeable *less* the
 compressor's pages, so it is near zero on a Mac that is fine. Only the kernel's

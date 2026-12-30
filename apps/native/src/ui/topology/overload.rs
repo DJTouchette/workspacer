@@ -244,9 +244,11 @@ impl Workspace {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        let note = machine
+        let ended = machine
             .ended_line()
-            .or_else(|| machine.elsewhere_line())
+            .map(|line| caption(line).debug_selector(|| "overload-note-ended".into()));
+        let note = machine
+            .elsewhere_line()
             .or_else(|| machine.together_line())
             .or_else(|| {
                 let unknown = machine.heaviest.is_none();
@@ -294,7 +296,7 @@ impl Workspace {
             return Some(card);
         }
         Some(
-            card.children(note.map(caption)).child(
+            card.children(ended.or_else(|| note.map(caption))).child(
                 div()
                     .flex()
                     .flex_wrap()
