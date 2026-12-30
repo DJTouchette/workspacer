@@ -16,9 +16,21 @@ impl Workspace {
     }
 
     /// Open the panel on `subject` and ask the hub. A repeat of the subject
-    /// already in flight is not sent again.
-    pub(in crate::ui) fn start_diagnosis(&mut self, subject: Subject, cx: &mut Context<Self>) {
+    /// already in flight is not sent again. The window's workspace draws it,
+    /// for its other chats too.
+    pub(in crate::ui) fn start_diagnosis(
+        &mut self,
+        subject: Subject,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_diagnose() {
+            return;
+        }
+        let theirs = subject.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.start_diagnosis(theirs, window, cx)
+        }) {
             return;
         }
         let in_flight = self.view.shell.diagnose.status().is_some_and(|s| {
@@ -55,8 +67,8 @@ impl Workspace {
         self.quiet_button(id, "Diagnose", IconName::Search, self.can_diagnose())
             .debug_selector(move || id.into())
             .flex_shrink_0()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.start_diagnosis(subject.clone(), cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_diagnosis(subject.clone(), window, cx);
                 cx.stop_propagation();
             }))
     }
@@ -77,7 +89,7 @@ impl Workspace {
         })
     }
 
-    fn close_diagnosis(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_diagnosis(&mut self, cx: &mut Context<Self>) {
         self.extras.diagnosis = None;
         cx.notify();
     }
@@ -238,6 +250,7 @@ impl Workspace {
                     .child(body),
             )
             .children(footer);
+        let card = self.cover(card, cx);
         Some(
             gpui::deferred(
                 div()
