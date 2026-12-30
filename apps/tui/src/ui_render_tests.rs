@@ -976,6 +976,49 @@ async fn the_spawn_form_says_whether_the_agent_gets_a_worktree() {
     assert!(joined(&mut app).contains("worktree yes  ctrl-t · a branch and a folder of its own"));
 }
 
+/// The status covers the end of the header.
+#[test]
+fn a_failed_setup_shows_its_reason_at_80_columns() {
+    let mut app = test_app();
+    app.connected = true;
+    let launch = crate::bus::Launched {
+        session_id: "s".into(),
+        message_error: None,
+        worktree: Some(crate::bus::Worktree {
+            branch: "wks/fix".into(),
+            setup_failed: Some(crate::bus::setup_failure(&serde_json::json!({
+                "command": "npm ci --ignore-scripts", "error": "no lockfile"
+            }))),
+        }),
+    };
+    app.apply_msg(launch.told("Spawned agent".into()));
+    let header = rows(&mut app, 80, H).remove(0);
+    assert!(
+        header.contains("Setup failed: `npm ci --ignore…`: no lockfile"),
+        "{header}"
+    );
+}
+
+/// What is being typed is the end of the path.
+#[test]
+fn a_long_folder_in_the_spawn_form_shows_its_end() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app();
+    app.handle_key(KeyCode::Char('c').into());
+    app.spawn_form.as_mut().unwrap().cwd = format!("/start/{}/the-end", "long/".repeat(30));
+    let drawn = joined(&mut app);
+    assert!(
+        drawn.contains("/the-end▏") && drawn.contains("cwd      …"),
+        "{drawn}"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.handle_key(KeyCode::Enter.into());
+    assert!(app.spawn_form.is_some(), "no folder is not the home folder");
+    assert_eq!(app.toast(), Some("working directory required"));
+    app.handle_key(KeyCode::Char('~').into());
+    assert!(joined(&mut app).contains("cwd      ~▏"));
+}
+
 /// A failed launch's chat says what happened to it, in which directory, and
 /// (when its first message rode the request) that the message may have been
 /// delivered, above the composer that holds the rest.

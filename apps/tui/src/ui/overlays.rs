@@ -148,7 +148,8 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
         Line::raw(""),
         Line::from(vec![
             Span::styled("  cwd      ", Style::default().fg(t.dim)),
-            Span::raw(form.cwd.clone()),
+            // The label is 11 columns, the cursor one.
+            Span::raw(crate::render::tail(&form.cwd, inner_w.saturating_sub(12))),
             Span::styled("▏", Style::default().fg(t.accent)),
         ]),
         Line::from(vec![

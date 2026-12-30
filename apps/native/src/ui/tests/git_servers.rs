@@ -93,6 +93,34 @@ impl Opened {
     }
 }
 
+/// Its cursor is not shown, and each blink would draw the whole window again,
+/// for as long as the app runs.
+#[gpui::test]
+fn text_set_in_a_field_without_the_focus_does_not_blink(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    let field = |this: &Workspace| this.extras.git_servers[2].projects.clone();
+    page.typed(field, "acme/web");
+    let changed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (input, count) = (
+        page.workspace
+            .read_with(&page.visual, |this, _| field(this)),
+        changed.clone(),
+    );
+    let _watched = page
+        .visual
+        .update(|_, cx| cx.observe(&input, move |_, _| count.set(count.get() + 1)));
+    // The blink keeps real time: 300 ms after an edit, then every 500 ms.
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    page.visual.run_until_parked();
+    assert_eq!(changed.get(), 0);
+    // With the focus it does.
+    page.visual.update(|window, cx| {
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    page.visual.run_until_parked();
+    assert!(changed.get() > 0);
+}
+
 #[gpui::test]
 fn a_git_server_is_filled_in_saved_and_tested(cx: &mut TestAppContext) {
     let mut page = open(cx);
