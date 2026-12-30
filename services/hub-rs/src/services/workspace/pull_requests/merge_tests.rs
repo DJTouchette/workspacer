@@ -76,6 +76,24 @@ async fn only_the_server_owner_may_merge_or_end_a_draft() {
     let owner = caller();
     for caller in [
         // A session's token, with and without the facade's trust.
+        // The hub's own services act for agents.
+        Caller {
+            hub_service: true,
+            ..owner.clone()
+        },
+        // A device's right counts only with its own full trust.
+        Caller {
+            authenticated_host: false,
+            trusted: false,
+            decider: Some("iPhone".into()),
+            ..owner.clone()
+        },
+        Caller {
+            authenticated_host: false,
+            federated: true,
+            decider: Some("iPhone".into()),
+            ..owner.clone()
+        },
         Caller {
             authenticated_host: false,
             trusted: false,
@@ -116,8 +134,14 @@ async fn only_the_server_owner_may_merge_or_end_a_draft() {
 #[tokio::test]
 async fn a_merge_names_the_commit_and_is_sent_once() {
     let (service, seen) = github(vec![json!({})], merged()).await;
-    for _ in 0..2 {
-        let result = merge(service.clone(), caller(), order("now", "once")).await;
+    // At the desktop, then on the owner's phone: still one merge.
+    let phone = Caller {
+        authenticated_host: false,
+        decider: Some("iPhone".into()),
+        ..caller()
+    };
+    for caller in [caller(), phone] {
+        let result = merge(service.clone(), caller, order("now", "once")).await;
         assert_eq!(result.unwrap(), json!({"status": "merged"}));
     }
     let sent = mutations(&seen);

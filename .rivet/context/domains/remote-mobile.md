@@ -511,6 +511,14 @@ Chromium, not in make):
   connected to, as on the desktop; `pr.draft`, `pr.forBranch` and `pr.create`
   name a folder and go to the session's machine. The text is other people's:
   `.nofiles.nopics` keeps `renderMarkdown`'s file links from opening anything.
+- `js/finish.js` (drawn by `views/finish.js`) merges, ends a draft and submits a
+  review. It is offered when `remote.pairingInfo` says `finishesPullRequests`
+  (an older hub does not), which the hub checks again
+  ([git-review](../modules/git-review.md)). A merge's second press holds only
+  while commit, target, method and checks are what was asked about. A review
+  without an answer keeps its request id in `wks.m-next.reviews-sent`, so
+  "Check whether it arrived" still works after the page was closed. `#/prs` is
+  `pr.inbox`.
 - `launch.progress` is matched by the `sessionId` the phone proposes for a new
   session (a lowercase v4 UUID; the hub refuses any other form).
 - `can('jobs.list')` is true for any operator scope; `store.seesJobs` also asks

@@ -1,10 +1,10 @@
 use super::*;
 
 const SECOND: u64 = 1_000_000_000;
-const ENGINE: u32 = 100;
+pub(super) const ENGINE: u32 = 100;
 
 /// `(pid, parent, group, name)`, started in the order of its pid.
-fn process(pid: u32, parent: u32, group: u32, name: &str) -> Process {
+pub(super) fn process(pid: u32, parent: u32, group: u32, name: &str) -> Process {
     Process {
         pid,
         parent,
@@ -16,7 +16,7 @@ fn process(pid: u32, parent: u32, group: u32, name: &str) -> Process {
 }
 
 /// init, the desktop, and the engine in the desktop's group.
-fn machine(more: Vec<Process>) -> Vec<Process> {
+pub(super) fn machine(more: Vec<Process>) -> Vec<Process> {
     let mut all = vec![
         process(1, 0, 1, "init"),
         process(50, 1, 50, "desktop"),
@@ -26,7 +26,7 @@ fn machine(more: Vec<Process>) -> Vec<Process> {
     all
 }
 
-fn agent(pid: u32, session: &str) -> (Id, String) {
+pub(super) fn agent(pid: u32, session: &str) -> (Id, String) {
     ((pid, u64::from(pid)), session.into())
 }
 

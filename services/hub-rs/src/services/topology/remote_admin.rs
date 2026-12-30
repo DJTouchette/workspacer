@@ -83,7 +83,25 @@ impl Pairings {
     /// (`browser.decideSite`).
     pub fn info(&self, caller: &Caller) -> Value {
         json!({"scope":caller.scope,"canManageTokens":self.path.is_some()&&trusted(caller),
-            "decidesSites":trusted(caller)||caller.decider.is_some()})
+            "decidesSites":trusted(caller)||caller.decider.is_some(),
+            "finishesPullRequests":trusted(caller)||self.full_control_device(caller)})
+    }
+    /// Whether `caller` is a paired device with Full control, by its record as
+    /// it is stored now.
+    fn full_control_device(&self, caller: &Caller) -> bool {
+        !caller.federated
+            && caller.relay_scope.is_none()
+            && self
+                .path
+                .as_ref()
+                .and_then(|path| auth::load(path).ok())
+                .is_some_and(|records| {
+                    records.iter().any(|record| {
+                        record.id() == caller.token_id
+                            && record.is_full_control_device()
+                            && !record.expired(chrono::Utc::now())
+                    })
+                })
     }
     /// The token store, for the server owner.
     fn store(&self, caller: &Caller, method: &str) -> Result<&PathBuf> {

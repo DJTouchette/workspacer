@@ -60,6 +60,24 @@ async fn only_the_server_owner_may_submit() {
     let owner = caller();
     let refused = [
         // A session's token: operator scope, not the owner's connection.
+        // The hub's own services act for agents.
+        Caller {
+            hub_service: true,
+            ..owner.clone()
+        },
+        // A device's right counts only with its own full trust.
+        Caller {
+            authenticated_host: false,
+            trusted: false,
+            decider: Some("iPhone".into()),
+            ..owner.clone()
+        },
+        Caller {
+            authenticated_host: false,
+            federated: true,
+            decider: Some("iPhone".into()),
+            ..owner.clone()
+        },
         Caller {
             authenticated_host: false,
             trusted: false,

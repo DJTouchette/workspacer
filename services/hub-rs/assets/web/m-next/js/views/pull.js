@@ -2,12 +2,16 @@
 // failed checks and their logs, its description, reviews and comments, with
 // replies posted as the user. Its text is other people's: it is drawn as
 // text, and the files it names open nothing here.
-import { bus } from '../bus.js';
+import { bus, can } from '../bus.js';
 import { sessions, isLive, canResume, readOnlyLookout, drafts } from '../store.js';
 import { esc, ic, errText, spinner, when, copyText } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
 import { sheet, setHtml, notice } from '../ui.js';
 import * as pulls from '../pulls.js';
+import * as fin from '../finish.js';
+import * as sites from '../sites.js';
+import { mergeHtml, mergeClick, reviewHtml, reviewClick, openFiles } from './finish.js';
+import { settler } from './tickets.js';
 
 const VERDICT = { approved: ['Approved', 'success'], 'changes-requested': ['Requested changes', 'warning'], commented: ['Commented', 'muted'], dismissed: ['Dismissed', 'muted'] };
 /** As its page shows it: without the comments that bots leave in the source. */
@@ -37,7 +41,9 @@ export function mount(root, ctx, params) {
   root.innerHTML = `<div class="screen page-screen">
     <div class="pagehead"><button class="ibtn" data-back aria-label="Back">${ic('chevron-left', 's20')}</button><span class="grow"></span>
       <span data-busy></span><button class="ibtn" data-refresh aria-label="Refresh">${ic('refresh-cw', 's18')}</button></div>
-    <div class="page scrolly"><div data-head></div><div data-about></div><div data-reviews></div><div data-threads></div><div data-say></div></div>
+    <div class="page scrolly"><div data-head></div><div data-merge></div><div data-about></div><div data-reviews></div><div data-threads></div><div data-say></div>
+      <div class="card prcard" data-review data-tk-key="review" hidden><div data-rtop></div>
+        <textarea class="input" data-rbody rows="5" maxlength="20000" placeholder="What you think of it" aria-label="Your review"></textarea><div data-runder></div></div></div>
   </div>`;
   const $ = (s) => root.querySelector(s);
   $('[data-back]').onclick = () => ctx.back();
@@ -56,6 +62,13 @@ export function mount(root, ctx, params) {
     return s && link && link.role !== 'review' && !readOnlyLookout(s) && (isLive(s) || canResume(s)) ? s : null;
   };
 
+  /** Somebody else's, to review: the session that opened it does not. */
+  const toReview = () => {
+    const link = pulls.linkOf(sessionId, url);
+    return (params.get('r') === '1' || (!!link && link.role === 'review')) && !!p.details && !pulls.over(p.details) && sites.mayFinish && can('pr.submitReview');
+  };
+  const mergeable = () => sites.mayFinish && can('pr.merge') && can('pr.markReady') && fin.offers(p.details);
+
   // ── parts ───────────────────────────────────────────────────────────────
   function headHtml() {
     const pr = now(), [state, tone] = pulls.stateOf(pr), s = owner();
@@ -70,6 +83,7 @@ export function mount(root, ctx, params) {
         ${failing.length ? `<div class="prchecks">${failing.map((c) => `<button class="mi" data-check="${esc(c.id || c.name)}">${ic('circle-x', 't-error')}<span class="tx">${esc(c.name)}</span>${ic(c.id ? 'chevron-right' : 'external-link', 's14 muted')}</button>`).join('')}</div>` : ''}
         ${hidden && failing.length ? `<div class="muted small">and ${hidden} more</div>` : ''}</div>` : ''}
       ${s && !pulls.over(pr) ? asksHtml(pr) : ''}
+      ${can('pr.diff') && p.details ? `<button class="btn block" data-files>${ic('file-text', 's16')}See its changes</button>` : ''}
       <a class="btn block" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic('external-link', 's16')}Open in the browser</a>`;
   }
   const asksHtml = (pr) => {
@@ -115,10 +129,23 @@ export function mount(root, ctx, params) {
     const busy = p.busy.has('comment'), note = p.said.get('comment');
     return `${note ? noted(note) : ''}<button class="btn block" data-comment${busy || !bus.connected ? ' disabled' : ''}>${busy ? `${spinner()}Posting…` : drafts.has(pulls.commentDraft(p)) ? 'Finish your comment' : 'Add a comment'}</button>`;
   }
-  const parts = { head: headHtml, about: aboutHtml, reviews: reviewsHtml, threads: threadsHtml, say: sayHtml };
+  const parts = { head: headHtml, about: aboutHtml, reviews: reviewsHtml, threads: threadsHtml, say: sayHtml, merge: () => (mergeable() ? mergeHtml(p) : '') };
+  const settle = settler(root), rbody = $('[data-rbody]'), rkey = fin.reviewDraft(p);
+  rbody.oninput = () => { drafts.set(rkey, rbody.value); drawReview(); };
+  function drawReview() {
+    const shown = toReview(), kept = drafts.get(rkey) || '';
+    $('[data-review]').hidden = !shown;
+    if (!shown) return;
+    if (rbody.value !== kept && (rbody.value.trim() !== kept.trim() || document.activeElement !== rbody)) rbody.value = kept;
+    const [top, under] = reviewHtml(p);
+    setHtml($('[data-rtop]'), top);
+    setHtml($('[data-runder]'), under);
+  }
   function draw() {
     for (const [name, html] of Object.entries(parts)) setHtml($(`[data-${name}]`), html());
+    drawReview();
     setHtml($('[data-busy]'), p.loading ? spinner() : '');
+    settle.after();
   }
 
   // ── sheets ──────────────────────────────────────────────────────────────
@@ -180,8 +207,11 @@ export function mount(root, ctx, params) {
   $('.page').onclick = (e) => {
     const t = e.target.closest('button');
     if (!t) return;
+    if (t.closest('[data-merge]')) { mergeClick(p, t); return; }
+    if (t.closest('[data-review]')) { reviewClick(p, t); return; }
     const thread = (id) => ((p.threads || {}).list || []).find((x) => x.id === id);
     if (t.dataset.check) { const check = ((now().checks || {}).failing || []).find((c) => (c.id || c.name) === t.dataset.check); if (check) openCheck(check); }
+    else if (t.hasAttribute('data-files')) openFiles(p);
     else if (t.hasAttribute('data-about-toggle')) { show.about = t.getAttribute('aria-expanded') !== 'true'; draw(); }
     else if (t.hasAttribute('data-show-resolved')) { show.resolved = !show.resolved; draw(); }
     else if (t.dataset.ask) hand(t.dataset.ask === 'checks' ? pulls.fixChecks(now()) : pulls.resolveConflicts(now()));
@@ -208,5 +238,5 @@ export function mount(root, ctx, params) {
   }
   p.redraw = draw;
   update();
-  return { update, destroy() { if (p.redraw === draw) p.redraw = () => {}; } };
+  return { update, destroy() { settle.stop(); if (p.redraw === draw) p.redraw = () => {}; } };
 }
