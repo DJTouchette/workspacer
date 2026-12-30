@@ -370,7 +370,15 @@ assert.equal(kept.size, 1);
 home.view = 'triage'; home.triage = { pinned: { h1: { at: 1 } } }; home.version = 9;
 event(home, 'sidebar.changed', { version: 9, base: 8 });
 await pass(500);
-assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', ['h2']], ['idle', ['w1']]]);
+assert.deepEqual(list(), [['pinned', ['h1']], ['open', ['w1', 'w2', 'h2']]]);
+// What a session puts out does not move it, though its machine's list says no more.
+for (const [id, at, over] of [['w1', 1000, {}], ['w2', 9000, { lastActivity: NOW }]]) event(work, 'sessions.snapshot', row(id, { mode: 'responding', ambientState: 'streaming', surfacedAt: NOW - at, ...over }));
+work.version += 1; event(work, 'sidebar.changed', { version: work.version, base: 0 });
+await pass(500);
+assert.deepEqual(list()[1], ['open', ['w1', 'w2', 'h2']], 'the order holds still');
+// A hub that says a row has no mark is believed; one that never says is guessed for.
+assert.equal(side.markOf({ at: '', asks: true, mark: null }), '');
+assert.equal(side.markOf({ at: '', asks: true }), 'waiting');
 
 // ── what was written goes with its machine, and only that ────────────────
 {

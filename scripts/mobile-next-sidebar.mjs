@@ -19,12 +19,12 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
   });
   const sectionOf = (rows) => {
     const id = rows[0][0].sessionId;
-    if (view === 'triage') for (const kind of ['later', 'done', 'pinned']) if (marks(kind)[id]) return kind;
+    if (view === 'triage') return ['later', 'done', 'pinned'].find((kind) => marks(kind)[id]) || 'open';
     if (rows.some(([s]) => asks(s) || unseen.includes(s.sessionId))) return 'needsYou';
     if (rows.some(([s]) => works(s))) return 'working';
-    return view === 'triage' ? 'idle' : 'inactive';
+    return 'inactive';
   };
-  const labels = { pinned: 'PINNED', needsYou: 'NEEDS YOU', working: 'WORKING', inactive: 'INACTIVE', idle: 'IDLE', later: 'LATER', done: 'DONE' };
+  const labels = { pinned: 'PINNED', needsYou: 'NEEDS YOU', working: 'WORKING', inactive: 'INACTIVE', open: '', later: 'LATER', done: 'DONE' };
   const sections = Object.entries(labels).map(([id, label]) => ({
     id, label, collapsible: id === 'later' || id === 'done',
     lineages: lineages.filter((rows) => sectionOf(rows) === id).map((rows) => ({
@@ -42,6 +42,7 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
       const child = depth > 0 && !works(s) && !asks(s);
       rows[id] = {
         root, title: s.label || id, cwd: s.cwd || '', project: (s.cwd || '').split('/').pop() || 'Workspace', provider: s.provider || 'claude', model: '',
+        ...(asks(s) ? { mark: 'waiting' } : unseen.includes(id) ? { mark: 'finished' } : works(s) ? { mark: 'working' } : {}),
         status, tone, working: works(s), midTurn: works(s), asks: asks(s),
         menu: ['open', 'rename', ...(works(s) ? ['stop'] : []), 'new-here', 'filter-project', 'copy-folder', 'copy-id',
           ...(view === 'triage' ? [pinned ? 'unpin' : 'pin', ...(aside ? ['bring-back'] : ['later-hour', 'later-evening', 'later-tomorrow', 'later-next-week', 'later-open', 'done'])]

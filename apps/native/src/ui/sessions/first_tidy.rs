@@ -70,7 +70,6 @@ impl Workspace {
             sessions,
             &visible,
             |ix| self.sidebar_unseen(ix),
-            |ix| self.needs_you_since(ix),
             triage,
             now,
         );

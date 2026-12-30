@@ -1283,7 +1283,7 @@ mod sidebar_tests {
         now: i64,
     ) -> Vec<(SessionSection, Vec<&'a str>)> {
         let all: Vec<usize> = (0..sessions.len()).collect();
-        triage_sections(sessions, &all, |_| false, |_| None, set, now)
+        triage_sections(sessions, &all, |_| false, set, now)
             .into_iter()
             .map(|(section, lineages)| {
                 (
@@ -1320,7 +1320,7 @@ mod sidebar_tests {
             triaged(&sessions, &set, 1000),
             vec![
                 (SessionSection::Pinned, vec!["working"]),
-                (SessionSection::Idle, vec!["idle"]),
+                (SessionSection::Open, vec!["idle"]),
                 (SessionSection::Later, vec!["asking", "both"]),
                 (SessionSection::Done, vec!["pinned-done"]),
             ]
@@ -1339,7 +1339,7 @@ mod sidebar_tests {
         assert_eq!(
             triaged(&sessions, &set, 499),
             vec![
-                (SessionSection::Idle, vec!["fresh"]),
+                (SessionSection::Open, vec!["fresh"]),
                 (SessionSection::Later, vec!["woke"])
             ]
         );
@@ -1347,10 +1347,10 @@ mod sidebar_tests {
         // above a session made earlier.
         assert_eq!(
             triaged(&sessions, &set, 500),
-            vec![(SessionSection::Idle, vec!["woke", "fresh"])]
+            vec![(SessionSection::Open, vec!["woke", "fresh"])]
         );
         let all = [0, 1];
-        let woke = triage_sections(&sessions, &all, |_| false, |_| None, &set, 600);
+        let woke = triage_sections(&sessions, &all, |_| false, &set, 600);
         assert_eq!(woke[0].1[0].resurfaced, Some(500));
         assert_eq!(woke[0].1[0].later, None);
     }
@@ -1378,7 +1378,7 @@ mod sidebar_tests {
             "done": {"old-done": {"at": 1}},
         }));
         let all: Vec<usize> = (0..sessions.len()).collect();
-        let sections = triage_sections(&sessions, &all, |_| false, |_| None, &set, now);
+        let sections = triage_sections(&sessions, &all, |_| false, &set, now);
         let roots: Vec<_> = stale_idle_roots(&sections, now)
             .into_iter()
             .map(|ix| sessions[ix].id.as_str())
@@ -1404,7 +1404,7 @@ mod sidebar_tests {
         assert_eq!(
             triaged(&sessions, &done, 100),
             vec![
-                (SessionSection::Idle, vec!["other"]),
+                (SessionSection::Open, vec!["other"]),
                 (SessionSection::Done, vec!["root", "child"]),
             ]
         );
@@ -1416,10 +1416,7 @@ mod sidebar_tests {
         }));
         assert_eq!(
             triaged(&sessions, &stray, 100),
-            vec![
-                (SessionSection::NeedsYou, vec!["root", "child"]),
-                (SessionSection::Idle, vec!["other"]),
-            ]
+            vec![(SessionSection::Open, vec!["root", "child", "other"]),]
         );
     }
     #[test]
@@ -1451,7 +1448,7 @@ mod sidebar_tests {
             triaged(&sessions, &set, 100),
             vec![
                 (SessionSection::Pinned, vec!["p-first", "p-second"]),
-                (SessionSection::Idle, vec!["surfaced", "old"]),
+                (SessionSection::Open, vec!["surfaced", "old"]),
                 (
                     SessionSection::Later,
                     vec!["later-soon", "later-late", "later-open"]
@@ -1459,23 +1456,6 @@ mod sidebar_tests {
                 (SessionSection::Done, vec!["done-new", "done-old"]),
             ]
         );
-        // Needs you ranks by the newest "needs you" time, not by creation.
-        let all: Vec<usize> = (2..4).collect();
-        let sections = triage_sections(
-            &sessions,
-            &all,
-            |_| true,
-            |ix| (ix == 2).then_some(70),
-            &set,
-            100,
-        );
-        assert_eq!(sections[0].0, SessionSection::NeedsYou);
-        let ids: Vec<_> = sections[0]
-            .1
-            .iter()
-            .map(|l| sessions[l.rows[0].0].id.as_str())
-            .collect();
-        assert_eq!(ids, ["old", "surfaced"]);
     }
     #[test]
     fn a_lineage_read_after_it_finished_stays_near_the_top_by_its_activity() {
@@ -1490,12 +1470,12 @@ mod sidebar_tests {
         assert_eq!(
             triaged(&sessions, &set, 1000),
             vec![(
-                SessionSection::Idle,
+                SessionSection::Open,
                 vec!["old-root", "busy-child", "yesterday"]
             )]
         );
         let all = [0, 1, 2];
-        let sections = triage_sections(&sessions, &all, |_| false, |_| None, &set, 1000);
+        let sections = triage_sections(&sessions, &all, |_| false, &set, 1000);
         assert_eq!(
             sections[0].1[0].resurfaced,
             Some(990),

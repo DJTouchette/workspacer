@@ -36,25 +36,40 @@ Sections, top to bottom (empty ones omitted):
 
 1. **Lookout**: one fixed row (or a dot in the collapsed rail).
 2. **Pinned**: in manual order.
-3. **Needs you**: a pending Approval/Question/Elicitation, or an unseen
-   finished turn (the existing `sessionSeen` mark). Sorted by `resurfacedAt`,
-   newest first.
-4. **Working**: unchanged from the status view.
-5. **Idle**: seen, not working, not Done. Sorted by `resurfacedAt`.
-6. **Later**: sorted by wake time; shows "until …". Collapsed by default.
-7. **Done**: collapsed, paged (10, then 25 more).
+3. **Open**: every other lineage, in one list without a heading, whatever it
+   is doing. The one something last happened on comes first.
+4. **Later**: sorted by wake time; shows "until …". Collapsed by default.
+5. **Done**: collapsed, paged (10, then 25 more).
 
-**Lineages stay grouped.** Every triage fact is keyed on the **lineage root**,
-and a lineage takes its most urgent member's section, exactly as
-`SessionSection` already does. Marking a root Done covers its children. A child
-that needs you resurfaces the whole lineage.
+A search opens Later and Done, so what it finds there is shown.
 
-**`resurfacedAt`** is the latest of: spawn, an unseen finish (`sessionSeen`),
-a new Pending request, leaving Later or Done. The status view sorts Needs you
-by creation time; this is the main behavioural difference.
+**Lineages stay grouped.** Every triage fact is keyed on the **lineage root**:
+marking a root Done covers its children, and an event on a child moves the
+whole lineage.
+
+**The order holds still.** `resurfacedAt` is the newest event of any member
+(`surfacedAt`, stamped by the engine: a message, a turn's start or end, a new
+approval or question) or the return from Later or Done. Output in between does
+not move a row, and neither does opening it. A session from an engine that does
+not say is placed by its last turn's end, else its last activity at rest, and
+by when it was made while a turn runs (kernel `list::event_at`).
+
+**Marks replace the state headings** (kernel `mark::Mark`, `mark` on a
+`sidebar.get` row), one per row, at its left edge:
+
+| Mark | Meaning | Looks |
+|---|---|---|
+| `waiting` | An approval, question or held page is open, or its turn was cut off, refused what it had to do, or hit a limit unseen | amber dot |
+| `failed` | Its last turn failed and nobody went on with it | red dot |
+| `finished` | It finished a turn no client has opened since | green dot |
+| `working` | It, or an agent it handed work to, is at work | blue bar |
+
+A row without one asks nothing; its title is dimmed and it does not say "Idle".
+Beside **SESSIONS**, one count per mark says how many rows show it (Later and
+Done are not counted). Clicking a count lists only those rows, with their
+managers and workers, as a search does; clicking it again lists all. The collapsed rail shows the same marks.
 
 **Rows** gain a relative time (`4m`, `2h`, `Tue`) taken from `resurfacedAt`.
-Everything else on the row is unchanged.
 
 ### Resurfacing rules
 
@@ -935,7 +950,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 
 The event log starts when the hub starts logging, so on day one the
 Lookout knows nothing about the sessions already there, and a long-time
-user switching to the Triage view finds a long Idle list. Three pieces
+user switching to the Triage view finds a long list of old ones. Three pieces
 cover that; none needs a model unless asked.
 
 - **Fleet picture.** `lookout.briefing` and `lookout.ask` carry
@@ -944,8 +959,8 @@ cover that; none needs a model unless asked.
   the archive and triage: local lineage roots only (never a Peer's, a
   terminal shell's or the Lookout's own; a session under the Lookout is its
   own root), a lineage only while it has a listed, non-archived member and
-  its root is not archived. `state` is the Triage view's section: `later`
-  (not expired) > `done` > `pinned`, then `needsYou` (a live member waits
+  its root is not archived. `state` is where its root sits: `later`
+  (not expired) > `done` > `pinned`, else what it is doing: `needsYou` (a live member waits
   on the user), `working` or `idle`. `members` counts its listed sessions
   and `lastAt` is the newest row update. Newest activity first, at most 50;
   `fleetTruncated` says there were more.

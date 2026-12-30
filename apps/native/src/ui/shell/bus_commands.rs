@@ -148,6 +148,7 @@ impl Workspace {
                 Effect::FocusAgent(id) => {
                     if self.view.sessions.roster.iter().any(|s| s.id == id) {
                         self.project_filter = None;
+                        self.triage.mark = None;
                         self.show_screen(Screen::Conversation, window, cx);
                         self.go_to_session(id.into(), window, cx);
                     } else {
@@ -282,6 +283,7 @@ impl Workspace {
         self.ui_bus.notice.clear();
         if self.in_open_split(target.as_str()) || !self.view.is_selected(target.as_str()) {
             self.project_filter = None;
+            self.triage.mark = None;
             self.go_to_session(target.clone(), window, cx);
         }
         self.ui_bus.pending_run = Some((target.to_string(), request));
@@ -564,6 +566,11 @@ impl Workspace {
         let Some(id) = self.next_needing_you(cx) else {
             return false;
         };
+        // It may be one the picked count leaves out.
+        let roster = &self.view.sessions.roster;
+        if roster.iter().any(|s| s.id == id && self.unmarked(s)) {
+            self.triage.mark = None;
+        }
         self.show_screen(Screen::Conversation, window, cx);
         self.go_to_session(id, window, cx);
         true
@@ -580,8 +587,11 @@ impl Workspace {
             .into_iter()
             .map(|s| (s, true))
             .collect();
-        for (section, listed) in self.session_sections(cx) {
-            rows.extend(listed.into_iter().map(|(ix, _)| {
+        // Whichever count is picked: "working" hides just these.
+        for listed in self.sections_marked(None, cx) {
+            let section = listed.section;
+            rows.extend(listed.rows.into_iter().map(|row| {
+                let ix = row.index;
                 let session = &self.view.sessions.roster[ix];
                 // Later and Done are what `collapsible` names.
                 let unseen = !section.collapsible() && self.sidebar_unseen(ix);

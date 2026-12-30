@@ -136,7 +136,7 @@ for (const view of ['status', 'triage']) {
   // ── elements, focus and scroll outlive other rows' and their own changes ──
   await page.evaluate(() => {
     window.__was = new Map([...document.querySelectorAll('[data-list] [data-id]')].map((e) => [e.dataset.id, e]));
-    window.__spin = document.querySelector('[data-id="s3"] .spin i').getAnimations()[0];
+    window.__spin = document.querySelector('[data-id="s3"] .mk.bar').getAnimations()[0];
     document.querySelector('[data-open="s2"]').focus();
     document.querySelector('[data-list]').scrollTop = 150;
   });
@@ -149,7 +149,7 @@ for (const view of ['status', 'triage']) {
   check(kept.length === 0, say('every row is still the same element'), kept.join());
   check((await row(page, 's2')).focused, say('a changed row keeps the focus'));
   check(/step \d+/.test((await row(page, 's2')).title), say('and shows its change'), (await row(page, 's2')).title);
-  check(await page.evaluate(() => document.querySelector('[data-id="s3"] .spin i').getAnimations()[0] === window.__spin), say('its spinner did not start again'));
+  check(await page.evaluate(() => document.querySelector('[data-id="s3"] .mk.bar').getAnimations()[0] === window.__spin), say('the fade of its mark did not start again'));
   check(await page.evaluate(() => document.querySelector('[data-list]').scrollTop) === top, say('the list did not scroll'));
 
   // ── a row swiped open, and one being swiped, while events arrive ─────────
@@ -192,7 +192,7 @@ for (const view of ['status', 'triage']) {
   check(patched === await markup(), say('the updated list reads as one drawn from nothing'));
   if (view === 'triage') {
     const s = after.join('|');
-    check(/PINNED1\|s5\|/.test(s) && /NEEDS YOU1\|s8\|/.test(s) && /DONE1$/.test(s), say('sections follow the fleet'), s);
+    check(/^PINNED1\|s5\|s\d/.test(s) && !/NEEDS YOU|WORKING|IDLE/.test(s) && /DONE1$/.test(s), say('sections follow the fleet'), s);
     await page.evaluate(() => document.querySelector('[data-fold="done"]').focus());
     await page.keyboard.press('Enter');
     await sleep(60);
@@ -201,7 +201,8 @@ for (const view of ['status', 'triage']) {
     const s = after.join('|');
     check(/^NEEDS YOU1\|s8\|WORKING/.test(s) && /\|INACTIVE\d+\|/.test(s), say('sections follow the fleet'), s);
     const heading = () => page.evaluate(() => document.querySelector('[data-count]').textContent);
-    check(await heading() === '26', say('the heading counts the sessions'), await heading());
+    const counts = await page.evaluate(() => [...document.querySelectorAll('[data-only]')].map((b) => b.getAttribute('aria-label').split(',')[0]).join());
+    check(counts === '1 waiting,9 working', say('the heading counts what its sessions are at'), counts);
     await page.fill('input[type=search]', 'agent s1');
     await sleep(60);
     check((await order(page)).join() === 'WORKING3,s12,s15,s18,INACTIVE9,s1,kid,s10,s11,s13,s14,s16,s17,s19', say('a search finds its rows, with their children'), (await order(page)).join());
@@ -251,7 +252,7 @@ for (const view of ['status', 'triage']) {
   await sleep(60);
   check(await page.evaluate(() => location.hash) === '#/s/s1', say('a tap opens the row that was tapped'), await page.evaluate(() => location.hash));
   await page.evaluate(() => { location.hash = '#/'; });
-  await page.waitForSelector('[data-list] .spin');
+  await page.waitForSelector('[data-list] .mk.bar');
 
   // ── the working indicator ────────────────────────────────────────────────
   await cdp.send('Performance.enable');
@@ -263,8 +264,8 @@ for (const view of ['status', 'triage']) {
   check(ran < 10, say('an idle list with working agents is not laid out every frame'), ran + ' layouts in a second');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await sleep(50);
-  const still = await page.evaluate(() => { const i = document.querySelector('.spin i'), b = i.getBoundingClientRect(), t = i.parentElement.getBoundingClientRect(); return { off: b.x + b.width / 2 - t.x - t.width / 2, opacity: getComputedStyle(i).opacity }; });
-  check(Math.abs(still.off) < 0.1 && still.opacity === '1', say('with reduced motion the bar rests in the centre at full strength'), JSON.stringify(still));
+  const still = await page.evaluate(() => getComputedStyle(document.querySelector('[data-list] .mk.bar')).opacity);
+  check(still === '1', say('with reduced motion the bar rests at full strength'), still);
   await context.close();
 }
 await browser.close();

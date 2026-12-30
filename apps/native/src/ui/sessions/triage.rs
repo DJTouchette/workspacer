@@ -24,6 +24,9 @@ pub(in crate::ui) struct TriageUi {
     pub open: std::collections::BTreeSet<SessionSection>,
     /// How many Done lineages are listed.
     pub done_shown: usize,
+    /// Only the rows with this mark are listed (a count above the list was
+    /// clicked).
+    pub mark: Option<wks_native::kernel::sidebar::mark::Mark>,
     /// Pin moves asked for while one was on its way: each is computed from
     /// the document the one before it leaves, so none is lost to its own
     /// compare-and-swap.
@@ -41,6 +44,7 @@ impl Default for TriageUi {
         Self {
             open: Default::default(),
             done_shown: super::sidebar::DONE_PAGE,
+            mark: None,
             moves: Default::default(),
             move_sent: false,
             receipt_seen: None,
@@ -54,6 +58,7 @@ impl TriageUi {
     pub(in crate::ui) fn reset_listing(&mut self) {
         self.open.clear();
         self.done_shown = super::sidebar::DONE_PAGE;
+        self.mark = None;
     }
 }
 

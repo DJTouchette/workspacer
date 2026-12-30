@@ -46,22 +46,11 @@ pub fn unseen_since(
 }
 
 /// When the turn ended that left the session in need of somebody.
-fn left_over(session: &impl Row) -> Option<i64> {
+pub(super) fn left_over(session: &impl Row) -> Option<i64> {
     let turn = session.last_turn()?;
     left(session.life(), Some(turn.outcome))
         .is_some_and(TurnOutcome::needs_you)
         .then_some(turn.at)
-}
-
-/// When a session last came to need you (ms): its unseen turn end, or, while an
-/// approval or question waits, its latest activity (rows carry no request
-/// time). `since` is what [`unseen_since`] says.
-pub fn needs_you_since(session: &impl Row, since: Option<i64>) -> Option<i64> {
-    let life = session.life();
-    let pending = (!life.stopped() && life.pending())
-        .then(|| session_activity(session))
-        .flatten();
-    since.max(pending)
 }
 
 /// The ancestors of `ix`, nearest first, following `parent_session_id`
@@ -178,8 +167,10 @@ pub enum SessionSection {
     Working,
     /// Idle (seen), paused, or ended.
     Inactive,
-    /// Triage view: seen, not working, not Done (the Status view's Inactive).
-    Idle,
+    /// Triage view: every lineage not pinned or set aside, whatever it is
+    /// doing. Its rows' marks say what ([`super::mark::Mark`]); it has no
+    /// heading.
+    Open,
     /// Triage view: set aside until a time, or until brought back.
     Later,
     /// Triage view: hidden without ending its agent.
@@ -209,7 +200,7 @@ impl SessionSection {
             Self::Working => "working",
             Self::Inactive => "inactive",
             Self::Pinned => "pinned",
-            Self::Idle => "idle",
+            Self::Open => "open",
             Self::Later => "later",
             Self::Done => "done",
         }
@@ -218,14 +209,14 @@ impl SessionSection {
     pub fn collapsible(self) -> bool {
         matches!(self, Self::Later | Self::Done)
     }
-    /// Its heading.
+    /// Its heading; empty for a section that has none.
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "NEEDS YOU",
             Self::Working => "WORKING",
             Self::Inactive => "INACTIVE",
             Self::Pinned => "PINNED",
-            Self::Idle => "IDLE",
+            Self::Open => "",
             Self::Later => "LATER",
             Self::Done => "DONE",
         }
@@ -244,6 +235,22 @@ pub fn session_activity(session: &impl Row) -> Option<i64> {
         .last_activity()
         .or(session.completed())
         .or(session.created())
+}
+
+/// When something last happened on the session that somebody follows (epoch
+/// ms): it was made, written to, asked, or its turn began or ended. What the
+/// one list is ordered by, so a row never moves for output or for being
+/// opened. An engine that does not say is read from the end of the last turn;
+/// failing that, from the last activity of a session at rest, or from when a
+/// busy one was made.
+pub fn event_at(session: &impl Row) -> Option<i64> {
+    let life = session.life();
+    let said = session.surfaced().or_else(|| match session.last_turn() {
+        Some(turn) => Some(turn.at),
+        None if life.busy() || life.starting() => None,
+        None => session_activity(session),
+    });
+    said.max(session.created())
 }
 
 /// [`session_tree`] split into [`SessionSection`]s. Lineages in Needs you and
@@ -341,36 +348,32 @@ fn lineages_of(sessions: &[impl Row], visible: &[usize]) -> Vec<(usize, Vec<(usi
 pub struct TriageLineage {
     /// `(index, depth)`, root first.
     pub rows: Vec<(usize, usize)>,
-    /// When it last came to the top (ms): its newest spawn, unseen finish,
-    /// pending request, or return from Later/Done.
+    /// When it last came to the top (ms): the newest [`event_at`] of any
+    /// member, or its return from Later/Done.
     pub resurfaced: Option<i64>,
+    /// No member is working or needs anybody.
+    pub quiet: bool,
     /// Set aside: until when (`Some(None)` until brought back by hand).
     pub later: Option<Option<i64>>,
 }
 
 /// The Triage view's sections, top to bottom, each with its lineages:
-/// Pinned (in the user's order), Needs you and Idle (most recently
-/// resurfaced first: the latest spawn, activity or finish of any member, an
-/// unseen finish or pending request, or a return from Later/Done), Working (newest made first, as the Status view),
-/// Later (soonest back first, "until I bring it back" last) and Done (most
-/// recently done first). A lineage stays together: the root's triage state
-/// decides first (Later, then Done, then Pinned), otherwise its most urgent
-/// member, as [`session_sections`]. `surfaced(ix)` is a member's own latest
-/// "needs you" time (an unseen finish, a pending request). Triage entries for
-/// ids that are not a listed root are ignored. Empty sections are left out.
+/// Pinned (in the user's order), Open (one list, whatever each is doing: the
+/// one something last happened on first), Later (soonest back first, "until I
+/// bring it back" last) and Done (most recently done first). A lineage stays
+/// together; its root's triage state decides (Later, then Done, then Pinned).
+/// Triage entries for ids that are not a listed root are ignored. Empty
+/// sections are left out.
 pub fn triage_sections(
     sessions: &[impl Row],
     visible: &[usize],
     unseen: impl Fn(usize) -> bool,
-    surfaced: impl Fn(usize) -> Option<i64>,
     triage: &TriageSet,
     now: i64,
 ) -> Vec<(SessionSection, Vec<TriageLineage>)> {
-    const ORDER: [SessionSection; 6] = [
+    const ORDER: [SessionSection; 4] = [
         SessionSection::Pinned,
-        SessionSection::NeedsYou,
-        SessionSection::Working,
-        SessionSection::Idle,
+        SessionSection::Open,
         SessionSection::Later,
         SessionSection::Done,
     ];
@@ -382,15 +385,7 @@ pub fn triage_sections(
         let id = sessions[root].id();
         let resurfaced = rows
             .iter()
-            .flat_map(|&(ix, _)| {
-                let session = &sessions[ix];
-                [
-                    session_created(session),
-                    session_activity(session),
-                    session.completed(),
-                    surfaced(ix),
-                ]
-            })
+            .map(|&(ix, _)| event_at(&sessions[ix]))
             .chain([triage.resurfaced(id, now)])
             .flatten()
             .max();
@@ -406,30 +401,18 @@ pub fn triage_sections(
                 (i128::from(pin.order.unwrap_or(i64::MAX)), pin.at),
                 None,
             ),
-            None => {
-                let status = rows
-                    .iter()
-                    .map(|&(ix, _)| SessionSection::of(&sessions[ix], unseen(ix)))
-                    .min()
-                    .unwrap_or(SessionSection::Inactive);
-                let section = match status {
-                    SessionSection::Working | SessionSection::NeedsYou => status,
-                    _ => SessionSection::Idle,
-                };
-                let key = if section == SessionSection::Working {
-                    newest_first(session_created(&sessions[root]))
-                } else {
-                    newest_first(resurfaced)
-                };
-                (section, (key, 0), None)
-            }
+            None => (SessionSection::Open, (newest_first(resurfaced), 0), None),
         };
+        let quiet = rows.iter().all(|&(ix, _)| {
+            SessionSection::of(&sessions[ix], unseen(ix)) == SessionSection::Inactive
+        });
         lineages.push((
             section,
             key,
             TriageLineage {
                 rows,
                 resurfaced,
+                quiet,
                 later,
             },
         ));
@@ -459,19 +442,20 @@ pub const FIRST_TIDY_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const FIRST_TIDY_MIN: usize = 5;
 
 /// The roots the first tidy would move to Done: lineages the Triage view
-/// lists under Idle (not pinned, set aside or done, no member working or
-/// needing the user) whose newest activity is more than
+/// lists as open (not pinned, set aside or done) with no member working or
+/// needing the user, and nothing new on any for more than
 /// [`FIRST_TIDY_IDLE_MS`] before `now`. A lineage with no known time is not
 /// taken to be old. In the Triage view's order.
 pub fn stale_idle_roots(sections: &[(SessionSection, Vec<TriageLineage>)], now: i64) -> Vec<usize> {
     sections
         .iter()
-        .filter(|(section, _)| *section == SessionSection::Idle)
+        .filter(|(section, _)| *section == SessionSection::Open)
         .flat_map(|(_, lineages)| lineages)
         .filter(|lineage| {
-            lineage
-                .resurfaced
-                .is_some_and(|at| at < now.saturating_sub(FIRST_TIDY_IDLE_MS))
+            lineage.quiet
+                && lineage
+                    .resurfaced
+                    .is_some_and(|at| at < now.saturating_sub(FIRST_TIDY_IDLE_MS))
         })
         .map(|lineage| lineage.rows[0].0)
         .collect()

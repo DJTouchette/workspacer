@@ -51,6 +51,7 @@ pub(super) struct Session {
     created: Option<i64>,
     last_activity: Option<i64>,
     completed: Option<i64>,
+    surfaced: Option<i64>,
     pub last_turn: Option<TurnEnd>,
     /// Its turn has been silent since.
     pub quiet_since: Option<i64>,
@@ -200,6 +201,11 @@ impl Session {
         match field(row, &["lastTurn", "last_turn"]) {
             Some(turn) => self.last_turn = TurnEnd::read(turn),
             None if full => self.last_turn = None,
+            None => {}
+        }
+        match field(row, &["surfacedAt", "surfaced_at"]) {
+            Some(at) => self.surfaced = at.as_i64().filter(|at| *at > 0),
+            None if full => self.surfaced = None,
             None => {}
         }
         match field(row, &["quietSince", "quiet_since"]) {
@@ -508,6 +514,9 @@ impl sidebar::Row for Session {
     }
     fn completed(&self) -> Option<i64> {
         self.completed
+    }
+    fn surfaced(&self) -> Option<i64> {
+        self.surfaced
     }
     fn last_turn(&self) -> Option<&TurnEnd> {
         self.last_turn.as_ref()

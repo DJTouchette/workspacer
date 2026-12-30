@@ -73,6 +73,8 @@ dedicated rename PRs listed in §7 of the plan.
 | **Sidebar view** | Which list every client of a Hub shows (`sidebar.set`): **Status** (sections by what each Session is doing) or **Triage** (the user's own Pin, Later and Done decide where a lineage sits). | `inbox` for the view |
 | **Sidebar** | The session list native and `/m-next` share: sections, order, nesting, words and menus worked out by one set of rules (kernel `sidebar`), served to the phone as `sidebar.get`. | a client's own list rules |
 | **Clear** | Hide a *finished* Child session or Subagent from every client's sidebar until it works again (`sidebar.clear`). Ends and archives nothing. | `archive`, `hide` for this |
+| **Row mark** | What a sidebar row is at, as one colour at its edge: `waiting` (on somebody), `failed`, `finished` (unseen) or `working`; none when it asks nothing. Kernel `sidebar::mark::Mark`, `mark` on a sidebar row; counted above the list. | `badge`, `status dot` |
+| **Open (list section)** | The Triage view's one list: every lineage not pinned, set aside for Later or Done, whatever it is doing. It has no heading. Kernel `SessionSection::Open`. | `active`, `inbox` |
 | **Pin** | Keep a lineage root at the top of the Triage view in the user's order (`sessionTriage.pin`). Hub-shared. | |
 | **Later** | Hide a lineage root from the Triage view until a time, or until brought back (`sessionTriage.later`). Verb in UI: *Do later*. | `snooze` |
 | **Done** | Move a lineage root to the Triage view's Done section **without ending it** (`sessionTriage.done`). Not Archive. Verb in UI: *Mark done*. | `settle`, `complete`, archive for this |

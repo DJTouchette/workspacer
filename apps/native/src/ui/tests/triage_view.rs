@@ -144,6 +144,141 @@ fn the_triage_view_lists_the_hubs_document_with_later_and_done_collapsed(cx: &mu
     });
 }
 
+/// A picked count never hides what somebody asks to see: the next session that
+/// waits, a project just opened, the last list seen once the hub is away, or
+/// that the collapsed rail is narrowed.
+#[gpui::test]
+fn a_picked_count_gives_way(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = state("busy");
+    let sessions = Arc::make_mut(&mut view.sessions.roster);
+    sessions.clear();
+    for (id, mode) in [("busy", "responding"), ("asks", "input"), ("idle", "input")] {
+        sessions.push(Session {
+            id: id.into(),
+            label: id.into(),
+            cwd: format!("/w/{id}").into(),
+            mode: Some(mode.into()),
+            ..Default::default()
+        });
+    }
+    sessions[1].approval = Some(wks_native::wire::dto::session::approval(
+        &serde_json::json!({"toolName": "Bash"}),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let listed = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| this.visible_sessions(cx).len())
+    };
+    let working = |visual: &mut VisualTestContext| {
+        workspace.update(visual, |this, cx| {
+            this.project_filter = None;
+            this.triage.mark = Some(wks_native::kernel::sidebar::mark::Mark::Working);
+            cx.notify();
+        });
+        visual.run_until_parked();
+    };
+    working(&mut visual);
+    assert_eq!(listed(&visual), 1);
+
+    // The next one that waits is found, and shown.
+    let _ = effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert_eq!(listed(&visual), 3);
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Select(id) if id == "asks"))
+    );
+
+    // The rail says that it is narrowed, and clears it.
+    working(&mut visual);
+    workspace.update(&mut visual, |this, cx| {
+        this.sidebar_collapsed = true;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(listed(&visual), 1);
+    click(&mut visual, "rail-mark-filter");
+    assert_eq!(listed(&visual), 3);
+
+    // The hub goes away: no row has a mark, and all of them stay.
+    working(&mut visual);
+    let mut away = view.clone();
+    away.shell.connected = false;
+    live(&workspace, &mut visual, away, SidebarView::Triage);
+    assert_eq!(listed(&visual), 3);
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    assert_eq!(listed(&visual), 1, "back, and still picked");
+
+    // A new session in an idle project: its sessions are what is listed.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.new_agent_in_project("/w/idle".into(), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(listed(&visual), 1);
+    workspace.read_with(&visual, |this, _| assert!(this.triage.mark.is_none()));
+}
+
+/// The counts above the list say what the rows are at; one of them, clicked,
+/// lists only those, and a search shows what is set aside too.
+#[gpui::test]
+fn counts_narrow_the_list_and_search_opens_the_folds(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("idle");
+    let sessions = Arc::make_mut(&mut view.sessions.roster);
+    sessions.clear();
+    for (id, parent, mode) in [
+        ("idle", "", "input"),
+        ("lead", "", "input"),
+        ("worker", "lead", "responding"),
+        ("away", "", "responding"),
+    ] {
+        sessions.push(Session {
+            id: id.into(),
+            label: id.into(),
+            parent_session_id: parent.into(),
+            mode: Some(mode.into()),
+            ..Default::default()
+        });
+    }
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 1, "done": {"away": {"at": 1}},
+    })));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    let listed = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| {
+            this.visible_sessions(cx)
+                .into_iter()
+                .map(|ix| this.view.sessions.roster[ix].id.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let all = listed(&visual);
+    assert_eq!(all.len(), 3, "{all:?}");
+    workspace.read_with(&visual, |this, cx| {
+        let counts: Vec<_> = this.mark_counts(cx).iter().map(|(_, n)| *n).collect();
+        assert_eq!(counts, [0, 0, 0, 2], "what is Done is not counted");
+    });
+    assert!(visual.debug_bounds("sidebar-count-waiting").is_none());
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&visual), ["lead", "worker"], "under its manager");
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&visual), all);
+
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.search
+                .update(cx, |search, cx| search.set_value("away", window, cx));
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(listed(&visual), ["away"], "though Done is closed");
+}
+
 #[gpui::test]
 fn done_pages_ten_lineages_then_twenty_five_more(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);

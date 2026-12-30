@@ -357,6 +357,30 @@ fn brand_spinner(size: f32, p: Palette) -> Div {
         .child("}")
 }
 
+/// A row's mark in the sidebar: the loader's fading bar while it works, else a
+/// dot in the colour of what it waits for.
+fn session_mark(mark: wks_native::kernel::sidebar::mark::Mark, p: Palette) -> Div {
+    use wks_native::kernel::sidebar::mark::Mark;
+    if mark != Mark::Working {
+        return status_dot(tone_color(mark.tone(), p));
+    }
+    let faded = gpui::bounce(gpui::ease_in_out)(motion::breathing(
+        std::time::Duration::from_millis(2400),
+        0.,
+    ));
+    still_mark(p.accent).opacity(1. - 0.6 * faded)
+}
+
+/// The working mark's bar, at rest.
+fn still_mark(color: u32) -> Div {
+    div()
+        .w(px(3.))
+        .h(px(11.))
+        .flex_shrink_0()
+        .rounded(px(radius::HAIRLINE))
+        .bg(rgb(color))
+}
+
 fn status_dot(color: u32) -> Div {
     div()
         .size(px(6.))

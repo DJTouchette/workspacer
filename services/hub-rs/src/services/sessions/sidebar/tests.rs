@@ -65,12 +65,13 @@ fn drawn(built: &Built) -> Value {
                 "model",
                 "status",
                 "tone",
+                "mark",
                 "working",
                 "menu",
                 "line",
                 "quietSince",
             ] {
-                if let Some(value) = row.get(key) {
+                if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
                     out.insert(key.into(), value.clone());
                 }
             }

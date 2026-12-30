@@ -362,9 +362,10 @@ let tri = await render();
 const at = (s) => tri.html.indexOf(s);
 check('the Lookout row comes first, with its summary', at('class="lookout"') >= 0 && at('class="lookout"') < at('data-section="pinned"') && tri.html.includes('2 new'));
 check('the Lookout\'s own session is not listed again', !tri.html.includes('data-open="lk"'));
-check('sections in order', at('data-section="pinned"') < at('data-open="b"') && at('data-open="b"') < at('data-section="working"') &&
-  at('data-section="working"') < at('data-open="a"') && at('data-open="a"') < at('data-open="a-kid"') && at('data-open="a-kid"') < at('data-fold="done"'));
-check('a working child keeps its idle root in Working, nested under it', /data-id="a-kid" style="--d:1"/.test(tri.html));
+check('sections in order', at('data-section="pinned"') < at('data-open="b"') && at('data-open="b"') < at('class="listgap"') &&
+  at('class="listgap"') < at('data-open="a"') && at('data-open="a"') < at('data-open="a-kid"') && at('data-open="a-kid"') < at('data-fold="done"'));
+check('the one list has no heading', !/data-section="(?!pinned)/.test(tri.html));
+check('a working child is nested under its root', /data-id="a-kid" style="--d:1"/.test(tri.html));
 check('Done starts collapsed', at('data-fold="done"') >= 0 && !tri.html.includes('data-open="c"'));
 check('a swipe offers native\'s hover buttons', tri.html.includes('data-tdone="a"') && tri.html.includes('data-archive="a"') && !tri.html.includes('data-tdone="a-kid"'));
 check('roots show their time', /data-open="a"[\s\S]*?<span class="when">5m<\/span>/.test(tri.html));
@@ -373,6 +374,13 @@ tri = await render();
 check('opening Done lists it', tri.html.includes('data-open="c"') && !tri.html.includes('data-tdone="c"'));
 await click(tri.list, { lookout: 'lk' });
 check('tapping the Lookout opens its chat', render.went === '#/s/lk');
+check('the counts say how many show each mark', /data-only="working"[^>]*aria-label="1 working, show only these"/.test(tri.html) && !tri.html.includes('data-only="waiting"') && !tri.html.includes('data-count'));
+await click(tri.list, { only: 'working' });
+tri = await render();
+check('a count lists only its rows, under their roots', tri.html.includes('data-open="a-kid"') && tri.html.includes('data-open="a"') && !tri.html.includes('data-open="b"') && !tri.html.includes('data-fold') && tri.html.includes('data-count>2 / 4<') && /class="count on" data-only="working"/.test(tri.html), tri.html.match(/data-count>[^<]*/)?.[0]);
+await click(tri.list, { only: 'working' });
+tri = await render();
+check('tapped again, everything', tri.html.includes('data-open="b"') && tri.html.includes('data-fold="done"'));
 event('lookout.changed', { state: 'off', unread: 0, counts: { needsYou: 0, working: 0 } });
 await settle(20);
 tri = await render();
@@ -493,9 +501,9 @@ check('Done from the row marks the root', callsOf('sessionTriage.done').length =
   const wrong = Object.entries(rows).filter(([id, r]) => {
     const html = st.html.slice(st.html.indexOf(`data-id="${id}"`)).split('</button>\n  </div>')[0];
     return !(html.includes(`<span class="title">${r.title.replace(/&/g, '&amp;')}</span>`) && html.includes(`<span class="pj">${r.project}</span>`) &&
-      html.includes(`<span class="st t-${r.tone}">${r.status}</span>`) && text(html).includes(r.model || 'Provider default') && html.includes('class="spin') === r.working);
+      html.includes(`<span class="st t-${r.mark === 'working' && r.tone === 'busy' ? 'accent' : r.tone}">${r.status}</span>`) === (r.status !== 'Idle') && text(html).includes(r.model || 'Provider default') && (html.match(/<span class="mk [a-z]+ t-([a-z]+)"/) || [])[1] === { waiting: 'warning', failed: 'error', finished: 'success', working: 'accent' }[r.mark]);
   }).map(([id]) => id);
-  check('cases: every row\'s title, project, model, status word, tone and spinner', wrong.length === 0, wrong.join());
+  check('cases: every row\'s title, project, model, status word, tone and mark', wrong.length === 0, wrong.join());
   const kids = Object.values(rows).flatMap((r) => r.subagents || []);
   check('cases: every subagent', kids.length > 0 && kids.every(([title, status, tone]) => st.html.includes(`<span class="title">${title}</span>`) && st.html.includes(`<span class="st t-${tone}">${status}</span>`)));
   reply('sidebar.get', () => side());

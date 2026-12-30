@@ -135,7 +135,7 @@ fn a_silent_agent_says_so_on_its_row_and_in_the_chat(cx: &mut TestAppContext) {
         row
     };
     show(&workspace, &mut visual, "a", &[("a", working(json!({})))]);
-    assert!(visual.debug_bounds("sidebar-status-0").is_none(), "loader");
+    assert!(visual.debug_bounds("sidebar-mark-working-0").is_some());
     let since = wks_native::conversation::timing::now_ms() - 6 * 60_000 - 5_000;
     let quiet = json!({"quietSince":since});
     show(&workspace, &mut visual, "a", &[("a", working(quiet))]);

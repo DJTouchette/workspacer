@@ -1,8 +1,13 @@
 //! The rules on their own. Whole fleets are held to
 //! `contracts/sidebar-cases.json` by the hub's and the native app's tests.
-use super::list::{lineage_filter, listable, session_sections, unseen_since, SessionSection};
+use super::list::{
+    lineage_filter, listable, session_sections, stale_idle_roots, triage_sections, unseen_since,
+    SessionSection, FIRST_TIDY_IDLE_MS,
+};
+use super::mark::Mark;
 use super::menu::{items, Facts, Item, TriageFacts};
 use super::state::Life;
+use super::triage::TriageSet;
 use super::*;
 use crate::turn::{TurnEnd, TurnOutcome};
 use crate::SessionMode;
@@ -19,6 +24,7 @@ struct Fake {
     active: i64,
     tools: u64,
     turn: Option<TurnEnd>,
+    surfaced: Option<i64>,
 }
 
 fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> Fake {
@@ -33,6 +39,7 @@ fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> 
         active: made,
         tools: 1,
         turn: None,
+        surfaced: None,
     }
 }
 
@@ -61,6 +68,9 @@ impl Row for Fake {
             subagents_ended: true,
             ..Work::default()
         }
+    }
+    fn surfaced(&self) -> Option<i64> {
+        self.surfaced
     }
     fn last_turn(&self) -> Option<&TurnEnd> {
         self.turn.as_ref()
@@ -389,10 +399,115 @@ fn ids_on_the_wire_are_unique() {
         SessionSection::NeedsYou,
         SessionSection::Working,
         SessionSection::Inactive,
-        SessionSection::Idle,
+        SessionSection::Open,
         SessionSection::Later,
         SessionSection::Done,
     ];
     let ids: BTreeSet<_> = sections.map(SessionSection::id).into_iter().collect();
     assert_eq!(ids.len(), sections.len());
+}
+
+fn end(outcome: TurnOutcome, at: i64) -> Option<TurnEnd> {
+    Some(TurnEnd {
+        outcome,
+        reason: None,
+        reply: None,
+        at,
+    })
+}
+
+/// One list, whatever each session is doing, and what they put out in
+/// between moves none of them.
+#[test]
+fn the_open_list_is_ordered_by_events() {
+    let mut fleet = vec![
+        row("asked", "", SessionMode::Approval, 1),
+        row("busy", "", SessionMode::Responding, 2),
+        row("rested", "", SessionMode::Input, 3),
+        row("root", "", SessionMode::Input, 4),
+        row("child", "root", SessionMode::Input, 5),
+        // From an engine that does not say when.
+        row("older", "", SessionMode::Responding, 6),
+        row("older-end", "", SessionMode::Input, 7),
+    ];
+    for (ix, at) in [(0, 100), (1, 400), (2, 300), (3, 50), (4, 350)] {
+        fleet[ix].surfaced = Some(at);
+    }
+    fleet[6].turn = end(TurnOutcome::Finished, 200);
+    let order = |fleet: &[Fake], unseen: &dyn Fn(usize) -> bool| {
+        let all: Vec<_> = (0..fleet.len()).collect();
+        let sections = triage_sections(fleet, &all, unseen, &TriageSet::default(), 1000);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].0, SessionSection::Open);
+        sections[0]
+            .1
+            .iter()
+            .flat_map(|lineage| lineage.rows.iter().map(|&(ix, _)| fleet[ix].id))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        "busy",
+        "root",
+        "child",
+        "rested",
+        "older-end",
+        "asked",
+        "older",
+    ];
+    assert_eq!(order(&fleet, &|_| false), expected);
+    assert_eq!(order(&fleet, &|_| true), expected, "seen or not");
+    for row in &mut fleet {
+        row.active = 900 - row.active;
+    }
+    assert_eq!(order(&fleet, &|_| false), expected, "output");
+}
+
+#[test]
+fn a_mark_says_what_a_row_is_at() {
+    let mut it = row("a", "", SessionMode::Input, 1);
+    assert_eq!(Mark::of(&it, false, false), None);
+    assert_eq!(Mark::of(&it, true, false), Some(Mark::Finished));
+    for (outcome, mark) in [
+        (TurnOutcome::Failed, Mark::Failed),
+        (TurnOutcome::SignIn, Mark::Failed),
+        (TurnOutcome::Interrupted, Mark::Waiting),
+        (TurnOutcome::Blocked, Mark::Waiting),
+        (TurnOutcome::Limit, Mark::Waiting),
+        (TurnOutcome::Finished, Mark::Finished),
+    ] {
+        it.turn = end(outcome, 1);
+        assert_eq!(Mark::of(&it, true, false), Some(mark), "{outcome:?}");
+    }
+    // Its agents still work: a finish is not one yet, a failure is.
+    assert_eq!(Mark::of(&it, true, true), Some(Mark::Working));
+    it.turn = end(TurnOutcome::Failed, 1);
+    assert_eq!(Mark::of(&it, true, true), Some(Mark::Failed));
+    let mut busy = row("b", "", SessionMode::Responding, 1);
+    assert_eq!(Mark::of(&busy, false, true), Some(Mark::Working));
+    busy.approval = true;
+    assert_eq!(Mark::of(&busy, false, true), Some(Mark::Waiting));
+}
+
+/// The first tidy never offers what is working or needs somebody, however
+/// long ago that began.
+#[test]
+fn only_quiet_lineages_are_stale() {
+    let mut fleet = vec![
+        row("idle", "", SessionMode::Input, 1),
+        row("busy", "", SessionMode::Responding, 1),
+        row("asked", "", SessionMode::Question, 1),
+        row("unseen", "", SessionMode::Input, 1),
+        row("fresh", "", SessionMode::Input, 1),
+    ];
+    let now = FIRST_TIDY_IDLE_MS + 100;
+    fleet[2].approval = true;
+    fleet[4].surfaced = Some(now - 5);
+    let sections = triage_sections(
+        &fleet,
+        &[0, 1, 2, 3, 4],
+        |ix| ix == 3,
+        &TriageSet::default(),
+        now,
+    );
+    assert_eq!(stale_idle_roots(&sections, now), [0]);
 }

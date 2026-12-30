@@ -1374,6 +1374,7 @@ impl Workspace {
             return;
         }
         self.project_filter = None;
+        self.triage.mark = None;
         self.show_screen(Screen::Conversation, window, cx);
         self.go_to_session(id.into(), window, cx);
     }

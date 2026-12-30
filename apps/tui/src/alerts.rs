@@ -201,6 +201,9 @@ impl Row for Rostered<'_> {
     fn completed(&self) -> Option<i64> {
         None
     }
+    fn surfaced(&self) -> Option<i64> {
+        None
+    }
     fn last_turn(&self) -> Option<&TurnEnd> {
         self.0.last_turn.as_ref()
     }

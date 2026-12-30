@@ -355,6 +355,7 @@ impl Workspace {
             Item::ContinueThere | Item::ContinueHere => self.start_moving(id, window, cx),
             Item::FilterProject => {
                 self.project_filter = Some(session.folder());
+                self.triage.mark = None;
                 self.search
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
