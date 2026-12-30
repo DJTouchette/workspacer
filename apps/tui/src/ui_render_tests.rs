@@ -989,6 +989,9 @@ fn a_long_folder_in_the_spawn_form_shows_its_end() {
         "{drawn}"
     );
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.handle_key(KeyCode::Enter.into());
+    assert!(app.spawn_form.is_some(), "no folder is not the home folder");
+    assert_eq!(app.toast(), Some("working directory required"));
     app.handle_key(KeyCode::Char('~').into());
     assert!(joined(&mut app).contains("cwd      ~▏"));
 }

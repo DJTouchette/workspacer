@@ -650,7 +650,11 @@ impl Driver {
         }
         let got = &receipt["worktree"];
         if got["allocated"] != true {
-            let why = got["error"].as_str().unwrap_or("the hub gave no reason");
+            let why = match got["error"].as_str() {
+                Some(error) if says_no_commit(error) => NO_COMMIT,
+                Some(error) => error,
+                None => "the hub gave no reason",
+            };
             let stopped = match receipt["sessionId"].as_str() {
                 Some(sid) => self.signal(sid, "SIGTERM").await.is_ok(),
                 None => false,
@@ -943,17 +947,19 @@ pub struct Launched {
     pub worktree: Option<Worktree>,
 }
 
-const NO_COMMIT: &str = "this repository has no commit yet, and a worktree starts from one: \
+const NO_COMMIT: &str =
+    "the branch checked out here has no commit yet, and a worktree starts from one: \
      make a first commit, or launch without a worktree";
 
 /// Whether `error` is git refusing `worktree add` because `HEAD` names no
 /// commit yet: from 2.42 on by way of an option it infers, before that by
-/// the name.
+/// the name (capitalized until 2.35).
 fn says_no_commit(error: &str) -> bool {
+    let error = error.to_lowercase();
     [
         "'--orphan' and '--no-checkout'",
-        "invalid reference: HEAD",
-        "not a valid object name: 'HEAD'",
+        "invalid reference: head",
+        "not a valid object name: 'head'",
     ]
     .iter()
     .any(|said| error.contains(said))
@@ -965,7 +971,8 @@ fn setup_failure(failed: &Value) -> String {
     let error = failed["error"].as_str().unwrap_or("command failed").trim();
     match failed["command"].as_str().map(str::trim) {
         Some(command) if !command.is_empty() => {
-            let command = crate::types::truncate(command, 40);
+            // Short enough for the reason to fit behind it at 80 columns.
+            let command = crate::types::truncate(command, 20);
             match error {
                 "command failed" => format!("`{command}`"),
                 _ => format!("`{command}`: {error}"),
@@ -1754,6 +1761,10 @@ mod tests {
                 json!({"command": "npm ci", "error": "no lockfile\n"}),
                 "`npm ci`: no lockfile",
             ),
+            (
+                json!({"command": "npm ci --ignore-scripts", "error": "no lockfile"}),
+                "`npm ci --ignore-scr…`: no lockfile",
+            ),
             (json!({"error": "no lockfile"}), "no lockfile"),
             (json!({}), "command failed"),
         ] {
@@ -1776,6 +1787,7 @@ mod tests {
             "fatal: options '--orphan' and '--no-checkout' cannot be used together",
             "fatal: invalid reference: HEAD",
             "fatal: not a valid object name: 'HEAD'",
+            "Preparing worktree (new branch 'wks/x')\nfatal: Not a valid object name: 'HEAD'.",
         ] {
             assert_eq!(told(&drv, git), NO_COMMIT);
         }
