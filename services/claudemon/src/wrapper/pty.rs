@@ -178,7 +178,11 @@ pub fn spawn_agent(
             ),
         }
     }
-    spawn(argv, cwd, size, extra_env)
+    let handle = spawn(argv, cwd, size, extra_env)?;
+    if let (Some(record), Some(pid)) = (record, handle.child_pid()) {
+        crate::session_load::note_agent(&record.session_id, pid);
+    }
+    Ok(handle)
 }
 
 #[cfg(not(pty_standalone))]

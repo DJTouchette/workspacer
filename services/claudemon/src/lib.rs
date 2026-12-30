@@ -23,6 +23,7 @@ pub mod provider_group;
 pub mod providers;
 pub mod search_path;
 pub mod session;
+pub mod session_load;
 pub mod shell_jobs;
 pub mod store;
 /// Test-only scratch paths (see the module docs): one pruned directory for

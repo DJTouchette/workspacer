@@ -81,7 +81,10 @@ merging, including the currently declared update/script/launcher-sensitive
 settings. `projects.<path>.worktreeSetup` is the one guarded key inside a wholesale
 map (native edits it in the folder's settings, `Patch::Setup`): `keep_worktree_setup`
 puts the stored commands back, because clients resend the whole map, and refuses a
-non-owner save that would remove a project that has some. Classify every new section that names a host, a file or a command,
+non-owner save that would remove a project that has some. Project commands are
+`scripts.<path>` (`[{name, command}]`): the whole section is host-trusted, it is
+never read from a repository, and `terminals.run` takes a command's name and looks
+its text up here, so a client can run only what the owner saved. Classify every new section that names a host, a file or a command,
 or that decides who gets in. Consult the concrete lists and their shared contract before adding a
 key. The owner `config.save` service is a separate surface; do not infer
 identical filtering merely because both end at configuration storage.

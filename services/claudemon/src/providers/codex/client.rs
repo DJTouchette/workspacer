@@ -91,6 +91,7 @@ impl OwnedAppServer {
                 .no_console_window(),
         )?;
         let pid = child.id().expect("newly spawned app-server has a PID");
+        crate::session_load::note_agent(&evidence.session, pid);
         Ok(Self {
             child,
             pid,

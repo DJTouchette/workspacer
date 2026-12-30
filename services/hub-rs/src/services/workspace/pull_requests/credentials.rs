@@ -72,18 +72,27 @@ impl Credentials {
         }
     }
 
+    /// Tests: a token kept from before, which `fixed` replaces once it is
+    /// forgotten.
+    #[cfg(test)]
+    pub(crate) fn keep(&self, kind: Kind, host: &str, auth: Auth) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let key = (kind, host.to_owned());
+        self.cache.lock().unwrap().insert(key, (auth, until));
+    }
+
     pub(crate) async fn get(&self, kind: Kind, host: &str) -> Result<Auth> {
-        if let Some(fixed) = &self.fixed {
-            return fixed
-                .get(&kind)
-                .cloned()
-                .ok_or_else(|| anyhow!("not signed in to {}", kind.label()));
-        }
         let key = (kind, host.to_owned());
         if let Some((auth, until)) = self.cache.lock().unwrap().get(&key)
             && Instant::now() < *until
         {
             return Ok(auth.clone());
+        }
+        if let Some(fixed) = &self.fixed {
+            return fixed
+                .get(&kind)
+                .cloned()
+                .ok_or_else(|| anyhow!("not signed in to {}", kind.label()));
         }
         let (auth, ttl) = match kind {
             Kind::Github => (github_token(host).await?, GITHUB_TOKEN_TTL),

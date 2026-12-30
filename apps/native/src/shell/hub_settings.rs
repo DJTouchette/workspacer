@@ -60,7 +60,17 @@ impl HubChange {
     /// Replace `gitServers.<kind>` and `tickets.<kind>.projects` with what
     /// Settings shows, in one save. Blank fields clear a server: a save
     /// cannot remove a key, and the hub reads a blank one as not set up.
+    /// GitHub's site is beside its projects, and `gh` holds its sign-in.
     pub fn git_server(kind: GitServer, server: &GitServerSettings) -> Self {
+        if kind == GitServer::Github {
+            return Self::new(
+                "",
+                json!({"tickets": {"github": {
+                    "site": server.site,
+                    "projects": server.projects,
+                }}}),
+            );
+        }
         Self::new(
             "",
             json!({
@@ -217,7 +227,10 @@ pub fn hub_settings(config: &Value) -> Value {
         "gitServers": GitServer::ALL
             .into_iter()
             .map(|kind| {
-                let server = &config["gitServers"][kind.id()];
+                let server = match kind {
+                    GitServer::Github => &config["tickets"]["github"],
+                    _ => &config["gitServers"][kind.id()],
+                };
                 let text = |key: &str| server[key].as_str().map(str::trim).unwrap_or("");
                 let projects: Vec<&str> = config["tickets"][kind.id()]["projects"]
                     .as_array()
@@ -334,34 +347,38 @@ pub struct HubSettings {
     /// `tickets.jira`.
     pub jira: JiraSettings,
     /// GitLab and Gitea, in the order of [`GitServer::ALL`].
-    pub git_servers: [GitServerSettings; 2],
+    pub git_servers: [GitServerSettings; 3],
     /// `acp.agents`, without the values of their environment.
     pub acp_agents: Vec<AcpAgent>,
 }
 
 pub const GITLAB_COM: &str = "https://gitlab.com";
 
-/// A kind of git server the user may run and sign the hub in to by token.
+/// A git server whose issues may be tickets: one the user runs and signs the
+/// hub in to by token, or GitHub, where the hub uses `gh`'s sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitServer {
     Gitlab,
     Gitea,
+    Github,
 }
 
 impl GitServer {
-    pub const ALL: [Self; 2] = [Self::Gitlab, Self::Gitea];
+    pub const ALL: [Self; 3] = [Self::Gitlab, Self::Gitea, Self::Github];
 
     /// As in `gitServers`, `tickets` and the hub's trackers.
     pub fn id(self) -> &'static str {
         match self {
             Self::Gitlab => "gitlab",
             Self::Gitea => "gitea",
+            Self::Github => "github",
         }
     }
 }
 
 /// `gitServers.<kind>`, and the repositories whose issues are tickets
-/// (`tickets.<kind>.projects`).
+/// (`tickets.<kind>.projects`). GitHub's site is `tickets.github.site`, blank
+/// for github.com, and it has no token file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitServerSettings {
     pub site: String,
@@ -495,6 +512,7 @@ mod tests {
                 "gitServers": {
                     "gitlab": {"site": "", "tokenFile": "", "projects": []},
                     "gitea": {"site": "", "tokenFile": "", "projects": []},
+                    "github": {"site": "", "tokenFile": "", "projects": []},
                 },
             })
         );
@@ -538,6 +556,19 @@ mod tests {
         assert_eq!(parsed.git_servers[1], gitea);
         assert_eq!(parsed.git_servers[0].site, "https://gitlab.acme.com");
         assert!(!change.kept(&json!({"gitServers": {"gitea": {}}})));
+        let github = GitServerSettings {
+            projects: vec!["me/app".into()],
+            ..Default::default()
+        };
+        let change = HubChange::git_server(GitServer::Github, &github);
+        assert_eq!(
+            change.patch(),
+            json!({"tickets": {"github": {"site": "", "projects": ["me/app"]}}})
+        );
+        assert!(change.touches("/tickets/github") && !change.touches("/tickets/gitlab"));
+        let parsed =
+            <HubSettings as crate::requests::Reply>::parse(&hub_settings(&change.patch())).unwrap();
+        assert_eq!(parsed.git_servers[2], github);
         for (gitlab, site) in [
             (json!({}), GITLAB_COM),
             (json!({"site": "", "tokenFile": "~/t"}), GITLAB_COM),

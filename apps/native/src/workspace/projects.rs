@@ -24,7 +24,11 @@
 use anyhow::{Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::{launch::absolute_directory, sessions::session::Session};
+use crate::{
+    launch::absolute_directory,
+    sessions::session::Session,
+    workspace::project_commands::{self, ProjectCommand},
+};
 
 /// The key a directory has in `config.projects`: forward slashes, no trailing
 /// separator. Mirrors the desktop's `projectKey`, except that a filesystem
@@ -110,6 +114,8 @@ pub struct KnownProject {
     /// `worktreeSetup`: the commands the hub runs in the project's new
     /// worktrees, in order.
     pub setup: Vec<String>,
+    /// The commands saved to run with a button.
+    pub commands: project_commands::Saved,
 }
 
 /// What a project mark draws, for a project or a project group: the
@@ -291,6 +297,8 @@ pub struct Registry {
     pub recent: Vec<String>,
     /// Directories with scripts or widgets configured.
     pub configured: Vec<String>,
+    /// The saved commands of each directory that has some.
+    pub commands: Vec<(String, project_commands::Saved)>,
     /// `agents.worktreeRoot`, trimmed; empty for the default.
     pub worktree_root: String,
 }
@@ -378,13 +386,17 @@ pub fn registry(config: &Value) -> Value {
     let configured: Vec<Value> = ["scripts", "widgets"]
         .iter()
         .filter_map(|k| config[*k].as_object())
-        .flat_map(|m| m.keys().map(|k| json!(project_key(k))))
+        .flatten()
+        // What is left once every command of a folder is removed.
+        .filter(|(_, entry)| entry.as_array().is_none_or(|list| !list.is_empty()))
+        .map(|(k, _)| json!(project_key(k)))
         .collect();
     json!({
         "projects": config["projects"].as_object().cloned().unwrap_or_default(),
         "favourites": config["directories"]["favourites"].as_array().cloned().unwrap_or_default(),
         "recent": config["directories"]["recent"].as_array().cloned().unwrap_or_default(),
         "configured": configured,
+        "commands": config[project_commands::SECTION].as_object().cloned().unwrap_or_default(),
         "worktreeRoot": config["agents"]["worktreeRoot"].as_str().map(str::trim).unwrap_or(""),
     })
 }
@@ -533,6 +545,7 @@ fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
         configured: false,
         git: GitSettings::default(),
         setup: Vec::new(),
+        commands: Default::default(),
     });
     rows.len() - 1
 }
@@ -600,6 +613,10 @@ pub fn list(
         for path in &configured {
             let ix = upsert(&mut rows, path, Source::Hub);
             rows[ix].configured = true;
+        }
+        for (path, commands) in &registry.commands {
+            let ix = upsert(&mut rows, path, Source::Hub);
+            rows[ix].commands.join(commands.clone());
         }
     }
     for path in device.iter().filter(|p| !p.trim().is_empty()) {
@@ -746,6 +763,11 @@ pub enum Patch {
         was: Vec<String>,
         commands: Vec<String>,
     },
+    /// The project's saved commands, owner only and checked like the above.
+    Commands {
+        was: Vec<ProjectCommand>,
+        commands: Vec<ProjectCommand>,
+    },
     /// Several of the above in one save.
     Settings(Vec<Patch>),
 }
@@ -789,6 +811,8 @@ impl Patch {
                 entry.insert(SETUP.into(), json!(commands));
             }
             Patch::Settings(changes) => changes.iter().for_each(|c| c.apply(entry, latest)),
+            // In a section of their own; see `patch`.
+            Patch::Commands { .. } => {}
             // Takes the whole entry away; see `patch`.
             Patch::Remove => {}
         }
@@ -804,6 +828,8 @@ impl Patch {
             Patch::Identity(identity) => identity.held(entry),
             Patch::Git(git) => GitSettings::parse(&entry["git"]) == *git,
             Patch::Setup { commands, .. } => setup_commands(entry) == *commands,
+            // See `verify`.
+            Patch::Commands { .. } => true,
             Patch::Settings(changes) => changes.iter().all(|c| c.held(entry)),
             Patch::Remove => false,
         }
@@ -821,6 +847,15 @@ impl Patch {
             }
             Patch::Settings(changes) => changes.iter().any(|c| c.outdated(entries)),
             _ => false,
+        }
+    }
+
+    /// The change to the project's saved commands, before and after.
+    fn commands(&self) -> Option<(&[ProjectCommand], &[ProjectCommand])> {
+        match self {
+            Patch::Commands { was, commands } => Some((was, commands)),
+            Patch::Settings(changes) => changes.iter().find_map(Patch::commands),
+            _ => None,
         }
     }
 
@@ -893,6 +928,14 @@ pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
                 !change.outdated(&entries),
                 "The setup commands were changed on the hub since this page read them. Refresh the Projects page, then open this project's settings again."
             );
+            if let Some((was, commands)) = change.commands() {
+                let held = project_commands::of(config, dir);
+                ensure!(
+                    !held.odd && held.commands == was,
+                    "The project's commands were changed on the hub since this page read them. Refresh the Projects page, then open this project's settings again."
+                );
+                partial[project_commands::SECTION] = project_commands::patch(config, dir, commands);
+            }
             let latest = keys
                 .iter()
                 .filter_map(|k| {
@@ -936,6 +979,18 @@ pub fn verify(saved: &Value, dir: &str, change: &Patch) -> Result<()> {
         }
         _ => !entries.is_empty() && entries.iter().all(|entry| change.held(entry)),
     };
+    if held && let Some((_, commands)) = change.commands() {
+        let whole = matches!(change, Patch::Commands { .. });
+        ensure!(
+            project_commands::of(saved, dir).commands == commands,
+            "The hub {}. Only its owner can change a project's commands, or its config may be locked by another writer; try again.",
+            if whole {
+                "did not save this change"
+            } else {
+                "saved the rest, but not the commands"
+            }
+        );
+    }
     if let Patch::Settings(changes) = change
         && !held
         && !entries.is_empty()
@@ -1557,6 +1612,62 @@ mod tests {
                 let refused = patch(hub, "/a", &stale).unwrap_err().to_string();
                 assert!(refused.contains("changed on the hub"), "{refused}");
             }
+        }
+    }
+
+    #[test]
+    fn saved_commands_change_one_folder_and_only_as_last_read() {
+        let command = |name: &str, command: &str| ProjectCommand::new(name, command);
+        let config = json!({
+            "projects": {"/a": {"label": "App"}, "/b": {"label": "Other"}},
+            "scripts": {"/a/": [{"name": "dev", "command": "npm run dev"}], "/gone": [],
+                "/only": [{"name": "x", "command": "y"}]},
+        });
+        let read = registry(&config);
+        assert_eq!(read["configured"], json!(["/a", "/only"]));
+        let read = crate::wire::dto::workspace::registry(&read);
+        let rows = list(Some(&read), &[], &[]);
+        let row = |path: &str| rows.iter().find(|r| r.path.as_str() == path);
+        assert_eq!(
+            row("/a").unwrap().commands.commands,
+            [command("dev", "npm run dev")]
+        );
+        assert_eq!(row("/only").unwrap().commands.commands.len(), 1);
+        assert!(row("/b").unwrap().commands == Default::default() && row("/gone").is_none());
+
+        let change = Patch::Commands {
+            was: vec![command("dev", "npm run dev")],
+            commands: vec![command("dev", "npm start"), command("test", "npm test")],
+        };
+        let partial = patch(&config, "/a", &change).unwrap();
+        assert_eq!(
+            partial["scripts"],
+            json!({"/a/": [{"name": "dev", "command": "npm start"}, {"name": "test", "command": "npm test"}]})
+        );
+        assert_eq!(partial["projects"], config["projects"]);
+        verify(&partial, "/a", &change).unwrap();
+        // The hub drops the section from anyone but its owner.
+        let refused = verify(&config, "/a", &change).unwrap_err().to_string();
+        assert!(refused.contains("did not save this change") && refused.contains("owner"));
+        let named = Patch::Settings(vec![
+            Patch::Identity(Identity {
+                label: "Shop".into(),
+                ..Default::default()
+            }),
+            change,
+        ]);
+        let mut half = config.clone();
+        half["projects"]["/a"]["label"] = json!("Shop");
+        let refused = verify(&half, "/a", &named).unwrap_err().to_string();
+        assert!(refused.contains("saved the rest"), "{refused}");
+        // Changed since the form was opened: kept.
+        let stale = Patch::Commands {
+            was: vec![],
+            commands: vec![],
+        };
+        for stale in [stale.clone(), Patch::Settings(vec![stale])] {
+            let refused = patch(&config, "/a", &stale).unwrap_err().to_string();
+            assert!(refused.contains("changed on the hub"), "{refused}");
         }
     }
 

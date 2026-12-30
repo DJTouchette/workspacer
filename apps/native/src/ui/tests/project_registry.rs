@@ -599,3 +599,143 @@ fn worktree_setup_commands_are_edited_in_the_folders_settings(cx: &mut TestAppCo
     assert!(visual.debug_bounds("project-setup").is_some());
     assert!(visual.debug_bounds("project-setup-input").is_none());
 }
+
+/// A folder's settings hold its saved commands: they are added, changed and
+/// removed there, and a saved one runs in a window of its own terminal.
+#[gpui::test]
+fn project_commands_are_edited_and_run_from_the_folders_settings(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, RequestState, WorkspaceRequest};
+    use wks_native::sessions::terminal::{Command as T, SavedRun};
+    use wks_native::workspace::{project_commands::ProjectCommand, projects::Patch};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1600.)));
+    let show = |saved: serde_json::Value, revision: u64, visual: &mut VisualTestContext| {
+        let mut view = state_at("/work/app");
+        view.shell.connected = true;
+        view.put_request(RequestState {
+            number: revision,
+            request: WorkspaceRequest::Projects.into(),
+            loading: false,
+            value: Arc::new(serde_json::json!({
+                "projects": {"/work/app": {"label": "App"}},
+                "commands": {"/work/app": saved, "/work/other": [{"name": "x", "command": "y"}]},
+                "favourites": [], "recent": [], "configured": [], "revision": revision})),
+            error: None,
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.update_view(Arc::new(view), window, cx);
+                this.show_screen(Screen::Projects, window, cx);
+                this.open_identity_editor("/work/app".into(), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    let dev = ProjectCommand::new("dev", "npm run dev");
+    let test = ProjectCommand::new("test", "npm test");
+    show(
+        serde_json::json!([{"name": "dev", "command": "npm run dev"}, {"name": "test", "command": "npm test"}]),
+        1,
+        &mut visual,
+    );
+    let set = |ix: usize, name: &str, command: &str, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let editor = this.projects.editor.as_ref().unwrap();
+                let row = &editor.commands.as_ref().unwrap()[ix];
+                let (label, text) = (row.name.clone(), row.command.clone());
+                label.update(cx, |i, cx| i.set_value(name.to_owned(), window, cx));
+                text.update(cx, |i, cx| i.set_value(command.to_owned(), window, cx));
+            })
+        });
+        visual.run_until_parked();
+    };
+    let sent = |commands: Vec<Command>| {
+        commands.into_iter().find_map(|c| match c {
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+                path,
+                change,
+            })) => Some((path, change)),
+            _ => None,
+        })
+    };
+
+    // Run the first: the hub is asked by name, and its terminal has a window.
+    effects(&mut commands);
+    click(&mut visual, "project-command-run-0");
+    let run = SavedRun {
+        cwd: "/work/app".into(),
+        project: "/work/app".into(),
+        name: "dev".into(),
+    };
+    let asked = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Terminal(T::Run { agent, .. }) => SavedRun::of(&agent),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(asked, [run]);
+    workspace.read_with(&visual, |this, _| assert!(this.terminal_popout().is_some()));
+
+    // One that differs from what the hub holds waits for Save.
+    set(0, "dev", "npm run dev -- --host", &mut visual);
+    click(&mut visual, "project-command-run-0");
+    assert!(
+        !effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Terminal(T::Run { .. })))
+    );
+
+    // Two of one name are refused before anything is sent.
+    set(1, "dev", "npm test", &mut visual);
+    click(&mut visual, "project-identity-save");
+    assert_eq!(sent(effects(&mut commands)), None);
+
+    // Change the first, remove the second, add a third and leave one blank.
+    click(&mut visual, "project-command-remove-1");
+    click(&mut visual, "project-command-add");
+    set(1, " lint ", " npm run lint ", &mut visual);
+    click(&mut visual, "project-command-add");
+    click(&mut visual, "project-identity-save");
+    assert_eq!(
+        sent(effects(&mut commands)),
+        Some((
+            "/work/app".into(),
+            Patch::Commands {
+                was: vec![dev, test],
+                commands: vec![
+                    ProjectCommand::new("dev", "npm run dev -- --host"),
+                    ProjectCommand::new("lint", "npm run lint"),
+                ],
+            }
+        ))
+    );
+
+    // Two old ones of one name: they are kept, and block no other change.
+    show(
+        serde_json::json!([{"name": "x", "command": "a"}, {"name": "x", "command": "b"}]),
+        2,
+        &mut visual,
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let field = this.projects.editor.as_ref().unwrap().name.clone();
+            field.update(cx, |i, cx| i.set_value("Shop", window, cx));
+        })
+    });
+    click(&mut visual, "project-identity-save");
+    let (_, change) = sent(effects(&mut commands)).expect("the name is saved");
+    assert!(matches!(change, Patch::Identity(_)), "{change:?}");
+
+    // A command of several lines is left to the config file.
+    visual.update(|window, _| window.clear_debug_bounds());
+    show(
+        serde_json::json!([{"name": "all", "command": "make\nmake test"}]),
+        3,
+        &mut visual,
+    );
+    assert!(visual.debug_bounds("project-commands").is_some());
+    assert!(visual.debug_bounds("project-command-add").is_none());
+}

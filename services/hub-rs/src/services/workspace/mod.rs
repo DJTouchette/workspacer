@@ -58,10 +58,11 @@ pub(crate) fn open_tickets(
     directory: &Path,
     config: Arc<Config>,
     home: Option<std::path::PathBuf>,
+    credentials: Arc<pull_requests::credentials::Credentials>,
     rows: crate::services::sessions::snapshots::RowLookup,
     hub: crate::Handle,
 ) -> (Arc<tickets::Service>, Arc<tickets::proposals::Proposals>) {
-    let service = Arc::new(tickets::Service::new(config, home, directory));
+    let service = Arc::new(tickets::Service::new(config, home, directory, credentials));
     let proposals = tickets::proposals::Proposals::open(
         service.clone(),
         rows,
