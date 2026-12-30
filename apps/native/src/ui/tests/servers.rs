@@ -1,5 +1,6 @@
 //! Running servers: beside the chat and on their page.
 use super::*;
+use wks_native::browser::OWN;
 use wks_native::requests::{ContextRequest, RequestState, SessionsRequest};
 
 /// Sessions `a` and `b` in /work/app, with `rows` as the hub's servers.
@@ -149,4 +150,92 @@ fn the_list_is_read_only_while_something_shows_it(cx: &mut TestAppContext) {
     assert_eq!(after(&mut visual, 3), 4);
     go(Screen::Hosts, &mut visual);
     assert_eq!(after(&mut visual, 12), 0);
+}
+
+/// Open the page of servers and click Open on the first.
+fn open_first(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) -> Vec<Command> {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Servers, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    effects(commands);
+    click(visual, "server-open-0");
+    effects(commands)
+}
+
+fn opened_in(sent: &[Command], whose: &str, at: &str) -> bool {
+    use wks_native::browser::{Command as B, Go};
+    { sent.iter() }.any(|c| {
+        matches!(c, Command::Browser(B::Navigate { session, go: Go::Url(url) })
+            if session == whose && url == at)
+    })
+}
+
+/// Open goes to the session that started the server, and the page stays in
+/// that session's browser.
+#[gpui::test]
+fn open_shows_the_page_beside_the_session_that_started_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1800.), px(1000.)));
+    let of_b = || {
+        let mut row = server(4000, Some("b"));
+        row["host"] = "localhost".into();
+        view(serde_json::json!([row]))
+    };
+    let shown = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            (this.browser_showing(), this.browser_session())
+        })
+    };
+    show(&workspace, &mut visual, of_b());
+    let sent = open_first(&workspace, &mut visual, &mut commands);
+    assert!({ sent.iter() }.any(|c| matches!(c, Command::Select(id) if id == "b")));
+    assert!(opened_in(&sent, "b", "http://localhost:4000/"));
+    let on = |id: &str| {
+        let mut view = of_b();
+        view.sessions.selected = Some(id.into());
+        view
+    };
+    show(&workspace, &mut visual, on("b"));
+    assert_eq!(shown(&visual), (true, "b".into()));
+    // To another chat and back.
+    show(&workspace, &mut visual, on("a"));
+    assert_eq!(shown(&visual), (true, "a".into()));
+    show(&workspace, &mut visual, on("b"));
+    assert_eq!(shown(&visual), (true, "b".into()));
+
+    // With that session already open, over the user's own browser.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.show_own_browser(window, cx));
+    });
+    assert_eq!(shown(&visual).1, OWN);
+    let sent = open_first(&workspace, &mut visual, &mut commands);
+    assert!(opened_in(&sent, "b", "http://localhost:4000/"));
+    assert_eq!(shown(&visual), (true, "b".into()));
+}
+
+/// No session started it, or that one is gone: the user's own browser, beside
+/// the chat that is open.
+#[gpui::test]
+fn open_without_a_session_uses_your_own_browser(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1800.), px(1000.)));
+    for session in [None, Some("gone")] {
+        let mut row = server(4000, session);
+        row["host"] = "localhost".into();
+        show(&workspace, &mut visual, view(serde_json::json!([row])));
+        let sent = open_first(&workspace, &mut visual, &mut commands);
+        assert!(!sent.iter().any(|c| matches!(c, Command::Select(_))));
+        assert!(opened_in(&sent, OWN, "http://localhost:4000/"));
+        workspace.read_with(&visual, |this, _| {
+            assert!(this.browser_showing());
+            assert_eq!(this.browser_session(), OWN);
+        });
+    }
 }

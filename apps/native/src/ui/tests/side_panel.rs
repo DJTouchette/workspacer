@@ -393,3 +393,34 @@ fn the_browser_of_an_alert_takes_the_tasks_place(cx: &mut TestAppContext) {
     assert!(!tasks_open(&f, &window));
     assert!(window.read_with(&f.visual, |this, _| this.browser_showing()));
 }
+
+/// A page meant for a chat of a split opens for that chat, whichever is in
+/// use; one for a session outside it leaves the split's chats alone.
+#[gpui::test]
+fn a_page_opens_beside_its_own_chat_of_a_split(cx: &mut TestAppContext) {
+    let (mut f, b) = pair(cx, 2200.);
+    let window = f.window.clone();
+    press(&mut f.visual, "ctrl-alt-left");
+    f.settle();
+    assert_eq!(f.split().unwrap().active(), Some("a"));
+    let open = |f: &mut Fixture, session: &str| {
+        f.visual.update(|win, cx| {
+            window.update(cx, |this, cx| {
+                this.open_in_session_browser(session.into(), "http://localhost:4000/", win, cx)
+            })
+        });
+        f.settle();
+    };
+    let showing = |f: &Fixture, chat: &Entity<Workspace>| {
+        chat.read_with(&f.visual, |this, _| this.browser_showing())
+    };
+    open(&mut f, "b");
+    assert_eq!(f.split().unwrap().active(), Some("b"));
+    assert!(showing(&f, &b) && !showing(&f, &window));
+    open(&mut f, "d");
+    f.show_view(&window, four("d"));
+    assert!(showing(&f, &window) && !showing(&f, &b));
+    window.read_with(&f.visual, |this, _| {
+        assert_eq!(this.browser_session(), "d");
+    });
+}

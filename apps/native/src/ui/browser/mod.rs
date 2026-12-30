@@ -24,6 +24,7 @@ use crate::ui::{
     features::{Alert, AlertTarget},
     portrait::Dock,
 };
+use wks_native::kernel::SessionId;
 use wks_native::sessions::session::AlertKind;
 
 pub(in crate::ui) const ROTATE: &str = "lucide/rotate-cw.svg";
@@ -215,6 +216,56 @@ impl Workspace {
         self.open_in_browser_pane(url, window, cx);
     }
 
+    /// Go to `session` and open `url` in its browser, wherever its chat is.
+    pub(in crate::ui) fn open_in_session_browser(
+        &mut self,
+        session: SessionId,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pinned = self.requested_session.as_ref();
+        if pinned.is_some_and(|pinned| pinned.as_str() != session.as_str()) {
+            // This window goes to no other session.
+            self.open_in_own_browser(url, window, cx);
+            return;
+        }
+        let id = session.to_string();
+        self.show_screen(Screen::Conversation, window, cx);
+        self.go_to_session(session, window, cx);
+        if let Some((handle, _)) = self.popped_browser(&id, cx) {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        } else {
+            let here = id.clone();
+            self.with_chat_in_use(window, cx, move |chat, window, cx| {
+                chat.browser.own_over = None;
+                if chat.view.is_selected(&here) {
+                    chat.show_browser(window, cx);
+                } else {
+                    // The pane follows once the chat has changed session.
+                    chat.ask_for_browser(cx);
+                }
+            });
+        }
+        self.command(
+            Command::Browser(browser::Command::Navigate {
+                session: id,
+                go: browser::Go::Url(url.to_owned()),
+            }),
+            cx,
+        );
+    }
+
+    /// The pane opens on whichever session this chat goes to.
+    fn ask_for_browser(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.open {
+            self.close_tasks(cx);
+        }
+        self.browser.open = true;
+        self.panel.asked += 1;
+        cx.notify();
+    }
+
     /// Keep the docked pane on the browser it should show, and its lease
     /// only while it is on screen. Runs with every redraw of the workspace,
     /// which every change of screen, panel and selection causes.
@@ -356,14 +407,7 @@ impl Workspace {
             return;
         }
         self.open_alerted_session(session.clone(), window, cx);
-        self.with_chat_in_use(window, cx, |chat, _, cx| {
-            if chat.tasks.open {
-                chat.close_tasks(cx);
-            }
-            chat.browser.open = true;
-            chat.panel.asked += 1;
-            cx.notify();
-        });
+        self.with_chat_in_use(window, cx, |chat, _, cx| chat.ask_for_browser(cx));
     }
 
     /// Keys typed at a focused page go to the page, ahead of every binding;
