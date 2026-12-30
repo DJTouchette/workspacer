@@ -454,6 +454,13 @@ request service or a ticket service.
 - `pull_requests/live_tests.rs` says how to run the ignored `live_*` tests
   against real servers. The stand-in tests were written from their answers.
 
+## A worktree's project
+
+- `projects.<path>` is matched by folder, and Workspacer's worktrees live outside
+  the project's. `Service::project_git` falls back to the main checkout
+  (`worktrees::main_checkout`). Without that, a GitHub Enterprise remote in a
+  worktree is not recognised as GitHub, and `git.remote` is ignored.
+
 ## Reviewing other people's pull requests
 
 - `pr.inbox` (`pull_requests/inbox.rs`) derives repositories from the remotes

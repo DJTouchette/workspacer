@@ -7,6 +7,7 @@ use super::{
     project_git,
     remote::Kind,
 };
+use crate::services::{platform::paths, shell::config::Config};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -560,6 +561,66 @@ async fn detection_reads_remotes_branch_and_project_choice() {
     }
     .wire();
     assert_eq!(wire["candidates"], json!(["github", "azure-devops"]));
+}
+
+/// Worktrees live outside the project's folder, and only the project's
+/// settings say that a GitHub Enterprise address is GitHub.
+#[tokio::test]
+async fn a_worktree_has_its_projects_git_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let at = |path: &str| root.join(path);
+    let key = |path: &str| paths::git_argument(&at(path)).unwrap();
+    let main = at("code/app");
+    std::fs::create_dir_all(main.join("web")).unwrap();
+    std::fs::write(main.join("web/index.html"), "").unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["config", "user.name", "Test"]);
+    git(&main, &["config", "user.email", "test@example.com"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "start"]);
+    for (name, repo) in [("origin", "me/app"), ("team", "team/app")] {
+        let url = format!("https://ghe.example.com/{repo}.git");
+        git(&main, &["remote", "add", name, &url]);
+    }
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "wks/1", &key("trees/1")],
+    );
+    std::fs::create_dir(at("trees/1/new")).unwrap();
+    // A clone of the same server that no project covers.
+    let other = at("code/other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let url = "https://ghe.example.com/me/other.git";
+    git(&other, &["remote", "add", "origin", url]);
+
+    let config = root.join("config.yaml");
+    let projects = json!({"projects": {
+        key("code/app"): {"git": {"provider": "github", "remote": "team"}},
+        key("code/app/web"): {"git": {"provider": "github", "remote": "origin"}},
+    }});
+    std::fs::write(&config, projects.to_string()).unwrap();
+    let config = Arc::new(Config::open(config));
+    let service = Service::new(config, None, Arc::new(Links::memory()), None);
+    for (folder, project, repo) in [
+        ("code/app", "code/app", "team/app"),
+        ("trees/1", "code/app", "team/app"),
+        ("trees/1/web", "code/app/web", "me/app"),
+        // Only this worktree has the folder.
+        ("trees/1/new", "code/app", "team/app"),
+    ] {
+        let found = service.detect(&at(folder)).await.unwrap();
+        assert_eq!(found.settings.provider, Some(Kind::Github), "{folder}");
+        assert_eq!(
+            found.settings.project.as_ref().map(ProjectPath::as_str),
+            Some(key(project).as_str()),
+            "{folder}"
+        );
+        assert_eq!(found.repo.unwrap().display(), repo, "{folder}");
+    }
+    let found = service.detect(&other).await.unwrap();
+    assert_eq!((found.settings.project, found.repo), (None, None));
 }
 
 #[test]

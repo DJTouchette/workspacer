@@ -2,8 +2,9 @@
 //!
 //! The provider for a working directory comes from its project's `git`
 //! settings in config.yaml (`projects.<path>.git.provider`: `github`,
-//! `azure-devops`, `gitlab`, `gitea`, or absent for automatic) and otherwise
-//! from the git remote's host. Credentials come from the provider CLIs, and
+//! `azure-devops`, `gitlab`, `gitea`, or absent for automatic; a worktree
+//! outside every project has its main checkout's) and otherwise from the git
+//! remote's host. Credentials come from the provider CLIs, and
 //! for GitLab and Gitea from `gitServers` (see `credentials`). Bus methods:
 //!
 //! - `pr.providers` — each provider's CLI and sign-in state
@@ -49,7 +50,13 @@ pub(crate) mod remote;
 
 use crate::Registrar;
 use crate::runtime::params::lenient;
-use crate::services::workspace::servers;
+use crate::services::{
+    platform::paths::git_argument,
+    workspace::{
+        servers,
+        worktrees::{artifact_cleanup::linked_worktree, main_checkout},
+    },
+};
 use anyhow::{Result, anyhow, bail};
 use check_log::Log;
 use credentials::Credentials;
@@ -568,12 +575,18 @@ impl Service {
     }
 
     /// The `git` settings of the project that contains `cwd` (the deepest
-    /// one, when projects nest).
+    /// one, when projects nest). A linked worktree outside every project has
+    /// those of its repository's main checkout.
     pub(crate) fn project_git(&self, cwd: &Path) -> ProjectGit {
         let Some(config) = &self.config else {
             return ProjectGit::default();
         };
-        project_git(&config.get(), cwd)
+        let config = config.get();
+        let found = project_git(&config, cwd);
+        if found.project.is_some() {
+            return found;
+        }
+        main_folder(cwd).map_or(found, |main| project_git(&config, &main))
     }
 
     /// The repository a remote names. One on a configured server is that
@@ -1171,6 +1184,16 @@ fn cwd(cwd: &Option<ProjectPath>) -> Result<PathBuf> {
         bail!("cwd must be a directory");
     }
     Ok(path)
+}
+
+/// Where `cwd`, in a linked worktree, is in the main checkout, spelled as a
+/// project's key is. A folder only the worktree has counts as its top.
+fn main_folder(cwd: &Path) -> Option<PathBuf> {
+    let main = main_checkout(cwd).or_else(|| {
+        let (top, _) = linked_worktree(cwd).ok()??;
+        main_checkout(&top)
+    })?;
+    git_argument(&main).ok().map(PathBuf::from)
 }
 
 /// Reads `projects.<key>.git` for the project containing `cwd`.
