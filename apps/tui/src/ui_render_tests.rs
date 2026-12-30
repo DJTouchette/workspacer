@@ -987,14 +987,14 @@ fn a_failed_setup_shows_its_reason_at_80_columns() {
         worktree: Some(crate::bus::Worktree {
             branch: "wks/fix".into(),
             setup_failed: Some(crate::bus::setup_failure(&serde_json::json!({
-                "command": "npm ci --ignore-scripts", "error": "no lockfile"
+                "command": "npm ci --ignore-scripts", "error": "no lockfile", "exitCode": 1
             }))),
         }),
     };
     app.apply_msg(launch.told("Spawned agent".into()));
     let header = rows(&mut app, 80, H).remove(0);
     assert!(
-        header.contains("Setup failed: `npm ci --ignore…`: no lockfile"),
+        header.contains("Setup failed: `npm ci --ig…` exit 1: no lockfile"),
         "{header}"
     );
 }

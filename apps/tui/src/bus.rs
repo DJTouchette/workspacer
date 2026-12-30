@@ -965,17 +965,22 @@ fn says_no_commit(error: &str) -> bool {
     .any(|said| error.contains(said))
 }
 
-/// The setup command that failed and what it printed. The hub says "command
+/// The setup command that failed, its exit code and what it printed. The hub says "command
 /// failed" of one that printed nothing.
 pub fn setup_failure(failed: &Value) -> String {
     let error = failed["error"].as_str().unwrap_or("command failed").trim();
     match failed["command"].as_str().map(str::trim) {
         Some(command) if !command.is_empty() => {
             // Short enough for the reason to begin before 80 columns end.
-            let command = crate::types::truncate(command, 16);
+            let command = crate::types::truncate(command, 12);
+            // Older hubs leave it out, as does one ended by a signal.
+            let command = match failed["exitCode"].as_i64() {
+                Some(code) => format!("`{command}` exit {code}"),
+                None => format!("`{command}`"),
+            };
             match error {
-                "command failed" => format!("`{command}`"),
-                _ => format!("`{command}`: {error}"),
+                "command failed" => command,
+                _ => format!("{command}: {error}"),
             }
         }
         _ => error.to_string(),
@@ -1761,7 +1766,15 @@ mod tests {
             ),
             (
                 json!({"command": "npm ci --ignore-scripts", "error": "no lockfile"}),
-                "`npm ci --ignore…`: no lockfile",
+                "`npm ci --ig…`: no lockfile",
+            ),
+            (
+                json!({"command": "npm ci", "error": "command failed", "exitCode": 3}),
+                "`npm ci` exit 3",
+            ),
+            (
+                json!({"command": "npm ci", "error": "no lockfile", "exitCode": 1}),
+                "`npm ci` exit 1: no lockfile",
             ),
             (json!({"error": "no lockfile"}), "no lockfile"),
             (json!({}), "command failed"),
