@@ -11,11 +11,9 @@ html:not(.js) .needs-js, .phone-only, .narrow-only, .fab, .to-get, .bar .back, .
 .search .round::after { content: ""; position: absolute; inset: -4px; }
 .list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overscroll-behavior: contain; }
 .list-head { font-size: 13px; font-weight: 600; text-transform: uppercase; color: var(--mute); padding: 13px 8px 5px; display: flex; gap: 9px; }
-.list-head.total { justify-content: space-between; padding: 6px 8px 0; }
-.list-head.total { align-items: center; }
+.list-head.total { justify-content: space-between; align-items: center; padding: 6px 8px; }
 .counts { display: flex; gap: 6px; }
 .count { display: inline-flex; align-items: center; gap: 7px; min-height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; font-weight: 500; }
-.count[hidden] { display: none; }
 .count b { font-weight: 500; }
 .mark { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .row .mark { position: absolute; left: 4px; top: 15px; }
@@ -101,7 +99,8 @@ h3 { font-weight: 600; font-size: 20px; line-height: 1.35; letter-spacing: -.012
 .legend > div:last-child { border-bottom: 1px solid var(--line); }
 .legend dt { display: flex; align-items: center; gap: 16px; font-size: clamp(24px, 2.5vw, 32px); font-weight: 500; letter-spacing: -.024em; }
 .legend .dot { width: 11px; height: 11px; }
-.legend .breath { width: 60px; height: 30px; }
+.legend .at-work { width: 6px; height: 24px; margin: 0 3px; border-radius: 2px; background: currentColor; }
+.legend .blue { color: var(--link); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 20px 22px; margin-top: 36px; }
 .card.wait { background: var(--raise); border-color: var(--amber-line); }
@@ -308,7 +307,7 @@ h2.mid + .cols { margin-top: 0; }
   .cols, .split, .split.flip, .quote-row, .couch { grid-template-columns: minmax(0, 1fr); }
   .cols { gap: 24px; margin-top: 32px; }
   .turn { padding-top: 0; }
-  .legend { margin-top: 30px; } .legend > div { grid-template-columns: 1fr; gap: 3px; padding: 15px 0 16px; } .legend dt { font-size: 23px; gap: 11px; } .legend .breath { width: 48px; height: 24px; margin: 5px 0; }
+  .legend { margin-top: 30px; } .legend > div { grid-template-columns: 1fr; gap: 3px; padding: 15px 0 16px; } .legend dt { font-size: 23px; gap: 11px; }
   .card { margin-top: 26px; padding: 17px 17px 18px; } .wake, .update { padding-left: 27px; }
   .inset { margin-top: 32px; } .inset-body { border-radius: 24px; padding: 14px; } .inset .card { padding: 14px; } .inset .wake { padding-left: 26px; } .strip-main { font-size: 16px; }
   .wake > p, .update > p { margin-left: 0; } .update hr { margin: 16px -17px 14px 0; }

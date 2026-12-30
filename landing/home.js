@@ -1,4 +1,4 @@
-/* The page reads fine without this file. With it, the sidebar sorts itself and the cards work. */
+/* The page reads fine without this file. With it, the sidebar's marks and the cards work. */
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -13,7 +13,7 @@
   var words = { approval: 'Needs approval', input: 'Needs your input', finished: 'Finished', working: 'Working', idle: '' };
   var current = 'start';
   var opened = {};
-  var child = null;
+  var child = null, delegating = false;
 
   /* ---------- the sidebar ---------- */
   function setState(id, s, word) {
@@ -49,9 +49,7 @@
       rows[o].classList.toggle('on', o === id);
       if (o === id) rows[o].setAttribute('aria-current', 'true'); else rows[o].removeAttribute('aria-current');
     });
-    if (changed) {
-      if (/finished|working/.test(rows[prev].dataset.s)) { setState(prev, 'idle'); rows[prev].dataset.read = ''; }
-    }
+    if (changed) leave(prev);
     if (ready(id)) setState(id, 'finished');
     // The chapter after this one finishes its work, so there is always something to read next.
     var nx = order[order.indexOf(id) + 1];
@@ -65,7 +63,13 @@
     $('#meter').style.transform = 'scaleX(' + n / order.length + ')';
     $('#meter-n').textContent = n + ' of ' + order.length;
   }
-  function ready(id) { var d = rows[id].dataset; return d.s === 'working' || (d.s === 'idle' && !('read' in d)); }
+  /** An answer you have read asks nothing more. A session whose child still works does. */
+  function leave(id) {
+    if (busy(id) || !/finished|working/.test(rows[id].dataset.s)) return;
+    setState(id, 'idle'); rows[id].dataset.read = '';
+  }
+  function busy(id) { return delegating && id === 'agents'; }
+  function ready(id) { var d = rows[id].dataset; return !busy(id) && (d.s === 'working' || (d.s === 'idle' && !('read' in d))); }
   function reveal() {
     if (narrow.matches) return;
     var list = $('#list'), r = rows[current];
@@ -93,7 +97,7 @@
     var id = valid(location.hash);
     if (narrow.matches) {
       if (!id) {
-        if (root.dataset.view === 'chat' && /finished|working/.test(rows[current].dataset.s)) { setState(current, 'idle'); rows[current].dataset.read = ''; tally(); }
+        if (root.dataset.view === 'chat') { leave(current); tally(); }
         root.dataset.view = 'list';
         window.scrollTo(0, listY);
         return;
@@ -241,7 +245,8 @@
     $('.t', child).textContent = 'Count the words';
     var prov = $('.prov', child); prov.className = 'prov openai'; prov.innerHTML = $('.prov', rows.phone).innerHTML;
     setState('child', 'working');
-    rows.agents.dataset.s = 'finished'; $('.st', rows.agents).textContent = 'Agents working';
+    delegating = true;
+    setState('agents', 'working', 'Agents working');
     rows.agents.after(child);
     var out = $('#child-out');
     out.innerHTML = '<div class="card strip pop"><span class="tile">' + $('.prov svg', rows.phone).outerHTML + '</span><span class="strip-main"><strong>Count the words</strong><span class="meta">Codex \u00b7 agents \u00b7 working</span></span></div>';
@@ -249,6 +254,7 @@
     if (!narrow.matches) { var l = $('#list'); l.scrollTop = Math.max(0, rows.agents.offsetTop - l.offsetTop - 60); }
     setTimeout(function () {
       var n = chapters.reduce(function (t, c) { return t + visible(c).trim().split(/\s+/).length; }, 0);
+      delegating = false;
       setState('child', 'idle');
       setState('agents', current === 'agents' ? 'finished' : 'idle');
       out.innerHTML = '<div class="card wake pop"><div class="wake-top"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><div><p class="kind">Worker finished</p><strong>Count the words</strong></div><span class="tag green">Finished</span></div><p>' +

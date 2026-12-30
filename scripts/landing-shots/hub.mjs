@@ -87,6 +87,7 @@ const answers = {
   'terminals.create': () => ({ sessionId: 'terminal' }),
   'sessions.attachTerminal': (p, ws) => { ws.data.event(`pty.bytes.${p.sessionId}`, Buffer.from(story.TERMINAL).toString('base64')); return { ok: true }; },
   'git.status': ({ cwd }) => story.gitStatus(cwd),
+  'worktrees.bases': () => story.BASES,
   'git.branchChanges': () => story.BRANCH,
   'git.branchDiff': (p) => ({ diff: story.DIFFS[p.path] || story.DIFFS['src/queue.rs'] }),
   'git.diff': (p) => ({ diff: story.DIFFS[p.path] || '', path: p.path }),

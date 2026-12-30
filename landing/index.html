@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   Concept: the home page is the app. Every row in the sidebar is a session and every session is a chapter
-  of the site, so reading the page sorts the list the way the product does.
+  of the site, and reading the page changes its marks the way using the product does.
 -->
 <html lang="en">
 <head>
@@ -153,16 +153,16 @@
   <div class="turn">
     <p class="ask">Why is it a list?</p>
     <h2>Because six agents are easy to start and hard to follow.</h2>
-    <p>Every agent you run sits in one list, and the list sorts itself, with the ones that need you first. The words are the same on the desktop and on the phone.</p>
+    <p>Every agent you run sits in one list, and a mark on each one says whether it needs you. The one something last happened on is at the top. The words are the same on the desktop and on the phone.</p>
     <dl class="legend">
       <div><dt class="amber"><i class="dot"></i>Needs approval</dt><dd>It wants to run something and asks you first.</dd></div>
       <div><dt class="amber"><i class="dot"></i>Needs your input</dt><dd>It has a question for you.</dd></div>
-      <div><dt class="green">Finished</dt><dd>It is done and you have not looked yet. The green dot stays until you do.</dd></div>
-      <div><dt><svg class="breath" viewBox="0 0 56 28" aria-hidden="true"><g><path d="M12 3h-2c-2.4 0-3.4 1.700-3.100 3.800l.4 3c.3 2.300-.7 4.200-2.800 4.200 2.100 0 3.100 1.900 2.800 4.200l-.4 3c-.3 2.100.7 3.800 3.100 3.800h2M5 14H.8"/><g transform="matrix(-1 0 0 1 56 0)"><path d="M12 3h-2c-2.4 0-3.4 1.700-3.100 3.800l.4 3c.3 2.300-.7 4.200-2.800 4.200 2.100 0 3.100 1.900 2.800 4.200l-.4 3c-.3 2.100.7 3.800 3.100 3.800h2M5 14H.8"/></g></g><rect x="26" y="5.500" width="4" height="17" rx="2"/></svg><span class="vh">Working</span></dt><dd>Leave it alone. It is getting on with things.</dd></div>
-      <div><dt class="grey">Idle</dt><dd>Nothing to do, for either of you.</dd></div>
+      <div><dt class="green"><i class="dot" data-s="finished"></i>Finished</dt><dd>It is done and you have not looked yet. The green dot stays until you do.</dd></div>
+      <div><dt class="blue"><i class="at-work"></i>Working</dt><dd>Leave it alone. It is getting on with things.</dd></div>
+      <div><dt class="grey">No mark</dt><dd>Nothing to do, for either of you.</dd></div>
     </dl>
     <div class="cols">
-      <p>An agent that was started by another agent sits under it, so you can see who is working for whom. <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>J</kbd> jumps to the next question or approval.</p>
+      <p>An agent that was started by another agent sits under it, so you can see who is working for whom. <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>J</kbd> jumps to the next one that needs you or has finished.</p>
       <p>Not now? Set an agent aside until this evening, tomorrow or next week. It comes back early if it has a question.</p>
     </div>
   </div>
@@ -275,7 +275,7 @@
       <p>It is off until you turn it on. Then only your own Tailscale network can reach it. Scan a QR code that works once, within ten minutes. Take any phone off again in Settings.</p>
     </div>
     <div class="phones">
-      <span class="ph a"><img class="d" src="shots/phone-list-dark.webp" width="780" height="1688" loading="lazy" alt="The phone page: one list of sessions, with a mark on each that waits, works or has finished. Fix uploads after sleep is first and needs approval."><img class="l" src="shots/phone-list-light.webp" width="780" height="1688" loading="lazy" alt="The phone page in its light theme: the same list of sessions."></span>
+      <span class="ph a"><img class="d" src="shots/phone-list-dark.webp" width="780" height="1688" loading="lazy" alt="The phone page: one list of sessions, with a mark on each that waits, works or has finished. Fix uploads after sleep needs approval."><img class="l" src="shots/phone-list-light.webp" width="780" height="1688" loading="lazy" alt="The phone page in its light theme: the same list of sessions."></span>
       <span class="ph b"><img class="d" src="shots/phone-approval-dark.webp" width="780" height="1688" loading="lazy" alt="An approval on the phone. The agent wants to run cargo test --workspace, with Deny and Allow once buttons."><img class="l" src="shots/phone-approval-light.webp" width="780" height="1688" loading="lazy" alt="An approval on the phone in the light theme, with Deny and Allow once buttons."></span>
     </div>
   </div>

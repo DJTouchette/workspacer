@@ -129,6 +129,8 @@ ${added(FIX_TWO.new_string.split('\n').slice(1).join('\n'))}${added(FIX_ONE.new_
 };
 const file = (path, status, plus, minus, uncommitted) => ({ path, oldPath: null, status, added: plus, deleted: minus, uncommitted, untracked: false });
 const base = { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: '5dfbc77a'.repeat(5), ahead: 2, source: 'closest' };
+/** Where the New session form's worktree would start. */
+export const BASES = { start: { name: 'main', commit: base.commit, note: null }, problem: null, branch: 'main', branches: ['main', 'fix-sleep'] };
 export const BRANCH = { branch: 'fix-sleep', head: '4f2a9c1d'.repeat(5), base, bases: [base], commits: 2, added: 47, deleted: 8,
   files: [file('docs/uploads.md', 'M', 12, 3, false), file('src/queue.rs', 'M', 7, 1, true), file('src/wake.rs', 'M', 21, 4, false), file('tests/sleep.rs', 'A', 7, 0, true)] };
 export const COMMITS = [
