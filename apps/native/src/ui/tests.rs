@@ -65,6 +65,7 @@ mod pr_inbox;
 mod pr_merge;
 mod preferences;
 mod prewarm;
+mod project_commands;
 mod project_groups;
 mod project_registry;
 mod project_search;
@@ -76,6 +77,7 @@ mod quoting;
 mod reactions;
 mod resumed_messages;
 mod scrolling;
+mod servers;
 mod session_cleanup;
 mod session_controls;
 mod session_list;
@@ -176,6 +178,7 @@ fn passive(command: &Command) -> bool {
         command,
         Command::Request(ContextRequest::Sessions(
             SessionsRequest::Checkpoints { .. }
+                | SessionsRequest::Servers
                 | SessionsRequest::Read { .. }
                 | SessionsRequest::MarkRead { .. }
         ))

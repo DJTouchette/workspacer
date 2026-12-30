@@ -41,7 +41,8 @@ The hub samples resources every 5 s. Linux PSI comes from `/proc/pressure/*`.
 Elsewhere those fields are `null`, which means unknown, not zero.
 
 `hosts.resources` RPC (any authenticated caller) and `hosts.resources` event
-(published every 15 s and when gate state changes):
+(published every 15 s, when gate state changes and when an overload starts,
+ends or changes cause):
 
 ```json
 {
@@ -52,7 +53,15 @@ Elsewhere those fields are `null`, which means unknown, not zero.
   "io":     { "pressureAvg10": 0.4 },
   "disk":   { "path": "/home/me/.config/workspacer-hub", "freeMb": 80000, "totalMb": 500000 },
   "system": { "os": "Arch Linux", "arch": "x86_64", "uptimeSec": 86400 },
-  "sessions": { "live": 5, "working": 2 },
+  "overload": { "since": 1762299940000, "causes": ["cpu"] },
+  "sessions": {
+    "live": 5, "working": 2,
+    "uses": { "cpuPct": 84.0, "memoryMb": 9100 },
+    "heaviest": [
+      { "sessionId": "…", "cpuPct": 75.0, "memoryMb": 6200, "processes": 14,
+        "programs": [{ "name": "rustc", "count": 8, "cpuPct": 70.5, "memoryMb": 5100 }] }
+    ]
+  },
   "queue":  {
     "agentsRunning": 1,
     "shellSlots": 2, "shellRunning": 0,
@@ -68,8 +77,17 @@ Elsewhere those fields are `null`, which means unknown, not zero.
 - `sessions` counts every live session on the host, however it was started,
   and those mid-turn. `null` until counted, or on a hub without an engine.
   `queue.agentsRunning` counts only the queue's own running items.
+- `overload` is `null` while the machine is not overloaded; see below.
+- `sessions.heaviest` holds up to five sessions, those that use most CPU first
+  (most memory first while memory is all that is short), each with its up to
+  three heaviest programs. A session's use includes everything its agent
+  started: builds, servers, shells. `sessions.uses` is what all of them use
+  together. `cpuPct` is a mean of the last minute as a share of the whole
+  machine, so it compares with `cpu.usageAvgPct`; `null` until measured. Both
+  are `null` when the engine has not answered for a minute.
 - Older hubs send `queue.agentSlots`, and none of `usageAvgPct`, `model`,
-  `swap*`, `system`, `sessions` or `history`. Clients ignore the first and
+  `swap*`, `system`, `overload`, `sessions`, `sessions.uses`,
+  `sessions.heaviest` or `history`. Clients ignore the first and
   read the rest as unknown.
 
 `hosts.resources { "history": true }` adds the last ten minutes, one column per
@@ -87,6 +105,21 @@ is unknown. The event never carries it:
 `gate.reasons` holds human-readable strings such as
 `"memory pressure 34.0 >= 25.0"` or `"available memory 700 MB < 1024 MB"`.
 Any reason closes the gate. Unknown metrics never close it.
+
+### Overload
+
+`overload` says that the machine itself is short of something, since when, and
+of what:
+
+| Cause | Starts | Ends |
+|---|---|---|
+| `cpu` | `usageAvgPct` at 90 or more | below 80 for 6 samples (about 30 s) |
+| `memory` | for 3 samples: available memory below 5% of the total (4 GB on machines above 80 GB), or memory pressure at 25 or more. On macOS only the system's own critical memory pressure | neither for 6 samples |
+
+It is apart from the gate, whose limits below are the owner's and say when new
+work waits. An overload only informs: the hub never stops, slows or refuses a
+session because of one, and there is no limit on how many run. A client shows
+it and leaves the choice to a person.
 
 ## Queue limits (shared config, `queue.*` keys)
 

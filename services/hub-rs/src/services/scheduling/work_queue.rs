@@ -36,12 +36,19 @@ mod spawn_watch;
 mod tests;
 
 use crate::services::launch::codex_access::named;
-use crate::services::scheduling::host_resources::{self, Monitor};
+use crate::services::scheduling::{
+    host_resources::{self, Monitor},
+    overload::{Loads, Overload},
+};
 use crate::{
     Caller, Handle, Options, client::Client, federation::Routes, protocol::Event,
     services::topology::remote_dispatch::Execution,
 };
 use anyhow::{Result, anyhow, bail};
+use claudemon::{
+    daemon::embedded::{Command, EmbeddedClient},
+    session_load::Load,
+};
 pub use model::{
     CANCELLED, DONE, FAILED, Item, QUEUED, QueueConfig, RUNNING, ShellSpec, Source, SpawnSpec,
     UNKNOWN,
@@ -64,6 +71,9 @@ const RECHECK_EVERY: Duration = Duration::from_secs(60);
 const SPAWN_SETTLE: Duration = Duration::from_secs(10);
 /// Budget for counting this host's sessions.
 const SESSIONS_BUDGET: Duration = Duration::from_secs(5);
+/// Budget for the engine's word on what each session uses: long, because an
+/// overloaded machine is when it matters, and nothing waits for it.
+const LOADS_BUDGET: Duration = Duration::from_secs(30);
 
 /// The exact owner check `jobs.*` uses (jobs.rs `Service::call`).
 pub fn is_owner(caller: &Caller) -> bool {
@@ -145,6 +155,8 @@ pub(crate) struct Wiring {
     /// The remote-dispatch readiness probe, for this host's provider logins
     /// and directory choices in `queue.targets`.
     pub execution: Option<Arc<dyn Execution>>,
+    /// Knows what each session's processes use.
+    pub engine: Option<EmbeddedClient>,
 }
 
 pub struct WorkQueue {
@@ -156,6 +168,12 @@ pub struct WorkQueue {
     wake: tokio::sync::Notify,
     host_fingerprint: String,
     execution: Option<Arc<dyn Execution>>,
+    engine: Option<EmbeddedClient>,
+    overload: Mutex<Overload>,
+    loads: Mutex<Loads>,
+    /// Held while the engine is asked, so that a slow answer is not asked for
+    /// again meanwhile.
+    asking_loads: Arc<tokio::sync::Mutex<()>>,
     /// Set once the federation manager has started (it starts after the
     /// queue is installed).
     federation: OnceLock<Routes>,
@@ -222,6 +240,10 @@ impl WorkQueue {
             wake: tokio::sync::Notify::new(),
             host_fingerprint: wiring.host_fingerprint,
             execution: wiring.execution,
+            engine: wiring.engine,
+            overload: Mutex::default(),
+            loads: Mutex::default(),
+            asking_loads: Arc::default(),
             federation: OnceLock::new(),
             peer_resources: Mutex::new(BTreeMap::new()),
             live_sessions: Mutex::new(None),
@@ -268,7 +290,8 @@ impl WorkQueue {
         json!({"host": self.host(), "items": items, "peers": []})
     }
     /// The `hosts.resources` object: the latest sample, the machine it was
-    /// taken on, its live sessions, the queue and the gate.
+    /// taken on, whether it is overloaded, its live sessions and the heaviest
+    /// of them, the queue and the gate.
     pub fn resources(&self) -> Value {
         let config = self.limits.get();
         let sample = self.monitor.latest();
@@ -291,8 +314,19 @@ impl WorkQueue {
             "arch": machine.arch,
             "uptimeSec": sample.uptime_sec,
         });
+        let (overload, by_memory) = {
+            let overload = self.overload.lock().unwrap();
+            (overload.wire(), overload.memory_only())
+        };
+        value["overload"] = overload;
+        let (uses, heaviest) = self.loads.lock().unwrap().wire(sample.cores, by_memory);
         value["sessions"] = json!(self.live_sessions.lock().unwrap().as_ref().map(|live| {
-            json!({"live": live.len(), "working": live.values().filter(|w| **w).count()})
+            json!({
+                "live": live.len(),
+                "working": live.values().filter(|w| **w).count(),
+                "uses": uses,
+                "heaviest": heaviest,
+            })
         }));
         value["queue"] = json!({
             "agentsRunning": count("spawn", RUNNING),
@@ -602,6 +636,34 @@ impl WorkQueue {
         }
         changed.into_iter().filter(|i| i.state == RUNNING).collect()
     }
+    /// Ask the engine what each session uses, beside everything else.
+    fn ask_loads(self: &Arc<Self>) {
+        let Ok(asking) = self.asking_loads.clone().try_lock_owned() else {
+            return;
+        };
+        let queue = self.clone();
+        tokio::spawn(async move {
+            queue.read_loads().await;
+            drop(asking);
+        });
+    }
+    async fn read_loads(&self) {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            sessions: Vec<Load>,
+        }
+        let Some(engine) = &self.engine else { return };
+        let read = engine.request(Command::Request {
+            method: "GET".into(),
+            path: "/sessions/load".into(),
+            payload: None,
+        });
+        if let Ok(Ok(answer)) = tokio::time::timeout(LOADS_BUDGET, read).await
+            && let Ok(answer) = serde_json::from_value::<Answer>(answer)
+        {
+            self.loads.lock().unwrap().set(answer.sessions);
+        }
+    }
     /// Read this host's sessions whole, for the live count. A hub without
     /// sessions (no engine) leaves it unknown.
     async fn count_sessions(&self, client: &Client) {
@@ -768,9 +830,11 @@ impl WorkQueue {
             tokio::select! {
                 _ = sample.tick() => {
                     let queue = self.clone();
+                    self.ask_loads();
                     let flipped = tokio::task::spawn_blocking(move || {
-                        queue.monitor.sample();
-                        queue.gate_changed()
+                        let sample = queue.monitor.sample();
+                        let overload = queue.overload.lock().unwrap().note(&sample);
+                        queue.gate_changed() | overload
                     }).await?;
                     if flipped {
                         self.publish_resources();
@@ -1019,6 +1083,7 @@ pub(crate) fn open(
     let wiring = Wiring {
         host_fingerprint: crate::auth::fingerprint(&options.token),
         execution,
+        engine: options.engine.clone(),
     };
     Ok(Some(WorkQueue::open(path, hub, monitor, limits, wiring)?))
 }

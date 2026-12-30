@@ -714,6 +714,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/load",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_load"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "what each session's processes use of the machine: session ids with CPU, memory, a process count and the names of the heaviest programs, never a command line, path or environment. The hub reads it for hosts.resources and passes on no more than this",
+      "twin": "hosts.resources",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/spawn-managed",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
