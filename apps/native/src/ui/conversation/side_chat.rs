@@ -75,6 +75,7 @@ impl Screen {
             | Self::Recent
             | Self::Jobs
             | Self::Hosts
+            | Self::Servers
             | Self::Setup
             | Self::PullRequests
             | Self::Tickets => false,

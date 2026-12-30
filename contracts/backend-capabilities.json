@@ -301,6 +301,7 @@
     "terminals.create",
     "terminals.open",
     "terminals.run",
+    "sessions.servers",
     "ui.asset",
     "sessions.checkpoints",
     "sessions.turnDiff",

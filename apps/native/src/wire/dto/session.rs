@@ -1315,6 +1315,32 @@ impl crate::requests::Reply for crate::sessions::outside::OutsideList {
     }
 }
 
+/// `sessions.servers`; a row without a port is left out.
+impl crate::requests::Reply for crate::sessions::servers::Servers {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = reply["servers"].as_array()?.iter().filter_map(|row| {
+            let text = |value: &Value| value.as_str().map(str::to_owned);
+            Some(crate::sessions::servers::Server {
+                port: u16::try_from(row["port"].as_u64()?).ok()?,
+                host: text(&row["host"]).unwrap_or_else(|| "localhost".into()),
+                exposed: row["exposed"] == true,
+                pid: { row["pid"].as_u64() }.and_then(|pid| pid.try_into().ok())?,
+                program: text(&row["program"]).unwrap_or_default(),
+                folder: text(&row["folder"]).unwrap_or_default(),
+                session: row["sessionId"].as_str().map(Into::into),
+                terminal: text(&row["terminalId"]),
+                command: text(&row["command"]["name"]),
+                sessions: { row["sessions"].as_array().into_iter().flatten() }
+                    .filter_map(|id| Some(id.as_str()?.into()))
+                    .collect(),
+            })
+        });
+        Some(Self {
+            rows: rows.collect(),
+        })
+    }
+}
+
 /// `agents.autoTitle` as `crate::sessions::titles::title_settings` reads
 /// it; no answer unless an object.
 impl crate::requests::Reply for crate::sessions::titles::TitleSettings {

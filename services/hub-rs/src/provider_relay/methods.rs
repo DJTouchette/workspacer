@@ -41,6 +41,7 @@ const FULL: &[&str] = &[
     "sessions.rename",
     "terminals.create",
     "terminals.run",
+    "sessions.servers",
     "sessions.approve",
     "sessions.answer",
     "sessions.signal",

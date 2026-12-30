@@ -1,4 +1,5 @@
 //! Session navigation, with a compact rail that preserves window-local state.
+use super::servers;
 use super::split_rows::OnScreen;
 use super::*;
 use crate::ui::shell::portrait;
@@ -2241,7 +2242,7 @@ fn nav_icon(path: &'static str) -> Icon {
 
 /// The Workspace menu's destinations, in the order it lists them: where the
 /// row goes, its selector, label, icon and Normal-mode chord.
-fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 6] {
+fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 7] {
     [
         (
             Screen::Projects,
@@ -2270,6 +2271,13 @@ fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static st
             "Hosts",
             nav_icon(HOSTS_ICON),
             "g o",
+        ),
+        (
+            Screen::Servers,
+            "nav-servers",
+            "Running servers",
+            servers::icon(),
+            "g v",
         ),
         (
             Screen::PullRequests,
@@ -2344,6 +2352,9 @@ impl Workspace {
                         Screen::Tickets => self
                             .view
                             .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS),
+                        Screen::Servers => self
+                            .view
+                            .may_call(wks_native::kernel::methods::SESSIONS_SERVERS),
                         Screen::PullRequests => {
                             self.view.may_call(wks_native::kernel::methods::PR_INBOX)
                         }

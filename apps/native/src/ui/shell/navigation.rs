@@ -13,6 +13,8 @@ pub(in crate::ui) enum Screen {
     Jobs,
     /// Every host's resources and work queue (this hub and its peers).
     Hosts,
+    /// The ports programs of the sessions and terminals listen on.
+    Servers,
     Changes,
     History,
     Session,
@@ -578,6 +580,7 @@ impl Workspace {
     fn close_sidebar_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let menu = self.session_menu.take().is_some()
             || self.lookout.menu.take().is_some()
+            || self.terminal.menu.take().is_some()
             || self.close_split_menu();
         if menu {
             cx.notify();
@@ -1054,6 +1057,9 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowHosts, window, cx| {
                 this.open_feature(Screen::Hosts, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowServers, window, cx| {
+                this.open_feature(Screen::Servers, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowPullRequests, window, cx| {
                 this.open_feature(Screen::PullRequests, window, cx)

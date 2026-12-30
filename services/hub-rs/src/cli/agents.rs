@@ -1065,6 +1065,12 @@ fn tail(read: &Value, count: Option<u32>) -> &[Value] {
     let start = count.map_or(0, |count| items.len().saturating_sub(count as usize));
     &items[start..]
 }
+/// Whether `read` counts its entries from another start than the read before
+/// it, which ended at `seen` in `epoch`. A new agent has no transcript at
+/// first, so no epoch either: what comes after that is its first entries.
+fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
+    seen.is_some_and(|seen| seen > 0) && read["epoch"] != *epoch
+}
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
 async fn follow(
@@ -1091,7 +1097,7 @@ async fn follow(
         // The state first: what the turn said is then certainly in the read.
         let outcome = turn.look(&mut watch).await?;
         let mut read = watch.conversation(id, seen).await?;
-        if seen.is_some() && read["epoch"] != epoch {
+        if counts_anew(seen, &epoch, &read) {
             // The hub restarted and counts anew: nothing before is repeated.
             seen = read["seq"].as_u64();
             read["items"] = json!([]);
@@ -1687,6 +1693,18 @@ mod tests {
             !asked.contains("logs") && asked.contains("REASON"),
             "{asked}"
         );
+    }
+
+    #[test]
+    fn a_transcript_that_begins_is_not_one_that_starts_over() {
+        let read = json!({"seq":2,"epoch":7,"items":[{}, {}]});
+        assert!(!counts_anew(None, &Value::Null, &read));
+        // Read before the agent had a transcript.
+        assert!(!counts_anew(Some(0), &Value::Null, &read));
+        assert!(!counts_anew(Some(1), &json!(7), &read));
+        assert!(counts_anew(Some(9), &json!(6), &read));
+        // A paused agent's transcript has no epoch until it runs again.
+        assert!(counts_anew(Some(9), &Value::Null, &read));
     }
 
     #[test]

@@ -267,7 +267,7 @@ impl Workspace {
     }
 
     /// A session is being started: its form stays until that is done.
-    fn launching(&self) -> bool {
+    pub(in crate::ui) fn launching(&self) -> bool {
         self.spawn_pending || self.view.launch.creating
     }
 

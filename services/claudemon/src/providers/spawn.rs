@@ -90,6 +90,10 @@ pub(crate) fn spawn_attach_pty_with(
         env,
         record,
     )?);
+    // Without a record `spawn_agent` does not know whose it is.
+    if let Some(pid) = handle.child_pid() {
+        crate::session_load::note_agent(session_id, pid);
+    }
     wire_attach_pty(store, session_id, handle.clone(), generation, Vec::new())?;
     Ok(handle)
 }
