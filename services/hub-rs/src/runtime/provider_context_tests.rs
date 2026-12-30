@@ -326,3 +326,86 @@ async fn a_relayed_ticket_decision_carries_the_device_the_central_hub_verified()
     node.shutdown().unwrap();
     central.shutdown().unwrap();
 }
+
+/// Reviewing and finishing a pull request is the owner's, at their own
+/// connection or on a device they paired with Full control: by its record as
+/// it is stored now, and by no other credential that has operator scope.
+#[tokio::test]
+async fn only_a_paired_full_control_device_shares_the_owners_pull_request_writes() {
+    use crate::{auth::Scope, client::Client};
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let mut options = Options {
+        token: "host".into(),
+        scoped_tokens: Some(tokens.clone()),
+        control_plane_only: true,
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        ..Options::default()
+    };
+    for method in crate::auth::PULL_REQUEST_WRITES {
+        options = options.handler(method, move |caller, _| async move {
+            let in_person =
+                crate::services::workspace::pull_requests::in_person(&caller, method).is_ok();
+            Ok(json!([caller.decider, in_person]))
+        });
+    }
+    let hub = Hub::start(options).unwrap();
+    let url = format!("ws://{}/bus", hub.ready().await.unwrap().unwrap());
+    let connect = async |secret: &str| Client::connect_remote(&url, secret).await.unwrap();
+    let methods = crate::auth::PULL_REQUEST_WRITES;
+
+    let owner = connect("host").await;
+    let (secret, phone) = crate::auth::mint_session(&tokens, Scope::Operator, "").unwrap();
+    let device = connect(&secret).await;
+    for method in methods {
+        assert_eq!(
+            owner.call(method, json!({})).await.unwrap(),
+            json!([null, true])
+        );
+        let answer = device.call(method, json!({})).await.unwrap();
+        assert!(answer[0].as_str().unwrap().starts_with("Device (paired "));
+        assert_eq!(answer[1], true);
+        // Not on another machine.
+        assert!(
+            device
+                .call(&format!("hub:peer/{method}"), json!({}))
+                .await
+                .is_err()
+        );
+    }
+    // It is not let into anything else of the owner's.
+    for method in ["tickets.comment", "app.diagnose", "browser.decideSite"] {
+        assert!(device.call(method, json!({})).await.is_err(), "{method}");
+    }
+
+    let refused = async |secret: &str, who: &str| {
+        let client = connect(secret).await;
+        for method in methods {
+            let error = client
+                .call(method, json!({}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("owner-only"), "{who} {method}: {error}");
+        }
+    };
+    for scope in [Scope::Triage, Scope::View] {
+        let (secret, _) = crate::auth::mint_session(&tokens, scope, "").unwrap();
+        refused(&secret, "a smaller pairing").await;
+    }
+    // Operator scope alone is what a session's own token has too.
+    let agent = crate::auth::mint(&tokens, Scope::Operator, "session:worker").unwrap();
+    refused(&agent.token, "a session").await;
+    let shared = crate::auth::mint(&tokens, Scope::Operator, "ci").unwrap();
+    refused(&shared.token, "a token").await;
+
+    // Its record is read for each call: one made less counts at once.
+    crate::auth::update_records(&tokens, |records| {
+        let row = records.iter_mut().find(|r| r.id() == phone.id()).unwrap();
+        row.facade_authority = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(device.call(methods[1], json!({})).await.is_err());
+    hub.shutdown().unwrap();
+}
