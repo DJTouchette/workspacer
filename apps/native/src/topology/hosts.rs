@@ -538,7 +538,7 @@ impl Resources {
         let Some(overload) = &self.overload else {
             return false;
         };
-        if !overload.cpu && overload.memory_eases {
+        if !overload.cpu && !self.fills_memory() {
             return false;
         }
         // The agents that run now are not most of it.
@@ -550,7 +550,7 @@ impl Resources {
         let small = |heavy: f64, all: Option<f64>| all.is_some_and(|all| heavy < all / 2.);
         self.heavy().next().is_none()
             || overload.cpu && small(cpu, self.agents_cpu_pct)
-            || overload.memory && !overload.memory_eases && small(memory, self.agents_memory_mb)
+            || self.fills_memory() && small(memory, self.agents_memory_mb)
     }
 
     /// Memory as a share of the machine's.
@@ -584,6 +584,13 @@ impl Resources {
         .join(" · ")
     }
 
+    /// Whether who uses the memory explains that it is short: not once it is
+    /// free again, nor while the system only stalls with some still free.
+    fn fills_memory(&self) -> bool {
+        { self.overload.as_ref() }.is_some_and(|o| o.memory && !o.memory_eases)
+            && self.memory_pct().is_none_or(|used| used >= MEMORY_FULL)
+    }
+
     /// Who uses each thing the machine is short of now. `None` when not all is
     /// known, or it no longer is.
     fn parts(&self) -> Option<Vec<Part>> {
@@ -599,7 +606,7 @@ impl Resources {
                 all: self.cpu_avg_pct?,
             });
         }
-        if overload.memory && !overload.memory_eases {
+        if self.fills_memory() {
             parts.push(Part {
                 what: "memory",
                 agents: self.of_memory(self.agents_memory_mb)?,
@@ -2558,6 +2565,10 @@ mod tests {
         let (over, elsewhere, what) = after(&["memory"], true, 40., 0.);
         assert!(over.unwrap().starts_with("Memory is free again.") && elsewhere.is_none());
         assert_eq!(what, "memory back to 30% used");
+        // Free, and the system has not said so yet.
+        let (over, elsewhere, what) = after(&["memory"], false, 40., 0.);
+        assert_eq!((over, elsewhere), (None, None));
+        assert_eq!(what, "memory under pressure");
         // Something else uses more: it is said, and what ended is named.
         let (over, elsewhere, _) = after(&["cpu"], false, 93., 40.);
         assert_eq!(over, None);

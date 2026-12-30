@@ -28,6 +28,9 @@ const MEMORY_SHARE: f64 = 5.0;
 const MEMORY_PLENTY_MB: f64 = 4096.0;
 /// Linux: the share of time something waited for memory (PSI "some avg10").
 const MEMORY_PRESSURE: f64 = 25.0;
+/// Memory is free again with this many times the room that counts as short,
+/// so that a machine at the edge is not called free every other sample.
+const MEMORY_ROOM: f64 = 2.0;
 /// Samples in a row before memory counts as short (15 s): one large
 /// allocation is not an overload. CPU use is a one-minute mean already.
 const MEMORY_SAMPLES: u32 = 3;
@@ -73,6 +76,8 @@ pub(crate) struct Overload {
     memory: Cause,
     /// Samples in a row with little CPU use since sessions ended.
     calm: u32,
+    /// Memory still counts as short, but has been free again since.
+    memory_eases: bool,
     since: Option<i64>,
 }
 impl Overload {
@@ -84,7 +89,7 @@ impl Overload {
     /// `ended_pct`: what sessions that have ended account for in the sample's
     /// one-minute mean.
     fn note_ended(&mut self, sample: &Sample, ended_pct: f64) -> bool {
-        let before = (self.causes(), self.memory_eases());
+        let before = (self.causes(), self.memory_eases);
         let cpu_limit = if self.cpu.holds { CPU_UNTIL } else { CPU_FROM };
         self.cpu
             .note(sample.usage_avg_pct.map(|usage| usage >= cpu_limit), 1);
@@ -99,10 +104,14 @@ impl Overload {
         if self.calm >= CALM_SAMPLES {
             self.cpu = Cause::default();
         }
-        self.memory.note(memory_short(sample), MEMORY_SAMPLES);
+        let short = memory_short(sample);
+        self.memory.note(short, MEMORY_SAMPLES);
+        self.memory_eases = self.memory.holds
+            && short != Some(true)
+            && (self.memory_eases || self.memory_roomy(sample));
         let causes = self.causes();
         self.since = (!causes.is_empty()).then(|| self.since.unwrap_or(sample.sampled_at));
-        (causes, self.memory_eases()) != before
+        (causes, self.memory_eases) != before
     }
 
     fn causes(&self) -> Vec<&'static str> {
@@ -112,16 +121,20 @@ impl Overload {
             .collect()
     }
 
-    /// Memory still counts as short, and was not in the last sample.
-    fn memory_eases(&self) -> bool {
-        self.memory.holds && self.memory.against > 0
+    fn memory_roomy(&self, sample: &Sample) -> bool {
+        if sample.memory_critical.is_some() {
+            // No figure to take a margin from: a second sample in a row.
+            return self.memory.against >= 2;
+        }
+        let room = memory_left(sample).is_none_or(|(left, limit)| left >= limit * MEMORY_ROOM);
+        room && { sample.memory_pressure }.is_none_or(|p| p < MEMORY_PRESSURE / MEMORY_ROOM)
     }
 
     /// `null` while the machine is not overloaded.
     pub(crate) fn wire(&self) -> Value {
         self.since.map_or(Value::Null, |since| {
             json!({"since": since, "causes": self.causes(),
-                       "memoryEases": self.memory_eases()})
+                       "memoryEases": self.memory_eases})
         })
     }
 
@@ -131,17 +144,18 @@ impl Overload {
     }
 }
 
+/// The memory available, and what it is short below, in MB.
+fn memory_left(sample: &Sample) -> Option<(f64, f64)> {
+    let total = sample.memory_total_mb.filter(|total| *total > 0)? as f64;
+    let limit = (total * MEMORY_SHARE / 100.0).min(MEMORY_PLENTY_MB);
+    Some((sample.memory_available_mb? as f64, limit))
+}
+
 fn memory_short(sample: &Sample) -> Option<bool> {
     if sample.memory_critical.is_some() {
         return sample.memory_critical;
     }
-    let left = sample
-        .memory_available_mb
-        .zip(sample.memory_total_mb.filter(|total| *total > 0))
-        .map(|(left, total)| {
-            let limit = (total as f64 * MEMORY_SHARE / 100.0).min(MEMORY_PLENTY_MB);
-            (left as f64) < limit
-        });
+    let left = memory_left(sample).map(|(left, limit)| left < limit);
     let pressed = sample.memory_pressure.map(|p| p >= MEMORY_PRESSURE);
     match (left, pressed) {
         (None, None) => None,
@@ -407,21 +421,47 @@ mod tests {
 
     #[test]
     fn free_memory_is_said_before_the_overload_is_over() {
-        let left = |left| Sample {
+        // Of 32 GB, 1600 MB is the limit.
+        let left = |left, pressure| Sample {
             sampled_at: 1,
             memory_total_mb: Some(32_000),
             memory_available_mb: Some(left),
+            memory_pressure: pressure,
             ..Default::default()
         };
         let mut overload = Overload::default();
-        for _ in 0..3 {
-            overload.note_ended(&left(500), 0.0);
+        let mut eases = |sample: &Sample| {
+            let changed = overload.note_ended(sample, 0.0);
+            let eases = overload.wire()["memoryEases"].as_bool();
+            (eases, changed)
+        };
+        assert_eq!(eases(&left(1_500, None)), (None, false));
+        assert_eq!(eases(&left(1_500, None)), (None, false));
+        assert_eq!(eases(&left(1_500, None)), (Some(false), true));
+        // At the edge there is nothing new to say.
+        for at in [1_700, 1_500, 1_700, 1_500, 1_700] {
+            assert_eq!(eases(&left(at, None)), (Some(false), false), "{at}");
         }
-        assert_eq!(overload.wire()["memoryEases"], false);
-        assert!(overload.note_ended(&left(20_000), 0.0), "said at once");
-        assert_eq!(overload.wire()["memoryEases"], true);
-        assert!(overload.note_ended(&left(500), 0.0));
-        assert_eq!(overload.wire()["memoryEases"], false);
+        // Pressure fades some seconds later than the memory is free.
+        assert_eq!(eases(&left(20_000, Some(40.0))), (Some(false), false));
+        assert_eq!(eases(&left(20_000, Some(20.0))), (Some(false), false));
+        assert_eq!(eases(&left(20_000, Some(5.0))), (Some(true), true));
+        // It stays said until memory is short again.
+        assert_eq!(eases(&left(1_700, None)), (Some(true), false));
+        assert_eq!(eases(&left(1_500, None)), (Some(false), true));
+
+        let mac = |critical| Sample {
+            sampled_at: 1,
+            memory_critical: Some(critical),
+            ..Default::default()
+        };
+        let mut overload = Overload::default();
+        let samples = [true, true, true, false, false];
+        let eased = samples.map(|critical| {
+            overload.note_ended(&mac(critical), 0.0);
+            overload.wire()["memoryEases"] == true
+        });
+        assert_eq!(eased, [false, false, false, false, true]);
     }
 
     #[test]

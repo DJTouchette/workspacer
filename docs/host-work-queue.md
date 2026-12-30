@@ -118,8 +118,9 @@ of what:
 | `cpu` | `usageAvgPct` at 90 or more | below 80 for 6 samples (about 30 s), or once sessions that ended explain it: `usagePct`, and `usageAvgPct` less `endedCpuPct`, below 50 for 3 (15 s) |
 | `memory` | for 3 samples: available memory below 5% of the total (4 GB on machines above 80 GB), or memory pressure at 25 or more. On macOS only the system's own critical memory pressure | neither for 6 samples |
 
-`memoryEases` is true while memory is a cause and the last sample no longer
-found it short: who uses it now says nothing about who filled it.
+`memoryEases` is true while memory is a cause but is free again, with twice the
+room that counts as short and little pressure, until it is short once more: who
+uses it now says nothing about who filled it.
 
 It is apart from the gate, whose limits below are the owner's and say when new
 work waits. An overload only informs: the hub never stops, slows or refuses a
