@@ -100,6 +100,11 @@ What each session uses comes from the engine (`GET /sessions/load`, see
 `session-load`) at every sample, in a task of its own: admission must not wait
 for an engine that is slow because the machine is.
 
+The machine's CPU figure is a mean of the last minute, and a session's figure is
+gone the moment the session is. Never subtract one from the other without
+`sessions.uses.endedCpuPct`: right after a stop the rest looks like "something
+else on this machine".
+
 On macOS `sysinfo`'s available memory is free + inactive + purgeable *less* the
 compressor's pages, so it is near zero on a Mac that is fine. Only the kernel's
 pressure level (`Sample::memory_critical`) counts as short there.

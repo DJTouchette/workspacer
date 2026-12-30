@@ -56,7 +56,7 @@ ends or changes cause):
   "overload": { "since": 1762299940000, "causes": ["cpu"] },
   "sessions": {
     "live": 5, "working": 2,
-    "uses": { "cpuPct": 84.0, "memoryMb": 9100 },
+    "uses": { "cpuPct": 84.0, "endedCpuPct": 0.0, "memoryMb": 9100 },
     "heaviest": [
       { "sessionId": "…", "cpuPct": 75.0, "memoryMb": 6200, "processes": 14,
         "programs": [{ "name": "rustc", "count": 8, "cpuPct": 70.5, "memoryMb": 5100 }] }
@@ -84,7 +84,9 @@ ends or changes cause):
   started: builds, servers, shells. `sessions.uses` is what all of them use
   together. `cpuPct` is a mean of the last minute as a share of the whole
   machine, so it compares with `cpu.usageAvgPct`; `null` until measured. Both
-  are `null` when the engine has not answered for a minute.
+  are `null` when the engine has not answered for a minute. `endedCpuPct` is
+  the part of `usageAvgPct` that sessions which have ended since account for:
+  without it a stop looks as if something else had used the CPU.
 - Older hubs send `queue.agentSlots`, and none of `usageAvgPct`, `model`,
   `swap*`, `system`, `overload`, `sessions`, `sessions.uses`,
   `sessions.heaviest` or `history`. Clients ignore the first and
@@ -113,7 +115,7 @@ of what:
 
 | Cause | Starts | Ends |
 |---|---|---|
-| `cpu` | `usageAvgPct` at 90 or more | below 80 for 6 samples (about 30 s) |
+| `cpu` | `usageAvgPct` at 90 or more | below 80 for 6 samples (about 30 s), or `usagePct` below 50 for 3 (15 s) |
 | `memory` | for 3 samples: available memory below 5% of the total (4 GB on machines above 80 GB), or memory pressure at 25 or more. On macOS only the system's own critical memory pressure | neither for 6 samples |
 
 It is apart from the gate, whose limits below are the owner's and say when new

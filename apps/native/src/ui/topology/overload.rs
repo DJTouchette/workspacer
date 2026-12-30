@@ -245,7 +245,8 @@ impl Workspace {
                 .child(text)
         };
         let note = machine
-            .elsewhere_line()
+            .ended_line()
+            .or_else(|| machine.elsewhere_line())
             .or_else(|| machine.together_line())
             .or_else(|| {
                 let unknown = machine.heaviest.is_none();

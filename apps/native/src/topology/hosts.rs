@@ -306,6 +306,8 @@ pub struct Resources {
     pub sessions_working: Option<u64>,
     /// What all its agents use together, CPU as a share of the machine.
     pub agents_cpu_pct: Option<f64>,
+    /// What agents that have ended still make up of the last minute's CPU use.
+    pub ended_cpu_pct: Option<f64>,
     pub agents_memory_mb: Option<f64>,
     /// The agents that use most, heaviest first. `None` when unknown.
     pub heaviest: Option<Vec<AgentUse>>,
@@ -367,6 +369,7 @@ impl Resources {
             sessions_live: count(&sessions["live"]),
             sessions_working: count(&sessions["working"]),
             agents_cpu_pct: num(&sessions["uses"]["cpuPct"]),
+            ended_cpu_pct: num(&sessions["uses"]["endedCpuPct"]),
             agents_memory_mb: num(&sessions["uses"]["memoryMb"]),
             heaviest: sessions["heaviest"]
                 .as_array()
@@ -524,7 +527,7 @@ impl Resources {
         let Some(overload) = &self.overload else {
             return false;
         };
-        if self.elsewhere_line().is_some() {
+        if self.ended_line().is_some() || self.elsewhere_line().is_some() {
             return false;
         }
         let cpu: f64 = self.heavy().filter_map(|agent| agent.cpu_pct).sum();
@@ -579,14 +582,27 @@ impl Resources {
         (!parts.is_empty()).then_some(parts)
     }
 
+    /// Said when CPU is all that is short, and most of the last minute's was
+    /// used by agents that are gone, as after a stop.
+    pub fn ended_line(&self) -> Option<String> {
+        let overload = self.overload.as_ref()?;
+        (overload.cpu && !overload.memory && self.ended_cpu_pct? >= self.cpu_avg_pct? / 2.).then(
+            || "What used most of it has ended. This goes away when CPU use stays low.".into(),
+        )
+    }
+
     /// Said when stopping agents would not help much: all that the machine
     /// is short of is mostly used by something else. `None` when it is
-    /// agents, or not known.
+    /// agents, also ones that have ended, or not known.
     pub fn elsewhere_line(&self) -> Option<String> {
         let parts = self.agents_part()?;
+        let ended = |what| match what {
+            "CPU" => self.ended_cpu_pct.unwrap_or(0.),
+            _ => 0.,
+        };
         parts
             .iter()
-            .all(|(_, agents, all)| *agents < all / 2.)
+            .all(|(what, agents, all)| agents + ended(*what) < all / 2.)
             .then(|| {
                 // Windows does not count a process that ended between two
                 // readings, such as a compiler's.
@@ -2510,6 +2526,23 @@ mod tests {
                 .unwrap()
                 .starts_with("Agents use 20% of the CPU.")
         );
+        // Just stopped: the minute before still counts it.
+        let mut stopped = sample(0., cpu.clone(), json!([]));
+        assert!(stopped.elsewhere_line().is_some());
+        stopped.ended_cpu_pct = Some(80.);
+        assert!(stopped.ended_line().unwrap().contains("has ended"));
+        assert_eq!(
+            (stopped.elsewhere_line(), stopped.together_line()),
+            (None, None)
+        );
+        // Idle ones left behind are not what fills the machine.
+        stopped.heaviest = Some(vec![AgentUse {
+            cpu_pct: Some(0.5),
+            ..own.heaviest.as_ref().unwrap()[0].clone()
+        }]);
+        stopped.heaviest.as_mut().unwrap()[0].memory_mb = Some(300.);
+        assert!(stopped.weighing().is_empty());
+        assert_eq!(stopped.together_line(), None);
         let both = json!({"since": 1, "causes": ["cpu", "memory"]});
         let both = sample(70., both, agents.clone());
         assert_eq!(
