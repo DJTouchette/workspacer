@@ -300,6 +300,8 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
+    "terminals.run",
+    "sessions.servers",
     "ui.asset",
     "sessions.checkpoints",
     "sessions.turnDiff",
@@ -636,7 +638,7 @@
     },
     "tickets.providers": {
       "authority": "launch.providers",
-      "reason": "Rust ticket tracker status: servers (a boolean) is the only param. Reads tickets.jira from config, reports which transport is available (a Jira API token or acli on the hub's PATH) and asks Jira who the user is with fixed hub-chosen requests or argv. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned. With servers: true (the owner's alone, refused for anyone else) it reports the configured gitServers instead and also asks each for the repositories in tickets.gitlab/gitea.projects, at most 30 per server, with the token sent only to that server's configured site."
+      "reason": "Rust ticket tracker status: servers (a boolean) is the only param. Reads tickets.jira from config, reports which transport is available (a Jira API token or acli on the hub's PATH) and asks Jira who the user is with fixed hub-chosen requests or argv. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned. With servers: true (the owner's alone, refused for anyone else) it reports the configured gitServers and tickets.github instead and also asks each for the repositories in tickets.gitlab/gitea/github.projects, at most 30 per server, with the token sent only to that server's configured site. GitHub's is the user's own gh sign-in for github.com or the host of tickets.github.site (host-trusted config), the one pull requests use, held in memory only."
     },
     "tickets.mine": {
       "authority": "git.status",

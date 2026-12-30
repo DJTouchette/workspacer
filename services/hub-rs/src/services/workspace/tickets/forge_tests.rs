@@ -12,6 +12,7 @@ use super::{
 use crate::services::{
     shell::config::Config,
     workspace::pull_requests::{
+        credentials::{Auth, Credentials},
         live_tests::{Live, unique},
         remote::Kind,
         review::tests::caller,
@@ -20,27 +21,40 @@ use crate::services::{
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-struct Desk {
-    service: Arc<Service>,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    site: String,
-    dir: tempfile::TempDir,
+pub(super) struct Desk {
+    pub service: Arc<Service>,
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+    pub site: String,
+    pub dir: tempfile::TempDir,
 }
 
 /// A hub whose `on` is the stand-in `reply` answers for.
-async fn desk(on: TrackerId, extra: Value, reply: Reply) -> Desk {
+pub(super) async fn desk(on: TrackerId, extra: Value, reply: Reply) -> Desk {
     let (_, seen, site) = rest(super::jira::Api::Server, &[], reply).await;
+    desk_at(on, extra, seen, site)
+}
+
+fn desk_at(on: TrackerId, extra: Value, seen: Arc<Mutex<Vec<Seen>>>, site: String) -> Desk {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "secret\n").unwrap();
-    let mut config = json!({
-        "gitServers": {on.id(): {"site": site, "tokenFile": token}},
-        "tickets": {on.id(): {"projects": ["Team/app", "team/lib"]}},
-    });
+    let projects = json!(["Team/app", "team/lib"]);
+    let mut config = match on {
+        TrackerId::Github => json!({"tickets": {"github": {"site": site, "projects": projects}}}),
+        _ => json!({
+            "gitServers": {on.id(): {"site": site, "tokenFile": token}},
+            "tickets": {on.id(): {"projects": projects}},
+        }),
+    };
     merge(&mut config, extra);
     let path = dir.path().join("config.yaml");
     std::fs::write(&path, config.to_string()).unwrap();
-    let service = Service::new(Arc::new(Config::open(path)), None, dir.path());
+    let service = Service::new(
+        Arc::new(Config::open(path)),
+        None,
+        dir.path(),
+        signed_in("gh-secret"),
+    );
     Desk {
         service: Arc::new(service),
         seen,
@@ -98,14 +112,20 @@ fn gitlab(answer: impl Fn(&Seen) -> Option<(u16, Value)> + Send + Sync + 'static
     })
 }
 
-fn comment(key: &str, body: &str) -> Write {
+/// GitHub's sign-in, which the other trackers never use.
+pub(crate) fn signed_in(token: &str) -> Arc<Credentials> {
+    let auth = Auth::Bearer(token.into());
+    Arc::new(Credentials::fixed([(Kind::Github, auth)].into()))
+}
+
+pub(super) fn comment(key: &str, body: &str) -> Write {
     Write::Comment {
         key: key.into(),
         body: body.into(),
     }
 }
 
-fn sent(desk: &Desk) -> Vec<Seen> {
+pub(super) fn sent(desk: &Desk) -> Vec<Seen> {
     let mut seen = desk.seen.lock().unwrap();
     std::mem::take(&mut *seen)
         .into_iter()
@@ -496,7 +516,12 @@ async fn live_gitea_tickets() {
 }
 
 async fn tickets(live: Live, label: &str) {
-    let service = Arc::new(Service::new(live.config("dj"), None, live.dir()));
+    let service = Arc::new(Service::new(
+        live.config("dj"),
+        None,
+        live.dir(),
+        signed_in(""),
+    ));
     let listed = service.providers(&caller()).await;
     let entry = listed
         .as_array()

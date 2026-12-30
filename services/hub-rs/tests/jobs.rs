@@ -21,6 +21,7 @@ fn owner() -> Caller {
         plugin_id: String::new(),
         token_id: "owner".into(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     }

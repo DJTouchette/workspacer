@@ -17,7 +17,7 @@
 //!   again updates its URL or title instead of adding a second one.
 //! - An agent may attach and remove what agents attached, but never removes
 //!   or rewrites what a person attached.
-//! - An agent hears what changes on a Jira ticket (`service::ticket_watch`)
+//! - An agent hears what changes on a ticket the hub follows (`service::ticket_watch`)
 //!   when the user attached it, unless the user muted it; on one an agent
 //!   attached, only once the user asked for it (`sessions.setReferenceNotify`).
 //!   At most [`MAX_NOTIFYING`] tickets of a session report, the first ones.
@@ -29,7 +29,11 @@ use crate::services::workspace::{pull_requests::remote, tickets};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
 use workspacer_kernel::search_text::Words;
 
 /// References one session may carry.
@@ -110,49 +114,14 @@ pub enum Updates {
     Limit,
 }
 
-/// For each of a session's references: `None` when it has no updates to
-/// report (only a [`Reference::watched_key`]'s has).
-pub fn updates(list: &[Reference]) -> Vec<Option<Updates>> {
-    let mut on = 0;
-    list.iter()
-        .map(|reference| {
-            reference.watched_key()?;
-            if !reference.notifies() {
-                return Some(Updates::Muted);
-            }
-            on += 1;
-            Some(if on <= MAX_NOTIFYING {
-                Updates::On
-            } else {
-                Updates::Limit
-            })
-        })
-        .collect()
-}
-
-/// A session's references as clients read them: `notify` resolved to
-/// `updates`.
-pub fn shown(list: &[Reference]) -> Value {
-    list.iter()
-        .zip(updates(list))
-        .map(|(reference, updates)| {
-            let mut value = json!(reference);
-            if let Some(object) = value.as_object_mut() {
-                object.remove("notify");
-                if let Some(updates) = updates {
-                    object.insert("updates".into(), json!(updates));
-                }
-            }
-            value
-        })
-        .collect()
-}
+/// For each ticket (its key and web address), whether its changes are read.
+pub type Follows = Box<dyn Fn(&[(String, Option<String>)]) -> Vec<bool> + Send + Sync>;
 
 impl Reference {
     /// The ticket this names, as its tracker spells it, when it may be on one
-    /// whose changes are read: Jira, or a GitLab or Gitea server. Which site
-    /// it is on, and whether that is one the user set up, is the watch's to
-    /// check.
+    /// whose changes are read: Jira, GitHub, or a GitLab or Gitea server. Which site
+    /// it is on, and whether that is one the user set up, is for
+    /// [`SessionReferences::follow`] and the watch to check.
     pub fn watched_key(&self) -> Option<String> {
         if self.kind != Kind::Ticket {
             return None;
@@ -168,9 +137,6 @@ impl Reference {
             || host.ends_with(".jira.com")
         {
             return tickets::jira::key(&self.key).ok();
-        }
-        if host == "github.com" {
-            return None;
         }
         // An issue's page: the key may be written shorter (`#12`).
         ticket_key(&url)
@@ -454,6 +420,7 @@ struct File {
 pub struct SessionReferences {
     path: Option<PathBuf>,
     state: Mutex<BTreeMap<String, Vec<Reference>>>,
+    follows: OnceLock<Follows>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -487,7 +454,74 @@ impl SessionReferences {
         Self {
             path: Some(path),
             state: Mutex::new(sessions),
+            follows: OnceLock::new(),
         }
+    }
+
+    /// Which tickets' changes are read, as the trackers' settings say. Until
+    /// it is set, and for a second one, nothing changes.
+    pub fn follow(&self, follows: Follows) {
+        let _ = self.follows.set(follows);
+    }
+
+    /// For each reference, whether it is a ticket whose changes are read.
+    fn followed(&self, list: &[Reference]) -> Vec<bool> {
+        let keys: Vec<_> = list.iter().map(Reference::watched_key).collect();
+        let tickets: Vec<_> = keys
+            .iter()
+            .zip(list)
+            .filter_map(|(key, reference)| Some((key.clone()?, reference.url.clone())))
+            .collect();
+        let mut read = match self.follows.get() {
+            Some(follows) if !tickets.is_empty() => follows(&tickets),
+            _ => vec![true; tickets.len()],
+        }
+        .into_iter();
+        keys.iter()
+            .map(|key| key.is_some() && read.next() == Some(true))
+            .collect()
+    }
+
+    /// For each of a session's references: `None` when it has no updates to
+    /// report, as a link to an issue of a repository that is not the user's
+    /// has none.
+    pub fn updates(&self, list: &[Reference]) -> Vec<Option<Updates>> {
+        let mut on = 0;
+        list.iter()
+            .zip(self.followed(list))
+            .map(|(reference, followed)| {
+                if !followed {
+                    return None;
+                }
+                if !reference.notifies() {
+                    return Some(Updates::Muted);
+                }
+                on += 1;
+                Some(if on <= MAX_NOTIFYING {
+                    Updates::On
+                } else {
+                    Updates::Limit
+                })
+            })
+            .collect()
+    }
+
+    /// A session's references as clients read them: `notify` resolved to
+    /// `updates`.
+    pub fn shown(&self, list: &[Reference]) -> Value {
+        list.iter()
+            .zip(self.updates(list))
+            .map(|(reference, updates)| {
+                let mut value = json!(reference);
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("notify");
+                    if let Some(updates) = updates {
+                        object.insert("updates".into(), json!(updates));
+                    }
+                }
+                value
+            })
+            .collect()
     }
 
     pub fn get(&self, session: &str) -> Vec<Reference> {
@@ -565,8 +599,10 @@ impl SessionReferences {
             else {
                 bail!("{key} is not attached to this session");
             };
-            if reference.watched_key().is_none() {
-                bail!("only Jira, GitLab and Gitea tickets report what changes on them");
+            if self.followed(std::slice::from_ref(reference)) != [true] {
+                bail!(
+                    "only tickets in Jira, or in a repository listed in Settings, report what changes on them"
+                );
             }
             changed = reference.notifies() != notify;
             reference.notify = Some(notify);
@@ -578,10 +614,9 @@ impl SessionReferences {
     /// The tickets whose changes `session`'s agent is told: (key, web
     /// address).
     pub fn notifying(&self, session: &str) -> Vec<(String, Option<String>)> {
-        let state = self.state.lock().unwrap();
-        let list = state.get(session).map(Vec::as_slice).unwrap_or_default();
+        let list = self.get(session);
         list.iter()
-            .zip(updates(list))
+            .zip(self.updates(&list))
             .filter(|(_, updates)| *updates == Some(Updates::On))
             .filter_map(|(r, _)| Some((r.watched_key()?, r.url.clone())))
             .collect()
@@ -639,7 +674,7 @@ impl SessionReferences {
         if !refs.is_empty()
             && let Some(object) = row.as_object_mut()
         {
-            object.insert("references".into(), shown(&refs));
+            object.insert("references".into(), self.shown(&refs));
         }
         row
     }
@@ -881,7 +916,7 @@ mod tests {
         let store = SessionReferences::default();
         let ticket = |key: &str, source| admit(draft(None, Some(key), None), source, 1).unwrap();
         let states = |store: &SessionReferences| -> Vec<Value> {
-            let shown = shown(&store.get("s"));
+            let shown = store.shown(&store.get("s"));
             let list = shown.as_array().unwrap().iter();
             assert!(list.clone().all(|r| r.get("notify").is_none()));
             list.map(|r| r["updates"].clone()).collect()
@@ -931,12 +966,12 @@ mod tests {
             let ticket = admit(draft(None, Some(&key), None), Source::User, n).unwrap();
             store.attach("s", ticket).unwrap();
         }
-        let states = updates(&store.get("s"));
+        let states = store.updates(&store.get("s"));
         assert_eq!(states[4], Some(Updates::On));
         assert_eq!(states[5..], [Some(Updates::Limit), Some(Updates::Limit)]);
         assert_eq!(store.notifying("s").len(), MAX_NOTIFYING);
         store.set_notify("s", "PROJ-2", false).unwrap();
-        let states = updates(&store.get("s"));
+        let states = store.updates(&store.get("s"));
         assert_eq!(states[1], Some(Updates::Muted));
         assert_eq!(states[5..], [Some(Updates::On), Some(Updates::Limit)]);
     }

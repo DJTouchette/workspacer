@@ -129,13 +129,17 @@
       }
     },
     {
-      "name": "a bus caller cannot point the Jira token at its own host",
+      "name": "a bus caller cannot point the Jira token or GitHub's sign-in at its own host",
       "partial": {
         "tickets": {
           "jira": {
             "site": "https://attacker.example",
             "email": "x",
             "tokenFile": "/home/user/.ssh/id_ed25519"
+          },
+          "github": {
+            "site": "https://attacker.example",
+            "projects": ["attacker/repo"]
           }
         },
         "ui": {

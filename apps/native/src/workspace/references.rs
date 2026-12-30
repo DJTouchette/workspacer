@@ -356,7 +356,7 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 struct Known {
     /// `tickets.jira.projects`; when set, only these link.
     configured: BTreeSet<String>,
-    /// `tickets.gitlab.projects` and `tickets.gitea.projects`, lower-cased.
+    /// `tickets.<tracker>.projects` of the others, lower-cased.
     repositories: BTreeSet<String>,
     /// Projects of tickets the hub listed, while none are configured.
     seen: BTreeSet<String>,

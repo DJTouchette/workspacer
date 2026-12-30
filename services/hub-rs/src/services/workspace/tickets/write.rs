@@ -265,6 +265,12 @@ fn long_text(text: &str, what: &str, subject: &str) -> Result<String> {
     Ok(text)
 }
 
+/// "a Bug", "an Issue".
+pub(super) fn one(name: &str) -> String {
+    let vowel = name.starts_with(|c: char| "aeio".contains(c.to_ascii_lowercase()));
+    format!("{} {name}", if vowel { "an" } else { "a" })
+}
+
 impl Write {
     /// The write with its keys normalised, or what is wrong with it. Says
     /// nothing about whether the tracker will take it.
@@ -446,8 +452,10 @@ impl Jira {
                     }
                 }
                 let me = self.me(api, fields).await?;
-                let mut filled = forms::fill(api, &form.fields, fields, me.as_ref())
-                    .map_err(|e| unfilled(e, &format!("create a {name} in {project}"), &url))?;
+                let mut filled =
+                    forms::fill(api, &form.fields, fields, me.as_ref()).map_err(|e| {
+                        unfilled(e, &format!("create {} in {project}", one(&name)), &url)
+                    })?;
                 filled.insert("project".into(), json!({"key": project}));
                 filled.insert("issuetype".into(), json!({"id": form.issue_type.id}));
                 filled.insert("summary".into(), json!(title));

@@ -195,6 +195,7 @@ pub(super) fn token(
             peer,
             peers_file,
             drives_full_access,
+            browsers,
             ..
         } => {
             let scope = Scope::parse(scope)?;
@@ -204,12 +205,22 @@ pub(super) fn token(
                 .as_deref()
                 .map(|peer| peer_link(directory, peers_file.clone(), peer))
                 .transpose()?;
-            let record = auth::mint_bound(&path, scope, label, link, *drives_full_access)?;
+            let record =
+                auth::mint_bound(&path, scope, label, link, *drives_full_access, *browsers)?;
             if args.json {
                 print_json(out, &serde_json::to_value(record)?)?
             } else {
                 writeln!(out, "{}", record.token)?
             }
+        }
+        TokenCommand::Browsers { reference, off } => {
+            let record = auth::let_show_browsers(&path, reference, !off)?;
+            let id: String = record.id().chars().take(12).collect();
+            writeln!(
+                out,
+                "{id} {} show and use the browsers of this machine's agents",
+                if *off { "may no longer" } else { "may now" }
+            )?
         }
         TokenCommand::BindPeer {
             reference,
@@ -256,7 +267,7 @@ pub(super) fn token(
                     })
                     .map(|peer| peer.name.clone())
             };
-            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|{let link=record.peer_link();json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority,"peer":link.as_ref().map(|link|link.name.clone()),"peerNow":link.as_ref().and_then(&peer_now)})}).collect();
+            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|{let link=record.peer_link();json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority,"browsers":record.shows_browsers(),"peer":link.as_ref().map(|link|link.name.clone()),"peerNow":link.as_ref().and_then(&peer_now)})}).collect();
             if args.json {
                 print_json(out, &json!(rows))?
             } else {
@@ -276,14 +287,19 @@ pub(super) fn token(
                             format!("  peer {bound} (no link presents the bound credential now)")
                         }
                     };
+                    let browsers = match row["browsers"].as_bool() {
+                        Some(true) => "  browsers",
+                        _ => "",
+                    };
                     writeln!(
                         out,
-                        "{}  {}  {}{}{}",
+                        "{}  {}  {}{}{}{}",
                         reference,
                         row["scope"].as_str().unwrap(),
                         row["label"].as_str().unwrap(),
                         expires,
-                        peer
+                        peer,
+                        browsers
                     )?
                 }
             }

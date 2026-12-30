@@ -230,6 +230,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SIDEBAR_SETTINGS,
     methods::TERMINALS_CREATE,
     methods::TERMINALS_OPEN,
+    methods::TERMINALS_RUN,
+    methods::SESSIONS_SERVERS,
     methods::TERMINALS_SHELLS,
     methods::UI_ASSET,
     methods::USAGE_REPORT,
@@ -817,6 +819,10 @@ pub mod methods {
     pub const TERMINALS_CREATE: &str = "terminals.create";
     /// `terminals.open`
     pub const TERMINALS_OPEN: &str = "terminals.open";
+    /// `terminals.run`
+    pub const TERMINALS_RUN: &str = "terminals.run";
+    /// `sessions.servers`
+    pub const SESSIONS_SERVERS: &str = "sessions.servers";
     /// `terminals.shells`
     pub const TERMINALS_SHELLS: &str = "terminals.shells";
     /// `ui.asset`

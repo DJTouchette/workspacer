@@ -105,6 +105,7 @@ async fn check_stopped_bus() {
         plugin_id: String::new(),
         token_id: String::new(),
         relay_scope: None,
+        shows_browsers: false,
         decider: None,
         hub_service: false,
     };

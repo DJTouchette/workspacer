@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::{events, methods, CodexAccess};
 
+use crate::alerts::{alert, plain, Alerts, Presence, Ring};
 use crate::claudemon::{Claudemon, PtyChunk};
+use crate::composer::Composer;
 use crate::config::Config;
 use crate::keys::{Chord, Keymap};
 use crate::library::LibraryItem;
@@ -29,7 +31,7 @@ use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
 pub use state::*;
-use state::{fuzzy_match, TOAST_TTL};
+use state::{fuzzy_match, ALERT_TTL, TOAST_TTL};
 
 /// Items a transcript read asks for until the user scrolls up for more. A
 /// chat opens on its tail, so this bounds what is fetched, folded and wrapped
@@ -82,6 +84,14 @@ pub struct App {
     /// Transport for Claude sessions we spawn. Never consulted for a session
     /// that already exists — `transport_for` reads that off the wire.
     pub transport: crate::config::Transport,
+    /// How the user hears that a session needs them, failed or finished.
+    pub alerts: Alerts,
+    pub presence: Presence,
+    /// The last alert, in the header wherever a toast is not over it, and the
+    /// session it waits for the user to answer.
+    pub(super) alerted: Option<(String, Instant, Option<SessionId>)>,
+    /// What the terminal is still to be asked for. The event loop takes it.
+    pub rings: Vec<Ring>,
     pub theme: Theme,
     /// Resolved keybindings; `input.rs` dispatches every key through this.
     pub keymap: Keymap,
@@ -307,6 +317,8 @@ pub struct App {
     /// late, or dismissed. A failed one keeps its row, marked, and its text
     /// in its chat's composer; nothing opens over what the user is doing.
     pub launches: HashMap<String, Launch>,
+    /// Agents this client stopped again at once (see [`App::disown`]).
+    pub(super) disowned: HashSet<SessionId>,
     /// A first message that went with a launch whose answer never came, by
     /// the session the launch turned out to be: it may not have arrived.
     /// Shown in that chat; `p` puts it in the composer.
@@ -346,7 +358,7 @@ pub struct App {
     pub chat_follow: bool,
     /// True when the composer is capturing keystrokes (vim insert mode).
     pub insert_mode: bool,
-    pub input: String,
+    pub input: Composer,
     /// Optimistic local echo of the last sent chat message: rendered as a
     /// pending user turn until a refold's trailing user message matches it
     /// (or the send fails, which restores the composer).
@@ -381,6 +393,10 @@ impl App {
             theme: config.theme,
             keymap: config.keymap,
             transport: config.transport,
+            alerts: config.alerts,
+            presence: Presence::default(),
+            alerted: None,
+            rings: Vec::new(),
             help: false,
             spawn_form: None,
             palette: None,
@@ -448,6 +464,7 @@ impl App {
             drafts: HashMap::new(),
             composer_for: None,
             launches: HashMap::new(),
+            disowned: HashSet::new(),
             unconfirmed_first: HashMap::new(),
             armed: None,
             armed_before: None,
@@ -460,7 +477,7 @@ impl App {
             chat_scroll: 0,
             chat_follow: false,
             insert_mode: false,
-            input: String::new(),
+            input: Composer::default(),
             pending_echo: None,
             question_flow: None,
             pending_keys: Vec::new(),
@@ -484,6 +501,7 @@ impl App {
             bus: self.bus.clone(),
             transport: self.transport,
             hub: None,
+            worktree: false,
         }
     }
 
@@ -640,10 +658,16 @@ impl App {
     // ── live toast ──────────────────────────────────────────────────────────
 
     pub fn toast(&self) -> Option<&str> {
-        match &self.toast {
-            Some((msg, at)) if at.elapsed() < TOAST_TTL => Some(msg),
-            _ => None,
-        }
+        let toast = self.toast.as_ref().map(|(text, at)| (text, at, TOAST_TTL));
+        let alert = self
+            .alerted
+            .as_ref()
+            .map(|(text, at, _)| (text, at, ALERT_TTL));
+        [toast, alert]
+            .into_iter()
+            .flatten()
+            .find(|(_, at, ttl)| at.elapsed() < *ttl)
+            .map(|(text, _, _)| text.as_str())
     }
 
     pub(super) fn set_toast(&mut self, msg: impl Into<String>) {
@@ -863,7 +887,16 @@ impl App {
                 proposed,
                 error,
                 timed_out,
-            } => self.launch_refused(&proposed, &error, timed_out),
+                stopped,
+            } => {
+                if stopped {
+                    self.disown(&proposed);
+                }
+                self.launch_refused(&proposed, &error, timed_out);
+            }
+            AppMsg::Notice(text) => {
+                self.alerted = Some((crate::alerts::plain(&text), Instant::now(), None));
+            }
             AppMsg::FirstMessageUnsent {
                 session_id,
                 text,

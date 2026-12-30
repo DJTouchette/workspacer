@@ -9,6 +9,7 @@ impl App {
         for agent in &mut list {
             self.seed_status_line(agent);
         }
+        list.retain(|agent| !self.disowned.contains(&agent.session_id));
         self.local_agents = list;
         // A launch that failed or timed out may be in it after all.
         self.resolve_late_launches();
@@ -17,6 +18,9 @@ impl App {
 
     /// Adopt one row the hub published: the whole row, so nothing is read.
     pub(in crate::app) fn upsert_local(&mut self, mut agent: Agent) {
+        if self.disowned.contains(&agent.session_id) {
+            return;
+        }
         self.seed_status_line(&mut agent);
         let held = self
             .local_agents
@@ -120,7 +124,8 @@ impl App {
 
         // `all_agents` is the live source of truth (lifecycle, by-id lookups);
         // `agents` is the text-filtered view the sidebar/selection use.
-        self.all_agents = list;
+        let before = std::mem::replace(&mut self.all_agents, list);
+        self.alert_changes(&before);
         self.apply_filter();
 
         // Drop warm terminals (and no-PTY marks) for sessions that have gone
@@ -183,6 +188,69 @@ impl App {
                 self.question_flow = None;
             }
         }
+    }
+
+    /// Say what the sessions that were in the list already have come to since
+    /// `before`, unless the user is looking at them.
+    fn alert_changes(&mut self, before: &[Agent]) {
+        if self.alerts == Alerts::Off {
+            return;
+        }
+        // One that has been answered is over.
+        let waits = |id| {
+            self.all_agents
+                .iter()
+                .any(|a| a.session_id == id && a.is_waiting())
+        };
+        if self
+            .alerted
+            .as_ref()
+            .is_some_and(|(_, _, id)| id.clone().is_some_and(|id| !waits(id)))
+        {
+            self.alerted = None;
+        }
+        let here = self.presence.here();
+        let was: HashMap<_, _> = before.iter().map(|a| (&a.session_id, a)).collect();
+        let news: Vec<(String, Option<SessionId>)> = self
+            .all_agents
+            .iter()
+            .filter_map(|new| {
+                let alert = alert(was.get(&new.session_id)?, new, &self.all_agents)?;
+                let sid = new.session_id.as_str();
+                if self.is_shell_session(sid) || (here && self.on_screen(sid)) {
+                    return None;
+                }
+                let name = self.agent_name(new);
+                let text = plain(&match alert.about {
+                    Some(about) => format!("{}: {name} · {about}", alert.title),
+                    None => format!("{}: {name}", alert.title),
+                });
+                Some((text, new.is_waiting().then(|| new.session_id.clone())))
+            })
+            .collect();
+        let Some(((first, waits), more)) = news.split_first() else {
+            return;
+        };
+        let text = match more.len() {
+            0 => first.clone(),
+            more => format!("{first} (+{more} more)"),
+        };
+        self.rings.push(Ring {
+            // The header says it to somebody who is here.
+            notify: (self.alerts == Alerts::Desktop && !here).then(|| text.clone()),
+        });
+        self.alerted = Some((text, Instant::now(), waits.clone()));
+    }
+
+    /// Whether the content pane shows this session: its chat or terminal, or
+    /// beside another one its live terminal (a chat there shows nothing).
+    fn on_screen(&self, sid: &str) -> bool {
+        let beside = || {
+            self.open_agent_id().is_some_and(|open| open != sid)
+                && self.tiles.iter().any(|tile| tile == sid)
+                && self.terms.contains_key(sid)
+        };
+        self.runs_open.is_none() && (self.chat_session_id().as_deref() == Some(sid) || beside())
     }
 
     /// Rebuild the filtered `agents` view from `all_agents`, preserving the

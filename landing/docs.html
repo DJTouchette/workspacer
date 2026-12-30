@@ -150,7 +150,7 @@
 <li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents, jobs and your phone going with no app open, run <code>workspacer service install</code> once. See <a href="#service">the hub as a service</a>.</li>
 <li><strong>A sleeping computer does no work.</strong> You can have Workspacer <a href="#keep-awake">hold off sleep</a> while agents work.</li>
 <li><strong>It is not a sandbox.</strong> A worktree separates branches. Agents still share your machine, your files and your sign-ins.</li>
-<li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise, Azure DevOps, GitLab and Gitea for pull requests; Jira, GitLab and Gitea for tickets.</li>
+<li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise, Azure DevOps, GitLab and Gitea for pull requests; Jira, GitHub, GitLab and Gitea for tickets.</li>
 <li><strong>The agents differ.</strong> Claude Code and Antigravity have five access levels and Codex has two. GitHub Copilot never asks for approval.</li>
 <li><strong>The phone does less.</strong> It has no terminal or file editor, and it cannot discard or restore files.</li>
 <li><strong>You bring the agents.</strong> Their command-line tools have to be installed and signed in with your own accounts.</li>
@@ -383,6 +383,8 @@
 </figure>
 <h3>Hosts <code class="n">g o</code></h3>
 <p>This machine and the ones <a href="#machines">linked</a> to it: processor, memory and disk use, with the last ten minutes as a graph, how many agents are live there, and the work waiting in each queue. There is no agent limit to set: a machine takes queued work while its load allows. You can change the load limits here. Agents see the same numbers through <code>list_hosts</code>, and use them to pick where to start work.</p>
+<h3>Running servers <code class="n">g v</code></h3>
+<p>The ports your agents, terminals and project commands listen on, on the hub's machine, by project and worktree. Each says which program it is and which session or command started it, and warns when other machines on the network can reach it. <strong>Open</strong> shows it in the browser pane. A chat also has a button for the servers of its own session.</p>
 </section>
 
 <section id="pull-requests" class="doc">
@@ -404,18 +406,19 @@
 
 <section id="tickets" class="doc">
 <h2>Tickets</h2>
-<p>Workspacer reads Jira, both Cloud and Server or Data Center. Connect it in <strong>Settings → Integrations</strong> with your site, your email and a file that holds an API token, or sign in once with <code class="n">acli jira auth login</code>. The <code>acli</code> sign-in can read but not write. Issues of a GitLab or Gitea server can be tickets as well: list the repositories under <code>tickets.gitlab.projects</code> or <code>tickets.gitea.projects</code>.</p>
+<p>Workspacer reads Jira, both Cloud and Server or Data Center. Connect it in <strong>Settings → Integrations</strong> with your site, your email and a file that holds an API token, or sign in once with <code class="n">acli jira auth login</code>. The <code>acli</code> sign-in can read but not write. </p>
+<p>Issues on GitHub, GitLab or Gitea can be tickets as well. List the repositories in <strong>Settings → Integrations</strong>. GitHub uses the <code>gh</code> sign-in that pull requests use.</p>
 <figure class="fig">
 <a href="shots/native-tickets.webp" target="_blank"><img src="shots/native-tickets.webp" width="1280" height="800" loading="lazy" alt="The Tickets view: one Jira ticket, Show the time left on large uploads, with its description, a comment, and the buttons Send to agent and Start work." /></a>
 <figcaption>The Tickets page, <code class="n">g i</code>.</figcaption>
 </figure>
 <ul>
-<li><strong>Start work</strong> fills in a new session: a name, a first message with the ticket in it, a worktree and a branch named after it. Nothing starts until you press <strong>Start session</strong>. It can also move the ticket to In Progress.</li>
+<li><strong>Start work</strong> fills in a new session: a name, a first message with the ticket in it, a worktree and a branch named after it. Nothing starts until you press <strong>Start session</strong>. It can also move a Jira ticket to In Progress.</li>
 <li><strong>Send to agent</strong> attaches the ticket to a session that is already open. The agent is told when somebody else comments, moves the ticket or changes its description, for up to five tickets per session.</li>
 <li><strong>You</strong> can comment, change the status and create tickets here.</li>
 <li><strong>An agent can only propose</strong> a comment, a move or a new ticket. You see the whole change, then approve, edit or reject it.</li>
 </ul>
-<p>That last rule covers the Workspacer tools. An agent that can use a signed-in <code>acli</code> or Jira's API from its shell can still change tickets without asking.</p>
+<p>That last rule covers the Workspacer tools. An agent that can use a signed-in <code>acli</code> or <code>gh</code>, or a tracker's API, from its shell can still change tickets without asking.</p>
 </section>
 
 <section id="attention" class="doc">
@@ -464,7 +467,7 @@
 <tr><td><code>Ctrl+U</code> / <code>Ctrl+D</code></td><td>Scroll half a page</td></tr>
 <tr><td><code class="n">g c</code>, <code class="n">g d</code>, <code class="n">g f</code>, <code class="n">g t</code></td><td>Chat, changes, files, terminal</td></tr>
 <tr><td><code class="n">g r</code>, <code class="n">g i</code>, <code class="n">g j</code></td><td>Pull requests, tickets, jobs</td></tr>
-<tr><td><code class="n">g p</code>, <code class="n">g h</code>, <code class="n">g o</code></td><td>Projects, history, hosts</td></tr>
+<tr><td><code class="n">g p</code>, <code class="n">g h</code>, <code class="n">g o</code>, <code class="n">g v</code></td><td>Projects, history, hosts, running servers</td></tr>
 <tr><td><code class="n">g m</code>, <code class="n">g e</code></td><td>Model and access, session details</td></tr>
 <tr><td><code class="n">g a</code>, <code class="n">g s</code></td><td>Provider setup, settings</td></tr>
 </tbody>
@@ -880,10 +883,12 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <tr><td><code>agents.worktreeRoot</code></td><td>Where new worktrees go.</td></tr>
 <tr><td><code>acp.agents</code></td><td>The <a href="#acp">agents you add yourself</a>.</td></tr>
 <tr><td><code>projects</code></td><td>Your projects. For one of them, <code>worktreeSetup</code> lists commands to run in each new worktree.</td></tr>
+<tr><td><code>scripts</code></td><td>The commands you saved for a project, by folder: a list of <code>name</code> and <code>command</code>. Edit them in the folder's settings on the Projects page; run them there, from Ctrl+K or beside the chat.</td></tr>
 <tr><td><code>sessions.idleShutdownMinutes</code></td><td>When a quiet session pauses. Default 30, <code>0</code> for never.</td></tr>
 <tr><td><code>sessions.checkpoints</code></td><td>The <a href="#undo">undo</a> snapshots: <code>enabled</code>, <code>maxPerSession</code> and size limits.</td></tr>
 <tr><td><code>queue</code></td><td>How busy the machine may be before queued work waits, and how many shell commands may run from the queue at once.</td></tr>
 <tr><td><code>tickets.jira</code></td><td>The Jira <code>site</code>, <code>email</code>, <code>tokenFile</code> and <code>projects</code>.</td></tr>
+<tr><td><code>tickets.github</code></td><td>The <code>projects</code> (<code>owner/repo</code>) whose issues are your tickets, and the <code>site</code> of a GitHub Enterprise server.</td></tr>
 <tr><td><code>gitServers.gitlab</code>, <code>gitServers.gitea</code></td><td>The server's <code>site</code> and a <code>tokenFile</code>.</td></tr>
 <tr><td><code>tickets.gitlab</code>, <code>tickets.gitea</code></td><td>The <code>projects</code> (<code>owner/repo</code>) whose issues are your tickets.</td></tr>
 <tr><td><code>facade.untokenedAccess</code></td><td>What an MCP client with no token may do: <code>deny</code> (default), <code>view</code> or <code>operator</code>. Anything but <code>deny</code> opens your sessions to every program on the machine.</td></tr>

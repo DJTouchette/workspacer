@@ -113,6 +113,8 @@ pub struct SessionsState {
     /// older page asked for (it joins the list).
     pub outside: Slot<OutsideList, SessionsRequest>,
     pub outside_more: Slot<OutsideList, SessionsRequest>,
+    /// The ports programs of the sessions and terminals listen on.
+    pub servers: Slot<crate::sessions::servers::Servers, SessionsRequest>,
     /// Text said in sessions, for one query (`sessions.search`).
     pub search: Slot<crate::sessions::search::SearchResults, SessionsRequest>,
     /// Automatic session names (`agents.autoTitle`); a write's request
@@ -231,6 +233,7 @@ crate::typed_slots!(SessionsState {
     "outside" => outside,
     "outside-more" => outside_more,
     "session-search" => search,
+    "running-servers" => servers,
     "titles" => titles,
     "terminal-shell" => terminal_shell,
     "task-output" => task_output,

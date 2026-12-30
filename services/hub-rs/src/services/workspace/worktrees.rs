@@ -77,7 +77,7 @@ async fn git_with(
 ) -> Result<Output> {
     capture(&mut git_command(cwd, config, args), timeout).await
 }
-fn git_command(cwd: &Path, config: &[String], args: &[&str]) -> tokio::process::Command {
+pub(crate) fn git_command(cwd: &Path, config: &[String], args: &[&str]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd).arg("--no-replace-objects");
     for key in GIT_NO_EXEC {
@@ -776,6 +776,16 @@ fn allocation(destination: &Path, root: &Path) -> Result<Value> {
     Ok(allocation)
 }
 
+/// Record a worktree another part of the hub made under `root`, as
+/// [`Worktrees`] does its own. `git_dir`: the worktree's own Git directory.
+pub(crate) fn record_allocation(git_dir: &Path, destination: &Path, root: &Path) -> Result<()> {
+    atomic_json(
+        &git_dir.join(artifact_cleanup::WORKTREE_ALLOCATION),
+        &allocation(destination, root)?,
+        true,
+    )
+}
+
 /// A commit with no files and no parent.
 async fn empty_commit(project: &Path, guard: &[String]) -> Result<String> {
     let run = async |args: &[&str]| -> Result<String> {
@@ -898,6 +908,12 @@ fn lookup<'a>(map: &'a Value, dir: &Path) -> Option<&'a Value> {
         })
         .map(|(_, value)| value)
 }
+/// The project's saved commands (`scripts.<path>`), `[{name, command}]`.
+pub(crate) fn project_scripts<'a>(config: &'a Value, dir: &Path) -> &'a [Value] {
+    lookup(&config["scripts"], dir)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
 pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
     for dir in dirs {
         let Some(commands) = lookup(&config["projects"], dir)
@@ -906,7 +922,7 @@ pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
         else {
             continue;
         };
-        let scripts = lookup(&config["scripts"], dir).and_then(Value::as_array);
+        let scripts = project_scripts(config, dir);
         return commands
             .iter()
             .filter_map(Value::as_str)
@@ -915,7 +931,8 @@ pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
             .map(|raw| {
                 if let Some(reference) = raw.strip_prefix("script:").filter(|r| !r.is_empty()) {
                     let command = scripts
-                        .and_then(|scripts| scripts.iter().find(|s| s["name"] == reference.trim()))
+                        .iter()
+                        .find(|s| s["name"] == reference.trim())
                         .and_then(|s| s["command"].as_str())
                         .map(str::to_owned);
                     Setup {

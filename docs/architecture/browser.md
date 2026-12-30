@@ -47,7 +47,10 @@ as `browserAsk {id, site, at}` (`services/browser/asks.rs`): every client
 counts it as "needs you" and push announces it, by its Site and never its full
 address. The call that raised it is answered after 45 s (`Tuning::ask_wait`),
 under the minute an agent's CLI gives a tool; the question stays open. Every `browser.*` topic reaches only the server
-owner's own connections: frames are what is on the page.
+owner's own connections: frames are what is on the page. The one exception is a
+linked hub the owner let watch and use agents' Browsers
+(`workspacer token browsers`), never `_you`: see
+`.rivet/context/modules/hub-federation.md`.
 
 ## Agent methods (`callerSessionId` stamped)
 
