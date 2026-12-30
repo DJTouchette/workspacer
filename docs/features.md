@@ -124,6 +124,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Feature | What it does | State |
 |---|---|---|
 | Agent commands | `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, with `--json` and fixed exit codes. See [background-agents-cli.md](background-agents-cli.md) | Working |
+| Other agents as tools | `workspacer mcp`, an MCP server: a Claude Code or Codex that Workspacer did not start can start, message, wait for, list, read and stop agents. See [agents-as-tools.md](agents-as-tools.md) | Working |
 | Background hub | `run` starts one when none runs. `serve --detach` and `shutdown` control it, and `link-app` shows its agents in the app | Working |
 | The app's hub as a service | `workspacer service install` keeps the app's own hub running with the app closed, from login on. systemd or launchd, not Windows. See [hub-service.md](hub-service.md) | Working |
 | Server | `workspacer serve` runs the whole backend in one process. It listens on this machine by default and refuses plain HTTP beyond it and the tailnet, unless `--allow-insecure-remote`. `--tls-cert` and `--tls-key` serve HTTPS | Working |

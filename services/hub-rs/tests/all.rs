@@ -23,6 +23,7 @@ static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 mod agent_lifecycle;
 mod agent_spawn;
+mod agents_as_tools;
 mod analytics;
 mod auth;
 mod auth_composition;

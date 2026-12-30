@@ -381,11 +381,18 @@ fn turn_of<'a>(items: &'a [Value], row: &Value, (text, uuid): &(String, String))
     }
 }
 
+/// Whether `read` numbers its entries from another start than `epoch` did.
+fn counts_anew(epoch: Option<u64>, read: &Value) -> bool {
+    epoch.is_some_and(|epoch| read["epoch"].as_u64().is_some_and(|now| now != epoch))
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
-    /// Only what the transcript holds after this counts.
-    pub since: Option<u64>,
+    /// Only what the transcript holds after this counts, in the numbering
+    /// that `epoch` names: a hub that restarts numbers its entries anew.
+    since: Option<u64>,
+    epoch: Option<u64>,
     /// The message whose answer is waited for: its words and its uuid.
     message: Option<(String, String)>,
     /// The agent's last words in the turn, once it has finished.
@@ -397,16 +404,39 @@ pub(super) struct Turn {
     asked: bool,
 }
 impl Turn {
-    pub fn new(id: &str, since: Option<u64>) -> Self {
+    pub fn new(id: &str) -> Self {
         Self {
             id: id.to_owned(),
-            since,
+            since: None,
+            epoch: None,
             message: None,
             reply: None,
             worked: false,
             idle_since: None,
             asked: false,
         }
+    }
+    /// Count only what comes after `read`, the conversation as it was.
+    pub fn after(mut self, read: &Value) -> Self {
+        (self.since, self.epoch) = (read["seq"].as_u64(), read["epoch"].as_u64());
+        self
+    }
+    /// The same turn, waited for from the start.
+    pub fn again(&self) -> Self {
+        Self {
+            since: self.since,
+            epoch: self.epoch,
+            message: self.message.clone(),
+            ..Self::new(&self.id)
+        }
+    }
+    /// Whether `other` waits for the answer to the same message.
+    pub fn same(&self, other: &Self) -> bool {
+        self.id == other.id && self.message == other.message
+    }
+    /// Whether the last look found a request that waits for the user.
+    pub fn asks(&self) -> bool {
+        self.asked
     }
     /// Wait for the answer to this message, not to one that got there first.
     pub fn to(mut self, text: &str, uuid: &str) -> Self {
@@ -444,7 +474,11 @@ impl Turn {
         if state == State::Idle && queued {
             return Ok(None);
         }
-        let read = watch.conversation(&self.id, self.since).await?;
+        let mut read = watch.conversation(&self.id, self.since).await?;
+        if counts_anew(self.epoch, &read) {
+            (self.since, self.epoch) = (None, None);
+            read = watch.conversation(&self.id, None).await?;
+        }
         let all = read["items"].as_array().map_or(&[][..], Vec::as_slice);
         let items = match &self.message {
             Some(message) => turn_of(all, &row, message),
@@ -622,6 +656,21 @@ mod tests {
         assert!(told(&finished, &[user], LOOK * 2));
         // Why it failed is on the row itself.
         assert!(told(&turn("failed"), &[], now));
+    }
+    #[test]
+    fn a_hub_that_restarted_is_read_from_the_start() {
+        assert!(counts_anew(Some(7), &json!({"seq":2,"epoch":8})));
+        assert!(!counts_anew(Some(7), &json!({"seq":9,"epoch":7})));
+        // Nothing to compare: a paused agent's transcript has none.
+        assert!(!counts_anew(None, &json!({"seq":2,"epoch":8})));
+        assert!(!counts_anew(Some(7), &json!({"seq":2,"epoch":null})));
+        let turn = Turn::new("a")
+            .after(&json!({"seq":9,"epoch":7}))
+            .to("go", "u");
+        let again = turn.again();
+        assert_eq!((again.since, again.epoch), (Some(9), Some(7)));
+        assert!(again.same(&turn));
+        assert!(!again.same(&Turn::new("a").to("go", "another")));
     }
     #[test]
     fn a_message_is_outstanding_until_its_receipt_settles() {

@@ -38,6 +38,23 @@ const KEEP_AGENTS: &str = "keep-agents";
 /// And when the service manager is to start the next hub.
 const RESTART: &str = "restart";
 
+/// What a Claude Code session tells the programs it starts about itself. The
+/// hub outlives that session, and its agents are not part of it. Settings of
+/// the user's, such as `CLAUDE_CONFIG_DIR`, are not among them.
+const CALLER: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_PROJECT_DIR",
+];
+
 fn file(config: &Path, kind: &str) -> PathBuf {
     config.join(format!("background-hub.{kind}"))
 }
@@ -224,7 +241,10 @@ async fn start(
         .stderr(log)
         // It outlives whoever starts it, and is nobody's session.
         .env_remove("WORKSPACER_PARENT_PID");
-    for name in [SESSION_ID_ENV, HUB_URL_ENV, ACCESS_FILE_ENV] {
+    for name in [SESSION_ID_ENV, HUB_URL_ENV, ACCESS_FILE_ENV]
+        .iter()
+        .chain(CALLER)
+    {
         command.env_remove(name);
     }
     if let Some(token) = token {
@@ -446,7 +466,7 @@ fn linked(config: &Path) -> bool {
 }
 /// Say how the desktop app gets to see these agents, where there is an app
 /// that does not.
-pub(super) fn hint_link(err: &mut dyn Write) -> Result<()> {
+pub(super) fn hint_link<W: Write + ?Sized>(err: &mut W) -> Result<()> {
     if super::target::desktop_config().is_some_and(|config| !linked(&config)) {
         writeln!(
             err,
