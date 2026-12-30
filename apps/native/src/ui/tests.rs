@@ -34,6 +34,7 @@ mod composer;
 mod connection;
 mod continue_on;
 mod controls;
+mod covered_chat;
 mod create_pr;
 mod decisions;
 mod file_mentions;

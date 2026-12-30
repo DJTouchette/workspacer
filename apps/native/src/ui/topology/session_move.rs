@@ -21,16 +21,13 @@ const TOLD_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 pub(in crate::ui) struct MoveUi {
     dialog: Option<Dialog>,
     /// What has the keyboard while the dialog is open.
-    focus: Option<gpui::FocusHandle>,
+    pub(in crate::ui) focus: Option<gpui::FocusHandle>,
     /// Finished moves whose card was put away in this chat.
     dismissed: std::collections::BTreeSet<String>,
 }
 
 #[cfg(test)]
 impl MoveUi {
-    pub(in crate::ui) fn focus_handle(&self) -> Option<gpui::FocusHandle> {
-        self.focus.clone()
-    }
     pub(in crate::ui) fn full_access(&self) -> Option<bool> {
         match self.dialog.as_ref()? {
             Dialog::Choose(choice) => Some(choice.ask.full_access),
@@ -193,39 +190,6 @@ impl Workspace {
         let focus = moving.focus.get_or_insert_with(|| cx.focus_handle());
         if !above && !focus.is_focused(window) && !focus.contains_focused(window, cx) {
             window.focus(focus);
-        }
-    }
-
-    /// To the next control of the dialog on top, and round.
-    pub(in crate::ui) fn dialog_tab(
-        &mut self,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let closing = &self.extras.closing;
-        let focus = match closing.asking.is_some() {
-            true => &closing.focus,
-            false => &self.linked.moving.focus,
-        };
-        let Some(focus) = focus.clone() else {
-            return;
-        };
-        let mut first = None;
-        loop {
-            match forward {
-                true => window.focus_next(),
-                false => window.focus_prev(),
-            }
-            let now = window.focused(cx);
-            if now.is_none() || now == first {
-                window.focus(&focus);
-                return;
-            }
-            if !focus.is_focused(window) && focus.contains_focused(window, cx) {
-                return;
-            }
-            first = first.or(now);
         }
     }
 

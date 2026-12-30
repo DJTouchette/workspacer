@@ -149,6 +149,8 @@ cannot be told apart before.
 permission request or types into the chat behind it. The question before the
 window closes is above it and does the same for itself (`ClosingQuestion`,
 `hold_closing_focus`): one Tab trap, `dialog_tab`, serves whichever is on top.
+Usage, Diagnosis and a narrow window's tasks (`ui/shell/covers.rs`) hold it
+only while neither of those two is open.
 
 **Who is offered it.** `offer()` needs both methods, a hub that has listed its
 moves, a session of this computer or of a machine linked directly, and no move

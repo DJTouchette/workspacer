@@ -685,14 +685,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
         KeyBinding::new("cmd-r", Refresh, Some("Workspace")),
-        // "Continue on another machine", and what asks before closing:
-        // Escape, Tab between its controls, and nothing of what is behind.
+        // "Continue on another machine", what asks before closing, and what lies
+        // over the chat: Escape, Tab between its controls, and nothing of what
+        // is behind.
         KeyBinding::new("escape", NormalMode, Some("MoveDialog || ClosingQuestion")),
-        KeyBinding::new("tab", DialogTab, Some("MoveDialog || ClosingQuestion")),
+        KeyBinding::new(
+            "tab",
+            DialogTab,
+            Some("MoveDialog || ClosingQuestion || Cover"),
+        ),
         KeyBinding::new(
             "shift-tab",
             DialogTabBack,
-            Some("MoveDialog || ClosingQuestion"),
+            Some("MoveDialog || ClosingQuestion || Cover"),
         ),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
@@ -3511,6 +3516,7 @@ impl Render for Workspace {
         self.settle_own_window(window);
         self.hold_closing_focus(window, cx);
         self.hold_move_focus(window, cx);
+        self.hold_cover_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);

@@ -206,6 +206,15 @@ fn losing_the_place_leaves_the_keyboard(cx: &mut TestAppContext) {
     toggle_tasks(&mut f, &window);
     assert!(tasks_open(&f, &window));
     assert!(!has_file(&f, &b));
+    // There is no room beside the chats: the tasks lie over a, and nothing is
+    // typed behind them.
+    f.settle();
+    assert!(f.drawn("tasks-sheet"));
+    f.visual.simulate_input("z");
+    f.settle();
+    assert_eq!((f.text(&window), f.text(&b)), ("for ".into(), "".into()));
+    toggle_tasks(&mut f, &window);
+    f.settle();
     f.visual.simulate_input("a");
     f.settle();
     assert_eq!(f.text(&window), "for a");

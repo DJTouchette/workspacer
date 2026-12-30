@@ -125,6 +125,8 @@ impl Workspace {
         };
         self.extras.closing.asking = Some(ending);
         window.activate_window();
+        // Drawn as high as the question, it would lie over it.
+        self.put_omni_away(window, cx);
         // Escape answers Cancel, wherever the focus was.
         window.focus(&self.focus);
         cx.notify();

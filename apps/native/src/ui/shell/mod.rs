@@ -6,6 +6,7 @@ pub(super) mod acp_agents;
 pub(super) mod boards;
 pub(super) mod bus_commands;
 pub(super) mod closing;
+pub(super) mod covers;
 pub(super) mod diagnose;
 pub(super) mod features;
 pub(super) mod git_servers;

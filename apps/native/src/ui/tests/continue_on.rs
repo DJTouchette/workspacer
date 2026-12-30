@@ -690,7 +690,7 @@ fn no_key_reaches_the_chat_behind_the_dialog(cx: &mut TestAppContext) {
     // Tab goes round the dialog's own controls, and Enter presses one.
     let inside = |visual: &mut VisualTestContext| {
         visual.update(|window, cx| {
-            let focus = workspace.read(cx).linked.moving.focus_handle().unwrap();
+            let focus = workspace.read(cx).linked.moving.focus.clone().unwrap();
             assert!(focus.contains_focused(window, cx) && !focus.is_focused(window));
             window.focused(cx).unwrap()
         })
@@ -820,6 +820,98 @@ fn no_key_reaches_the_dialog_under_the_closing_question(cx: &mut TestAppContext)
     let _ = effects(&mut commands);
     press(&mut visual, "enter");
     assert_eq!(started(&mut commands), Some(to_studio()), "its own again");
+}
+
+/// Over what already lies over the chat, the dialog has the keyboard, and
+/// each Escape closes the one on top.
+#[gpui::test]
+fn one_escape_closes_one_of_the_dialogs_that_are_open(cx: &mut TestAppContext) {
+    for (width, below) in [
+        (900., "tasks-sheet"),
+        (1200., "usage-modal"),
+        (1200., "diagnosis-card"),
+    ] {
+        let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+        visual.simulate_resize(size(px(width), px(900.)));
+        let mut now = view("s1", json!([]));
+        Arc::make_mut(&mut now.sessions.roster)[0].merge(&json!({
+            "background_tasks": 1,
+            "background_task_list": [{"id": "sh1", "taskType": "local_bash",
+                "status": "running", "description": "npm run dev", "startedAt": 1}],
+        }));
+        put(
+            &mut now,
+            2,
+            TopologyRequest::MoveCheck(to_studio()),
+            Ok(checked(json!({}))),
+        );
+        show(&workspace, &mut visual, now);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| match below {
+                "tasks-sheet" => this.toggle_tasks(window, cx),
+                "usage-modal" => this.open_usage(cx),
+                _ => this.start_diagnosis(this.notice_subject("It failed"), window, cx),
+            })
+        });
+        redraw(&mut visual);
+        assert!(on_screen(&mut visual, below));
+        let holder = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                let this = workspace.read(cx);
+                let within = |focus: Option<gpui::FocusHandle>| {
+                    focus.is_some_and(|focus| focus.contains_focused(window, cx))
+                };
+                (
+                    within(this.extras.closing.focus.clone()),
+                    within(this.linked.moving.focus.clone()),
+                    this.extras.cover.holds(window, cx),
+                )
+            })
+        };
+        assert_eq!(holder(&mut visual), (false, false, true), "{below}");
+        open_dialog(&workspace, &mut visual, "s1");
+        // Drawn again and again, the keyboard stays where it is.
+        for _ in 0..4 {
+            assert!(on_screen(&mut visual, "move-dialog"));
+            assert_eq!(holder(&mut visual), (false, true, false), "{below}");
+            visual.simulate_keystrokes("tab");
+            redraw(&mut visual);
+        }
+        let on_it = visual.update(|window, cx| window.focused(cx));
+        redraw(&mut visual);
+        assert_eq!(visual.update(|window, cx| window.focused(cx)), on_it);
+
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.extras.closing.asking = Some(Default::default());
+                cx.notify()
+            })
+        });
+        for _ in 0..3 {
+            redraw(&mut visual);
+            assert_eq!(holder(&mut visual), (true, false, false), "{below}");
+        }
+        let _ = effects(&mut commands);
+        let mut left = Vec::new();
+        for _ in 0..3 {
+            press(&mut visual, "escape");
+            redraw(&mut visual);
+            left.push((
+                ["closing-jobs", "move-dialog", below].map(|it| on_screen(&mut visual, it)),
+                holder(&mut visual),
+            ));
+        }
+        assert_eq!(
+            left,
+            [
+                ([false, true, true], (false, true, false)),
+                ([false, false, true], (false, false, true)),
+                ([false, false, false], (false, false, false)),
+            ],
+            "{below}"
+        );
+        assert_eq!(started(&mut commands), None);
+    }
 }
 
 /// Two starts at once: the slot holds one, and drops the other.
