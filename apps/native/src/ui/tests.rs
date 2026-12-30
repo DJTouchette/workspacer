@@ -60,6 +60,7 @@ mod message_queue;
 mod new_agent;
 mod open_assistant;
 mod outside_conversations;
+mod overload;
 mod palette;
 mod phone_notifications;
 mod portrait;

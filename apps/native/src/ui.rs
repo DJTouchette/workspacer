@@ -34,7 +34,7 @@ use sessions::{
     terminal, turn_changes,
 };
 use shell::{bus_commands, features, portrait, settings, theme_editor};
-use topology::remote;
+use topology::{overload, remote};
 use usage::cache;
 use workspace::{explorer, pr_diff, projects, pull_request, review};
 
@@ -987,6 +987,8 @@ pub struct Workspace {
     cache: cache::CacheUi,
     /// The hub's cleanup prompt: replies handled and the Undo on offer.
     cleanup: cleanup::CleanupUi,
+    /// The overload warning: closed, asked about and being stopped.
+    overload: overload::OverloadUi,
     header_bounds: gpui::Bounds<gpui::Pixels>,
     /// The conversation pane's width last frame: the tool rail floats only
     /// where it clears the chat column.
@@ -1561,6 +1563,7 @@ impl Workspace {
             gauge_motion: Default::default(),
             cache: Default::default(),
             cleanup: Default::default(),
+            overload: Default::default(),
             header_bounds: Default::default(),
             chat_width: Default::default(),
             chat_room: None,
@@ -1933,6 +1936,7 @@ impl Workspace {
         self.arm_cache_clock(&view, cx);
         if self.owns_window() {
             self.sync_cleanup(&view, cx);
+            self.sync_overload(&view);
         }
         if let Some(receipt) = &view.launch.spawn_receipt
             && receipt.number > self.last_spawn_receipt

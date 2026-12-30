@@ -2,8 +2,8 @@
 // themes rendered from their real tokens, Match the phone, text size, reduce
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
-import { bus, can, isOperator, signOut, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
-import { peers, proposals, seesJobs, sessions, refresh, drafts,
+import { bus, machines, can, isOperator, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
+import { peers, proposals, seesJobs, sessions, refresh,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
@@ -14,7 +14,8 @@ import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import { simpleChat, simpleShared, setSimpleChat } from '../simple.js';
 import * as push from '../push.js';
-import { clearOutbox } from '../outbox.js';
+import { homeName } from '../machines.js';
+import { signOutHere } from '../leave.js';
 import * as tickets from '../tickets.js';
 
 export function mount(root, ctx) {
@@ -195,6 +196,7 @@ export function mount(root, ctx) {
         <button class="gi" data-hub><span class="ico">${ic('server', 's16')}</span><span class="tx">${esc(location.host)}
           <span class="s">${bus.connected ? 'Connected' : offlineLabel()} · ${esc(scope)} token${peers.length ? ` · ${peers.length} peer${peers.length === 1 ? '' : 's'}` : ''} · ${sessions.size} session${sessions.size === 1 ? '' : 's'}</span></span>
           <span class="v">${bus.connected ? 'Refresh' : 'Retry'}</span></button>
+        <button class="gi" data-go="#/machines"><span class="ico">${ic('globe', 's16')}</span><span class="tx">Machines<span class="s">${machines.size ? esc([...machines.values()].map((m) => `${m.name}${m.connected ? '' : ' (not connected)'}`).join(', ')) : 'Show another machine’s sessions here too'}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>
         ${bus.machinePower && bus.machinePower.idleMode && bus.machinePower.idleMode !== 'off' ? `<button class="gi" data-idle><span class="ico">${ic('clock', 's16')}</span><span class="tx">Idle mode<span class="s">${esc(bus.machinePower.idleMode)}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${bus.machineCanStop ? `<button class="gi danger" data-stop-machine><span class="ico">${ic('power', 's16')}</span><span class="tx">Stop this server<span class="s">Ends running work and disconnects everyone</span></span></button>` : ''}
         <button class="gi" data-go="#/projects"><span class="ico">${ic('folder', 's16')}</span><span class="tx">Projects</span><span class="v">${ic('chevron-right', 's14')}</span></button>
@@ -274,10 +276,15 @@ export function mount(root, ctx) {
       try { await navigator.clipboard.writeText('Viewport diagnostics: ' + JSON.stringify(d)); notice('Copied — paste it to an agent'); }
       catch { alert(JSON.stringify(d, null, 2)); }
     } else if (b.hasAttribute('data-signout')) {
-      if (await ask({ title: 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
-        const err = await signOut();
-        if (err) notice('Still signed in: ' + err, 'error');
-        else { drafts.clear(); clearOutbox(); await push.stopPush(); location.replace(location.pathname); return; }
+      const all = !machines.size || await pick('Sign out on this phone', [
+        { value: 'here', label: `Only ${homeName()}`, detail: `The others stay paired and still notify you. Their sessions show here again once you pair with ${homeName()}.` },
+        { value: 'all', label: 'All machines' }]);
+      if (all && await ask({ title: machines.size ? `Sign out of ${all === 'here' ? homeName() : 'all machines'}?` : 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
+        const { error, left } = await signOutHere(all === 'all');
+        if (error) notice('Still signed in: ' + error, 'error');
+        else {
+          if (left.length) alert(left.join('\n\n'));
+          location.replace(location.pathname); return; }
       }
     }
     update();

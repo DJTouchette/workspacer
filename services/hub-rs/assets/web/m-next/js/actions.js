@@ -1,7 +1,7 @@
 // Everything the phone asks a session to do. Each call is hub-qualified for a
 // federated session and refused locally when that hub's link is down. Results
 // come back as a notice; the snapshot that follows is the real confirmation.
-import { call, can, bus, SEND_ANSWER_MS, SPAWN_ANSWER_MS } from './bus.js';
+import { call, can, linkFor, machineKey, SEND_ANSWER_MS, SPAWN_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
@@ -111,7 +111,7 @@ export async function archiveSession(id, on) {
   const s = sessions.get(id);
   if (on && isLive(s)) {
     if (hubDown(s)) return 'its machine is offline, so its agent cannot be ended';
-    if (!can('sessions.signal')) return 'its agent is still running, and this device may not end it';
+    if (!can('sessions.signal', s)) return 'its agent is still running, and this device may not end it';
     try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' }); }
     catch (e) { if (isLive(sessions.get(id))) return 'its agent could not be ended: ' + errText(e); }
   }
@@ -183,8 +183,9 @@ const endedRefusal = (e) => !!e && (e.code ? e.code === 'ended' || e.code === 'g
  *  it can (`resumeWith`). */
 function cannotResume(s) {
   if (!canResume(s)) return 'This session has ended.';
-  if (!can('launch.spawn')) return 'This session has ended, and this phone can’t start it again. Resume it on your computer, or pair this phone with Full control.';
-  if (bus.scope.name && !bus.scope.fullAccess && fullAccess(accessWire(providerOf(s), permissionOf(s)))) {
+  if (!can('launch.spawn', s)) return 'This session has ended, and this phone can’t start it again. Resume it on your computer, or pair this phone with Full control.';
+  const { scope } = linkFor(s);
+  if (scope.name && !scope.fullAccess && fullAccess(accessWire(providerOf(s), permissionOf(s)))) {
     return 'This session had full access, which this phone can’t give it. Resume it on your computer.';
   }
   return '';
@@ -193,7 +194,7 @@ function cannotResume(s) {
  *  Only a session the user ended needs the right to start agents. */
 export function cannotSend(s) {
   if (!isLive(s) && !isPaused(s)) return cannotResume(s);
-  if (can('sessions.sendMessage')) return '';
+  if (can('sessions.sendMessage', s)) return '';
   return isLive(s) ? 'This phone can only read.'
     : 'This phone can only read. Send a message from your computer to pick up where it left off, or pair this phone with Triage or Full control.';
 }
@@ -285,11 +286,11 @@ export async function resumeWith(id, text, said = {}) {
 }
 
 // ── live switches (model / effort / access) ──────────────────────────────
-let switchUnsupported = false;
-export const canSwitch = () => !switchUnsupported && can('sessions.setModel');
-function switchFailed(e) {
+const switchUnsupported = new Set();   // machines without it
+export const canSwitch = (s) => !switchUnsupported.has(machineKey(s)) && can('sessions.setModel', s);
+function switchFailed(e, id) {
   const m = errText(e);
-  if (/no provider|unknown method|not authorized/i.test(m)) switchUnsupported = true;
+  if (/no provider|unknown method|not authorized/i.test(m)) switchUnsupported.add(machineKey(sessions.get(id)));
   notice('Not changed: ' + m, 'error');
 }
 /** The hub kept the change for a stopped session's next start. */
@@ -306,7 +307,7 @@ export async function setModel(id, model, identity, contextWindow) {
     const label = shortModel((r && (r.model || (r.requestedSelection && r.requestedSelection.model))) || model);
     if (nextStart(r)) { notice(`Resumes with ${label}`, 'success'); return; }
     notice(queued ? `Switches to ${label} when this turn ends` : `Model: ${label}`, 'success');
-  } catch (e) { switchFailed(e); }
+  } catch (e) { switchFailed(e, id); }
 }
 export async function setEffort(id, effort) {
   if (offline(id)) return;
@@ -317,7 +318,7 @@ export async function setEffort(id, effort) {
       : await call(qualify(id, 'sessions.setModel'), { sessionId: id, effort });
     if (r && r.ok === false) { notice(r.error || 'Effort change refused', 'error'); return; }
     notice(nextStart(r) ? `Resumes with ${effortLabel(effort)} effort` : 'Effort: ' + effortLabel(effort), 'success');
-  } catch (e) { switchFailed(e); }
+  } catch (e) { switchFailed(e, id); }
 }
 export async function setAccess(id, mode) {
   if (offline(id)) return;
@@ -325,7 +326,7 @@ export async function setAccess(id, mode) {
     const r = await call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode });
     if (r && r.ok === false) { notice(r.error || 'Access change refused', 'error'); return; }
     notice('Access: ' + accessLabel(mode), 'success');
-  } catch (e) { switchFailed(e); }
+  } catch (e) { switchFailed(e, id); }
 }
 
 // The provider a new agent starts with: the hub's setting, or while nobody set

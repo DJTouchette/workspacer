@@ -1150,11 +1150,25 @@ async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
         .command(Command::Request(ContextRequest::Sessions(
             SessionsRequest::EndSession {
                 session: "a".into(),
+                processes: false,
             },
         )))
         .unwrap();
     let end = hub.frame("call", Some("sessions.signal")).await;
-    assert_eq!(end.value["params"]["signal"], "SIGTERM");
+    let params = json!({"sessionId":"a","signal":"SIGTERM"});
+    assert_eq!(end.value["params"], params);
+    end.result(json!({"ok":true})).await;
+    // And with what it started, when that was asked for.
+    controller
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::EndSession {
+                session: "a".into(),
+                processes: true,
+            },
+        )))
+        .unwrap();
+    let end = hub.frame("call", Some("sessions.signal")).await;
+    assert_eq!(end.value["params"]["processes"], true);
     end.result(json!({"ok":true})).await;
     let mut stopped = row.clone();
     stopped["mode"] = json!("stopped");

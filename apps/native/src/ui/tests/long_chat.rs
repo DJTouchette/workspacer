@@ -16,7 +16,9 @@ pub(super) fn turns(count: usize) -> Vec<Item> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut items = Vec::new();
-    let mut at = 1_790_000_000_000i64;
+    // Told as if it were noon, these times would pass midnight in some minute
+    // of the real day, and a line for the new day would show between the rows.
+    let mut at = 1_790_000_000_000i64 - crate::ui::conversation::lines::to_noon();
     let mut push = |value: serde_json::Value| {
         at += 1000;
         let mut item: Item = serde_json::from_value(value).unwrap();

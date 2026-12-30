@@ -3,7 +3,10 @@
 //! `/auth/pair` turns a pairing code into a device session cookie (see
 //! `session.rs`); a page URL still carrying `?token=` is moved to its clean
 //! URL before anything is served.
-use super::session::{self, Auth, Tls};
+use super::{
+    device,
+    session::{self, Auth, Tls},
+};
 use axum::{
     Extension, Router,
     extract::{Path, RawQuery, State},
@@ -354,6 +357,8 @@ pub(crate) fn router(auth: Auth) -> anyhow::Result<Router> {
                     .post(session::pair)
                     .delete(session::sign_out),
             )
+            .route("/auth/device", get(device::challenge).post(device::pair))
+            .route("/auth/device/forget", axum::routing::post(device::forget))
             .route("/m-next", get(m_next_redirect))
             .route("/m-next/", get(m_next_index))
             .route(

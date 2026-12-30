@@ -69,6 +69,16 @@ The retired Go `services/hub/internal/push` is historical only (see
   off. Nothing is held back for later: what a phone misses in its quiet hours
   is in the app. `push.test` ignores quiet hours and mutes. `sound: false` puts
   `silent: true` in the payload.
+- `prefs.skipHosts` (this hub's names for linked machines, at most 32): a hub
+  observes linked machines' sessions too, so a phone paired with both would be
+  told twice. `m-next/js/push.js` names those it has a subscription at itself,
+  and those switched off under Settings → Machines,
+  once `store.js` `linkedAs` saw a session come both ways.
+- Another machine the phone is paired with gets a service worker registration
+  of its own (`sw.js?m=<key>&n=<name>`, scope `/m-next/machine/<id>/`): one
+  registration holds one subscription, under one VAPID key. That worker shows
+  notifications only; no page is in its scope and it leaves the shell cache
+  alone.
 - `push.list` (operator only) returns each row's `endpoint`, `tokenId`,
   `scope`, `host` (subscribed with the hub's own host token, not a pairing;
   the native list shows it as "This machine's token"), `created`, `revoked`, `service` (the push service host),

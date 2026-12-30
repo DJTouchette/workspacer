@@ -7,18 +7,18 @@ use futures_util::StreamExt;
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
-const HOST_TOKEN: &str = "owner-key-0123456789";
+pub(super) const HOST_TOKEN: &str = "owner-key-0123456789";
 const PLUGIN_TOKEN: &str = "plugin-key-0123456789";
 
-struct Running {
-    hub: Hub,
+pub(super) struct Running {
+    pub(super) hub: Hub,
     server: tokio::task::JoinHandle<anyhow::Result<()>>,
-    port: u16,
-    tokens: std::path::PathBuf,
+    pub(super) port: u16,
+    pub(super) tokens: std::path::PathBuf,
     _root: tempfile::TempDir,
 }
 impl Running {
-    async fn start(legacy: LegacyLinks, tls: Option<tls::Identity>) -> Self {
+    pub(super) async fn start(legacy: LegacyLinks, tls: Option<tls::Identity>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let tokens = root.path().join("tokens.json");
         let mut options = Options::default();
@@ -56,20 +56,20 @@ impl Running {
             _root: root,
         }
     }
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
-    fn origin(&self) -> String {
+    pub(super) fn origin(&self) -> String {
         self.base()
     }
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.server.abort();
         let _ = self.server.await;
         self.hub.shutdown().unwrap();
     }
 }
 
-fn client() -> reqwest::Client {
+pub(super) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -90,7 +90,7 @@ fn cookie_secret(set_cookie: &str) -> String {
 }
 
 /// Dial `/bus` with these headers; the hello frame's scope, or the refusal.
-async fn dial(url: &str, headers: &[(&str, &str)]) -> Result<String, u16> {
+pub(super) async fn dial(url: &str, headers: &[(&str, &str)]) -> Result<String, u16> {
     let mut request = url.into_client_request().unwrap();
     for (name, value) in headers {
         request.headers_mut().insert(

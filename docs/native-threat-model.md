@@ -67,7 +67,9 @@ Serve, set up from Settings → Remote, which proxies to the loopback port.
   `remote.legacyTokenLinks: reject`. An empty credential is refused.
 - Phones and browsers pair with a single-use code that expires after ten
   minutes (`services/hub-rs/src/pairing.rs`), redeemed at `/auth/pair`, which
-  locks out after ten failures a minute. Device sessions last 30 days from
+  locks out after ten failures a minute. A phone page served by another hub
+  pairs a key at `/auth/device` and signs a one-time challenge instead of
+  holding a cookie (`server/device.rs`). Device sessions last 30 days from
   last use and are revoked from Settings → Remote → Paired devices.
 - The host token is `config/remote-token` in the data folder, created on first
   start with mode `0600` on Unix (`backend.rs`). On Windows no ACL is set

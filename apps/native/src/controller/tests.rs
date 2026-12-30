@@ -99,6 +99,19 @@ mod republish_tests {
         assert!(resources.contains_key("laptop"));
     }
 
+    /// The machine's overload is known on every page, for as long as the
+    /// connection to it lasts.
+    #[tokio::test]
+    async fn an_overload_is_kept_until_the_connection_ends() {
+        let mut ctl = controller_loop();
+        let busy = json!({"sampledAt": 1, "overload": {"since": 1, "causes": ["cpu"]}});
+        ctl.event(data(events::HOSTS_RESOURCES, busy)).await;
+        assert!(ctl.dirty && !ctl.hosts_watch);
+        assert!(ctl.view.topology.overloaded.is_some());
+        ctl.disconnected("gone".into(), false);
+        assert!(ctl.view.topology.overloaded.is_none());
+    }
+
     /// The window's wake loop holds the feed from the channel's first view,
     /// published before any controller loop exists; the loop must queue into it.
     #[tokio::test]
@@ -2352,6 +2365,15 @@ mod republish_tests {
         let archive = ctl.view.status("archive-set").expect("settled");
         assert!(!archive.loading);
         assert_eq!(archive.error, Some(STILL_STARTING));
+        ctl.request(R::EndSession {
+            session: id.clone(),
+            processes: true,
+        });
+        let ended = ctl.view.sessions.end_receipts.back().expect("a receipt");
+        assert_eq!(
+            (&ended.session, ended.error.as_deref()),
+            (&id, Some(STILL_STARTING))
+        );
 
         // A write naming others too: sent for the others.
         ctl.request(R::DoneMany {
@@ -4142,10 +4164,13 @@ mod federation_tests {
         assert!(ctl.view.sessions.pending_messages.is_empty());
         ctl.request(SessionsRequest::EndSession {
             session: look.to_string(),
+            processes: true,
         });
         assert!(ctl.in_flight.is_empty(), "nothing was sent");
         let ended = ctl.view.status("session-end").unwrap();
         assert!(ended.error.unwrap().contains("read-only here"));
+        let receipt = ctl.view.sessions.end_receipts.back().unwrap();
+        assert!(receipt.error.as_ref().unwrap().contains("read-only here"));
 
         // The same machine's other session takes controls.
         let worker = qualify("laptop", "w1");

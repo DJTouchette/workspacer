@@ -34,7 +34,7 @@ pub(super) enum Command {
     },
     Publish(Event),
     Connect(
-        Option<(String, bool)>,
+        Option<(crate::auth::Credential, bool)>,
         ConnectMode,
         oneshot::Sender<Result<Connection>>,
     ),
@@ -63,7 +63,7 @@ pub(super) struct Peer {
     pub(super) last_interaction_ms: i64,
     pub(super) reports_interaction: bool,
     pub(super) identity: Identity,
-    pub(super) credential: Option<String>,
+    pub(super) credential: Option<crate::auth::Credential>,
     pub(super) reliable: mpsc::Sender<Frame>,
     pub(super) events: mpsc::Sender<Arc<SharedEvent>>,
     pub(super) closed: watch::Sender<bool>,
@@ -463,11 +463,12 @@ impl Core {
                 .then(|| peer.ticket_decider.clone())
                 .flatten();
         }
-        let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
+        let (Kind::Scoped(_), Some(credential)) = (&peer.identity.kind, &peer.credential) else {
             return None;
         };
         let records = crate::auth::load(self.options.scoped_tokens.as_ref()?).ok()?;
-        crate::auth::find(&records, token)
+        credential
+            .find(&records)
             .filter(|record| record.decides_by(method))
             .map(crate::auth::Record::device_name)
     }
@@ -478,14 +479,16 @@ impl Core {
         if !crate::auth::LINKED_BROWSER.contains(&method) || !peer.identity.federated {
             return false;
         }
-        let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
+        let (Kind::Scoped(_), Some(credential)) = (&peer.identity.kind, &peer.credential) else {
             return false;
         };
         let store = self.options.scoped_tokens.as_ref();
         store
             .and_then(|path| crate::auth::load(path).ok())
             .is_some_and(|records| {
-                crate::auth::find(&records, token).is_some_and(|record| record.shows_browsers())
+                credential
+                    .find(&records)
+                    .is_some_and(|record| record.shows_browsers())
             })
     }
     /// Whether `caller`, which holds Triage, may message sessions that run
@@ -506,8 +509,10 @@ impl Core {
             peer.credential
                 .as_ref()
                 .zip(self.options.scoped_tokens.as_ref())
-                .and_then(|(token, path)| Some((token, crate::auth::load(path).ok()?)))
-                .is_some_and(|(token, records)| crate::auth::drives_full_access(&records, token)),
+                .and_then(|(credential, path)| Some((credential, crate::auth::load(path).ok()?)))
+                .is_some_and(|(credential, records)| {
+                    crate::auth::drives_full_access(&records, credential)
+                }),
         )
     }
     /// What a browser shows goes to a linked hub only while the owner lets it:
@@ -537,10 +542,10 @@ impl Core {
                 .flatten()
                 .unwrap_or_default();
             for peer in self.peers.values() {
-                if let (Kind::Scoped(original), Some(token)) =
+                if let (Kind::Scoped(original), Some(credential)) =
                     (&peer.identity.kind, &peer.credential)
                 {
-                    let valid = crate::auth::find(&records, token).is_some_and(|r| {
+                    let valid = credential.find(&records).is_some_and(|r| {
                         r.scope == original.scope
                             && r.facade_authority == original.facade_authority
                             && r.provides() == original.provides()

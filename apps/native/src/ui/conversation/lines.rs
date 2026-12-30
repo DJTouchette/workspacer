@@ -565,7 +565,7 @@ fn day(at: i64) -> Option<NaiveDate> {
 /// From now to today's noon (ms). Tests tell the day as if it were noon, or a
 /// message from a few minutes ago would be yesterday's just after midnight.
 #[cfg(test)]
-fn to_noon() -> i64 {
+pub(in crate::ui) fn to_noon() -> i64 {
     static SHIFT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *SHIFT.get_or_init(|| {
         let now = chrono::Local::now();
