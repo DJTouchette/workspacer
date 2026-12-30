@@ -493,6 +493,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         ViewerTab,
+        DialogTab,
+        DialogTabBack,
         ViewerToggleSource,
         ViewerFind,
         FindInChat,
@@ -686,6 +688,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
         KeyBinding::new("cmd-r", Refresh, Some("Workspace")),
+        // What asks before closing, and what lies over the chat: Escape, Tab
+        // between its controls, and nothing of what is behind.
+        KeyBinding::new("escape", NormalMode, Some("ClosingQuestion")),
+        KeyBinding::new("tab", DialogTab, Some("ClosingQuestion || Cover")),
+        KeyBinding::new("shift-tab", DialogTabBack, Some("ClosingQuestion || Cover")),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
         KeyBinding::new("tab", ViewerTab, Some("FileViewer")),
@@ -3510,6 +3517,8 @@ impl Render for Workspace {
             self.settle_split(window, cx);
         }
         self.settle_own_window(window);
+        self.hold_closing_focus(window, cx);
+        self.hold_cover_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);

@@ -30,6 +30,16 @@ pub(in crate::ui) enum Screen {
     Tickets,
 }
 
+/// What a dialog leaves of the window's keys: Escape and its own Tab.
+fn dialog_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
+    shell
+        .on_action(cx.listener(|this, _: &NormalMode, window, cx| this.normal_mode(window, cx)))
+        .on_action(cx.listener(|this, _: &DialogTab, window, cx| this.dialog_tab(true, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &DialogTabBack, window, cx| this.dialog_tab(false, window, cx)),
+        )
+}
+
 /// From one chat of a split to the next.
 fn step_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
     shell
@@ -80,13 +90,33 @@ fn chat_action<A: gpui::Action>(
     cx: &mut Context<Workspace>,
     act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    action_unless(cx, Workspace::chat_hidden, act)
+}
+
+/// A [`chat_action`] that leads away from the conversation: a browser in its
+/// place does not stop it.
+fn page_action<A: gpui::Action>(
+    cx: &mut Context<Workspace>,
+    act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    action_unless(cx, Workspace::covered, act)
+}
+
+fn action_unless<A: gpui::Action>(
+    cx: &mut Context<Workspace>,
+    stopped: fn(&Workspace, &Window) -> bool,
+    act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |this, action: &A, window, cx| {
         if let Some(chat) = this.side_panel_focused(window, cx) {
             // Its panel is drawn in the window, not in the chat.
             chat.update(cx, |chat, cx| act(chat, action, window, cx));
-        } else if this.side_chat_focused(window, cx) || this.render_elsewhere() {
+        } else if this.side_chat_focused(window, cx)
+            // What lies over that note has its Escape.
+            || this.render_elsewhere() && !this.covered(window)
+        {
             cx.propagate();
-        } else {
+        } else if !stopped(this, window) {
             act(this, action, window, cx);
         }
     })
@@ -607,9 +637,17 @@ impl Workspace {
             self.close_file_viewer(window, cx);
             return;
         }
+        if self.extras.diagnosis.is_some() {
+            self.close_diagnosis(cx);
+            return;
+        }
         if self.usage_open {
             self.usage_open = false;
             cx.notify();
+            return;
+        }
+        if self.extras.cover.holds(window, cx) {
+            self.close_tasks(cx);
             return;
         }
         if self.can_find() && self.close_find(window, cx) {
@@ -810,8 +848,11 @@ impl Workspace {
 
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let viewer = self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx);
         let owns = self.owns_window();
+        // Its keys are its own: no letter reaches the chat it covers.
+        let dialog = (owns && self.extras.closing.asking.is_some()).then_some("ClosingQuestion");
+        let viewer = dialog.is_none()
+            && (self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx));
         div()
             .relative()
             // Deferred, so they paint over the sidebar and content added later.
@@ -839,7 +880,9 @@ impl Workspace {
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
             .children(self.render_comment_editor(cx))
-            .key_context(if viewer {
+            .key_context(if let Some(dialog) = dialog {
+                dialog
+            } else if viewer {
                 "FileViewer"
             } else {
                 let normal = self.settings.vim_navigation && self.focus.is_focused(window);
@@ -886,7 +929,9 @@ impl Workspace {
             // workspace's actions exist: no binding matches the composer,
             // sidebar or conversation, and only the viewer's own keys work.
             .map(|shell| {
-                if viewer {
+                if dialog.is_some() {
+                    dialog_keys(shell, cx)
+                } else if viewer {
                     // But the way out of a file over one of several chats.
                     shell.when(owns, |shell| step_keys(shell, cx))
                 } else {
@@ -926,22 +971,24 @@ impl Workspace {
             .on_action(chat_action(cx, Self::mention_enter))
             .on_action(chat_action(cx, Self::mention_close))
             .on_action(chat_action(cx, Self::composer_enter))
-            .on_action(chat_action(cx, |this, _: &NormalMode, window, cx| {
-                this.normal_mode(window, cx)
-            }))
-            .on_action(chat_action(cx, |this, _: &ShowChanges, window, cx| {
+            .on_action(action_unless(
+                cx,
+                |_, _| false,
+                |this, _: &NormalMode, window, cx| this.normal_mode(window, cx),
+            ))
+            .on_action(page_action(cx, |this, _: &ShowChanges, window, cx| {
                 this.open_feature(Screen::Changes, window, cx)
             }))
-            .on_action(chat_action(
+            .on_action(page_action(
                 cx,
                 |this, _: &ShowSessionDetails, window, cx| {
                     this.open_feature(Screen::Session, window, cx)
                 },
             ))
-            .on_action(chat_action(cx, |this, _: &ShowModel, window, cx| {
+            .on_action(page_action(cx, |this, _: &ShowModel, window, cx| {
                 this.open_feature(Screen::Model, window, cx)
             }))
-            .on_action(chat_action(cx, |this, _: &ShowConversation, window, cx| {
+            .on_action(page_action(cx, |this, _: &ShowConversation, window, cx| {
                 this.show_screen(Screen::Conversation, window, cx)
             }))
             .on_action(chat_action(cx, |this, _: &AllowPending, window, cx| {
@@ -960,10 +1007,10 @@ impl Workspace {
             .on_action(chat_action(cx, |this, _: &PageDown, window, cx| {
                 this.page(1., window, cx)
             }))
-            .on_action(chat_action(cx, |this, _: &OpenEditor, window, cx| {
+            .on_action(page_action(cx, |this, _: &OpenEditor, window, cx| {
                 this.open_selected_editor(window, cx)
             }))
-            .on_action(chat_action(cx, |this, _: &SearchProject, window, cx| {
+            .on_action(page_action(cx, |this, _: &SearchProject, window, cx| {
                 this.open_project_search(window, cx)
             }))
             .on_action(chat_action(cx, |this, _: &ToggleTerminal, window, cx| {

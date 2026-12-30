@@ -5,7 +5,7 @@ use super::*;
 use wks_native::controller::ActionReceipt;
 
 /// Move `session` to its own window, and give it its view there.
-fn move_out(f: &mut Fixture, session: &str) -> (Entity<Workspace>, VisualTestContext) {
+pub(super) fn move_out(f: &mut Fixture, session: &str) -> (Entity<Workspace>, VisualTestContext) {
     let window = f.window.clone();
     f.visual
         .update(|win, cx| window.update(cx, |this, cx| this.open_in_window(session, win, cx)));

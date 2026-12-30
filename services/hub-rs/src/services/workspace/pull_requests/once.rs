@@ -1,5 +1,5 @@
 //! Writes that speak for the user (a review, a merge): from the server
-//! owner's own connection only, one at a time for each pull request, and
+//! owner's own connection or their paired device with Full control only, one at a time for each pull request, and
 //! each sent once. A request id seen before gets its first result back; when
 //! the answer is lost the result says `uncertain` and nothing tries again.
 use crate::runtime::Caller;
@@ -25,17 +25,20 @@ struct State {
     done: VecDeque<(String, Value)>,
 }
 
-/// Whether `caller` is the person who owns this server, at their own
-/// connection. The methods are in the owner-only contract too; this holds
-/// even where that list is not consulted.
-pub(super) fn owner(caller: &Caller, method: &str) -> Result<()> {
-    if !caller.authenticated_host
+/// Whether `caller` is the person who owns this server: at their own
+/// connection, or on a phone they paired with Full control, which the broker
+/// names from its stored record for each call. The methods are in the
+/// owner-only contract too; this holds even where that list is not consulted.
+pub(crate) fn in_person(caller: &Caller, method: &str) -> Result<()> {
+    let device = crate::auth::may_finish_pull_requests(method, caller.decider.as_deref());
+    if !(caller.authenticated_host || device)
         || !caller.trusted
         || caller.scope != "operator"
         || caller.federated
         || !caller.plugin_id.is_empty()
+        || caller.hub_service
     {
-        bail!("{method} requires the server owner");
+        bail!("{method} requires the server owner, or their paired device with Full control");
     }
     Ok(())
 }
