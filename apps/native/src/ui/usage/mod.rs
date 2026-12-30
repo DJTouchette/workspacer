@@ -615,6 +615,7 @@ impl Workspace {
                         "Windows are account-wide: every session on a login shares them. The tick marks an even pace."
                     }),
             );
+        let card = self.cover(card, cx);
         Some(
             deferred(
                 div()

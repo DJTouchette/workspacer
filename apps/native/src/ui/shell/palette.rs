@@ -286,7 +286,8 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::ui) fn close_omni(
+    /// The palette goes; who has the keyboard next is the caller's to say.
+    pub(in crate::ui) fn put_omni_away(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -300,6 +301,18 @@ impl Workspace {
         self.omni
             .query
             .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+        true
+    }
+
+    pub(in crate::ui) fn close_omni(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.put_omni_away(window, cx) {
+            return false;
+        }
         if self.screen == Screen::Conversation && !self.new_session {
             self.with_chat_in_use(window, cx, |chat, window, cx| {
                 chat.composer
@@ -308,7 +321,6 @@ impl Workspace {
         } else {
             window.focus(&self.focus);
         }
-        cx.notify();
         true
     }
 
