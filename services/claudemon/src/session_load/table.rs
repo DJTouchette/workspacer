@@ -25,8 +25,26 @@ pub(super) struct Process {
     pub exited: bool,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn signal((pid, started): (u32, u64), force: bool) {
+    use nix::sys::signal::{kill, Signal};
+    // 0 and 1 name no process of ours, and mean others to `kill`.
+    let Some(raw) = i32::try_from(pid).ok().filter(|pid| *pid > 1) else {
+        return;
+    };
+    if one(pid).is_some_and(|p| p.started == started && !p.exited) {
+        let signal = if force {
+            Signal::SIGKILL
+        } else {
+            Signal::SIGTERM
+        };
+        let _ = kill(nix::unistd::Pid::from_raw(raw), signal);
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
+    pub(super) use super::signal as end;
     use super::Process;
 
     /// USER_HZ is 100 for the /proc ABI on every architecture we ship.
@@ -83,6 +101,7 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    pub(super) use super::signal as end;
     use super::Process;
     use nix::libc;
     use std::mem::{size_of, MaybeUninit};
@@ -208,7 +227,8 @@ mod platform {
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
 
     struct Owned(HANDLE);
@@ -220,8 +240,12 @@ mod platform {
     }
 
     fn open(pid: u32) -> Option<Owned> {
+        open_to(PROCESS_QUERY_LIMITED_INFORMATION, pid)
+    }
+
+    fn open_to(access: u32, pid: u32) -> Option<Owned> {
         // SAFETY: no pointers.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let handle = unsafe { OpenProcess(access, 0, pid) };
         (!handle.is_null()).then_some(Owned(handle))
     }
 
@@ -265,6 +289,21 @@ mod platform {
             more = unsafe { Process32NextW(snapshot.0, &mut entry) };
         }
         found
+    }
+
+    pub fn end((pid, started): (u32, u64), force: bool) {
+        if !force {
+            return;
+        }
+        // While this is open its pid names no other process.
+        let Some(process) = open_to(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, pid)
+        else {
+            return;
+        };
+        if one(pid).is_some_and(|p| p.started == started && !p.exited) {
+            // SAFETY: an open handle.
+            unsafe { TerminateProcess(process.0, 1) };
+        }
     }
 
     fn timed(entry: &PROCESSENTRY32W) -> Option<Process> {
@@ -332,6 +371,7 @@ mod platform {
     pub fn memory(_: u32) -> Option<u64> {
         None
     }
+    pub fn end(_: (u32, u64), _: bool) {}
 }
 
 /// Every process this user may look at.
@@ -342,6 +382,12 @@ pub(super) fn read() -> Vec<Process> {
 /// One process, if it is there.
 pub(super) fn one(pid: u32) -> Option<Process> {
     platform::one(pid)
+}
+
+/// Ask the process of this pid and start to end, or make it. Windows has no
+/// asking, so there only `force` does anything.
+pub(super) fn end(process: (u32, u64), force: bool) {
+    platform::end(process, force);
 }
 
 /// The memory a process holds that is its own, in bytes.

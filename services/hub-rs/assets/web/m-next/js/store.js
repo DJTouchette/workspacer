@@ -1604,7 +1604,7 @@ class Drafts extends Map {
   /** The key of the machine `id` was written for, '' for this page's own;
    *  undefined when nothing says. */
   machine(id) {
-    const [, about, hub] = /^(commit|prnew|pr):(@[^:]*)?/.exec(id) || [];
+    const [, about, hub] = /^(commit|prnew|prreview|pr):(@[^:]*)?/.exec(id) || [];
     return about ? machineKey(hub || '') : sessions.has(id) ? machineKey(sessionHub.get(id)) : this.on.get(id);
   }
   set(id, text, on = this.machine(id)) {

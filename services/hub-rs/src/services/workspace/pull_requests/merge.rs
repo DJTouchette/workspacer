@@ -3,7 +3,7 @@
 //! back; `pr.markReady` ends a draft.
 //!
 //! The rules are the ones of a review (see `once`): the server owner's own
-//! connection only, for the commit the user had in front of them, and sent
+//! connection or their paired device only, for the commit the user had in front of them, and sent
 //! once. A merge the provider would only make by letting an administrator
 //! past the branch's rules is not made at all.
 use super::{
@@ -71,7 +71,7 @@ pub(super) struct MarkReady {
 }
 
 pub(super) async fn merge(service: Arc<Service>, caller: Caller, params: Merge) -> Result<Value> {
-    once::owner(&caller, "pr.merge")?;
+    once::in_person(&caller, "pr.merge")?;
     let pr = service.parse(
         params.url.trim(),
         super::provider_hint(params.provider.as_deref())?,
@@ -95,7 +95,7 @@ pub(super) async fn mark_ready(
     caller: Caller,
     params: MarkReady,
 ) -> Result<Value> {
-    once::owner(&caller, "pr.markReady")?;
+    once::in_person(&caller, "pr.markReady")?;
     let pr = service.parse(
         params.url.trim(),
         super::provider_hint(params.provider.as_deref())?,

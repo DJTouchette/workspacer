@@ -227,7 +227,7 @@ pub const TICKET_DECISIONS: [&str; 4] = [
 
 /// Whether a paired device that `decider` names (`None`: the caller holds no
 /// such right) may call `method` although it is the owner's. Both the bus and
-/// the handler ask this, and nothing else widens an owner-only method.
+/// the handler ask this, and only its two kind below widen an owner-only method too.
 pub fn may_decide_tickets(method: &str, decider: Option<&str>) -> bool {
     decider.is_some() && TICKET_DECISIONS.contains(&method)
 }
@@ -236,6 +236,21 @@ pub fn may_decide_tickets(method: &str, decider: Option<&str>) -> bool {
 /// answer, and nothing else of `browser.*`.
 pub fn may_decide_sites(method: &str, decider: Option<&str>) -> bool {
     decider.is_some() && method == workspacer_kernel::methods::BROWSER_DECIDE_SITE
+}
+
+/// The owner-only methods a paired device with Full control may call as well:
+/// reviewing a pull request and finishing it. No right of their own has to be
+/// given: such a device can already push and act for the user in every other
+/// way. Each is still the user's own click ([`PERSONAL_METHODS`]).
+pub const PULL_REQUEST_WRITES: [&str; 3] = [
+    workspacer_kernel::methods::PR_SUBMIT_REVIEW,
+    workspacer_kernel::methods::PR_MERGE,
+    workspacer_kernel::methods::PR_MARK_READY,
+];
+
+/// The same for a pull request, by a device with Full control.
+pub fn may_finish_pull_requests(method: &str, decider: Option<&str>) -> bool {
+    decider.is_some() && PULL_REQUEST_WRITES.contains(&method)
 }
 
 /// A right to decide that the owner can give one paired device.
@@ -257,6 +272,11 @@ pub(crate) fn decision_right(method: &str) -> Option<DecisionRight> {
             .contains(&method)
             .then_some(DecisionRight::Tickets),
     }
+}
+
+/// Whether `method` asks which paired device calls it.
+pub(crate) fn needs_decider(method: &str) -> bool {
+    decision_right(method).is_some() || PULL_REQUEST_WRITES.contains(&method)
 }
 
 /// The kind of device a browser's `User-Agent` names, for the owner to tell
@@ -293,6 +313,15 @@ impl DecisionRight {
 }
 
 impl Record {
+    /// Whether this record may decide what `method` decides, for the methods
+    /// that ask ([`needs_decider`]).
+    pub(crate) fn decides_by(&self, method: &str) -> bool {
+        match decision_right(method) {
+            Some(right) => self.decides(right),
+            None => PULL_REQUEST_WRITES.contains(&method) && self.is_full_control_device(),
+        }
+    }
+
     /// One person's paired device with Full control. Never a shared link, a
     /// session's token (`session:`), a provider, a peer's or a facade's
     /// credential, or a view or triage device.
