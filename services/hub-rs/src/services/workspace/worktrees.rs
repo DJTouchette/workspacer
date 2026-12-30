@@ -31,10 +31,16 @@ pub fn main_checkout(folder: &Path) -> Option<PathBuf> {
     let (worktree, git_dir) = artifact_cleanup::linked_worktree(folder).ok()??;
     // Git's own two links must agree, so a `.git` file cannot name a
     // repository this folder is not a worktree of. A submodule has none.
-    let link = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    let common = std::fs::canonicalize(git_dir.join(link("commondir")?.trim())).ok()?;
-    let marker = std::fs::canonicalize(git_dir.join(link("gitdir")?.trim())).ok()?;
-    if marker != std::fs::canonicalize(worktree.join(".git")).ok()? || common.file_name()? != ".git"
+    // Both are in the folder the `.git` file names, so that has to be one the
+    // repository keeps for its worktrees.
+    let link = |name: &str| {
+        let text = std::fs::read_to_string(git_dir.join(name)).ok()?;
+        std::fs::canonicalize(git_dir.join(text.trim_end_matches(['\n', '\r']))).ok()
+    };
+    let (common, marker) = (link("commondir")?, link("gitdir")?);
+    if git_dir.parent()? != common.join("worktrees")
+        || marker != std::fs::canonicalize(worktree.join(".git")).ok()?
+        || common.file_name()? != ".git"
     {
         return None;
     }

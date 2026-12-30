@@ -2,8 +2,9 @@
 //!
 //! The provider for a working directory comes from its project's `git`
 //! settings in config.yaml (`projects.<path>.git.provider`: `github`,
-//! `azure-devops`, `gitlab`, `gitea`, or absent for automatic) and otherwise
-//! from the git remote's host. Credentials come from the provider CLIs, and
+//! `azure-devops`, `gitlab`, `gitea`, or absent for automatic; a worktree
+//! with none of its own has its main checkout's) and otherwise from the git
+//! remote's host. Credentials come from the provider CLIs, and
 //! for GitLab and Gitea from `gitServers` (see `credentials`). Bus methods:
 //!
 //! - `pr.providers` — each provider's CLI and sign-in state
@@ -49,7 +50,13 @@ pub(crate) mod remote;
 
 use crate::Registrar;
 use crate::runtime::params::lenient;
-use crate::services::workspace::servers;
+use crate::services::{
+    platform::paths::plain_path,
+    workspace::{
+        servers,
+        worktrees::{artifact_cleanup::linked_worktree, main_checkout},
+    },
+};
 use anyhow::{Result, anyhow, bail};
 use check_log::Log;
 use credentials::Credentials;
@@ -384,6 +391,12 @@ pub(crate) struct ProjectGit {
     pub remote: Option<String>,
 }
 
+impl ProjectGit {
+    fn chosen(&self) -> bool {
+        self.provider.is_some() || self.remote.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Detected {
     pub settings: ProjectGit,
@@ -567,13 +580,24 @@ impl Service {
         }
     }
 
-    /// The `git` settings of the project that contains `cwd` (the deepest
-    /// one, when projects nest).
+    /// The `git` settings of the project that contains `cwd`. In a linked
+    /// worktree, what is set for the worktree itself or a folder in it, else
+    /// what holds for the same folder in its repository's main checkout.
     pub(crate) fn project_git(&self, cwd: &Path) -> ProjectGit {
         let Some(config) = &self.config else {
             return ProjectGit::default();
         };
-        project_git(&config.get(), cwd)
+        let config = config.get();
+        let found = project_git(&config, cwd);
+        let Some((top, main)) = main_folder(cwd) else {
+            return found;
+        };
+        let above = top.parent().map(|above| project_git(&config, above));
+        if found.chosen() && above.is_none_or(|above| above.project != found.project) {
+            return found;
+        }
+        let main = project_git(&config, &main);
+        if main.project.is_some() { main } else { found }
     }
 
     /// The repository a remote names. One on a configured server is that
@@ -1173,11 +1197,24 @@ fn cwd(cwd: &Option<ProjectPath>) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Reads `projects.<key>.git` for the project containing `cwd`.
+/// The linked worktree `cwd` is in, and where `cwd` would be in the main
+/// checkout, which may be on a branch without that folder.
+fn main_folder(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (top, _) = linked_worktree(cwd).ok()??;
+    let inside = std::fs::canonicalize(cwd).ok()?;
+    let main = main_checkout(&top)?.join(inside.strip_prefix(&top).ok()?);
+    Some((top, main))
+}
+
+/// Reads `projects.<key>.git` for the project containing `cwd`: the deepest
+/// one with a choice, when projects nest. That a session was started in a
+/// folder makes it a project too, with nothing chosen; for the top of a
+/// repository, that is the choice "Automatic".
 pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
-    // Slashes either way and (on Windows) any case name the same directory.
+    // Slashes either way, a resolved Windows path's `\\?\` prefix and (on
+    // Windows) any case name the same directory.
     let fold = |path: &str| -> String {
-        let text = path.replace('\\', "/");
+        let text = plain_path(path).replace('\\', "/");
         let text = text.trim_end_matches('/');
         if cfg!(windows) {
             text.to_ascii_lowercase()
@@ -1186,7 +1223,7 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
         }
     };
     let target = fold(&cwd.to_string_lossy());
-    let best = config["projects"]
+    config["projects"]
         .as_object()
         .into_iter()
         .flatten()
@@ -1198,20 +1235,23 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
                         .strip_prefix(&root)
                         .is_some_and(|rest| rest.starts_with('/')))
         })
-        .max_by_key(|(key, _)| key.len());
-    let Some((key, project)) = best else {
-        return ProjectGit::default();
-    };
-    let git = &project["git"];
-    ProjectGit {
-        project: Some(ProjectPath::new(key.as_str())),
-        provider: git["provider"].as_str().and_then(Kind::from_id),
-        remote: git["remote"]
-            .as_str()
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned),
-    }
+        .map(|(key, project)| {
+            let git = &project["git"];
+            let settings = ProjectGit {
+                project: Some(ProjectPath::new(key.as_str())),
+                provider: git["provider"].as_str().and_then(Kind::from_id),
+                remote: git["remote"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned),
+            };
+            let decides = settings.chosen() || Path::new(key).join(".git").exists();
+            (decides, key.len(), settings)
+        })
+        .max_by_key(|(decides, depth, _)| (*decides, *depth))
+        .map(|(.., settings)| settings)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
