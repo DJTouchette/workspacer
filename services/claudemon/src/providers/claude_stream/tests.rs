@@ -1721,6 +1721,7 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        surfaced_at: None,
         last_turn: None,
     }]);
     seed_resumed_history(&store, &conv, "resumed").await;
@@ -1792,6 +1793,7 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        surfaced_at: None,
         last_turn: None,
     }]);
     store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
@@ -2174,6 +2176,7 @@ async fn resume_continues_the_prior_task_list() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        surfaced_at: None,
         last_turn: None,
     }]);
     let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;

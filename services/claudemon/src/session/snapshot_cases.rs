@@ -603,6 +603,7 @@ pub(crate) fn all() -> Vec<Case> {
     {
         let mut s = base("silent_turn", Provider::Claude);
         s.mode = SessionMode::Responding;
+        s.surfaced_at = Some((T0 + 30) * 1000);
         s.quiet_since = Some((T0 + 40) * 1000);
         s.interrupt_unanswered = Some((T0 + 400) * 1000);
         cases.push(case("silent_turn", s));

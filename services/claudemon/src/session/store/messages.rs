@@ -299,8 +299,17 @@ impl SessionStore {
         if let Some(tx) = self.managed_input(session_id) {
             // Before the driver has it: the mode it reports next must already
             // say that a new turn began. (A terminal agent's prompt hook does.)
-            if let Some(mut entry) = self.states.get_mut(session_id) {
+            let steered = self.states.get_mut(session_id).and_then(|mut entry| {
                 entry.note_message();
+                // At the prompt, the turn it begins is what is published.
+                crate::session::checkpoints::is_working(entry.mode).then(|| entry.clone())
+            });
+            if let Some(state) = steered {
+                let _ = self.update_tx.send(SessionUpdate {
+                    session_id: session_id.to_string(),
+                    event: "Managed".to_string(),
+                    state,
+                });
             }
             return if tx.send(text, delivery, sender, uuid, images) {
                 MessageOutcome::Sent

@@ -316,12 +316,288 @@ fn a_replay_keeps_when_the_recorded_turn_ended() {
     }
     let mut recorded = store.get("r").unwrap().last_turn.unwrap();
     recorded.at -= 3_600_000;
+    store.states.get_mut("r").unwrap().last_turn = Some(recorded.clone());
+    let replay = store.replaying("r");
     store.restore_hook_state("r", &hooks("API Error: 529"));
     assert_ne!(store.get("r").unwrap().last_turn.unwrap().at, recorded.at);
-    store.keep_turn_end("r", recorded.clone());
+    drop(replay);
     assert_eq!(store.get("r").unwrap().last_turn, Some(recorded.clone()));
     // One that ended otherwise since is news.
+    let replay = store.replaying("r");
     store.restore_hook_state("r", &hooks("API Error: 500"));
-    store.keep_turn_end("r", recorded.clone());
+    drop(replay);
     assert_ne!(store.get("r").unwrap().last_turn, Some(recorded));
+}
+
+/// What a list is ordered by: it moves when a turn begins, asks, is answered
+/// into and ends, and never for the work in between.
+#[test]
+fn a_session_surfaces_on_events_and_not_on_output() {
+    let mut agent = Agent::working();
+    // Dates it in the past, so that any new time shows.
+    fn settle(agent: &Agent) {
+        agent.store.states.get_mut("a").unwrap().surfaced_at = Some(1);
+    }
+    let moved = |agent: &Agent| agent.store.get("a").unwrap().surfaced_at != Some(1);
+    assert!(agent.store.get("a").unwrap().surfaced_at.is_some());
+
+    settle(&agent);
+    agent.says(vec![text("Still at it.")]);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert!(!moved(&agent), "output");
+
+    let card = || Pending::Question {
+        questions: Vec::new(),
+        raw: json!({"pending_id":"q"}),
+    };
+    let park = || PendingWrite::Park(PendingOwner::Primary, card());
+    agent
+        .store
+        .set_managed_mode("a", SessionMode::Question, park());
+    assert!(moved(&agent), "it asked");
+    settle(&agent);
+    agent
+        .store
+        .set_managed_mode("a", SessionMode::Question, park());
+    assert!(!moved(&agent), "the same card, said again");
+
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Input,
+        PendingWrite::Resolve(PendingOwner::Primary),
+    );
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(row.last_turn.unwrap().at), "it ended");
+
+    settle(&agent);
+    agent.store.states.get_mut("a").unwrap().note_message();
+    assert!(moved(&agent), "a message");
+
+    settle(&agent);
+    agent.store.states.get_mut("a").unwrap().mode = SessionMode::Input;
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Stopped,
+        PendingWrite::Resolve(PendingOwner::Primary),
+    );
+    assert!(!moved(&agent), "an idle session ended");
+}
+
+fn settle(agent: &Agent) {
+    agent.store.states.get_mut("a").unwrap().surfaced_at = Some(1);
+}
+
+fn surfaced(agent: &Agent) -> Option<i64> {
+    agent.store.get("a").unwrap().surfaced_at
+}
+
+fn turn(outcome: TurnOutcome) -> Option<TurnEnd> {
+    Some(TurnEnd {
+        outcome,
+        reason: None,
+        reply: None,
+        at: 1,
+    })
+}
+
+/// Reading a session's past back moves it nowhere, unless it holds an end
+/// that is not on record.
+#[test]
+fn a_replayed_past_surfaces_nothing() {
+    let on_record = |outcome| {
+        let agent = Agent::working();
+        {
+            let mut row = agent.store.states.get_mut("a").unwrap();
+            row.mode = SessionMode::Input;
+            row.last_turn = turn(outcome);
+        }
+        settle(&agent);
+        agent
+    };
+
+    // It still runs its turn.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    let replay = agent.store.replaying("a");
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![text("One"), AgentUpdate::Idle]);
+    agent.says(vec![AgentUpdate::Busy]);
+    drop(replay);
+    assert_eq!(surfaced(&agent), Some(1), "still running");
+    agent.says(vec![AgentUpdate::Idle]);
+    assert_ne!(surfaced(&agent), Some(1), "live again");
+
+    // At rest, as it was.
+    let mut agent = on_record(TurnOutcome::Finished);
+    let replay = agent.store.replaying("a");
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![AgentUpdate::Idle]);
+    drop(replay);
+    assert_eq!(surfaced(&agent), Some(1), "the end on record");
+    assert_eq!(agent.store.get("a").unwrap().last_turn.unwrap().at, 1);
+
+    // The turn it ran ended while no engine watched.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    let replay = agent.store.replaying("a");
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![AgentUpdate::Idle]);
+    drop(replay);
+    assert_ne!(surfaced(&agent), Some(1), "it ended meanwhile");
+
+    // A driver with nothing to replay only learns later that it still runs.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    drop(agent.store.replaying("a"));
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_eq!(surfaced(&agent), Some(1), "the same turn");
+    agent.says(vec![AgentUpdate::Idle]);
+    settle(&agent);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_ne!(surfaced(&agent), Some(1), "the next one");
+}
+
+/// Every request surfaces the session once: the next in the queue is news,
+/// one that comes back from behind another is not.
+#[test]
+fn each_card_surfaces_once() {
+    let agent = Agent::working();
+    let park = |owner, id: &str| {
+        let raw = json!({"pending_id": id});
+        let card = Pending::Approval {
+            tool: None,
+            summary: None,
+            raw,
+        };
+        agent
+            .store
+            .set_managed_mode("a", SessionMode::Approval, PendingWrite::Park(owner, card));
+    };
+    settle(&agent);
+    park(PendingOwner::Primary, "one");
+    assert_ne!(surfaced(&agent), Some(1));
+    settle(&agent);
+    park(PendingOwner::Primary, "one");
+    assert_eq!(surfaced(&agent), Some(1), "said again");
+    park(PendingOwner::Primary, "two");
+    assert_ne!(surfaced(&agent), Some(1), "the next in the queue");
+    settle(&agent);
+    park(PendingOwner::Ask, "three");
+    assert_ne!(surfaced(&agent), Some(1), "another feed's");
+    settle(&agent);
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Responding,
+        PendingWrite::Resolve(PendingOwner::Ask),
+    );
+    assert_eq!(
+        agent
+            .store
+            .get("a")
+            .unwrap()
+            .pending()
+            .unwrap()
+            .pending_id(),
+        Some("two")
+    );
+    assert_eq!(surfaced(&agent), Some(1), "back from behind it");
+}
+
+#[test]
+fn a_gated_tool_surfaces_the_session() {
+    let agent = Agent::working();
+    settle(&agent);
+    let _rx = agent
+        .store
+        .park_decision("a", Some("Bash".into()), json!({"tool_input": {}}));
+    assert_ne!(surfaced(&agent), Some(1));
+}
+
+/// A message to a running turn is published by itself: its mode says nothing
+/// new, so nothing else would.
+#[test]
+fn a_message_mid_turn_is_published() {
+    let agent = Agent::working();
+    settle(&agent);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    agent.store.register_managed_input("a", tx);
+    let mut updates = agent.store.subscribe();
+    agent.store.submit_message("a", "And this".into());
+    let row = updates.try_recv().unwrap().state;
+    assert_ne!(row.surfaced_at, Some(1));
+}
+
+#[test]
+fn compacting_mid_turn_surfaces_nothing() {
+    let mut row = SessionState::new("a".into(), None);
+    let mut fire = |name: &str, payload: serde_json::Value| {
+        row.surfaced_at = Some(1);
+        row.apply(&HookEvent {
+            event: name.into(),
+            session_id: "a".into(),
+            cwd: None,
+            payload: payload.as_object().unwrap().clone(),
+            timestamp: None,
+        });
+        row.surfaced_at != Some(1)
+    };
+    assert!(fire("UserPromptSubmit", json!({})));
+    assert!(!fire("PreCompact", json!({"trigger": "auto"})));
+    assert!(!fire("SessionStart", json!({"source": "compact"})));
+    assert!(fire("Stop", json!({})), "its end, with no tool between");
+    assert!(
+        fire("PreCompact", json!({"trigger": "manual"})),
+        "asked for"
+    );
+    assert!(fire("SessionStart", json!({"source": "compact"})));
+    assert_eq!(row.mode, SessionMode::Input, "the prompt is back");
+}
+
+/// What a session's own file held counts from when it was written.
+#[test]
+fn a_file_read_back_is_dated_by_its_entries() {
+    let entry = |at: &str| json!({"timestamp": at});
+    let ms = |at: &str| crate::session::prompt_cache::row_timestamp_ms(&entry(at)).unwrap();
+    let (asked, ended) = ("2026-07-01T00:00:00Z", "2026-07-01T00:05:00Z");
+    let read = |agent: &mut Agent| {
+        let past = agent.store.reading_back("a");
+        // The reattach's own guard may go first or last.
+        drop(agent.store.replaying("a"));
+        agent.mode = SessionMode::Input;
+        past.entry(&entry(asked));
+        agent.says(vec![AgentUpdate::Busy]);
+        past.entry(&entry(ended));
+        agent.says(vec![AgentUpdate::Idle]);
+    };
+    let at_rest = |surfaced, last_turn| {
+        let agent = Agent::working();
+        let mut row = agent.store.states.get_mut("a").unwrap();
+        row.mode = SessionMode::Input;
+        row.surfaced_at = surfaced;
+        row.last_turn = last_turn;
+        drop(row);
+        agent
+    };
+
+    // Nobody saw it end: a new session's first turn, or one the engine was
+    // down for.
+    let mut agent = at_rest(Some(ms(asked)), None);
+    agent.store.states.get_mut("a").unwrap().turn_continues = true;
+    read(&mut agent);
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(ms(ended)));
+    assert_eq!(row.last_turn.unwrap().at, ms(ended));
+    settle(&agent);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_ne!(surfaced(&agent), Some(1), "the next turn is a new one");
+
+    // Stopped by hand, which the file calls a finish.
+    let mut known = turn(TurnOutcome::Stopped).unwrap();
+    known.at = ms(ended) + 300;
+    let mut agent = at_rest(Some(known.at), Some(known.clone()));
+    read(&mut agent);
+    let row = agent.store.get("a").unwrap();
+    assert_eq!(row.surfaced_at, Some(known.at));
+    assert_eq!(row.last_turn, Some(known));
 }

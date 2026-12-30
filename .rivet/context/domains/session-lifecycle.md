@@ -738,6 +738,25 @@ rather than the mode change.
 - The message queue's hold is derived from `lastTurn`, never stored; only its
   release (`released`) and "continue at the reset" (`atReset`) are.
 
+## When a session surfaces
+
+`surfaced_at` / `surfacedAt` (epoch ms) is when something last happened on a
+Session that somebody follows: a message reached the agent, a turn began or
+ended, or a card opened (the next in a queue is one too; the same card said
+again is not). `SessionState::note_rest` and `note_message` are the only live
+writers. Order a list by this and not by `updated_at`, which moves with every
+bit of output and makes working rows swap places. The `sessions.surfaced_at`
+column keeps it across a restart.
+
+- Anything that reads a session's past through the live paths must say so, or
+  every row jumps to the top after a restart: a reattach holds a
+  `SessionStore::replaying` answer, and a tailer that reads its file from the
+  start holds `SessionStore::reading_back`, which dates what it reads by each
+  entry's own timestamp.
+- `SessionStart` with `source: "compact"` arrives in the middle of a turn that
+  goes on: `apply` leaves the mode alone unless the compaction was asked for
+  (`PreCompact`'s `trigger: "manual"`).
+
 ## Silent and deaf agents
 
 `session/store/silence.rs` keeps when each session last gave a sign of life:

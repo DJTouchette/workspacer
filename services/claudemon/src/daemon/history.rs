@@ -56,7 +56,7 @@ struct Recorder {
 /// transport and config root it runs with (what a restarted engine needs to
 /// read and resume it, stamped once at its launch), whether it was used, and
 /// why it stopped and how its last turn ended (dropped when a paused or cut
-/// off session is ended).
+/// off session is ended), and when it last surfaced.
 type Mark = (
     SessionMode,
     crate::session::state::Transport,
@@ -64,6 +64,7 @@ type Mark = (
     bool,
     Option<String>,
     Option<crate::session::state::TurnOutcome>,
+    Option<i64>,
 );
 
 fn mark(state: &SessionState) -> Mark {
@@ -74,6 +75,7 @@ fn mark(state: &SessionState) -> Mark {
         state.conversation_recorded(),
         state.stop_reason.clone(),
         state.last_turn.as_ref().map(|turn| turn.outcome),
+        state.surfaced_at,
     )
 }
 

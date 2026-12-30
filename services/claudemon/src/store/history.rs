@@ -65,6 +65,8 @@ pub struct HistoryFacts {
     pub stop_reason: Option<String>,
     /// How its last turn ended, as a restarted engine should read it.
     pub last_turn: Option<crate::session::state::TurnEnd>,
+    /// See [`SessionState::surfaced_at`].
+    pub surfaced_at: Option<i64>,
 }
 
 impl HistoryFacts {
@@ -95,6 +97,7 @@ impl HistoryFacts {
             stopped: state.mode == SessionMode::Stopped,
             stop_reason: state.stop_reason.clone(),
             last_turn: state.last_turn_on_record(),
+            surfaced_at: state.surfaced_at,
         }
     }
 }
@@ -337,7 +340,8 @@ const RECORD_SET: &str = "
     first_prompt = COALESCE(sessions.first_prompt, ?17),
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
-    last_turn = ?19";
+    last_turn = ?19,
+    surfaced_at = COALESCE(?20, sessions.surfaced_at)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -609,6 +613,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.last_turn
             .as_ref()
             .and_then(|turn| serde_json::to_string(turn).ok()),
+        f.surfaced_at,
     ];
     if create {
         tx.execute(
@@ -617,10 +622,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     id, name, project, cwd, worktree_path, state, created_at, last_event_at,
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
-                    user_prompt_count, first_prompt, ended_at, stop_reason, last_turn
+                    user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
+                    surfaced_at
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -1047,6 +1053,18 @@ mod tests {
 
     /// How the last turn ended comes back with the row; one that ran when
     /// its engine went away comes back as cut off, until it is ended.
+    #[test]
+    fn when_it_surfaced_is_kept() {
+        let db = db();
+        let mut row = state("s", "claude", SessionMode::Responding, 100);
+        row.surfaced_at = Some(5);
+        record(&db, &row, true);
+        row.surfaced_at = None;
+        record(&db, &row, false);
+        let kept = db.load_recent_sessions(10).unwrap().remove(0);
+        assert_eq!(kept.surfaced_at, Some(5));
+    }
+
     #[test]
     fn a_last_turn_is_kept_and_a_running_one_reads_as_cut_off() {
         use crate::session::state::{TurnEnd, TurnOutcome};

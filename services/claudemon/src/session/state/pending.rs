@@ -64,6 +64,19 @@ impl Pending {
             }
         }
     }
+
+    /// Whether `other` is this same request said again. A card without an id
+    /// (a hook's, OpenCode's, Pi's) is told by what it asks.
+    pub(super) fn is_same_card(&self, other: &Self) -> bool {
+        if self.pending_id().is_some() || other.pending_id().is_some() {
+            return self.pending_id() == other.pending_id();
+        }
+        match (self, other) {
+            (Self::Approval { raw: a, .. }, Self::Approval { raw: b, .. })
+            | (Self::Question { raw: a, .. }, Self::Question { raw: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Which feed a pending-slot write speaks for.

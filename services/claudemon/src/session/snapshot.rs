@@ -102,6 +102,9 @@ pub struct SessionSnapshot<'a> {
     /// See [`SessionState::last_turn`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<&'a TurnEnd>,
+    /// See [`SessionState::surfaced_at`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surfaced_at: Option<i64>,
     /// See [`SessionState::quiet_since`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<i64>,
@@ -185,6 +188,7 @@ impl<'a> SessionSnapshot<'a> {
             resting_until: state.resting_until,
             previous_turn_ended_at: state.previous_turn_ended_at,
             last_turn: state.last_turn.as_ref(),
+            surfaced_at: state.surfaced_at,
             quiet_since: state.quiet_since,
             interrupt_unanswered: state.interrupt_unanswered,
             background_tasks: state.background_tasks,
@@ -257,6 +261,11 @@ mod tests {
             "pending_owner",
             "displaced_pending",
             "rested_at",
+            "replaying",
+            "reading_back",
+            "compact_asked",
+            "turn_continues",
+            "card_opened",
             "turn",
             "first_prompt",
             "conversation_on_record",
