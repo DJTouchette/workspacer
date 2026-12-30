@@ -51,10 +51,29 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 
 /// Every file under `root`, git's own included.
 fn everything(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    files_but(root, &|_| false)
+}
+
+/// The same next to a real engine: without what comes and goes there with its
+/// checkpoint of a turn, at a time of its own. Those are its refs, a temporary
+/// index, and objects while git writes them.
+fn everything_at_rest(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let git = root.join(".git");
+    files_but(root, &|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let passing = name.starts_with("workspacer-checkpoint-") || name.starts_with("tmp_");
+        path.starts_with(&git) && (passing || path == git.join("refs/workspacer"))
+    })
+}
+
+fn files_but(root: &Path, left_out: &dyn Fn(&Path) -> bool) -> BTreeMap<PathBuf, Vec<u8>> {
     let (mut all, mut open) = (BTreeMap::new(), vec![root.to_owned()]);
     while let Some(folder) = open.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
+            if left_out(&path) {
+                continue;
+            }
             if path.is_dir() {
                 open.push(path);
             } else {
@@ -1858,7 +1877,7 @@ async fn real_sessions() {
     let old = spawned["sessionId"].as_str().unwrap();
     idle(old).await;
     std::fs::write(world.there.project.join("a.txt"), "changed there\n").unwrap();
-    let before = everything(&world.there.project);
+    let before = everything_at_rest(&world.there.project);
     let begun = json!({"sessionId": old, "from": "box"});
     let begun = world.call("sessions.move", begun).await.unwrap();
     let id = begun["moveId"].as_str().unwrap();
@@ -1872,7 +1891,7 @@ async fn real_sessions() {
     assert_eq!(copied, "changed there\n");
     // Its last turn, for the notes, is all that is new: a checkpoint, which
     // the hub keeps in git's folder for every turn.
-    let after = everything(&world.there.project);
+    let after = everything_at_rest(&world.there.project);
     let new_files: Vec<_> = after
         .keys()
         .filter(|path| !before.contains_key(*path))
@@ -1880,6 +1899,7 @@ async fn real_sessions() {
     let changed: Vec<_> = before
         .iter()
         .filter(|(path, was)| after.get(*path) != Some(was))
+        .map(|(path, _)| path)
         .collect();
     assert!(changed.is_empty(), "{changed:?}");
     let checkpoint = |path: &&&PathBuf| path.starts_with(world.there.project.join(".git"));
