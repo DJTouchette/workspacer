@@ -91,15 +91,16 @@ export async function look(w) {
 }
 
 /** Whether the server refused a push because it has commits this branch lacks,
- *  and not for a rule of its own: git says "rejected" of both. */
-const behind = (text) => /non-fast-forward|fetch first/i.test(text);
+ *  and not for a rule of its own: git says "rejected" of both, and a branch or
+ *  a hook can be named anything. */
+const behind = (text) => /^\s*! \[rejected\].*\((non-fast-forward|fetch first)\)\s*$/im.test(text);
 const BOTH_MOVED = 'This branch and its upstream have both moved';
 /** Git's words without its advice for a terminal. The hub puts a summary
  *  before them, which takes every "rejected" for the server being ahead. */
 function plain(text) {
   if (text.startsWith(BOTH_MOVED)) return `${BOTH_MOVED}, so nothing was pulled.`;
   text = text.replace(/^Push was rejected because the remote has changes[^\n]*\n\n(?=\S)/, '');
-  const kept = text.split('\n').filter((line) => !/^\s*(remote:\s*)?hint:/i.test(line)).join('\n').trim();
+  const kept = text.split('\n').filter((line) => !/^\s*hint:/i.test(line)).join('\n').trim();
   return kept || text;
 }
 
@@ -182,7 +183,11 @@ export function push(w) {
       if (sendUnknown(e) || !behind(errText(e))) throw e;
       // What it has is counted at once, not when it is next asked.
       if (can('git.fetch', w.s)) await fetchOf(w, true).catch(() => {});
-      w.said = ['error', 'Nothing was pushed: the server has commits this branch does not have.'];
+      const now = await readStatus(w.s).catch(() => null);
+      // A branch that tracks none, or another, is not counted against what
+      // refused it: then nothing else says what to do.
+      const counted = now && now.ahead > 0 && now.behind > 0;
+      w.said = ['error', `Nothing was pushed: the server has commits this branch does not have.${counted ? '' : ' Rebase or merge on your computer, or ask the agent to.'}`];
       return false;
     }
     w.said = ['success', r && r.tracking ? `Pushed. Now tracking ${r.tracking}.` : 'Pushed.'];
