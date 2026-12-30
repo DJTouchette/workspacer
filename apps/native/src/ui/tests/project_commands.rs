@@ -22,6 +22,7 @@ fn view(selected: &str, folders: [&str; 2], runs: &[&SavedRun]) -> View {
         view.sessions.terminals.insert(
             run.key().as_str().into(),
             Terminal {
+                replaced: false,
                 agent: run.key(),
                 cwd: run.cwd.clone(),
                 shell: Some("s1".into()),

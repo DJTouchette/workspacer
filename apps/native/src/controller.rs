@@ -668,6 +668,7 @@ impl ControllerLoop {
                 _ = maintenance.tick() => {
                     let _timer = crate::shell::perf::MAINTAIN.time();
                     self.resync_missed().await;
+                    self.retry_terminals_away().await;
                     self.maintain()
                 }
             }
@@ -1565,11 +1566,15 @@ impl ControllerLoop {
                 if topic == events::HUB_PEER_CONNECTED || topic == events::HUB_PEER_DISCONNECTED {
                     if hub.as_deref().is_none_or(str::is_empty) {
                         self.peer_event(&topic, &data);
-                        if topic == events::HUB_PEER_CONNECTED
-                            && let Some(host) = data["peer"].as_str()
-                        {
-                            let resync = data["resync"] == true;
-                            self.reattach_terminals_on(host, resync).await;
+                        if let Some(host) = data["peer"].as_str() {
+                            if topic == events::HUB_PEER_CONNECTED {
+                                let resync = data["resync"] == true;
+                                self.reattach_terminals_on(host, resync).await;
+                                self.rewatch_browsers_on(host, resync);
+                            } else {
+                                self.terminals_away_on(host);
+                                self.browsers_away_on(host);
+                            }
                         }
                     }
                     return;

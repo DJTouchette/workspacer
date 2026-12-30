@@ -739,6 +739,47 @@ fn a_linked_machines_terminal_opens_in_the_sessions_folder_there(cx: &mut TestAp
     assert!(visual.debug_bounds("terminal-machine").is_some());
 }
 
+/// It says when its machine is gone, and when the shell shown is not the one
+/// that was there.
+#[gpui::test]
+fn a_linked_machines_terminal_says_what_became_of_it(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.toggle_terminal(window, cx));
+    });
+    let _ = effects(&mut commands);
+    let mut says = |status, error: Option<&str>, replaced| {
+        let mut view = linked(REMOTE, status != Status::Away);
+        let terminal = Terminal {
+            agent: REMOTE.into(),
+            shell: Some("hub:studio/t1".into()),
+            status,
+            error: error.map(str::to_owned),
+            replaced,
+            ..Default::default()
+        };
+        view.sessions.terminals.insert(REMOTE.into(), terminal);
+        show(&workspace, &mut visual, view);
+        refresh(&mut visual);
+        let said = visual.debug_bounds("terminal-error").is_some();
+        let restart = visual.debug_bounds("terminal-restart").unwrap().center();
+        visual.simulate_click(restart, gpui::Modifiers::default());
+        let sent = effects(&mut commands);
+        let restarted = sent.iter().any(|c| {
+            use wks_native::sessions::terminal::Command as T;
+            matches!(c, Command::Terminal(T::Restart { .. }))
+        });
+        (said, restarted)
+    };
+    assert_eq!(says(Status::Live, None, false), (false, true));
+    // A new one could not be started there now, and this one would be lost.
+    let gone = says(Status::Away, Some("studio is not connected."), false);
+    assert_eq!(gone, (true, false));
+    assert_eq!(says(Status::Live, None, true), (true, true));
+}
+
 /// Both machines have the repository at the same path: neither's status,
 /// files or pull requests pass for the other's.
 #[gpui::test]

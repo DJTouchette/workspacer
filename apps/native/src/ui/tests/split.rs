@@ -1318,6 +1318,7 @@ fn the_keys_between_chats_leave_a_terminal(cx: &mut TestAppContext) {
         .update(|win, cx| window.update(cx, |this, cx| this.show_terminal(win, cx)));
     let mut live = four("a");
     let shell = Terminal {
+        replaced: false,
         agent: "a".into(),
         cwd: "/work/a".into(),
         shell: Some("shell-a".into()),

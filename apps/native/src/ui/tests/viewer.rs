@@ -2201,6 +2201,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
                 view.sessions.terminals.insert(
                     agent.as_str().into(),
                     Terminal {
+                        replaced: false,
                         agent: agent.clone(),
                         cwd: format!("/work/{agent}"),
                         shell: Some(shell.clone()),

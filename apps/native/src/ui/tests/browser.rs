@@ -895,6 +895,56 @@ fn what_is_missing_is_said(cx: &mut TestAppContext) {
     assert!(pane.on_screen("browser-disconnected"));
 }
 
+/// The page of a linked machine: it stands still while that machine is gone,
+/// and is taken off the screen when it may not be seen here any more.
+#[gpui::test]
+fn a_linked_page_does_not_look_alive_when_it_cannot_be_used(cx: &mut TestAppContext) {
+    const THERE: &str = "hub:studio/a";
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].id = THERE.into();
+    view.sessions.selected = Some(THERE.into());
+    let mut pane = Pane::with(cx, view);
+    let link = |pane: &mut Pane, connected| {
+        let link = wks_native::topology::federation::Link {
+            connected,
+            ..Default::default()
+        };
+        let links = &mut pane.view.topology.peers.links;
+        links.insert("studio".into(), link);
+        pane.say(|_| ());
+    };
+    link(&mut pane, true);
+    pane.browser(open(THERE));
+    pane.toggle();
+    pane.show_frame(THERE, 1);
+    assert!(!pane.on_screen("browser-notice"));
+    pane.click("browser-new-tab");
+    let navigates = |sent: Vec<B>| sent.iter().any(|c| matches!(c, B::Navigate { .. }));
+    assert!(navigates(pane.sent()));
+
+    link(&mut pane, false);
+    assert!(pane.on_screen("browser-notice"));
+    pane.click("browser-new-tab");
+    pane.click("browser-page");
+    pane.visual.simulate_input("x");
+    assert!(!navigates(pane.sent()) && pane.input(THERE).is_empty());
+
+    link(&mut pane, true);
+    assert!(!pane.on_screen("browser-notice"));
+    pane.say(|b| {
+        b.browsers.remove(THERE);
+        b.refused.insert(THERE.into(), "From studio: no".into());
+    });
+    assert!(pane.on_screen("browser-error"));
+    // One that was still on its way does not bring the page back.
+    pane.show_frame(THERE, 2);
+    assert!(pane.on_screen("browser-error"));
+    pane.say(|b| b.refused.clear());
+    pane.browser(open(THERE));
+    pane.show_frame(THERE, 3);
+    assert!(!pane.on_screen("browser-error") && !pane.on_screen("browser-loading"));
+}
+
 #[gpui::test]
 fn it_pops_out_and_comes_back(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);
