@@ -375,7 +375,10 @@ impl Workspace {
         if let Err(error) = self
             .controller
             .command(Command::Request(ContextRequest::Sessions(
-                SessionsRequest::EndSession { session: id.into() },
+                SessionsRequest::EndSession {
+                    session: id.into(),
+                    processes: false,
+                },
             )))
         {
             self.extras.notice = format!("Could not end the session's agent: {error}");

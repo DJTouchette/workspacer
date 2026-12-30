@@ -386,7 +386,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_from_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_from_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         if self.raise_chat_window(id.as_str(), cx) {
             return;
         }

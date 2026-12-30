@@ -25,7 +25,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
     // no select, no act on the selected session.
     let sent = archive_effects(&mut commands);
     assert!(
-        matches!(&sent[..], [Command::Request(ContextRequest::Sessions(wks_native::requests::SessionsRequest::EndSession { session }))] if session == "b"),
+        matches!(&sent[..], [Command::Request(ContextRequest::Sessions(wks_native::requests::SessionsRequest::EndSession { session, .. }))] if session == "b"),
         "unexpected effects: {}",
         sent.len()
     );
@@ -125,7 +125,7 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
     let sent = archive_effects(&mut commands);
     assert!(
         matches!(&sent[..], [
-            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session: ended })),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session: ended, .. })),
             Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true })),
         ] if ended == "b" && session == "b"),
         "unexpected effects: {}",
@@ -267,7 +267,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
         )
     });
     assert!(
-        matches!(&ends[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session }))] if session == "a")
+        matches!(&ends[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session, .. }))] if session == "a")
     );
     assert!(
         matches!(&writes[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: false }))] if session == "a")
@@ -448,7 +448,7 @@ fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
     assert!(
         sent.iter().any(
             |c| matches!(c, Command::Request(wks_native::requests::ContextRequest::Sessions(
-            wks_native::requests::SessionsRequest::EndSession { session })) if session == "b")
+            wks_native::requests::SessionsRequest::EndSession { session, .. })) if session == "b")
         ),
         "ended once the offer lapsed"
     );

@@ -438,6 +438,9 @@ pub struct Catalog {
     peer_queues: BTreeMap<String, Vec<Value>>,
     limits: Value,
     queue_seq: u64,
+    /// Since when this machine is overloaded, and its agents' use.
+    overloaded: Option<i64>,
+    pub heaviest: Vec<Value>,
     /// Saved project links (`projectLinks.set`), as `project-links.json`.
     links: Vec<Value>,
     tickets: super::tickets::Tickets,
@@ -506,6 +509,8 @@ impl Catalog {
             limits: json!({"maxShell": 2, "maxCpuUsage": 90, "maxCpuPressure": 60,
                 "maxMemoryPressure": 25, "minAvailableMemoryMb": 1024, "minFreeDiskMb": 2048}),
             queue_seq: 0,
+            overloaded: None,
+            heaviest: Vec::new(),
             tickets: Default::default(),
             links: vec![json!({"localPath": NATIVE, "peer": PEER_MAC,
                 "peerPath": MAC_NATIVE, "createdAt": now - 3 * DAY})],
@@ -557,6 +562,22 @@ impl Catalog {
         Some(result.unwrap_or_else(|error| json!({"ok": false, "error": error})))
     }
 
+    /// This machine is short of CPU and memory from now on.
+    pub fn overload(&mut self, now: i64) {
+        self.overloaded = Some(now - 95_000);
+        self.heaviest = vec![
+            json!({"sessionId": "demo-0000", "cpuPct": 61.5, "memoryMb": 9_400, "processes": 19,
+                "programs": [{"name": "rustc", "count": 11, "cpuPct": 57.0, "memoryMb": 7_900},
+                    {"name": "cargo", "count": 1, "cpuPct": 2.1, "memoryMb": 310},
+                    {"name": "claude", "count": 1, "cpuPct": 1.4, "memoryMb": 520}]}),
+            json!({"sessionId": "demo-0001", "cpuPct": 22.0, "memoryMb": 3_100, "processes": 9,
+                "programs": [{"name": "node", "count": 6, "cpuPct": 20.5, "memoryMb": 2_300},
+                    {"name": "codex", "count": 1, "cpuPct": 0.9, "memoryMb": 410}]}),
+            json!({"sessionId": "demo-0002", "cpuPct": 0.4, "memoryMb": 480, "processes": 2,
+                "programs": [{"name": "claude", "count": 1, "cpuPct": 0.4, "memoryMb": 460}]}),
+        ];
+    }
+
     // ---- host work queue -------------------------------------------------
 
     /// A sample: this workstation has room; the GPU box is flat out and
@@ -604,6 +625,21 @@ impl Catalog {
                 "gate": {"open": machine.holding.is_empty(), "reasons": machine.holding},
             },
         });
+        if let Some(since) = self.overloaded.filter(|_| host == LOCAL_HUB) {
+            sample["cpu"]["usagePct"] = json!(98.7);
+            sample["cpu"]["usageAvgPct"] = json!(96.8);
+            sample["memory"]["availableMb"] = json!(1_100);
+            sample["overload"] = json!({"since": since, "causes": ["cpu", "memory"]});
+            let sum = |key: &str| -> f64 {
+                self.heaviest
+                    .iter()
+                    .filter_map(|agent| agent[key].as_f64())
+                    .sum()
+            };
+            sample["sessions"]["uses"] =
+                json!({"cpuPct": sum("cpuPct"), "memoryMb": sum("memoryMb")});
+            sample["sessions"]["heaviest"] = json!(self.heaviest);
+        }
         if history {
             sample["history"] = json!({"everyMs": 5_000, "cpuPct": machine.cpu,
                 "memoryPct": machine.memory});

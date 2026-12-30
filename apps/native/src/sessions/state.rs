@@ -60,6 +60,9 @@ pub struct SessionsState {
     archive: Option<Arc<ArchiveSet>>,
     /// Last 128 completed archive/restore requests.
     pub archive_receipts: VecDeque<ArchiveReceipt>,
+    /// The last 64 ends that settled, in the order they did: several can be
+    /// in flight, and `end` holds one.
+    pub end_receipts: VecDeque<EndReceipt>,
     /// The hub's shared open-session set (`sessionOpen.get`, newest version
     /// seen). `None` until a read succeeds, and for hubs that predate it
     /// (then nothing reads as Paused).
@@ -276,6 +279,18 @@ impl SessionsState {
             .iter()
             .filter(|pending| !pending.unconfirmed)
             .count()
+    }
+
+    /// An end of `session` settled, or was refused without being sent.
+    pub fn note_end(&mut self, number: u64, session: &str, error: Option<&str>) {
+        self.end_receipts.push_back(EndReceipt {
+            number,
+            session: session.to_owned(),
+            error: error.map(str::to_owned),
+        });
+        if self.end_receipts.len() > 64 {
+            self.end_receipts.pop_front();
+        }
     }
 
     /// Record a settled action: the newest receipt, kept among the recent.
@@ -675,6 +690,14 @@ pub const MAX_UNCONFIRMED: usize = 8;
 pub struct TriageReceipt {
     pub number: u64,
     pub change: crate::sessions::requests::TriageChange,
+    pub error: Option<String>,
+}
+
+/// A settled `sessions.signal` that ended a session, or could not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndReceipt {
+    pub number: u64,
+    pub session: String,
     pub error: Option<String>,
 }
 

@@ -101,7 +101,7 @@ pub(crate) fn session_write(request: &ContextRequest) -> Option<&str> {
     match request {
         ContextRequest::Sessions(
             SessionsRequest::ForgetSession { session }
-            | SessionsRequest::EndSession { session }
+            | SessionsRequest::EndSession { session, .. }
             | SessionsRequest::RewindFiles { session, .. }
             | SessionsRequest::RestoreCheckpoint { session, .. }
             | SessionsRequest::TaskStop { session, .. },
@@ -1149,6 +1149,7 @@ impl ControllerLoop {
         {
             self.action_number += 1;
             let number = self.action_number;
+            self.note_refused_end(&request, &notice);
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.finish(number, request, &Value::Null, Some(notice));
             }
@@ -1369,6 +1370,8 @@ impl ControllerLoop {
         }
         self.view.shell.connected = false;
         self.view.shell.ui_requests.clear();
+        // The next connection may be to another hub.
+        self.view.topology.overloaded = None;
         const LOST: &str = "Connection lost. Check the result before retrying.";
         for key in View::slot_keys() {
             if let Some(slot) = self.view.slot_mut(key) {
@@ -1499,8 +1502,16 @@ impl ControllerLoop {
                 hub,
             } => {
                 // Host and queue events, this hub's and forwarded peers', only
-                // feed the Hosts view; they own nothing locally.
+                // feed the Hosts view and the overload warning; they own
+                // nothing locally.
                 if crate::topology::hosts::Live::handles(&topic) {
+                    if self
+                        .view
+                        .topology
+                        .note_overload(&topic, hub.as_deref(), &data)
+                    {
+                        self.dirty = true;
+                    }
                     if self.hosts_watch
                         && self
                             .view
@@ -1889,6 +1900,9 @@ impl ControllerLoop {
         if self.beside.is_some() {
             topics.remove(events::JOBS_CHANGED);
         } else {
+            if self.view.may_call(methods::HOSTS_RESOURCES) {
+                topics.insert(events::HOSTS_RESOURCES.into());
+            }
             topics.extend(
                 crate::shell::ui_requests::TOPICS
                     .iter()
