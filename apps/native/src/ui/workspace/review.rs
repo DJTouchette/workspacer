@@ -668,12 +668,7 @@ impl Workspace {
         }
     }
 
-    fn show_changes(
-        &mut self,
-        root: &str,
-        changes: Arc<Vec<Change>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_changes(&mut self, root: &str, changes: Arc<Vec<Change>>, cx: &mut Context<Self>) {
         self.sync_pr_proposal(cx);
         self.check_changed_comments();
         let keep = self
