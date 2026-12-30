@@ -221,6 +221,7 @@
     "sidebar.settings",
     "terminals.create",
     "terminals.open",
+    "terminals.run",
     "terminals.shells",
     "ui.asset",
     "usage.report",
