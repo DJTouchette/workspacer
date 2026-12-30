@@ -1,0 +1,37 @@
+name: Cut release
+
+# The button that starts a release without a terminal: Actions, Cut release,
+# Run workflow, on main. It tags main's newest commit with the version in
+# VERSION and starts release.yml on that tag, which builds a DRAFT release.
+# scripts/cut-release.py refuses unless the notes are in place and the commit's
+# checks are green. Publishing the draft stays a separate step by hand
+# (CONTRIBUTING.md, "Cutting a release").
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag
+      actions: write # read the checks, start release.yml
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check main, tag it and start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          python3 scripts/cut-release.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --default-branch "$DEFAULT_BRANCH" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

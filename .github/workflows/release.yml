@@ -13,6 +13,10 @@ name: release
 #
 # The release version is the root VERSION file (scripts/check-version.mjs).
 #
+# A version tag gets here in two ways: pushed by a person, or made by
+# cut-release.yml, which then starts this workflow on it (a tag made with a
+# workflow's own token starts no push run).
+#
 # Publishing a stable release (the human step after a tag build's draft)
 # fires the `release` event, which runs only the `aur` job: it updates the
 # AUR package from the now-public Linux archives. Nothing else runs then.

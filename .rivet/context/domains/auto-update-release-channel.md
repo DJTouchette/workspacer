@@ -193,6 +193,15 @@ defers the nightly unless a manual dispatch sets both `nightly=true` and
 `migration_preview=true`, which `scripts/check-nightly-preview.py` allows only
 on the default branch with a successful `ci.yml` push run for that exact SHA.
 
+`cut-release.yml` is the web button for a stable release (manual, `main` only).
+`scripts/cut-release.py` checks the notes, that the tag and release are new and
+that the newest `ci` and `native-client` runs on that exact commit passed, then
+creates the tag and dispatches `release.yml` with the tag as its ref: a tag
+created with `GITHUB_TOKEN` starts no `push` run. `github.event_name` is then
+`workflow_dispatch`, so tag conditions must test `github.ref`, never the event.
+`native-client` runs on `CHANGELOG.md` pushes so that the commit that prepares a
+release, usually text only, has a run to check.
+
 Jobs and what they publish:
 
 - `build` (Windows x64, macOS arm64, Linux x64): the web client, the Rust
