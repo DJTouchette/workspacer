@@ -3,6 +3,7 @@
 //! in-daemon spawns, teardown and the ghost sweep.
 
 use super::*;
+use crate::session::state::{TurnEnd, TurnOutcome};
 
 impl SessionStore {
     /// Mark a session id as a keep-warm ping so its Claude Code hooks are
@@ -211,13 +212,13 @@ impl SessionStore {
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.created_at) {
                     st.started_at = t;
                 }
-                // Not on record itself. Its last turn's end is what it was,
-                // or else its last sign of life: a later resume moves neither.
+                // A row from before it was recorded: its last turn's end, or
+                // the last sign of life of a session that was used.
+                let used = s.user_prompt_count > 0 || s.conversation_on_record;
                 st.surfaced_at = s
-                    .last_turn
-                    .as_ref()
-                    .map(|turn| turn.at)
-                    .or(Some(s.last_event_at.saturating_mul(1000)))
+                    .surfaced_at
+                    .or(s.last_turn.as_ref().map(|turn| turn.at))
+                    .or(used.then(|| s.last_event_at.saturating_mul(1000)))
                     .filter(|at| *at > 0);
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.last_event_at) {
                     st.updated_at = t;
@@ -397,24 +398,63 @@ impl SessionStore {
         });
     }
 
-    /// A reattached session's past was replayed, which dates its last turn's
-    /// end now. Where that is the end already on `recorded`, put it back: the
-    /// time it had tells what was decided about it since from what was not.
-    pub(crate) fn keep_turn_end(&self, session_id: &str, recorded: crate::session::state::TurnEnd) {
+    /// The session's past is about to be read back through the live paths.
+    /// Until the answer is dropped, nothing in it counts as happening now.
+    /// `reattached`: its process ran on while the engine was down.
+    pub(crate) fn replaying(&self, session_id: &str, reattached: bool) -> Replay {
+        let recorded = self.states.get_mut(session_id).and_then(|mut entry| {
+            entry.replaying = true;
+            entry.last_turn.clone()
+        });
+        Replay {
+            store: self.clone(),
+            session_id: session_id.to_owned(),
+            recorded,
+            reattached,
+        }
+    }
+
+    /// The replay is over, and dated its last turn's end now. Where that is
+    /// the end already on `recorded`, put it back: the time it had tells what
+    /// was decided about it since from what was not. Another end happened
+    /// while nobody watched, which is news.
+    fn replayed(&self, session_id: &str, recorded: Option<TurnEnd>, reattached: bool) {
         let state = {
             let Some(mut entry) = self.states.get_mut(session_id) else {
                 return;
             };
-            let same = entry.last_turn.as_ref().is_some_and(|now| {
-                now.outcome == recorded.outcome
-                    && now.reason == recorded.reason
-                    && (now.reply.is_none() || now.reply == recorded.reply)
-            });
-            if !same || entry.last_turn.as_ref() == Some(&recorded) {
+            entry.replaying = false;
+            let works = crate::session::checkpoints::is_working(entry.mode);
+            let ran = recorded
+                .as_ref()
+                .is_some_and(|turn| turn.outcome == TurnOutcome::Interrupted);
+            if works {
+                entry.turn_continues = false;
+            } else if reattached {
+                entry.turn_continues = ran;
+            }
+            let before = (entry.surfaced_at, entry.last_turn.clone());
+            let now = crate::session::prompt_cache::now_ms();
+            match (recorded, entry.last_turn.clone()) {
+                (Some(recorded), Some(ended)) => {
+                    let same = ended.outcome == recorded.outcome
+                        && ended.reason == recorded.reason
+                        && (ended.reply.is_none() || ended.reply == recorded.reply);
+                    if same {
+                        entry.last_turn = Some(recorded);
+                    } else {
+                        entry.surfaced_at = Some(ended.at);
+                    }
+                }
+                (Some(_), None) if works && !ran => entry.surfaced_at = Some(now),
+                (_, ended) if entry.surfaced_at.is_none() => {
+                    entry.surfaced_at = ended.map(|turn| turn.at).or(works.then_some(now));
+                }
+                _ => {}
+            }
+            if before == (entry.surfaced_at, entry.last_turn.clone()) {
                 return;
             }
-            entry.surfaced_at = Some(recorded.at);
-            entry.last_turn = Some(recorded);
             entry.clone()
         };
         // The replay may have put its own time on record.
@@ -994,5 +1034,21 @@ impl SessionStore {
                 first_prompt: None,
             },
         );
+    }
+}
+
+/// A session's past is being replayed; see [`SessionStore::replaying`].
+pub(crate) struct Replay {
+    store: SessionStore,
+    session_id: String,
+    recorded: Option<TurnEnd>,
+    reattached: bool,
+}
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        let recorded = self.recorded.take();
+        self.store
+            .replayed(&self.session_id, recorded, self.reattached);
     }
 }

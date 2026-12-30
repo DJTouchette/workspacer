@@ -1155,6 +1155,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
         let (status, body) = request(
@@ -1217,6 +1218,7 @@ mod tests {
                 provider: None,
                 transport: Some("stream".into()),
                 conversation_on_record: false,
+                surfaced_at: None,
                 last_turn: None,
             }
         };
@@ -1272,6 +1274,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
     }
@@ -1533,6 +1536,7 @@ mod tests {
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
         let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
@@ -1573,6 +1577,7 @@ mod tests {
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
         let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;

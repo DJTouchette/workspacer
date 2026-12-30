@@ -49,6 +49,7 @@ impl SessionStore {
                 // it. (No `mcp_ask` shim is registered for a PTY session, so
                 // this park has never had a rival; going through the funnel is
                 // what keeps that true rather than merely observed.)
+                let before = state.mode;
                 state.park_pending(
                     SessionMode::Approval,
                     Pending::Approval {
@@ -57,6 +58,7 @@ impl SessionStore {
                         raw,
                     },
                 );
+                state.note_rest(before);
                 Some(state.clone())
             } else {
                 None

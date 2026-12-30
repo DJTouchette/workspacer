@@ -607,6 +607,7 @@ mod tests {
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
 

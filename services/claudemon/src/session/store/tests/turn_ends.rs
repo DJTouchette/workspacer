@@ -316,13 +316,16 @@ fn a_replay_keeps_when_the_recorded_turn_ended() {
     }
     let mut recorded = store.get("r").unwrap().last_turn.unwrap();
     recorded.at -= 3_600_000;
+    store.states.get_mut("r").unwrap().last_turn = Some(recorded.clone());
+    let replay = store.replaying("r", true);
     store.restore_hook_state("r", &hooks("API Error: 529"));
     assert_ne!(store.get("r").unwrap().last_turn.unwrap().at, recorded.at);
-    store.keep_turn_end("r", recorded.clone());
+    drop(replay);
     assert_eq!(store.get("r").unwrap().last_turn, Some(recorded.clone()));
     // One that ended otherwise since is news.
+    let replay = store.replaying("r", true);
     store.restore_hook_state("r", &hooks("API Error: 500"));
-    store.keep_turn_end("r", recorded.clone());
+    drop(replay);
     assert_ne!(store.get("r").unwrap().last_turn, Some(recorded));
 }
 
@@ -378,4 +381,170 @@ fn a_session_surfaces_on_events_and_not_on_output() {
         PendingWrite::Resolve(PendingOwner::Primary),
     );
     assert!(!moved(&agent), "an idle session ended");
+}
+
+fn settle(agent: &Agent) {
+    agent.store.states.get_mut("a").unwrap().surfaced_at = Some(1);
+}
+
+fn surfaced(agent: &Agent) -> Option<i64> {
+    agent.store.get("a").unwrap().surfaced_at
+}
+
+fn turn(outcome: TurnOutcome) -> Option<TurnEnd> {
+    Some(TurnEnd {
+        outcome,
+        reason: None,
+        reply: None,
+        at: 1,
+    })
+}
+
+/// Reading a session's past back moves it nowhere, unless it holds an end
+/// that is not on record.
+#[test]
+fn a_replayed_past_surfaces_nothing() {
+    let on_record = |outcome| {
+        let agent = Agent::working();
+        {
+            let mut row = agent.store.states.get_mut("a").unwrap();
+            row.mode = SessionMode::Input;
+            row.last_turn = turn(outcome);
+        }
+        settle(&agent);
+        agent
+    };
+
+    // It still runs its turn.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    let replay = agent.store.replaying("a", true);
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![text("One"), AgentUpdate::Idle]);
+    agent.says(vec![AgentUpdate::Busy]);
+    drop(replay);
+    assert_eq!(surfaced(&agent), Some(1), "still running");
+    agent.says(vec![AgentUpdate::Idle]);
+    assert_ne!(surfaced(&agent), Some(1), "live again");
+
+    // At rest, as it was.
+    let mut agent = on_record(TurnOutcome::Finished);
+    let replay = agent.store.replaying("a", false);
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![AgentUpdate::Idle]);
+    drop(replay);
+    assert_eq!(surfaced(&agent), Some(1), "the end on record");
+    assert_eq!(agent.store.get("a").unwrap().last_turn.unwrap().at, 1);
+
+    // The turn it ran ended while no engine watched.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    let replay = agent.store.replaying("a", true);
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![AgentUpdate::Idle]);
+    drop(replay);
+    assert_ne!(surfaced(&agent), Some(1), "it ended meanwhile");
+
+    // A driver with nothing to replay only learns later that it still runs.
+    let mut agent = on_record(TurnOutcome::Interrupted);
+    drop(agent.store.replaying("a", true));
+    agent.mode = SessionMode::Input;
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_eq!(surfaced(&agent), Some(1), "the same turn");
+    agent.says(vec![AgentUpdate::Idle]);
+    settle(&agent);
+    agent.says(vec![AgentUpdate::Busy]);
+    assert_ne!(surfaced(&agent), Some(1), "the next one");
+}
+
+/// Every request surfaces the session once: the next in the queue is news,
+/// one that comes back from behind another is not.
+#[test]
+fn each_card_surfaces_once() {
+    let agent = Agent::working();
+    let park = |owner, id: &str| {
+        let raw = json!({"pending_id": id});
+        let card = Pending::Approval {
+            tool: None,
+            summary: None,
+            raw,
+        };
+        agent
+            .store
+            .set_managed_mode("a", SessionMode::Approval, PendingWrite::Park(owner, card));
+    };
+    settle(&agent);
+    park(PendingOwner::Primary, "one");
+    assert_ne!(surfaced(&agent), Some(1));
+    settle(&agent);
+    park(PendingOwner::Primary, "one");
+    assert_eq!(surfaced(&agent), Some(1), "said again");
+    park(PendingOwner::Primary, "two");
+    assert_ne!(surfaced(&agent), Some(1), "the next in the queue");
+    settle(&agent);
+    park(PendingOwner::Ask, "three");
+    assert_ne!(surfaced(&agent), Some(1), "another feed's");
+    settle(&agent);
+    agent.store.set_managed_mode(
+        "a",
+        SessionMode::Responding,
+        PendingWrite::Resolve(PendingOwner::Ask),
+    );
+    assert_eq!(
+        agent
+            .store
+            .get("a")
+            .unwrap()
+            .pending()
+            .unwrap()
+            .pending_id(),
+        Some("two")
+    );
+    assert_eq!(surfaced(&agent), Some(1), "back from behind it");
+}
+
+#[test]
+fn a_gated_tool_surfaces_the_session() {
+    let agent = Agent::working();
+    settle(&agent);
+    let _rx = agent
+        .store
+        .park_decision("a", Some("Bash".into()), json!({"tool_input": {}}));
+    assert_ne!(surfaced(&agent), Some(1));
+}
+
+/// A message to a running turn is published by itself: its mode says nothing
+/// new, so nothing else would.
+#[test]
+fn a_message_mid_turn_is_published() {
+    let agent = Agent::working();
+    settle(&agent);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    agent.store.register_managed_input("a", tx);
+    let mut updates = agent.store.subscribe();
+    agent.store.submit_message("a", "And this".into());
+    let row = updates.try_recv().unwrap().state;
+    assert_ne!(row.surfaced_at, Some(1));
+}
+
+#[test]
+fn compacting_mid_turn_surfaces_nothing() {
+    let mut row = SessionState::new("a".into(), None);
+    let mut fire = |name: &str, payload: serde_json::Value| {
+        row.surfaced_at = Some(1);
+        row.apply(&HookEvent {
+            event: name.into(),
+            session_id: "a".into(),
+            cwd: None,
+            payload: payload.as_object().unwrap().clone(),
+            timestamp: None,
+        });
+        row.surfaced_at != Some(1)
+    };
+    assert!(fire("UserPromptSubmit", json!({})));
+    assert!(!fire("PreCompact", json!({"trigger": "auto"})));
+    assert!(!fire("SessionStart", json!({"source": "compact"})));
+    assert!(!fire("PreToolUse", json!({"tool_name": "Bash"})));
+    assert!(fire("Stop", json!({})), "its end");
 }

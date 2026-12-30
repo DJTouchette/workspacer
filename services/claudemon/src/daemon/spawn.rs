@@ -2164,6 +2164,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            surfaced_at: None,
             last_turn: None,
         }]);
         let plan = resolve_fork(&store, &conv, &fork_payload("claude", Some("u2")))

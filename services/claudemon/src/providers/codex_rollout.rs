@@ -1018,6 +1018,8 @@ async fn tail(
         return Ok(());
     }
 
+    // What the rollout already holds is the past.
+    let mut history = Some(store.replaying(session_id, false));
     let mut offset: u64 = 0;
     // Bytes of a trailing record caught mid-write (see `drain_complete_lines`).
     let mut carry: Vec<u8> = Vec::new();
@@ -1067,6 +1069,7 @@ async fn tail(
                 }
             }
         }
+        history.take();
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     Ok(())

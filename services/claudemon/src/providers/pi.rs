@@ -741,6 +741,8 @@ async fn tail_session_file(
     acc.additive();
     let mut offset: u64 = 0;
     let mut leftover = String::new();
+    // What the file already holds is the past.
+    let mut history = Some(store.replaying(session_id, false));
     loop {
         if store.get(session_id).is_none() {
             break;
@@ -786,6 +788,7 @@ async fn tail_session_file(
                 }
             }
         }
+        history.take();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
     Ok(())

@@ -742,10 +742,17 @@ rather than the mode change.
 
 `surfaced_at` / `surfacedAt` (epoch ms) is when something last happened on a
 Session that somebody follows: a message reached the agent, a turn began or
-ended, or a card opened. `SessionState::note_rest` and `note_message` are the
-only live writers. Order a list by this and not by `updated_at`, which moves
-with every bit of output and makes working rows swap places. It is not on
-record: `hydrate` rebuilds it from the last turn's end, else the last event.
+ended, or a card opened (the next in a queue is one too; the same card said
+again is not). `SessionState::note_rest` and `note_message` are the only live
+writers. Order a list by this and not by `updated_at`, which moves with every
+bit of output and makes working rows swap places. The `sessions.surfaced_at`
+column keeps it across a restart.
+
+- Anything that reads a session's past through the live paths (a reattach, a
+  tailer's first pass) must hold a `SessionStore::replaying` answer while it
+  does. Without one, every row jumps to the top after a restart.
+- `SessionStart` with `source: "compact"` arrives in the middle of a turn and
+  reads as its end; `apply` keeps it from surfacing the row.
 
 ## Silent and deaf agents
 

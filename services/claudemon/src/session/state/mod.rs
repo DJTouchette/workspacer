@@ -292,6 +292,17 @@ pub struct SessionState {
     /// first of them.
     #[serde(default)]
     pub surfaced_at: Option<i64>,
+    /// Its past is being replayed (`SessionStore::replaying`): nothing in it
+    /// happens now, so it moves [`Self::surfaced_at`] nowhere.
+    #[serde(skip)]
+    pub(crate) replaying: bool,
+    /// The turn seen to begin next has been running all along: the engine
+    /// restarted beneath it, or it compacted midway.
+    #[serde(skip)]
+    pub(crate) turn_continues: bool,
+    /// The card just parked is not the one that was up.
+    #[serde(skip)]
+    card_opened: bool,
     /// Since when the running turn has shown no sign of life (epoch ms): no
     /// output, and no command of its own running. `None` until that has
     /// lasted a few minutes; see `SessionStore::mark_quiet`.
@@ -463,6 +474,9 @@ impl SessionState {
             rested_at: None,
             last_turn: None,
             surfaced_at: None,
+            replaying: false,
+            turn_continues: false,
+            card_opened: false,
             quiet_since: None,
             interrupt_unanswered: None,
             turn: TurnFacts::default(),
@@ -555,6 +569,10 @@ impl SessionState {
                 true
             }
             PendingWrite::Park(owner, pending) => {
+                self.card_opened = !self
+                    .pending_card
+                    .as_ref()
+                    .is_some_and(|held| held.is_same_card(&pending));
                 if let (Some(held), Some(holder)) = (self.pending_card.take(), self.pending_owner) {
                     if holder != owner {
                         self.displaced_pending = Some((holder, held, self.mode));
@@ -854,21 +872,31 @@ impl SessionState {
         self.mode == SessionMode::Stopped && self.is_unused()
     }
 
+    /// Something happened now that somebody follows.
+    fn surface(&mut self, at: i64) {
+        if !self.replaying {
+            self.surfaced_at = Some(at);
+        }
+    }
+
     /// The mode was `before` and may have changed: note a turn's start or
     /// end, and a card that opened.
     pub(crate) fn note_rest(&mut self, before: SessionMode) {
+        if std::mem::take(&mut self.card_opened)
+            && matches!(self.mode, SessionMode::Approval | SessionMode::Question)
+        {
+            self.surface(now_ms());
+        }
         let worked = super::checkpoints::is_working(before);
         if !worked {
             if super::checkpoints::is_working(self.mode) {
                 self.last_turn = None;
                 self.turn = TurnFacts::default();
-                self.surfaced_at = Some(now_ms());
+                if self.replaying || !std::mem::take(&mut self.turn_continues) {
+                    self.surface(now_ms());
+                }
             }
             return;
-        }
-        if self.mode != before && matches!(self.mode, SessionMode::Approval | SessionMode::Question)
-        {
-            self.surfaced_at = Some(now_ms());
         }
         if !matches!(self.mode, SessionMode::Input | SessionMode::Stopped) {
             return;
@@ -876,7 +904,7 @@ impl SessionState {
         self.quiet_since = None;
         self.interrupt_unanswered = None;
         let now = now_ms();
-        self.surfaced_at = Some(now);
+        self.surface(now);
         if self.mode == SessionMode::Input {
             self.rested_at = Some(now);
         }
@@ -921,7 +949,8 @@ impl SessionState {
     /// one before it is over, even if the prompt came back only just now.
     pub(crate) fn note_message(&mut self) {
         self.provider_status.prompt_suggestion = None;
-        self.surfaced_at = Some(now_ms());
+        self.surface(now_ms());
+        self.turn_continues &= self.replaying;
         if self.mode == SessionMode::Input {
             self.previous_turn_ended_at = self.rested_at.take().or(self.previous_turn_ended_at);
         }
@@ -929,8 +958,18 @@ impl SessionState {
 
     pub fn apply(&mut self, event: &HookEvent) {
         let before = self.mode;
+        // Compacting restarts the CLI's session, in the middle of a turn if
+        // need be: nothing ended, and nothing new begins after it.
+        let compacted = event.event == "SessionStart"
+            && event.payload.get("source").and_then(Value::as_str) == Some("compact")
+            && super::checkpoints::is_working(before);
+        let surfaced = self.surfaced_at;
         self.apply_event(event);
         self.note_rest(before);
+        if compacted {
+            self.surfaced_at = surfaced;
+            self.turn_continues = true;
+        }
     }
 
     fn apply_event(&mut self, event: &HookEvent) {
