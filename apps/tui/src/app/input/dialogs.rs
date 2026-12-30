@@ -241,7 +241,10 @@ impl App {
             return;
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('t') {
+            if key.code == KeyCode::Char('u') {
+                form.cwd.clear();
+                form.completions.clear();
+            } else if key.code == KeyCode::Char('t') {
                 if self.bus.is_some() {
                     form.worktree = !form.worktree;
                 } else {
@@ -330,7 +333,8 @@ impl App {
         // it; the string that then goes to claudemon is normalized by the same
         // rule the brain and the desktop apply.
         let cwd = profiles::normalize_cwd(&profiles::expand_tilde(&form.cwd));
-        if cwd.is_empty() {
+        // An empty one normalizes to the home folder, which nobody typed.
+        if form.cwd.trim().is_empty() || cwd.is_empty() {
             self.set_toast("working directory required");
             return;
         }
