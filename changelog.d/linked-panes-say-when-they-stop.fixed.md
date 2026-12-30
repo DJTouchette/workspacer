@@ -1,1 +1,0 @@
-- The browser and terminal of a session on a linked machine say when that machine disconnects, instead of looking live while clicks and typing go nowhere. When the machine stops showing its browsers to this one, the page goes away with the reason; access given back shows the current page at once. A terminal that comes back with a new shell says that the old one ended.

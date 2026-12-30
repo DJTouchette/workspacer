@@ -1,1 +1,0 @@
-- In the terminal app, the new-agent form shows the end of a long folder path and Ctrl-U clears it, a branch without a commit is named as why a worktree could not be made, and a failed worktree setup says which command failed.
