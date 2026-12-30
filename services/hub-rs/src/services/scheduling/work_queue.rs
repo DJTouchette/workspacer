@@ -838,9 +838,10 @@ impl WorkQueue {
                     self.ask_loads();
                     let flipped = tokio::task::spawn_blocking(move || {
                         let sample = queue.monitor.sample();
-                        let ended = queue.loads.lock().unwrap().ended_pct(sample.cores);
-                        let overload = { queue.overload.lock().unwrap() }
-                            .note(&sample, ended.unwrap_or(0.0));
+                        let overload = {
+                            let loads = queue.loads.lock().unwrap();
+                            queue.overload.lock().unwrap().note(&sample, &loads)
+                        };
                         queue.gate_changed() | overload
                     }).await?;
                     if flipped {

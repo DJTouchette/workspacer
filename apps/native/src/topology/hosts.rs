@@ -209,6 +209,8 @@ pub struct Overload {
     pub since: i64,
     pub cpu: bool,
     pub memory: bool,
+    /// Memory is free again; the hub waits whether it stays so.
+    pub memory_eases: bool,
 }
 
 /// One agent and what it uses, its builds and everything else it started
@@ -308,8 +310,6 @@ pub struct Resources {
     pub agents_cpu_pct: Option<f64>,
     /// What agents that have ended still make up of the last minute's CPU use.
     pub ended_cpu_pct: Option<f64>,
-    /// The memory agents gave back by ending in the last minute.
-    pub ended_memory_mb: Option<f64>,
     pub agents_memory_mb: Option<f64>,
     /// The agents that use most, heaviest first. `None` when unknown.
     pub heaviest: Option<Vec<AgentUse>>,
@@ -327,10 +327,9 @@ pub struct Resources {
 struct Part {
     what: &'static str,
     agents: f64,
-    /// Agents that have ended: their part of the last minute's CPU use, or
-    /// the memory they gave back.
+    /// Agents that have ended: their part of the last minute's CPU use. Memory
+    /// is a figure of now.
     ended: f64,
-    /// What is or was in use, all of them included.
     all: f64,
 }
 
@@ -381,7 +380,6 @@ impl Resources {
             sessions_working: count(&sessions["working"]),
             agents_cpu_pct: num(&sessions["uses"]["cpuPct"]),
             ended_cpu_pct: num(&sessions["uses"]["endedCpuPct"]),
-            ended_memory_mb: num(&sessions["uses"]["endedMemoryMb"]),
             agents_memory_mb: num(&sessions["uses"]["memoryMb"]),
             heaviest: sessions["heaviest"]
                 .as_array()
@@ -393,6 +391,7 @@ impl Resources {
                     since,
                     cpu: has("cpu"),
                     memory: has("memory"),
+                    memory_eases: value["overload"]["memoryEases"] == true,
                 }
             }),
             shell_slots: count(&queue["shellSlots"]),
@@ -539,6 +538,9 @@ impl Resources {
         let Some(overload) = &self.overload else {
             return false;
         };
+        if !overload.cpu && overload.memory_eases {
+            return false;
+        }
         // The agents that run now are not most of it.
         if { self.parts() }.is_some_and(|parts| parts.iter().all(|p| p.agents < p.all / 2.)) {
             return false;
@@ -548,7 +550,7 @@ impl Resources {
         let small = |heavy: f64, all: Option<f64>| all.is_some_and(|all| heavy < all / 2.);
         self.heavy().next().is_none()
             || overload.cpu && small(cpu, self.agents_cpu_pct)
-            || overload.memory && small(memory, self.agents_memory_mb)
+            || overload.memory && !overload.memory_eases && small(memory, self.agents_memory_mb)
     }
 
     /// Memory as a share of the machine's.
@@ -566,6 +568,9 @@ impl Resources {
                 None => "CPU busy".into(),
             }),
             overload.memory.then(|| match self.memory_pct() {
+                Some(used) if overload.memory_eases => {
+                    format!("memory back to {} used", pct(Some(used)))
+                }
                 // The system can be short of it with some still free.
                 Some(used) if used < MEMORY_FULL => "memory under pressure".into(),
                 Some(used) => format!("memory {} used", pct(Some(used))),
@@ -579,8 +584,8 @@ impl Resources {
         .join(" · ")
     }
 
-    /// Who uses each thing the machine is short of. `None` when not all is
-    /// known.
+    /// Who uses each thing the machine is short of now. `None` when not all is
+    /// known, or it no longer is.
     fn parts(&self) -> Option<Vec<Part>> {
         let overload = self.overload.as_ref()?;
         self.heaviest.as_ref()?;
@@ -594,22 +599,24 @@ impl Resources {
                 all: self.cpu_avg_pct?,
             });
         }
-        if overload.memory {
-            let ended = self.of_memory(self.ended_memory_mb).unwrap_or(0.);
+        if overload.memory && !overload.memory_eases {
             parts.push(Part {
                 what: "memory",
                 agents: self.of_memory(self.agents_memory_mb)?,
-                ended,
-                // Unlike CPU use, this is of now: without them.
-                all: self.memory_pct()? + ended,
+                ended: 0.,
+                all: self.memory_pct()?,
             });
         }
         (!parts.is_empty()).then_some(parts)
     }
 
-    /// Said when most of what the machine is short of was used by agents that
-    /// are gone, as after a stop: the figures follow later.
-    pub fn ended_line(&self) -> Option<String> {
+    /// Said when what filled the machine is gone, as after a stop, and the
+    /// warning is only not over yet.
+    pub fn over_line(&self) -> Option<String> {
+        let overload = self.overload.as_ref()?;
+        if !overload.cpu && overload.memory_eases {
+            return Some("Memory is free again. This goes away once it stays that way.".into());
+        }
         let parts = self.parts()?;
         { parts.iter() }.all(|p| p.ended >= p.all / 2.).then(|| {
             "The agents that used most of it have ended. This goes away once use stays low.".into()
@@ -632,8 +639,8 @@ impl Resources {
                     "something else on this machine"
                 };
                 let agents = shares(&parts, |p| p.agents);
-                if parts.iter().any(|p| p.ended >= 1.) {
-                    let ended = shares(&parts, |p| p.ended);
+                if let Some(cpu) = parts.iter().find(|p| p.ended >= 1.) {
+                    let ended = shares(std::slice::from_ref(cpu), |p| p.ended);
                     return format!(
                         "Agents use {agents}, and ones that just ended used {ended}. The rest is {rest}."
                     );
@@ -2523,40 +2530,45 @@ mod tests {
 
     #[test]
     fn a_stopped_agent_is_not_something_else() {
-        // 32 GB, with one idle agent left. The CPU mean, the ended agent's
-        // part of it, the memory in use and what that agent gave back.
-        let after = |causes: &[&str], cpu: f64, ended: f64, memory: f64, freed: f64| {
+        // 32 GB, 10 of them in use, with one idle agent left. The CPU mean and
+        // the ended agent's part of it.
+        let after = |causes: &[&str], eases: bool, cpu: f64, ended: f64| {
             let machine = Resources::parse(&json!({
                 "cpu": {"usagePct": 11.0, "usageAvgPct": cpu},
-                "memory": {"totalMb": 32_000, "availableMb": 32_000. - memory},
-                "overload": {"since": 1, "causes": causes},
+                "memory": {"totalMb": 32_000, "availableMb": 22_400},
+                "overload": {"since": 1, "causes": causes, "memoryEases": eases},
                 "sessions": {"live": 1, "working": 0,
-                    "uses": {"cpuPct": 0.5, "memoryMb": 300,
-                             "endedCpuPct": ended, "endedMemoryMb": freed},
+                    "uses": {"cpuPct": 0.5, "memoryMb": 300, "endedCpuPct": ended},
                     "heaviest": [{"sessionId": "idle", "cpuPct": 0.5, "memoryMb": 300}]}}))
             .unwrap();
             assert!(machine.weighing().is_empty(), "the idle one is not it");
             assert_eq!(machine.together_line(), None);
-            (machine.ended_line(), machine.elsewhere_line())
-        };
-        let gone = |lines: (Option<String>, Option<String>)| lines.0.is_some() && lines.1.is_none();
-        assert!(gone(after(&["cpu"], 95., 85., 9_000., 6_000.)));
-        assert!(gone(after(&["cpu", "memory"], 95., 85., 10_000., 20_000.)));
-        assert!(gone(after(&["memory"], 40., 0., 10_000., 20_000.)));
-        // Something else uses more: it is said, and what ended is named.
-        assert_eq!(
-            after(&["cpu"], 93., 40., 9_000., 6_000.),
             (
-                None,
-                Some(
-                    "Agents use 1% of the CPU, and ones that just ended used 40% of the CPU. \
-                     The rest is something else on this machine."
-                        .into()
-                )
+                machine.over_line(),
+                machine.elsewhere_line(),
+                machine.overload_line(),
             )
+        };
+        let (over, elsewhere, _) = after(&["cpu"], false, 95., 85.);
+        assert!(over.unwrap().contains("have ended") && elsewhere.is_none());
+        let (over, elsewhere, what) = after(&["cpu", "memory"], true, 95., 85.);
+        assert!(over.unwrap().contains("have ended") && elsewhere.is_none());
+        assert_eq!(what, "CPU 95% over a minute · memory back to 30% used");
+        // Whoever gave it back, ended or not.
+        let (over, elsewhere, what) = after(&["memory"], true, 40., 0.);
+        assert!(over.unwrap().starts_with("Memory is free again.") && elsewhere.is_none());
+        assert_eq!(what, "memory back to 30% used");
+        // Something else uses more: it is said, and what ended is named.
+        let (over, elsewhere, _) = after(&["cpu"], false, 93., 40.);
+        assert_eq!(over, None);
+        assert_eq!(
+            elsewhere.unwrap(),
+            "Agents use 1% of the CPU, and ones that just ended used 40% of the CPU. \
+             The rest is something else on this machine."
         );
         // About half each: neither is said.
-        assert_eq!(after(&["cpu"], 95., 47.2, 9_000., 0.), (None, None));
+        let (over, elsewhere, _) = after(&["cpu"], false, 95., 47.2);
+        assert_eq!((over, elsewhere), (None, None));
     }
 
     #[test]
