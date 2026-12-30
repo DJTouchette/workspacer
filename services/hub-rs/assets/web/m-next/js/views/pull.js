@@ -74,7 +74,7 @@ export function mount(root, ctx, params) {
     const pr = now(), [state, tone] = pulls.stateOf(pr), s = owner();
     const checks = pr.checks || {}, failing = checks.failing || [], hidden = Math.max(0, (checks.failed || 0) - failing.length);
     const branches = [pr.sourceBranch, pr.targetBranch].filter(Boolean).join(' → ');
-    const facts = pulls.standing(pr).map(([label, words, t]) => `<div class="kv"><span class="muted">${label}</span><span class="t-${t}">${esc(words)}</span></div>`).join('');
+    const facts = pulls.standing(pr, !!p.error).map(([label, words, t]) => `<div class="kv"><span class="muted">${label}</span><span class="t-${t}">${esc(words)}</span></div>`).join('');
     return `<div class="ptitle"><span class="overline">${esc([pr.provider && pulls.provider(pr), pr.repo].filter(Boolean).join(' · ') || 'Pull request')}</span>
         <h1 class="prtitle">${pr.number ? `<span class="muted">${esc(pulls.short(pr))}</span> ` : ''}${esc(pr.title || (p.loading ? 'Loading…' : 'Pull request'))}</h1>
         <p><span class="badge ${tone}">${state}</span> ${esc([pr.author, branches].filter(Boolean).join(' · '))}</p></div>

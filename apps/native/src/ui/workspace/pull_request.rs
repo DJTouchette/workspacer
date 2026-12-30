@@ -719,7 +719,13 @@ impl Workspace {
         let offers = linked
             .then(|| self.render_merged_offers("pr", &link.url, cx))
             .flatten();
-        let standing = standing(link, p);
+        let mut standing = standing(link, p);
+        // An earlier read found none; whether there are any now is not known.
+        if self.pr_details(link).1.is_some()
+            && link.checks.as_ref().is_some_and(|c| c.state == CheckState::None)
+        {
+            standing.retain(|(label, ..)| *label != "Checks");
+        }
         let facts = (!standing.is_empty()).then(|| {
             let mut facts = div()
                 .debug_selector(|| "pr-standing".into())

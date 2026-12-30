@@ -90,6 +90,8 @@ impl Checks {
         let checks = |n: u64| format!("{n} check{}", if n == 1 { "" } else { "s" });
         match self.state {
             CheckState::None => "No checks".into(),
+            // A list of pull requests says how they went, not how many.
+            CheckState::Failing if self.failed == 0 => "Checks failed".into(),
             CheckState::Failing => {
                 let running = match self.pending {
                     0 => String::new(),
@@ -98,6 +100,7 @@ impl Checks {
                 format!("{} of {} failed{running}", self.failed, checks(self.total))
             }
             CheckState::Pending if self.truncated => "Some checks could not be read".into(),
+            CheckState::Pending if self.pending == 0 => "Checks running".into(),
             CheckState::Pending => format!("{} of {} running", self.pending, checks(self.total)),
             CheckState::Passing => format!("{} passed", checks(self.total)),
             CheckState::Stopped => "Not every check finished".into(),
@@ -787,6 +790,13 @@ mod tests {
         assert_eq!(checks.summary(), "2 of 3 checks failed, 1 still running");
         assert_eq!(checks.failing[0].url.as_deref(), Some("https://ci.test/1"));
         assert_eq!(checks.failing[1].url, None, "only web addresses open");
+        // A row of the inbox, whose checks are not counted.
+        let row = |state: &str| {
+            let checks = json!({"commit": "c", "state": state, "total": 3, "pending": 0, "failed": 0});
+            Checks::parse(&checks).unwrap().summary()
+        };
+        assert_eq!(row("failing"), "Checks failed");
+        assert_eq!(row("pending"), "Checks running");
         // An older hub says none of it.
         let old = Details::parse(&json!({"url":"https://github.com/o/r/pull/3"})).unwrap();
         assert!(old.link.needs().is_empty() && old.link.checks.is_none());

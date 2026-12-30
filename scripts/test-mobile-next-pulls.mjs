@@ -187,11 +187,15 @@ check('until it is read again', !fin.finishOf(m).note);
 const stand = (more) => pulls.standing({ ...pr, ...more }).map((r) => r[1]).join('; ');
 check('how it stands', stand({ checks: { state: 'failing', failed: 1, total: 2, pending: 1 }, reviewDecision: 'approved', mergeable: 'clean' }) === '1 of 2 checks failed, 1 still running; Approved; No conflicts with main');
 check('a merged one conflicts with nothing', stand({ state: 'merged', mergeable: 'conflicts' }) === '');
+check('a list says how its checks went, not how many', stand({ checks: { state: 'failing', failed: 0, total: 3, pending: 0 } }) === 'Checks failed' && stand({ checks: { state: 'pending', failed: 0, total: 3, pending: 0 } }) === 'Checks running');
+check('what could not be read is not called none', pulls.standing({ ...pr, checks: { state: 'none' } }, true).length === 0 && stand({ checks: { state: 'none' } }) === 'No checks' && pulls.standing({ ...pr, checks: { state: 'failing', failed: 1, total: 1 } }, true).length === 1);
 check('GitLab counts with !', pulls.short({ provider: 'gitlab', number: 3 }) === '!3');
 const brief = pulls.brief(pr, [{ id: 't1', path: 'a.js', line: 4, comments: [{ author: 'sam', body: 'Why?\nReally' }] }]);
 check('a thread is quoted for the agent', brief.includes('- a.js:4 (thread t1)\n  > sam: Why?\n  > Really\n'), brief);
 drafts.set('s1', 'Begun'); pulls.handOver('s1', brief);
 check('under what is in its message box', drafts.get('s1').startsWith('Begun\n\nPlease address'));
+pulls.handOver('s2', brief);
+check('which the chat shows, once, when something was begun', pulls.wasAdded('s1') && !pulls.wasAdded('s1') && !pulls.wasAdded('s2'));
 
 // ── opening one, on the session's machine ─────────────────────────────────
 sessionHub.set('far', 'studio');
