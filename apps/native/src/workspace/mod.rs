@@ -7,6 +7,7 @@ pub mod git;
 pub mod line_comments;
 pub mod pr_merge;
 pub mod pr_review;
+pub mod project_commands;
 pub mod project_groups;
 pub mod project_links;
 pub mod project_memory;

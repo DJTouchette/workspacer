@@ -326,6 +326,131 @@ async fn actual_shell_pty_replay_raw_input_resize_viewer_leases_and_owned_shutdo
     );
 }
 
+/// A saved command is typed into a shell of its own; asking again finds it
+/// running, or types it again at the prompt, and never opens a second one.
+#[tokio::test]
+async fn a_saved_command_runs_in_a_terminal_of_its_own() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (project, worktree) = (dir.path().join("app"), dir.path().join("tree"));
+    let config = dir.path().join("config");
+    for path in [&project, &worktree, &config] {
+        std::fs::create_dir(path).unwrap();
+    }
+    std::fs::write(
+        config.join("config.yaml"),
+        serde_json::to_string(&json!({"scripts": {project.to_str().unwrap(): [
+            {"name": "where", "command": "echo \"at=$(basename $PWD) of=$(basename $SOURCE)\""},
+            {"name": "serve", "command": "sleep 300"},
+        ]}}))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut options = Options::default();
+    options.home_dir = Some(dir.path().into());
+    options.config_dir = Some(config);
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: dir.path().join("sessions.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let client = Client::connect(&backend.handle()).await.unwrap();
+    let run = async |name: &str, cwd: &std::path::Path, restart: bool| {
+        let answer = client
+            .call(
+                "terminals.run",
+                json!({"project": project, "name": name, "cwd": cwd, "shell": "/bin/sh", "restart": restart}),
+            )
+            .await
+            .unwrap();
+        let text = |key: &str| answer[key].as_str().unwrap().to_owned();
+        (text("sessionId"), text("state"))
+    };
+    // Runs `name` until the hub answers `state`: what ends or starts in a
+    // shell takes a moment to show.
+    let until = async |name: &str, state: &str| {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let (session, answered) = run(name, &worktree, false).await;
+                if answered == state {
+                    return session;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    for (params, why) in [
+        (
+            json!({"project": project, "name": "rm -rf"}),
+            "no saved command",
+        ),
+        (
+            json!({"project": worktree, "name": "serve"}),
+            "no saved command",
+        ),
+        (json!({"project": project}), "needs the project"),
+        (
+            json!({"project": project, "name": "serve", "shell": "/tmp/x"}),
+            "login shells",
+        ),
+    ] {
+        let error = client.call("terminals.run", params).await.unwrap_err();
+        assert!(error.to_string().contains(why), "{error}");
+    }
+
+    let (session, state) = run("where", &worktree, false).await;
+    assert_eq!(state, "started");
+    let mut events = client.events();
+    client
+        .topics([format!("pty.bytes.{session}")].into())
+        .await
+        .unwrap();
+    client
+        .call("sessions.attachTerminal", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    bytes_until(&mut events, &session, b"at=tree of=app").await;
+    assert_eq!(until("where", "again").await, session);
+    bytes_until(&mut events, &session, b"at=tree of=app").await;
+
+    let (serving, _) = run("serve", &worktree, false).await;
+    assert_ne!(serving, session);
+    // The same command in another folder has a terminal of its own.
+    let (elsewhere, state) = run("serve", &project, false).await;
+    assert_eq!(state, "started");
+    assert_ne!(elsewhere, serving);
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert_eq!(
+        run("serve", &worktree, false).await,
+        (serving.clone(), "running".into())
+    );
+    let (fresh, state) = run("serve", &worktree, true).await;
+    assert_eq!(state, "started");
+    assert_ne!(fresh, serving);
+    // One the user ended starts over.
+    client
+        .call(
+            "sessions.signal",
+            json!({"sessionId": fresh, "signal": "SIGKILL"}),
+        )
+        .await
+        .unwrap();
+    assert_ne!(until("serve", "started").await, fresh);
+    client.close();
+    backend.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_linked_machines_shell_is_driven_from_here_and_only_while_it_is_shown() {
     use workspacer_hub::{

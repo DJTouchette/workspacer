@@ -7,6 +7,7 @@
 //! **claudemon** daemon's REST + SSE API instead and needs nothing else
 //! running.
 
+mod alerts;
 mod app;
 mod bus;
 mod claudemon;
@@ -40,7 +41,9 @@ use std::io::{self, Stdout};
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange, EventStream,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -251,22 +254,29 @@ async fn run(
     // The list and the rest are read once it is connected (`on_connected`).
     app.set_bus(bus);
 
-    event_loop::run(terminal, &mut app, EventStream::new(), queues).await
+    let around = alerts::Around::read();
+    app.presence.reports = around.reports_focus();
+    let ring = |ring: alerts::Ring| {
+        let _ = execute!(io::stdout(), ring.within(around));
+    };
+    event_loop::run(terminal, &mut app, EventStream::new(), queues, ring).await
 }
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
 
-/// Have a paste arrive as one event instead of as typed keys. A terminal that
-/// does not know it ignores it; on an old Windows console it is an error, and
-/// that goes without. The kitty keyboard flags stay off: with them Ctrl+[ is no
+/// Have a paste arrive as one event instead of as typed keys, and hear whether
+/// the terminal has the focus. A terminal ignores what it does not know; on an
+/// old Windows console it is an error, and that goes without. The kitty keyboard flags stay off: with them Ctrl+[ is no
 /// longer Esc, Super chords arrive as their letter, and Ctrl+letter on another
 /// layout is not the control key a program expects.
 fn input_modes(on: bool) {
-    let _ = if on {
-        execute!(io::stdout(), EnableBracketedPaste)
+    if on {
+        let _ = execute!(io::stdout(), EnableBracketedPaste);
+        let _ = execute!(io::stdout(), EnableFocusChange);
     } else {
-        execute!(io::stdout(), DisableBracketedPaste)
-    };
+        let _ = execute!(io::stdout(), DisableFocusChange);
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+    }
 }
 
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {

@@ -381,7 +381,7 @@ fn the_title_chip_names_what_the_pull_request_needs(cx: &mut TestAppContext) {
 fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
     use wks_native::requests::{RequestState, ShellRequest};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    visual.simulate_resize(size(px(1400.), px(2400.)));
+    visual.simulate_resize(size(px(1400.), px(2900.)));
     let mut view = state("a");
     view.put_request(RequestState {
         number: 1,

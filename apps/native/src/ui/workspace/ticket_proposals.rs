@@ -960,6 +960,7 @@ impl Workspace {
                             match proposal.tracker {
                                 "GitLab" => "It is in GitLab",
                                 "Gitea" => "It is in Gitea",
+                                "GitHub" => "It is in GitHub",
                                 _ => "It is in Jira",
                             },
                             ready,

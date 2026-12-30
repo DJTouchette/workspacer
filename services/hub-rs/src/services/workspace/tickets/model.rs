@@ -16,7 +16,7 @@ pub(crate) enum StatusCategory {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Summary {
-    /// The tracker's id: `jira`, `gitlab` or `gitea`.
+    /// The tracker's id: `jira`, `gitlab`, `gitea` or `github`.
     pub provider: String,
     /// `PROJ-123`, or `owner/repo#123` where tickets are a repository's
     /// issues.
@@ -103,8 +103,8 @@ pub(crate) struct List {
     pub tickets: Vec<Summary>,
     /// The tracker had more matches than were asked for.
     pub truncated: bool,
-    /// With several trackers: which could not be asked, and why. The tickets
-    /// are the others'.
+    /// Which trackers or repositories could not be asked, and why. The
+    /// tickets are the others'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

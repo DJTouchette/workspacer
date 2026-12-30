@@ -342,6 +342,7 @@ async fn submit_stamps_identity_and_cancel_honours_the_submitter() {
             Wiring {
                 host_fingerprint: "host-fp".into(),
                 execution: None,
+                engine: None,
             },
         )
         .unwrap()

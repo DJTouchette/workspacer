@@ -241,6 +241,13 @@ impl App {
             return;
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('t') {
+                if self.bus.is_some() {
+                    form.worktree = !form.worktree;
+                } else {
+                    self.set_toast("only a hub can make a worktree: run without --direct");
+                }
+            }
             return;
         }
         match key.code {
@@ -300,6 +307,7 @@ impl App {
             cwd,
             profile_idx: 0,
             provider_idx: 0,
+            worktree: false,
             completions: Vec::new(),
             initial_prompt,
             relaunch_of: None,
@@ -359,8 +367,8 @@ impl App {
             self.drop_launch_row(failed);
         }
         match profile {
-            Some(profile) => self.spawn_agent_in(cwd, profile, initial_prompt, None),
-            None => self.spawn_managed_agent_in(provider, cwd, initial_prompt),
+            Some(profile) => self.spawn_agent_in(cwd, profile, form.worktree, initial_prompt, None),
+            None => self.spawn_managed_agent_in(provider, cwd, form.worktree, initial_prompt),
         }
     }
 
@@ -371,12 +379,14 @@ impl App {
         &mut self,
         provider: Provider,
         cwd: String,
+        worktree: bool,
         initial_prompt: Option<String>,
     ) {
         // The agent is shown, Starting, before the daemon answers; the first
         // prompt rides the launch rather than a second call after it.
         let proposed = self.show_starting(&cwd, &provider, true);
-        let drv = self.driver();
+        let mut drv = self.driver();
+        drv.worktree = worktree;
         // Over the hub bus the first message rides the launch request; to
         // claudemon directly it is sent here once the launch is answered, so
         // a launch not answered in time never had it sent.
@@ -386,6 +396,7 @@ impl App {
             &cwd,
             &provider,
             None,
+            worktree,
             initial_prompt.clone(),
             rides,
         );
@@ -405,12 +416,13 @@ impl App {
             );
             match within_launch_deadline(deadline, launched).await {
                 Ok(launch) => {
+                    let told = launch.told(format!("Spawned {provider} agent"));
                     let sid = launch.session_id;
                     let _ = tx.send(AppMsg::ManagedSpawned {
                         session_id: sid.clone(),
                         provider: provider.clone(),
                     });
-                    let _ = tx.send(AppMsg::Toast(format!("Spawned {provider} agent")));
+                    let _ = tx.send(told);
                     // The roster first, so the confirmation finds the
                     // daemon's own row (and its transport) already listed.
                     roster.read().await;
@@ -441,6 +453,7 @@ impl App {
                         proposed,
                         error: e.to_string(),
                         timed_out: outcome_unknown(&e),
+                        stopped: e.is::<crate::bus::Stopped>(),
                     });
                 }
             }
@@ -454,6 +467,7 @@ impl App {
         &mut self,
         cwd: String,
         profile: profiles::Profile,
+        worktree: bool,
         initial_prompt: Option<String>,
         resume_session_id: Option<String>,
     ) {
@@ -467,10 +481,11 @@ impl App {
         let resume = resume_session_id.is_some();
         // A resume respawns a session that already exists, so it keeps that
         // row's transport; the configured transport is for fresh spawns.
-        let drv = match &resume_session_id {
+        let mut drv = match &resume_session_id {
             Some(sid) => self.driver_on(self.respawn_transport(sid)),
             None => self.driver(),
         };
+        drv.worktree = worktree && !resume;
         let roster = self.roster();
         let tx = self.tx.clone();
         // A fresh launch is shown, Starting, before the daemon answers. A
@@ -484,6 +499,7 @@ impl App {
                 &cwd,
                 &Provider::default(),
                 Some(&profile),
+                worktree,
                 initial_prompt.clone(),
                 false,
             );
@@ -497,9 +513,10 @@ impl App {
             )
             .await;
             let sid = match launched {
-                Ok(sid) => {
+                Ok(launch) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
-                    let _ = tx.send(AppMsg::Toast(format!("{verb} agent")));
+                    let _ = tx.send(launch.told(format!("{verb} agent")));
+                    let sid = launch.session_id;
                     roster.read().await;
                     if let Some(proposed) = proposed {
                         let _ = tx.send(AppMsg::Spawned {
@@ -516,6 +533,7 @@ impl App {
                             proposed,
                             error: e.to_string(),
                             timed_out: outcome_unknown(&e),
+                            stopped: e.is::<crate::bus::Stopped>(),
                         },
                         None => AppMsg::Toast(format!("Spawn failed: {e}")),
                     });
@@ -570,7 +588,7 @@ impl App {
             return;
         };
         self.set_toast("Resuming…");
-        self.spawn_agent_in(cwd, profile, None, Some(session_id.into_string()));
+        self.spawn_agent_in(cwd, profile, false, None, Some(session_id.into_string()));
     }
 }
 

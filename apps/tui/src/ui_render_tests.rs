@@ -221,6 +221,7 @@ fn every_overlay_changes_what_is_drawn() {
         cwd: "/tmp/alpha".into(),
         profile_idx: 0,
         provider_idx: 0,
+        worktree: false,
         completions: Vec::new(),
         initial_prompt: None,
         relaunch_of: None,
@@ -490,6 +491,7 @@ fn overlays() -> Vec<Overlay> {
                 cwd: "/tmp/alpha".into(),
                 profile_idx: 0,
                 provider_idx: 0,
+                worktree: false,
                 completions: Vec::new(),
                 initial_prompt: None,
                 relaunch_of: None,
@@ -948,6 +950,7 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
             cwd: "/tmp/alpha".into(),
             profile_idx: 0,
             provider_idx: 0,
+            worktree: false,
             completions: Vec::new(),
             initial_prompt: Some("the prompt".into()),
             relaunch_of: Some("p".into()),
@@ -959,6 +962,18 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
             "the relaunch form is hidden under {name}:\n{drawn}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_spawn_form_says_whether_the_agent_gets_a_worktree() {
+    let mut app = test_app();
+    app.handle_key(crossterm::event::KeyCode::Char('c').into());
+    assert!(!joined(&mut app).contains("worktree"), "no hub to make one");
+    let (client, _events) = crate::bus::BusClient::connect("ws://127.0.0.1:9/bus".into(), None);
+    app.set_bus(Some(client));
+    assert!(joined(&mut app).contains("worktree no  ctrl-t · works in the folder itself"));
+    app.spawn_form.as_mut().unwrap().worktree = true;
+    assert!(joined(&mut app).contains("worktree yes  ctrl-t · a branch and a folder of its own"));
 }
 
 /// A failed launch's chat says what happened to it, in which directory, and
@@ -988,6 +1003,7 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
         cwd: "/w".into(),
         profile_idx: 0,
         provider_idx: 0,
+        worktree: false,
         completions: Vec::new(),
         initial_prompt: None,
         relaunch_of: None,
@@ -1026,6 +1042,11 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
     ] {
         assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
     }
+    let failure = app.launches.get_mut("p").unwrap().failure.as_mut().unwrap();
+    failure.reason = format!("Preparing\n{}fatal: the cause", "chatter\n".repeat(9));
+    let drawn = joined(&mut app);
+    assert!(drawn.contains("Preparing") && drawn.contains("…"));
+    assert!(drawn.contains("fatal: the cause"), "{drawn}");
 }
 
 /// An agent that started after all keeps the first message that may have
