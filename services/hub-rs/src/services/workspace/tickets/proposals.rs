@@ -20,7 +20,7 @@ use super::{
     Service,
     forms::{Answers, Field, FieldAnswer, FieldKind, Move, Presence},
     tracker::{self, TicketProvider, TrackerId, with_tracker},
-    write::{Decider, Outcome, Write, decider, owner},
+    write::{self, Decider, Outcome, Write, decider, owner},
 };
 use crate::{Caller, Registrar, protocol::Event, services::sessions::snapshots::RowLookup};
 use anyhow::{Result, anyhow, bail};
@@ -208,11 +208,11 @@ impl Proposal {
             Write::Comment { key, .. } => format!("comment on {key}"),
             Write::Transition { key, .. } => format!("move {key} to {}", self.shown.to),
             Write::Create { project, title, .. } => format!(
-                "create a {} in {project}: {title}",
-                match self.shown.issue_type.as_str() {
+                "create {} in {project}: {title}",
+                write::one(match self.shown.issue_type.as_str() {
                     "" => "ticket",
                     kind => kind,
-                }
+                })
             ),
         };
         crate::services::sessions::link_updates::one_line(&text)

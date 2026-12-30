@@ -40,6 +40,7 @@ const FULL: &[&str] = &[
     "sessions.windowsSandboxSetup",
     "sessions.rename",
     "terminals.create",
+    "terminals.run",
     "sessions.approve",
     "sessions.answer",
     "sessions.signal",

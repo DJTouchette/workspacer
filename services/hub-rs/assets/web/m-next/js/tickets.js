@@ -108,7 +108,8 @@ export function headline(p) {
   const w = p.write || {}, shown = p.shown || {};
   if (w.op === 'comment') return `Comment on ${plain(w.key)}`;
   if (w.op === 'transition') return `Move ${plain(w.key)} to ${plain(shown.to)}`;
-  return `Create a ${plain(shown.issueType) || 'ticket'} in ${plain(w.project)}`;
+  const type = plain(shown.issueType) || 'ticket';
+  return `Create ${/^[aeio]/i.test(type) ? 'an' : 'a'} ${type} in ${plain(w.project)}`;
 }
 export const asker = (p) => plain((p.session || {}).name || (p.session || {}).project || 'An agent');
 export const approveLabel = (p) => (p.state === 'failed' ? 'Approve again'
