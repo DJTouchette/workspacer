@@ -699,6 +699,8 @@ impl Workspace {
     /// Draws every frame at `at` until told otherwise (`None`: in real time
     /// again). Drawing a window can take a slow machine longer than the
     /// motion lasts.
+    /// Not for a moment while a spring runs: each frame there asks for the
+    /// next, and none would be later. `freeze_island` is for those.
     #[cfg(test)]
     pub(in crate::ui) fn hold_island_clock(&mut self, at: Option<Instant>) {
         self.island_motion.held = at;
