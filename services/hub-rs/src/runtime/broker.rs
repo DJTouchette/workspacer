@@ -444,20 +444,22 @@ impl Core {
             .map(|p| p.deadline)
             .fold(self.last_revalidation + REVALIDATE_EVERY, Instant::min)
     }
-    /// The name of the paired device behind `caller` when the owner lets it
-    /// decide what `method` decides, read from its stored record now rather
+    /// The name of the paired device behind `caller` when it may decide what
+    /// `method` decides ([`crate::auth::Record::decides_by`]), read from its stored record now rather
     /// than from what the connection opened with. A relayed call was read so
     /// by the hub that holds the record, and is told of ticket changes only:
     /// no browser is behind a relay.
     fn decider(&self, caller: u64, method: &str) -> Option<String> {
         use crate::auth::DecisionRight;
-        let right = crate::auth::decision_right(method)?;
+        if !crate::auth::needs_decider(method) {
+            return None;
+        }
         let peer = &self.peers[&caller];
         if peer.identity.federated || peer.local_facade || peer.facade_access.is_some() {
             return None;
         }
         if peer.delegated.is_some() {
-            return (right == DecisionRight::Tickets)
+            return (crate::auth::decision_right(method) == Some(DecisionRight::Tickets))
                 .then(|| peer.ticket_decider.clone())
                 .flatten();
         }
@@ -466,7 +468,7 @@ impl Core {
         };
         let records = crate::auth::load(self.options.scoped_tokens.as_ref()?).ok()?;
         crate::auth::find(&records, token)
-            .filter(|record| record.decides(right))
+            .filter(|record| record.decides_by(method))
             .map(crate::auth::Record::device_name)
     }
     /// Whether `caller` is a linked hub the owner lets call `method` of an
@@ -918,6 +920,7 @@ impl Core {
             && !shows_browsers
             && !crate::auth::may_decide_tickets(bare, decider.as_deref())
             && !crate::auth::may_decide_sites(bare, decider.as_deref())
+            && !crate::auth::may_finish_pull_requests(bare, decider.as_deref())
             && !(qualified.is_none()
                 && self.peers[&caller]
                     .facade_access

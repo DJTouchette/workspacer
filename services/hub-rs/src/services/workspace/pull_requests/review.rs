@@ -1,8 +1,8 @@
 //! Submitting the user's review of a pull request (`pr.submitReview`).
 //!
 //! A review speaks for the user and can let a change through, so only the
-//! server owner's own connection may submit one: not a session's token, a
-//! plugin or a paired device. It is sent once. When the answer is lost the
+//! server owner's own connection may submit one, or their paired device with
+//! Full control: not a session's token, a plugin or a job. It is sent once. When the answer is lost the
 //! result says `uncertain` instead of trying again, and a request id seen
 //! before gets its first result back (see `once`).
 use super::{
@@ -50,7 +50,7 @@ pub(super) struct Submit {
 const POST_WITHIN: Duration = Duration::from_secs(80);
 
 pub(super) async fn submit(service: Arc<Service>, caller: Caller, params: Submit) -> Result<Value> {
-    once::owner(&caller, "pr.submitReview")?;
+    once::in_person(&caller, "pr.submitReview")?;
     let pr = service.parse(
         params.url.trim(),
         super::provider_hint(params.provider.as_deref())?,
