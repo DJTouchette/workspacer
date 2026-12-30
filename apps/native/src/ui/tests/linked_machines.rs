@@ -780,6 +780,132 @@ fn a_linked_machines_terminal_says_what_became_of_it(cx: &mut TestAppContext) {
     assert_eq!(says(Status::Live, None, true), (true, true));
 }
 
+/// A narrow chat beside an open pane: the terminal's buttons stay in it.
+#[gpui::test]
+fn a_narrow_terminal_keeps_its_buttons(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::{Status, Terminal};
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1120.), px(780.)));
+    let mut view = linked(REMOTE, true);
+    let terminal = Terminal {
+        agent: REMOTE.into(),
+        cwd: "/studio/a/rather/long/way/down/to/the/repo".into(),
+        shell: Some("hub:studio/t1".into()),
+        status: Status::Live,
+        ..Default::default()
+    };
+    view.sessions.terminals.insert(REMOTE.into(), terminal);
+    show(&workspace, &mut visual, view);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.toggle_terminal(window, cx);
+            this.toggle_browser(window, cx);
+        });
+    });
+    visual.run_until_parked();
+    refresh(&mut visual);
+    let pane = visual.debug_bounds("browser-pane").expect("a side pane");
+    let panel = visual.debug_bounds("terminal-panel").unwrap();
+    let close = visual.debug_bounds("terminal-close").unwrap();
+    assert!(panel.right() <= pane.left(), "{panel:?} {pane:?}");
+    assert!(close.right() < panel.right(), "{close:?} {panel:?}");
+}
+
+/// A link that may not read files: the reason, and nothing that reads as if
+/// the changes had been looked at.
+#[gpui::test]
+fn changes_that_could_not_be_read_are_not_called_none(cx: &mut TestAppContext) {
+    const THERE: &str = "hub:studio//studio/repo";
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Changes, window, cx)
+        })
+    });
+    let asked = || WorkspaceRequest::Changes { cwd: THERE.into() };
+    let mut says = |number, reply: Result<serde_json::Value, &str>| {
+        let mut view = linked(REMOTE, true);
+        answer(&mut view, number, asked(), reply);
+        show(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| {
+            (this.changed_label(), this.no_changes_text())
+        })
+    };
+    let refused = says(1, Err("studio does not let this hub read its files."));
+    assert_eq!(
+        refused,
+        ("Changed".to_owned(), "The changes could not be read.")
+    );
+    let none = serde_json::json!({"root": THERE, "branch": "main", "files": []});
+    let read = says(2, Ok(none));
+    assert_eq!(read, ("Changed (0)".to_owned(), "No uncommitted changes."));
+    // That there were none does not outlive the access.
+    let refused = says(3, Err("studio does not let this hub read its files."));
+    assert_eq!(refused.0, "Changed");
+    assert_eq!(refused.1, "The changes could not be read.");
+}
+
+/// A read that fails takes back only that there were no changes: the branch
+/// and what can be done with it stay.
+#[gpui::test]
+fn a_failed_read_leaves_the_branch_as_it_was(cx: &mut TestAppContext) {
+    const HERE: &str = "/home/u/repo";
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    show(&workspace, &mut visual, linked("s1", true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Changes, window, cx)
+        })
+    });
+    let ahead = serde_json::json!({
+        "root": HERE, "branch": "topic", "upstream": "origin/topic", "ahead": 2, "files": [],
+    });
+    for (number, reply, label) in [
+        (1, Ok(ahead), "Changed (0)"),
+        (2, Err("timed out"), "Changed"),
+    ] {
+        let mut view = linked("s1", true);
+        let asked = WorkspaceRequest::Changes { cwd: HERE.into() };
+        answer(&mut view, number, asked, reply);
+        visual.update(|window, _| window.clear_debug_bounds());
+        show(&workspace, &mut visual, view);
+        refresh(&mut visual);
+        if number == 1 {
+            // A clean folder opens on what its branch changes.
+            click(&mut visual, "review-mode-changed");
+            refresh(&mut visual);
+        }
+        workspace.read_with(&visual, |this, _| assert_eq!(this.changed_label(), label));
+        assert!(visual.debug_bounds("review-push").is_some(), "{label}");
+    }
+}
+
+/// Without leave to send work there, a message cannot resume its session.
+#[gpui::test]
+fn the_composer_does_not_promise_a_resume_the_link_refuses(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut hint = |no_work, paused| {
+        let mut view = linked(REMOTE, true);
+        let session = &mut Arc::make_mut(&mut view.sessions.roster)[1];
+        session.mode = Some("stopped".into());
+        session.status.paused = paused;
+        session.provider = Provider::Claude;
+        view.topology.peers.links.get_mut("studio").unwrap().no_work = no_work;
+        show(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| this.composer_idle_label(None, true))
+    };
+    for paused in [true, false] {
+        assert_eq!(hint(false, paused), "Ready · sending resumes this session");
+        assert_eq!(
+            hint(true, paused),
+            "Stopped · resume it on studio: this hub may not send work there"
+        );
+    }
+}
+
 /// Both machines have the repository at the same path: neither's status,
 /// files or pull requests pass for the other's.
 #[gpui::test]

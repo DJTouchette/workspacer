@@ -370,6 +370,13 @@ page off the screen, while any other failed call leaves it. The peer closes the
 link when that access changes, so the reconnect is what brings the news. And
 `available` is about this machine only.
 
+`Link::no_work` is `dispatch: false` in `federation.peers`: nothing sent from
+here resumes a session there, so its composer and its browser do not say so
+(`no_work_there`). A link first heard of by an event has no such row yet, so
+the list is read then. Refusals name whose access is too narrow
+(`explain_terminal`, `explain_access`), and Changes counts nothing it could not
+read (`changes_known`).
+
 The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the
 open peer conversation is polled (`remote_pace`) every 2 seconds while that

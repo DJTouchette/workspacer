@@ -861,10 +861,13 @@ impl ControllerLoop {
                     {
                         self.terminal_away(&agent)
                     }
-                    Err(error) => self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t start a terminal: {error}"));
-                    }),
+                    Err(error) => {
+                        let why = terminal_refusal(&agent, error.to_string());
+                        self.set_terminal(&agent, |t| {
+                            t.status = Status::Failed;
+                            t.error = Some(format!("Couldn’t start a terminal: {why}"));
+                        })
+                    }
                 }
             }
             ShellStep::Again(Ok(value)) => {
@@ -920,9 +923,10 @@ impl ControllerLoop {
                         self.shell_ended(&agent, &id).await;
                     }
                 } else {
+                    let why = terminal_refusal(&agent, message);
                     self.set_terminal(&agent, |t| {
                         t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t attach to the terminal: {message}"));
+                        t.error = Some(format!("Couldn’t attach to the terminal: {why}"));
                     });
                 }
                 self.subscribe().await;
@@ -930,8 +934,9 @@ impl ControllerLoop {
             ShellStep::Input(result) => {
                 self.shells.get_mut(&agent).unwrap().input_busy = false;
                 if let Err(error) = result {
+                    let why = terminal_refusal(&agent, error.to_string());
                     self.set_terminal(&agent, |t| {
-                        t.error = Some(format!("Input was not delivered: {error}"))
+                        t.error = Some(format!("Input was not delivered: {why}"))
                     });
                 } else if self
                     .view
@@ -1105,6 +1110,14 @@ impl ControllerLoop {
             });
         }
     }
+}
+
+/// `error` in words, when a linked machine's terminal takes more access than
+/// there is.
+fn terminal_refusal(agent: &str, error: String) -> String {
+    federation::host_of(agent)
+        .and_then(|host| federation::explain_terminal(host, &error))
+        .unwrap_or(error)
 }
 
 /// `terminals.run`, in the shell new terminals start with.

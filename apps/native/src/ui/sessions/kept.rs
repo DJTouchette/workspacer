@@ -413,11 +413,25 @@ impl Workspace {
         }
     }
 
+    /// The linked machine of `session`, if this hub may not send work there:
+    /// then nothing from here resumes it.
+    pub(in crate::ui) fn no_work_there<'a>(&self, session: &'a Session) -> Option<&'a str> {
+        let host = wks_native::topology::federation::host_of(session.id.as_str())?;
+        let link = self.view.topology.peers.links.get(host)?;
+        link.no_work.then_some(host)
+    }
+
     /// What the composer of this stopped session says a message does, on
     /// its hint line; a refused send says the first of these too.
     pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> String {
         if self.lost_folder(session).is_some() {
             return "Ended · its folder is gone".into();
+        }
+        if let Some(host) = self.no_work_there(session)
+            && (self.resumable(session) || self.resumes_after_refusal(session))
+            && !self.nothing_to_resume(session)
+        {
+            return format!("Stopped · resume it on {host}: this hub may not send work there");
         }
         if let Some(why) = self.start_failed(session) {
             return format!("{} · sending tries again", couldnt_start(session, why));

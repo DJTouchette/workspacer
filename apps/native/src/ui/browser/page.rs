@@ -712,6 +712,19 @@ impl BrowserPane {
                     .to_owned(),
                 None,
             )
+        } else if let Some(session) = self.at_rest(ws) {
+            (
+                "browser-at-rest",
+                "No browser while this session is stopped",
+                match (ws.no_work_there(session), ws.paused(session)) {
+                    (Some(host), true) => {
+                        format!("It has one again once it is resumed on {host}.")
+                    }
+                    (None, true) => "It has one again once a message resumes it.".to_owned(),
+                    (_, false) => "An ended session has no browser.".to_owned(),
+                },
+                None,
+            )
         } else if let Some(host) = self.elsewhere() {
             (
                 "browser-empty",
