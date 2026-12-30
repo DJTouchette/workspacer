@@ -5,8 +5,6 @@
 //
 //   PORT=7820 bun scripts/landing-shots/hub.mjs      LOG=1 prints calls it has no answer for
 //
-// A client names the session it opens (/bus/<session>, or a `state` cookie on
-// the phone), which decides the sidebar it gets: `view` in story.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { stamped } from '../chat-states/states.mjs';
@@ -20,15 +18,15 @@ const sessions = new Map(story.SESSIONS.map((s) => [s.id, { reactions: [], ...s,
 const row = (s) => {
   const [first, last] = [s.items[0], s.items.at(-1)].map((it) => Date.parse(it.timestamp));
   return { sessionId: s.id, label: s.title, provider: 'claude', transport: 'stream', status: 'active', mode: 'input', ambientState: 'idle', subagents: [],
-    startedAt: first, created_at: new Date(first).toISOString(), updatedAt: last, lastActivity: last, ...s.row };
+    startedAt: first, created_at: new Date(first).toISOString(), updatedAt: last, lastActivity: last, surfacedAt: last, ...s.row };
 };
 const rows = () => [...sessions.values()].map(row);
 
 /** The phone page draws the sidebar the hub folds; the desktop app folds its own. */
-function sidebar(view) {
-  // In Triage the assistant has its own row above the list; in Status it is in it.
-  const fleet = rows().filter((r) => view !== 'triage' || !r.lookout).sort((a, b) => b.lastActivity - a.lastActivity);
-  const out = sidebarOf(fleet, { view, unseen: Object.keys(story.UNSEEN), triage: story.TRIAGE });
+function sidebar() {
+  // The assistant has its own row above the list.
+  const fleet = rows().filter((r) => !r.lookout).sort((a, b) => b.lastActivity - a.lastActivity);
+  const out = sidebarOf(fleet, { unseen: Object.keys(story.UNSEEN), triage: story.TRIAGE });
   for (const r of fleet) {
     out.rows[r.sessionId].model = story.MODEL_NAMES[r.model] || '';
     if (r.mode === 'question') out.rows[r.sessionId].status = 'Needs your input';
@@ -69,8 +67,8 @@ const answers = {
   'sessionTriage.get': () => story.TRIAGE,
   'sessionArchive.get': () => ({ version: 1, archived: {} }),
   'sessionSeen.get': () => ({ version: 1, unseen: story.UNSEEN }),
-  'sidebar.get': (p, ws) => sidebar(ws.data.view),
-  'sidebar.settings': (p, ws) => ({ version: 1, view: ws.data.view, firstTidyDecided: true, cleared: {} }),
+  'sidebar.get': () => sidebar(),
+  'sidebar.settings': () => ({ version: 1, view: 'triage', firstTidyDecided: true, cleared: {} }),
   'lookout.status': () => ({ state: 'needsYou', name: 'Juno', sessionId: 'juno', unread: 0, summaries: true, counts: { needsYou: 2, working: 3 }, line: '2 need you, 3 working' }),
   'usage.report': usage,
   'usage.refresh': usage,
@@ -89,6 +87,7 @@ const answers = {
   'terminals.create': () => ({ sessionId: 'terminal' }),
   'sessions.attachTerminal': (p, ws) => { ws.data.event(`pty.bytes.${p.sessionId}`, Buffer.from(story.TERMINAL).toString('base64')); return { ok: true }; },
   'git.status': ({ cwd }) => story.gitStatus(cwd),
+  'worktrees.bases': () => story.BASES,
   'git.branchChanges': () => story.BRANCH,
   'git.branchDiff': (p) => ({ diff: story.DIFFS[p.path] || story.DIFFS['src/queue.rs'] }),
   'git.diff': (p) => ({ diff: story.DIFFS[p.path] || '', path: p.path }),
@@ -124,9 +123,7 @@ const server = Bun.serve({
   fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/bus')) {
-      const id = url.pathname.split('/')[2] || (/state=([\w-]+)/.exec(req.headers.get('cookie') || '') || [])[1];
-      const { view = 'status' } = sessions.get(id) || {};
-      return srv.upgrade(req, { data: { view, phone: url.searchParams.has('rows') } }) ? undefined : new Response('', { status: 400 });
+      return srv.upgrade(req, { data: { phone: url.searchParams.has('rows') } }) ? undefined : new Response('', { status: 400 });
     }
     if (url.pathname === '/auth/pair') return Response.json({ paired: true });
     const file = path.join(WEB, path.normalize(url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname));

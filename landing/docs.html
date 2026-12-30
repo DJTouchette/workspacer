@@ -92,8 +92,8 @@
 <h2>Overview</h2>
 <p>Workspacer is an app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. It is one window: your sessions on the left, one conversation on the right. There is no Workspacer account and no server of ours in between.</p>
 <figure class="fig wide">
-<a class="d" href="shots/app-dark.webp" target="_blank"><img src="shots/app-dark.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window. On the left, sessions listed under Needs you and Working. On the right, the open chat, Fix uploads after sleep, ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
-<a class="l" href="shots/app-light.webp" target="_blank"><img src="shots/app-light.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window in its light theme. On the left, sessions listed under Needs you and Working. On the right, the open chat ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
+<a class="d" href="shots/app-dark.webp" target="_blank"><img src="shots/app-dark.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window. On the left, one list of sessions, each with a mark for what it is at. On the right, the open chat, Fix uploads after sleep, ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
+<a class="l" href="shots/app-light.webp" target="_blank"><img src="shots/app-light.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window in its light theme. On the left, one list of sessions, each with a mark for what it is at. On the right, the open chat ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
 <figcaption>Several agents at once. Claude fixed the uploads, and Codex reviewed the fix.</figcaption>
 </figure>
 <p>Four ideas explain most of it:</p>
@@ -205,21 +205,21 @@
 
 <section id="sidebar" class="doc">
 <h2>The sidebar</h2>
-<p>The list sorts itself by who needs you. Your <a href="#remote">phone</a> shows the same list, with the same order, names and menus.</p>
-<h3>Status view</h3>
-<p>This is the view you start with. It has three groups:</p>
-<ul>
-<li><strong>Needs you</strong>: an approval (<em>Needs approval</em>), a question (<em>Needs your input</em>), or a turn that ended and nobody has opened yet (<em>Finished</em>). Open it and it moves on.</li>
-<li><strong>Working</strong>: busy, or running something in the background.</li>
-<li><strong>Inactive</strong>: idle, paused or ended.</li>
-</ul>
-<p>Sessions an agent started stay under it. When one of them needs you, the whole family moves up.</p>
-<h3>Triage view</h3>
+<p>Your sessions are one list. The one something last happened on is at the top: a message, a question, a turn that started or ended. A row stays where it is while its agent works, and when you open it. Your <a href="#remote">phone</a> shows the same list, with the same order, names and menus.</p>
 <figure class="fig">
-<a href="shots/native-triage.webp" target="_blank"><img src="shots/native-triage.webp" width="1280" height="800" loading="lazy" alt="The Triage view: Juno's row at the top of the sidebar, the sessions grouped below it, and the chat with Juno open on the right." /></a>
-<figcaption>The Triage view, for when you have many sessions.</figcaption>
+<a href="shots/native-triage.webp" target="_blank"><img src="shots/native-triage.webp" width="1280" height="800" loading="lazy" alt="The sidebar with Juno's row at the top and the sessions in one list below it, and the chat with Juno open on the right." /></a>
+<figcaption>The sidebar, with a mark on every session that has something to say.</figcaption>
 </figure>
-<p>Switch in <strong>Settings → General → Sidebar view</strong>, or in the phone's settings. The choice applies to every device on the hub. Triage puts <a href="#juno">Juno</a> on top and lets you put work aside: <strong>Pinned</strong>, <strong>Needs you</strong>, <strong>Working</strong>, <strong>Idle</strong>, <strong>Later</strong> and <strong>Done</strong>. Later and Done start folded.</p>
+<p>The mark at the left of a row says what it is at:</p>
+<ul>
+<li><strong>Amber dot</strong>: it waits for you, with an approval (<em>Needs approval</em>) or a question (<em>Needs your input</em>).</li>
+<li><strong>Red dot</strong>: its turn failed.</li>
+<li><strong>Green dot</strong>: it finished and nobody has opened it yet.</li>
+<li><strong>Blue bar</strong>: it is working, or an agent it started is.</li>
+</ul>
+<p>A row without a mark is dimmed: there is nothing for you to do. The counts above the list say how many there are of each. Click one to see only those. <code>Ctrl/Cmd+J</code> opens the next session that waits for you, failed or has finished. Sessions an agent started stay under it.</p>
+<h3>Pins, Later and Done</h3>
+<p><a href="#juno">Juno</a> and the sessions you pin stay on top. Later and Done are folded at the bottom of the list. A search looks in them too.</p>
 <ul>
 <li><strong>Do later</strong> hides a session for an hour, until this evening, tomorrow, next week, or until you bring it back. It returns early if it needs an approval or an answer.</li>
 <li><strong>Mark done</strong> puts it away without ending the agent. It comes back when it needs you or when you message it.</li>
@@ -324,7 +324,7 @@
 
 <section id="juno" class="doc">
 <h2>Juno, the assistant</h2>
-<p>Juno is one session that knows about all the others. Ask it what finished, what is stuck and what needs you. Its row is at the top of the <a href="#sidebar">Triage view</a>, and it does not show in the Status view.</p>
+<p>Juno is one session that knows about all the others. Ask it what finished, what is stuck and what needs you. Its row is at the top of the <a href="#sidebar">sidebar</a>.</p>
 <p>When you ask, Juno can:</p>
 <ul>
 <li>start a session, pick an old one up again, or pass a message to another agent;</li>
@@ -479,22 +479,22 @@
 <h2>Settings and appearance</h2>
 <p>Open Settings with <code>Ctrl/Cmd+,</code> and type to search every option.</p>
 <figure class="fig">
-<a href="shots/native-settings.webp" target="_blank"><img src="shots/native-settings.webp" width="1000" height="680" loading="lazy" alt="The Settings page on General, with switches for Notifications and Keep running when closed, and the choice between the Status and Triage sidebar." /></a>
+<a href="shots/native-settings.webp" target="_blank"><img src="shots/native-settings.webp" width="1000" height="680" loading="lazy" alt="The Settings page on General, with switches for Notifications and Keep running when closed." /></a>
 <figcaption>General, the first page of Settings.</figcaption>
 </figure>
 <ul>
 <li><strong>Appearance</strong> has eight themes, <strong>Match system</strong> for one light and one dark, the interface and code fonts, and the size from 70% to 200%. <strong>Custom themes</strong> changes any color of the one you use.</li>
-<li><strong>General</strong> has the sidebar view, notifications, Keep running when closed, and the window layout. A tall window, such as a portrait monitor, puts files and background work under the chat.</li>
+<li><strong>General</strong> has notifications, Keep running when closed, and the window layout. A tall window, such as a portrait monitor, puts files and background work under the chat.</li>
 <li><strong>Providers</strong> has the defaults for each agent. <strong>Assistant</strong> is <a href="#juno">Juno</a>. <strong>Background</strong> has <a href="#keep-awake">keeping the computer awake</a>, cleaning up and keeping usage windows warm. <strong>Integrations</strong> has pull requests and tickets. <strong>Remote</strong> has phones and linked machines.</li>
 </ul>
-<p>How the app looks and which keys you use belong to this device. Projects, agents, integrations and the sidebar view belong to the hub, so every device that uses the hub sees the same.</p>
+<p>How the app looks and which keys you use belong to this device. Projects, agents, integrations, pins and what you set aside belong to the hub, so every device that uses the hub sees the same.</p>
 </section>
 
 <section id="remote" class="doc">
 <h2>Your phone</h2>
 <p>The hub has a page for your phone. It shows the same sessions as the app, lets you approve, reply and read, and can send you notifications. It runs in the phone's browser, with nothing to get from an app store. Your computer has to be awake, with Workspacer running.</p>
 <div class="pair">
-<a class="d" href="shots/phone-list-dark.webp" target="_blank"><img src="shots/phone-list-dark.webp" width="390" height="844" loading="lazy" alt="The phone page: sessions under Needs you, Working and Inactive. Fix uploads after sleep is first and needs approval." /></a>
+<a class="d" href="shots/phone-list-dark.webp" target="_blank"><img src="shots/phone-list-dark.webp" width="390" height="844" loading="lazy" alt="The phone page: sessions in one list, each with its mark. Fix uploads after sleep needs approval." /></a>
 <a class="l" href="shots/phone-list-light.webp" target="_blank"><img src="shots/phone-list-light.webp" width="390" height="844" loading="lazy" alt="The phone page in the light theme, with the same list of sessions." /></a>
 <a class="d" href="shots/phone-approval-dark.webp" target="_blank"><img src="shots/phone-approval-dark.webp" width="390" height="844" loading="lazy" alt="An approval on the phone. The agent wants to run cargo test --workspace, with the buttons Deny, Allow once and Deny with a note." /></a>
 <a class="l" href="shots/phone-approval-light.webp" target="_blank"><img src="shots/phone-approval-light.webp" width="390" height="844" loading="lazy" alt="An approval on the phone in the light theme, with the buttons Deny, Allow once and Deny with a note." /></a>

@@ -46,7 +46,8 @@ the sidebar becomes a bar with a Contents button.
 ## The home page
 
 Each chapter is a `section.chapter` with an `id`, and a row in the sidebar with
-the same `href`. `home.js` sorts the rows by state the way the app does. The
+the same `href`. `home.js` changes their marks and counts the way the app does; the rows stay in
+the order of the page. The
 parts that look like the app work: the permission card switches the theme, the
 child session counts the words on the page, the job can be approved, the host
 list filters, and `j`, `k`, `i`, `/`, `y` and `x` do what they do in the app.

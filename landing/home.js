@@ -1,4 +1,4 @@
-/* The page reads fine without this file. With it, the sidebar sorts itself and the cards work. */
+/* The page reads fine without this file. With it, the sidebar's marks and the cards work. */
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -10,47 +10,30 @@
   var order = chapters.map(function (c) { return c.id; });
   var rows = {};
   $$('.row').forEach(function (r) { rows[r.dataset.id] = r; });
-  var groups = {};
-  $$('#list section').forEach(function (s) { groups[s.dataset.group] = s; });
-  var words = { approval: 'Needs approval', input: 'Needs your input', finished: 'Finished', working: '', idle: 'Idle' };
+  var words = { approval: 'Needs approval', input: 'Needs your input', finished: 'Finished', working: 'Working', idle: '' };
   var current = 'start';
   var opened = {};
-  var child = null;
+  var child = null, delegating = false;
 
   /* ---------- the sidebar ---------- */
-  function groupOf(id) {
-    if (id === 'agents' && child && child.dataset.s === 'working') return 'working';
-    var s = rows[id].dataset.s;
-    return s === 'working' ? 'working' : s === 'idle' ? 'inactive' : 'needs';
-  }
   function setState(id, s, word) {
     var r = id === 'child' ? child : rows[id];
     if (!r) return;
     r.dataset.s = s;
     var st = $('.st', r);
-    if (word || words[s]) st.textContent = word || words[s];
-    else st.innerHTML = '<span class="vh">Working</span>';
+    st.textContent = word || words[s];
   }
-  function sort() {
-    var before = {};
-    var all = $$('.row');
-    all.forEach(function (r) { before[r.dataset.id] = r.offsetTop; });
-    var counts = { needs: 0, working: 0, inactive: 0 };
-    order.forEach(function (id) {
-      var g = groupOf(id);
-      counts[g] += 1;
-      var box = $('.rows', groups[g]);
-      box.appendChild(rows[id]);
-      if (id === 'agents' && child) { box.appendChild(child); counts[g] += 1; }
+  // One list in the order of the page: a row's mark changes, its place does not.
+  function tally() {
+    var counts = { waiting: 0, finished: 0, working: 0 };
+    $$('.row').forEach(function (r) {
+      var is = r.dataset.s === 'approval' || r.dataset.s === 'input' ? 'waiting' : r.dataset.s;
+      if (is in counts) counts[is] += 1;
     });
-    Object.keys(groups).forEach(function (g) {
-      $('[data-count]', groups[g]).textContent = counts[g];
-      groups[g].toggleAttribute('data-empty', !counts[g]);
-    });
-    $('#n-all').textContent = order.length + (child ? 1 : 0);
-    if (!still.matches && root.dataset.view && !document.hidden) all.forEach(function (r) {
-      var d = before[r.dataset.id] - r.offsetTop;
-      if (d && r.animate) r.animate([{ transform: 'translateY(' + d + 'px)' }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2,.8,.3,1)' });
+    $$('[data-count]').forEach(function (c) {
+      var n = counts[c.dataset.count];
+      $('b', c).textContent = n;
+      c.hidden = !n;
     });
     juno();
   }
@@ -66,23 +49,27 @@
       rows[o].classList.toggle('on', o === id);
       if (o === id) rows[o].setAttribute('aria-current', 'true'); else rows[o].removeAttribute('aria-current');
     });
-    if (changed) {
-      if (/finished|working/.test(rows[prev].dataset.s)) { setState(prev, 'idle'); rows[prev].dataset.read = ''; }
-    }
+    if (changed) leave(prev);
     if (ready(id)) setState(id, 'finished');
-    // The chapter after this one finishes its work and moves up, so there is always something to read next.
+    // The chapter after this one finishes its work, so there is always something to read next.
     var nx = order[order.indexOf(id) + 1];
     if (nx && ready(nx)) setTimeout(function () {
-      if (current === id && ready(nx)) { setState(nx, 'finished'); sort(); reveal(); }
+      if (current === id && ready(nx)) { setState(nx, 'finished'); tally(); reveal(); }
     }, 1400);
-    sort();
+    tally();
     pill();
     reveal();
     var n = Object.keys(opened).length;
     $('#meter').style.transform = 'scaleX(' + n / order.length + ')';
     $('#meter-n').textContent = n + ' of ' + order.length;
   }
-  function ready(id) { var d = rows[id].dataset; return d.s === 'working' || (d.s === 'idle' && !('read' in d)); }
+  /** An answer you have read asks nothing more. A session whose child still works does. */
+  function leave(id) {
+    if (busy(id) || !/finished|working/.test(rows[id].dataset.s)) return;
+    setState(id, 'idle'); rows[id].dataset.read = '';
+  }
+  function busy(id) { return delegating && id === 'agents'; }
+  function ready(id) { var d = rows[id].dataset; return !busy(id) && (d.s === 'working' || (d.s === 'idle' && !('read' in d))); }
   function reveal() {
     if (narrow.matches) return;
     var list = $('#list'), r = rows[current];
@@ -110,7 +97,7 @@
     var id = valid(location.hash);
     if (narrow.matches) {
       if (!id) {
-        if (root.dataset.view === 'chat' && /finished|working/.test(rows[current].dataset.s)) { setState(current, 'idle'); rows[current].dataset.read = ''; sort(); }
+        if (root.dataset.view === 'chat') { leave(current); tally(); }
         root.dataset.view = 'list';
         window.scrollTo(0, listY);
         return;
@@ -197,7 +184,6 @@
       var ok = !q || r.textContent.toLowerCase().indexOf(q) > -1;
       r.hidden = !ok; if (ok) hits += 1;
     });
-    Object.keys(groups).forEach(function (g) { groups[g].hidden = !$('.row:not([hidden])', groups[g]); });
     $('#none').hidden = hits > 0;
   });
 
@@ -237,7 +223,7 @@
       after.firstChild.textContent = note ? 'Thanks. In the app the agent reads your note and tries another way.' : 'Fair enough. The ' + theme() + ' theme stays.';
     }
     setState('answer', 'idle'); rows.answer.dataset.read = '';
-    sort(); pill(); reveal();
+    tally(); pill(); reveal();
   }
   $$('[data-perm]').forEach(function (b) { b.addEventListener('click', function () { decide(b.dataset.perm); }); });
   $('#perm-note').addEventListener('submit', function (e) { e.preventDefault(); decide('deny', $('#note-in').value.trim()); });
@@ -259,19 +245,22 @@
     $('.t', child).textContent = 'Count the words';
     var prov = $('.prov', child); prov.className = 'prov openai'; prov.innerHTML = $('.prov', rows.phone).innerHTML;
     setState('child', 'working');
-    rows.agents.dataset.s = 'finished'; $('.st', rows.agents).textContent = 'Agents working';
+    delegating = true;
+    setState('agents', 'working', 'Agents working');
+    rows.agents.after(child);
     var out = $('#child-out');
     out.innerHTML = '<div class="card strip pop"><span class="tile">' + $('.prov svg', rows.phone).outerHTML + '</span><span class="strip-main"><strong>Count the words</strong><span class="meta">Codex \u00b7 agents \u00b7 working</span></span></div>';
-    sort();
+    tally(); pill();
     if (!narrow.matches) { var l = $('#list'); l.scrollTop = Math.max(0, rows.agents.offsetTop - l.offsetTop - 60); }
     setTimeout(function () {
       var n = chapters.reduce(function (t, c) { return t + visible(c).trim().split(/\s+/).length; }, 0);
+      delegating = false;
       setState('child', 'idle');
       setState('agents', current === 'agents' ? 'finished' : 'idle');
       out.innerHTML = '<div class="card wake pop"><div class="wake-top"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><div><p class="kind">Worker finished</p><strong>Count the words</strong></div><span class="tag green">Finished</span></div><p>' +
         n.toLocaleString('en') + ' words in ' + order.length + ' chapters. About ' + Math.round(n / 230) + ' minutes, if you read all of it.</p></div>';
       spawn.hidden = true;
-      sort();
+      tally(); pill();
     }, still.matches ? 900 : 3400);
   });
 
@@ -359,7 +348,7 @@
     $('#os-state').lastChild.nodeValue = 'You are on ' + names[v];
     offer();
     setState('get', current === 'get' ? 'finished' : 'idle');
-    sort(); pill();
+    tally(); pill();
   }
   $$('[name="os"]').forEach(function (r) { r.checked = false; r.addEventListener('change', function () { pick(r.value); }); });
   // Suggest the visitor's system without answering for them. Nothing here can tell the two kinds of Mac apart.
