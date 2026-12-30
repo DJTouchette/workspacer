@@ -152,6 +152,9 @@ pub struct Session {
     /// When the turn before the current one ended (epoch ms). It changes
     /// while the session works when a queued message began a new turn.
     pub previous_turn_ended_at: Option<i64>,
+    /// When it was last written to, asked, or its turn began or ended (epoch
+    /// ms, `surfacedAt`): what the sidebar's one list is ordered by.
+    pub surfaced_at: Option<i64>,
     /// How its last turn ended (`lastTurn`). Absent while a turn runs, and
     /// from engines that do not say.
     pub last_turn: Option<TurnEnd>,
@@ -505,6 +508,9 @@ impl sidebar::Row for Session {
     }
     fn completed(&self) -> Option<i64> {
         self.telemetry.completed_at_ms
+    }
+    fn surfaced(&self) -> Option<i64> {
+        self.surfaced_at
     }
     fn last_turn(&self) -> Option<&TurnEnd> {
         self.last_turn.as_ref()

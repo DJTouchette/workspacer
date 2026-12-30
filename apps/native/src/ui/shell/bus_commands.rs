@@ -148,6 +148,7 @@ impl Workspace {
                 Effect::FocusAgent(id) => {
                     if self.view.sessions.roster.iter().any(|s| s.id == id) {
                         self.project_filter = None;
+                        self.triage.mark = None;
                         self.show_screen(Screen::Conversation, window, cx);
                         self.go_to_session(id.into(), window, cx);
                     } else {
@@ -282,6 +283,7 @@ impl Workspace {
         self.ui_bus.notice.clear();
         if self.in_open_split(target.as_str()) || !self.view.is_selected(target.as_str()) {
             self.project_filter = None;
+            self.triage.mark = None;
             self.go_to_session(target.clone(), window, cx);
         }
         self.ui_bus.pending_run = Some((target.to_string(), request));

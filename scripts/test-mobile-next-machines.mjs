@@ -370,7 +370,7 @@ assert.equal(kept.size, 1);
 home.view = 'triage'; home.triage = { pinned: { h1: { at: 1 } } }; home.version = 9;
 event(home, 'sidebar.changed', { version: 9, base: 8 });
 await pass(500);
-assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', ['h2']], ['idle', ['w1']]]);
+assert.deepEqual(list(), [['pinned', ['h1']], ['open', ['w1', 'w2', 'h2']]]);
 
 // ── what was written goes with its machine, and only that ────────────────
 {

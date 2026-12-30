@@ -158,6 +158,9 @@ fn row_of(this: &Workspace, session: &Session, root: &str, p: super::Palette, cx
         "working": this.shows_working(session),
         "menu": menu,
     });
+    if let Some(mark) = this.row_mark(session) {
+        row["mark"] = mark.id().into();
+    }
     if let Some(line) = this.row_line(session) {
         row["line"] = line.into();
     }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::workspace::projects;
+use wks_native::kernel::sidebar::mark::Mark;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Screen {
@@ -316,10 +317,48 @@ impl Workspace {
         self.unseen_since(&self.view.sessions.roster[ix]).is_some()
     }
 
+    /// What a row's mark says; nothing while its machine cannot be reached.
+    pub(in crate::ui) fn row_mark(
+        &self,
+        session: &wks_native::sessions::session::Session,
+    ) -> Option<Mark> {
+        let away = wks_native::topology::federation::host_of(session.id.as_str())
+            .is_some_and(|host| !self.host_reachable(host));
+        if !self.view.shell.connected || away {
+            return None;
+        }
+        let unseen = self.unseen_since(session).is_some();
+        Mark::of(session, unseen, self.shows_working(session))
+    }
+
+    /// How many listed sessions show each mark, whichever one the list is
+    /// narrowed to. What is set aside does not count.
+    pub(in crate::ui) fn mark_counts(&self, cx: &App) -> Vec<(Mark, usize)> {
+        let marks: Vec<Mark> = self
+            .sections_marked(None, cx)
+            .iter()
+            .filter(|listed| listed.collapsed.is_none())
+            .flat_map(|listed| &listed.rows)
+            .filter_map(|row| self.row_mark(&self.view.sessions.roster[row.index]))
+            .collect();
+        Mark::ALL
+            .into_iter()
+            .map(|mark| (mark, marks.iter().filter(|m| **m == mark).count()))
+            .collect()
+    }
+
     /// The sidebar's sections as drawn: each with its full count and the
     /// rows shown (all of them in the Status view).
     pub(in crate::ui) fn listed_sections(
         &self,
+        cx: &App,
+    ) -> Vec<crate::ui::sessions::sidebar::ListedSection> {
+        self.sections_marked(self.triage.mark, cx)
+    }
+
+    fn sections_marked(
+        &self,
+        only: Option<Mark>,
         cx: &App,
     ) -> Vec<crate::ui::sessions::sidebar::ListedSection> {
         use crate::ui::sessions::sidebar::{ListedRow, ListedSection, RowTime};
@@ -328,7 +367,16 @@ impl Workspace {
             return Vec::new();
         }
         let visible = self.listable_sessions();
-        let kept = self.filtered_sessions(&visible, cx);
+        let mut kept = self.filtered_sessions(&visible, cx);
+        if only.is_some() {
+            kept = wks_native::shell::navigation::lineage_filter(
+                &self.view.sessions.roster,
+                |ix| kept.binary_search(&ix).is_ok(),
+                |ix| self.row_mark(&self.view.sessions.roster[ix]) == only,
+            );
+        }
+        // A match in Later or Done is shown, not only counted.
+        let searching = !self.search.read(cx).value().trim().is_empty();
         let kept = |ix: &usize| kept.binary_search(ix).is_ok();
         let sessions = &self.view.sessions.roster;
         if self.settings.sidebar_view == SidebarView::Status {
@@ -378,7 +426,6 @@ impl Workspace {
             sessions,
             &visible,
             |ix| self.sidebar_unseen(ix),
-            |ix| self.needs_you_since(ix),
             triage,
             now,
         );
@@ -394,6 +441,8 @@ impl Workspace {
         };
         sections
             .into_iter()
+            // The counts are of what is not set aside, and so is this list.
+            .filter(|(section, _)| only.is_none() || !section.collapsible())
             .filter_map(|(section, mut lineages)| {
                 lineages.retain_mut(|lineage| {
                     lineage.rows.retain(|(index, _)| kept(index));
@@ -405,7 +454,7 @@ impl Workspace {
                 let count = lineages.iter().map(|l| l.rows.len()).sum();
                 let count_lineages = lineages.len();
                 let collapsible = section.collapsible();
-                let open = !collapsible || self.triage.open.contains(&section);
+                let open = !collapsible || searching || self.triage.open.contains(&section);
                 let page = if section == SessionSection::Done {
                     self.triage.done_shown
                 } else {
@@ -453,14 +502,6 @@ impl Workspace {
             .collect()
     }
 
-    /// When a session last came to need you (ms): its unseen turn end, or,
-    /// while an approval or question waits, its latest activity (the hub's
-    /// rows carry no request time).
-    pub(in crate::ui) fn needs_you_since(&self, ix: usize) -> Option<i64> {
-        let session = &self.view.sessions.roster[ix];
-        wks_native::kernel::sidebar::list::needs_you_since(session, self.unseen_since(session))
-    }
-
     pub(in crate::ui) fn show_screen(
         &mut self,
         screen: Screen,
@@ -491,6 +532,7 @@ impl Workspace {
                 })
         } {
             self.project_filter = None;
+            self.triage.mark = None;
         }
         self.screen = screen;
         self.new_session = false;

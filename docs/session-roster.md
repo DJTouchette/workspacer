@@ -288,15 +288,16 @@ approval does. The hub keeps that as shared view state too, in
 - **Cleared by any client.** `sessionSeen.mark {sessionId}` (triage tier)
   removes the mark; `sessionSeen.get` (view tier) reads the document; every
   change publishes it whole as `sessionSeen.changed`.
-- **What it says.** A row under Needs you carries `line` in the sidebar
+- **What it says.** A row that waits, failed or finished unseen carries `line` in the sidebar
   document (the kernel's `status::line`): the command or question, the site its
   browser waits for, why its turn failed, or the first words of its reply
   (`lastTurn.reply`). `quietSince` stands in for a loader that would claim the
   agent is at work.
 - **Rendering.** A marked session that is not busy reads **Finished** (**Limit**
-  after a usage limit, which it keeps reading once opened) and sits
-  under the sidebar's Needs you heading. Once seen, an idle session reads
-  **Idle**. A decision or a new turn outranks the mark. Native marks the open
+  after a usage limit, which it keeps reading once opened) and has the
+  mark for it at its edge (see "Marks" in
+  [triage-view-and-lookout.md](triage-view-and-lookout.md); the Status view
+  lists it under Needs you). Once seen, an idle session has no mark. A decision or a new turn outranks the mark. Native marks the open
   conversation seen when its window is focused, once per finished turn, and
   `/m-next` the open chat while the page is visible. The older web pages and
   the CLI do not read the marks yet.

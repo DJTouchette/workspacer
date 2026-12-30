@@ -9,7 +9,7 @@ import {
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
-  sidebar, hosts, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE,
+  sidebar, hosts, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE, MARKS, markOf,
   tidyOffer, tidyUndo, runTidy, dismissTidy, undoTidy, movedText,
 } from '../sidebar.js';
 import { projectList, sameDir } from '../projects.js';
@@ -29,6 +29,7 @@ import { openSessionMenu } from './sessionmenu.js';
 let query = '';
 let host = '';      // '' every machine, 'local', or a linked one's name
 let folder = '';    // "Show only this project"
+let only = '';      // the mark whose count was tapped
 const opened = new Set();   // Later and Done, once unfolded
 let doneShown = DONE_PAGE;
 let leftAt = 0;   // how far down the list was, for the way back from a chat
@@ -79,13 +80,21 @@ const badge = (provider, model) =>
   `${mark(provider, 's12')}<span class="${provider === 'claude' ? 't-clay' : 'mdl'}">${esc(model || 'Provider default')}</span>`;
 // On the wrapper: a swipe moves the row through its own style.
 const depthOf = (depth) => `style="--d:${Math.min(depth, 6)}"`;
+/** A row's mark: a fading bar while it works, else a dot. */
+const markHtml = (m) => `<span class="mk ${m === 'working' ? 'bar' : 'dot'} t-${(MARKS.find(([id]) => id === m) || MARKS[0])[1]}"></span>`;
+/** How many sessions show each mark; a tap lists only those. */
+const countsHtml = (counts) => MARKS.filter(([id]) => counts[id] || only === id).map(([id]) =>
+  `<button class="count${only === id ? ' on' : ''}" data-only="${id}" aria-pressed="${only === id}" aria-label="${counts[id] || 0} ${id}">${markHtml(id)}${counts[id] || 0}</button>`).join('');
 /** `r` is one of `shownList`'s rows. */
 function sessionRow(r, now) {
   const { id, row, depth, lineage } = r, root = depth === 0, triage = triageShown();
   const { at } = row, off = !linkFor(at).connected, gone = (!!row.host && row.tone === 'disabled') || (off && !!machines.size);
   // Beside other machines, this page's own is named too.
   const where = row.host || (machines.size ? homeName() : '');
-  const [word, tone] = off ? ['Offline', 'muted'] : [row.status, row.tone];
+  const shows = gone ? '' : markOf(row), working = shows === 'working';
+  const [word, tone] = off ? ['Offline', 'muted'] : [row.status, working && row.tone === 'busy' ? 'accent' : row.tone];
+  // Nothing to do here: it steps back, so the rows that ask stand out.
+  const quiet = !shows && !gone && tone === 'muted';
   const when = !triage || !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
   const tag = triage ? (root && row.merged ? 'Merged' : root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
   // The sidebar's hover buttons, in its order.
@@ -97,11 +106,11 @@ function sessionRow(r, now) {
   const said = [row.title, word, row.why, tag, machines.size && where].filter(Boolean).join(', ');
   return `<div class="rowwrap" data-swipe data-id="${esc(id)}" ${depthOf(depth)}>
     <div class="acts${acts.length > 1 ? ' many' : ''}">${off ? '' : acts.join('')}</div>
-    <button class="row${gone ? ' gone' : ''}" data-open="${esc(id)}" aria-haspopup="menu" aria-label="${esc(said)}">
-      <span class="l1"><span class="title">${esc(row.title)}</span>${when ? `<span class="when">${esc(when)}</span>` : ''}${row.working && !off ? spinner() : ''}${row.asks ? '<span class="dot t-warning"></span>' : ''}</span>
+    <button class="row${gone ? ' gone' : quiet ? ' quiet' : ''}" data-open="${esc(id)}" aria-haspopup="menu" aria-label="${esc(said)}">
+      ${shows ? markHtml(shows) : ''}<span class="l1"><span class="title">${esc(row.title)}</span>${when ? `<span class="when">${esc(when)}</span>` : ''}</span>
       <span class="l2">${badge(row.provider, row.model)}${where ? `<span class="host${gone ? ' off' : ''}">${ic('globe', 's12')}${esc(where)}</span>` : ''}${row.job ? `<span class="job">${ic('calendar', 's12')}Job</span>` : ''}` +
       `<span class="sep">·</span>${ic('folder', 's12')}<span class="pj">${esc(row.project)}</span>${row.coldAt && row.coldAt <= now ? `<span class="cold" title="Prompt cache expired">${ic('snowflake', 's12')}</span>` : ''}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}` +
-      `${row.midTurn && !off ? '' : `<span class="st t-${esc(tone)}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
+      `${word === 'Idle' && !row.note ? '' : `<span class="st t-${esc(tone)}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
     </button>
   </div>`;
 }
@@ -138,15 +147,18 @@ function emptyHtml(filtered) {
 }
 /** One block per row. */
 function listBlocks(now = Date.now()) {
-  const shown = shownList({ query, host, folder, open: opened, done: doneShown });
+  const shown = shownList({ query, host, folder, only, open: opened, done: doneShown });
+  const counts = countsHtml(shown.counts);
   const parts = [
-    `<div class="listhead"><span class="overline">Sessions</span><span class="overline" data-count>${shown.filtered ? `${shown.listed} / ${shown.total}` : shown.listed}</span></div>`,
+    `<div class="listhead"><span class="overline">Sessions</span><span class="grow"></span>${shown.filtered || !counts ? `<span class="overline" data-count>${shown.filtered ? `${shown.listed} / ${shown.total}` : shown.listed}</span>` : ''}${counts}</div>`,
     hostFilterHtml(), projectFilterHtml(), lookoutHtml(), firstTidyHtml(),
   ];
   if (!shown.sections.length) parts.push(emptyHtml(shown.filtered));
   for (const sec of shown.sections) {
+    // The one list has no heading: only a gap under the pins.
+    if (!sec.label) { if (sec !== shown.sections[0]) parts.push('<div class="listgap"></div>'); }
     const words = `${esc(sec.label)}<span class="n">${sec.count}</span>`;
-    parts.push(sec.collapsed === null
+    if (sec.label) parts.push(sec.collapsed === null
       ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${esc(sec.id)}"><span class="overline">${words}</span></div>`
       : `<button class="secthead fold" data-fold="${esc(sec.id)}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
     for (const r of sec.rows) {
@@ -183,7 +195,7 @@ export function mount(root, ctx) {
   const input = $('input');
   input.value = query;
   input.oninput = () => { query = input.value.trim(); update(); };
-  const show = (dir) => { folder = dir; query = input.value = ''; update(); list.scrollTop = 0; };
+  const show = (dir) => { only = ''; folder = dir; query = input.value = ''; update(); list.scrollTop = 0; };
   for (const b of root.querySelectorAll('[data-go]')) b.onclick = () => ctx.go(b.dataset.go);
   $('[data-away]').onclick = (e) => { if (e.target.closest('[data-retry]')) { reconnectNow(); notice('Trying again…'); } if (e.target.closest('[data-wake]')) wakeMachine().catch(() => notice('Could not reach the wake address', 'error')); };
   $('[data-hub]').onclick = () => { if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); } else ctx.go('#/settings'); };
@@ -221,6 +233,7 @@ export function mount(root, ctx) {
       if (r) say(r.err, 'move the sessions to Done', r.applied.length ? '' : movedText(0, r.skipped));
     } else if (d.tidyNotNow !== undefined) say(await dismissTidy(), 'dismiss it');
     else if (d.undoTidy !== undefined) say(await undoTidy(), 'bring the sessions back');
+    else if (d.only) { only = only === d.only ? '' : d.only; update(); }
     else if (d.host !== undefined) { host = d.host; update(); }
     else if (d.newIn) ctx.go('#/new?cwd=' + encodeURIComponent(d.newIn));
     else if (d.allProjects !== undefined) { folder = ''; update(); }

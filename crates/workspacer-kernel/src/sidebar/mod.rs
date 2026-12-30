@@ -16,6 +16,7 @@
 //! - [`triage`]: the user's pins, Later and Done marks;
 //! - [`menu`]: what a row's menu offers.
 pub mod list;
+pub mod mark;
 pub mod menu;
 pub mod state;
 pub mod status;
@@ -60,6 +61,9 @@ pub trait Row {
     fn last_activity(&self) -> Option<i64>;
     /// When it finished (ms).
     fn completed(&self) -> Option<i64>;
+    /// When something last happened on it that somebody follows (ms);
+    /// `None` from an engine that does not say.
+    fn surfaced(&self) -> Option<i64>;
     /// How its last turn ended.
     fn last_turn(&self) -> Option<&TurnEnd>;
 }

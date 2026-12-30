@@ -7,6 +7,7 @@ use crate::ui::shell::settings;
 use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
+use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::kernel::turn::TurnOutcome;
 use wks_native::kernel::{Provider, methods};
 use wks_native::requests::SessionsRequest;
@@ -478,6 +479,12 @@ impl Workspace {
     ) -> Div {
         use wks_native::shell::navigation::SessionSection;
         let p = self.palette();
+        // The open list has no heading: only a gap under the pins.
+        if section.label().is_empty() {
+            return div()
+                .debug_selector(move || format!("sidebar-section-{ix}"))
+                .h(px(if ix > 0 { 12. } else { 0. }));
+        }
         let color = if section == SessionSection::NeedsYou {
             p.warning
         } else {
@@ -534,6 +541,53 @@ impl Workspace {
                 cx.notify();
             })),
         )
+    }
+
+    /// How many sessions show each mark, beside "SESSIONS": with no state
+    /// headings, this is what needs you and what works, at a glance. A click
+    /// lists only those; another lists all again.
+    fn render_mark_counts(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let p = self.palette();
+        let only = self.triage.mark;
+        self.mark_counts(cx)
+            .into_iter()
+            .filter(|&(mark, count)| count > 0 || only == Some(mark))
+            .map(|(mark, count)| {
+                let on = only == Some(mark);
+                let tip = if on {
+                    "Show every session".to_owned()
+                } else {
+                    format!("{} · show only these", mark.count(count))
+                };
+                chrome::interactive_control(
+                    div().id(SharedString::from(format!("sidebar-count-{}", mark.id()))),
+                    p,
+                    true,
+                )
+                .debug_selector(move || format!("sidebar-count-{}", mark.id()))
+                .h(px(20.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if on { p.accent } else { p.border }))
+                .bg(rgb(if on { p.selected } else { p.surface }))
+                .text_size(px(scale::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if on { p.text } else { p.muted }))
+                .cursor_pointer()
+                .hover(move |d| d.text_color(rgb(p.text)))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(session_mark(mark, p))
+                .child(count.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.triage.mark = (!on).then_some(mark);
+                    cx.notify();
+                }))
+            })
+            .collect()
     }
 
     /// "Show more" under a paged section (Done): lists [`DONE_MORE`] more.
@@ -1187,8 +1241,8 @@ impl Workspace {
                                         c => c,
                                     }
                                 };
-                                let needs_you =
-                                    session.approval.is_some() || session.questions.is_some();
+                                // The loader says it works.
+                                let mark = this.row_mark(session).filter(|m| *m != Mark::Working);
                                 let working = this.shows_working(session);
                                 rail_row(depth, active, p).child(
                                     chrome::interactive_control(
@@ -1223,7 +1277,7 @@ impl Workspace {
                                             session.stopped() || !connected,
                                             p,
                                         )
-                                        .when(needs_you, |d| {
+                                        .when_some(mark, |d, mark| {
                                             d.child(
                                                 div()
                                                     .absolute()
@@ -1233,7 +1287,7 @@ impl Workspace {
                                                     .rounded_full()
                                                     .border_2()
                                                     .border_color(rgb(p.base))
-                                                    .bg(rgb(p.warning)),
+                                                    .bg(rgb(tone_color(mark.tone(), p))),
                                             )
                                         })
                                         .map(|d| {
@@ -1361,7 +1415,9 @@ impl Workspace {
         let visible_sessions = self.sidebar_rows(cx);
         let filtered = !self.search.read(cx).value().is_empty()
             || self.project_filter.is_some()
-            || self.host_filtered();
+            || self.host_filtered()
+            || self.triage.mark.is_some();
+        let counts = self.render_mark_counts(cx);
         let no_visible_sessions = visible_sessions.is_empty();
         div()
             .id("sidebar")
@@ -1455,12 +1511,16 @@ impl Workspace {
                     .px_4()
                     .pb_2()
                     .flex()
-                    .justify_between()
+                    .items_center()
+                    .gap(px(6.))
                     .text_size(px(chrome::scale::OVERLINE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("SESSIONS")
-                    .child(if filtered {
+                    .child(div().flex_1())
+                    // The counts stand in for the total, except where a
+                    // filter hides some of it.
+                    .when(filtered || counts.is_empty(), |d| d.child(if filtered {
                         let total = self
                             .view
                             .sessions.roster
@@ -1470,7 +1530,8 @@ impl Workspace {
                         format!("{} / {total}", self.listed_count(cx))
                     } else {
                         self.listed_count(cx).to_string()
-                    }),
+                    }))
+                    .children(counts),
             )
             .children(self.render_host_filter(cx))
             .when_some(self.project_filter.clone(), |d, filter| {
@@ -1575,6 +1636,7 @@ impl Workspace {
                                     .debug_selector(|| "clear-session-filters".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.project_filter = None;
+                                        this.triage.mark = None;
                                         this.linked.host_filter = Default::default();
                                         this.search.update(cx, |input, cx| {
                                             input.set_value("", window, cx)
@@ -1671,7 +1733,16 @@ impl Workspace {
                                     })
                                     && !session.life().pending();
                                 let model_info = format!("{provider} · {model}");
-                                let working = session.working();
+                                let mark = this.row_mark(session);
+                                // Nothing to do here: it steps back, so the
+                                // rows that ask for something stand out.
+                                let recedes = mark.is_none() && color == p.muted && !active;
+                                // Its mark says it works; the word matches it.
+                                let color = if mark == Some(Mark::Working) && color == p.busy {
+                                    p.accent
+                                } else {
+                                    color
+                                };
                                 // Nested, finished children offer Clear (this
                                 // device's child view) in place of Archive.
                                 let finished_child = depth > 0
@@ -1762,17 +1833,45 @@ impl Workspace {
                                         })
                                         .child(
                                             div()
+                                                .relative()
                                                 .flex()
                                                 .items_center()
                                                 .gap_2()
+                                                // In the row's own margin, so a
+                                                // glance down one line reads them.
+                                                .when_some(mark, |d, mark| {
+                                                    d.child(
+                                                        div()
+                                                            .debug_selector(move || {
+                                                                format!("sidebar-mark-{}-{ix}", mark.id())
+                                                            })
+                                                            .absolute()
+                                                            .left(px(-10.))
+                                                            .top_0()
+                                                            .bottom_0()
+                                                            .w(px(6.))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(if quiet.is_some() {
+                                                                // Its fade would claim that it gets on.
+                                                                still_mark(p.muted).into_any_element()
+                                                            } else {
+                                                                session_mark(mark, p).into_any_element()
+                                                            }),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
                                                         .text_size(px(scale::LABEL))
+                                                        .when(recedes, |d| d.text_color(rgb(p.muted)))
                                                         .font_weight(if active {
                                                             FontWeight::SEMIBOLD
+                                                        } else if recedes {
+                                                            FontWeight::NORMAL
                                                         } else {
                                                             FontWeight::MEDIUM
                                                         })
@@ -1788,18 +1887,6 @@ impl Workspace {
                                                             .child(label),
                                                     )
                                                 })
-                                                .when(
-                                                    this.shows_working(session) && !unreachable && quiet.is_none(),
-                                                    |d| {
-                                                        d.child(brand_spinner(12., p))
-                                                    },
-                                                )
-                                                .when(
-                                                    session.approval.is_some()
-                                                        || session.questions.is_some()
-                                                        || session.site_ask.is_some(),
-                                                    |d| d.child(status_dot(p.warning)),
-                                                )
                                                 .when(!clearable.is_empty(), |d| {
                                                     d.child(
                                                         this.icon_button(
@@ -1878,8 +1965,7 @@ impl Workspace {
                                                     })))
                                                 }),
                                         )
-                                        // Model and folder share one line; the
-                                        // title-row loader already says "working".
+                                        // Model, folder and state share one line.
                                         .child(
                                             div()
                                                 .flex()
@@ -1894,6 +1980,7 @@ impl Workspace {
                                                         })
                                                         .flex_shrink_0()
                                                         .max_w(gpui::relative(0.55))
+                                                        .when(recedes, |d| d.opacity(0.7))
                                                         .child(badge),
                                                 )
                                                 .when_some(host.as_deref(), |d, host| {
@@ -1937,7 +2024,8 @@ impl Workspace {
                                                             .child(tag),
                                                     )
                                                 })
-                                                .when(!(working && this.view.shell.connected) || unreachable || quiet.is_some(), |d| {
+                                                // An idle row has nothing to say.
+                                                .when(status != "Idle", |d| {
                                                     d.child(
                                                         div()
                                                             .debug_selector(move || format!("sidebar-status-{ix}"))

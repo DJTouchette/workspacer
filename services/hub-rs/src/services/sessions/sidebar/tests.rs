@@ -65,6 +65,7 @@ fn drawn(built: &Built) -> Value {
                 "model",
                 "status",
                 "tone",
+                "mark",
                 "working",
                 "menu",
                 "line",

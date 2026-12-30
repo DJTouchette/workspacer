@@ -12,6 +12,7 @@ use workspacer_kernel::sidebar::list::{
     self, FIRST_TIDY_MIN, SessionSection, TriageLineage, session_cleared, session_sections,
     stale_idle_roots, triage_sections, unseen_since,
 };
+use workspacer_kernel::sidebar::mark::Mark;
 use workspacer_kernel::sidebar::menu::{self, TriageFacts};
 use workspacer_kernel::sidebar::status::{self, Word};
 use workspacer_kernel::sidebar::triage::{
@@ -136,6 +137,7 @@ struct Facts<'a> {
     unseen_since: Option<i64>,
     word: Word<'a>,
     working: bool,
+    mark: Option<Mark>,
 }
 
 /// A provider subagent's clear, for the mark that hides it.
@@ -215,8 +217,10 @@ fn facts<'a>(session: &'a Session, sessions: &'a [Session], context: &Context) -
     let marked = context.unseen.get(&session.key).copied();
     let unseen = status::finished_unseen(life, marked.is_some(), session.resume_refused, failed);
     let delegated = delegated(session, sessions);
+    let unseen_since = unseen_since(session, marked.filter(|_| unseen), delegated);
+    let working = reachable && status::shows_working(life, delegated);
     Facts {
-        unseen_since: unseen_since(session, marked.filter(|_| unseen), delegated),
+        unseen_since,
         word: if reachable {
             status::status(
                 life,
@@ -232,7 +236,10 @@ fn facts<'a>(session: &'a Session, sessions: &'a [Session], context: &Context) -
         } else {
             status::UNREACHABLE
         },
-        working: reachable && status::shows_working(life, delegated),
+        working,
+        mark: reachable
+            .then(|| Mark::of(session, unseen_since.is_some(), working))
+            .flatten(),
     }
 }
 
@@ -264,7 +271,6 @@ pub(super) fn build(sessions: &[Session], context: &Context) -> Built {
             sessions,
             &visible,
             |ix| facts[ix].unseen_since.is_some(),
-            |ix| list::needs_you_since(&sessions[ix], facts[ix].unseen_since),
             &context.triage,
             context.now,
         )
@@ -372,6 +378,7 @@ fn lineages(rows: Vec<(usize, usize)>) -> Vec<TriageLineage> {
             _ => out.push(TriageLineage {
                 rows: vec![(ix, depth)],
                 resurfaced: None,
+                quiet: false,
                 later: None,
             }),
         }
@@ -447,6 +454,9 @@ impl Draw<'_> {
             session.asks.as_deref(),
         ) {
             put("line", json!(line));
+        }
+        if let Some(mark) = facts.mark {
+            put("mark", json!(mark.id()));
         }
         // Each client counts the minutes on its own clock.
         if let Some(since) = session.quiet_since.filter(|_| life.working()) {

@@ -201,7 +201,7 @@ fn the_lookouts_own_session_is_not_listed_twice_in_the_triage_view(cx: &mut Test
             .collect();
         assert_eq!(
             sections,
-            [(SessionSection::Pinned, 1), (SessionSection::Idle, 1)]
+            [(SessionSection::Pinned, 1), (SessionSection::Open, 1)]
         );
     });
     // A row the status names, without the row's own mark, is hidden too.

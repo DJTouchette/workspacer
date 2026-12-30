@@ -4,6 +4,7 @@
     "status": {
       "rows": {
         "again": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -23,6 +24,7 @@
         },
         "ask": {
           "line": "Bash: npm test",
+          "mark": "waiting",
           "menu": [
             "open",
             "rename",
@@ -41,6 +43,7 @@
         },
         "barred": {
           "line": "Auto mode blocked Bash: git push origin main (Pushing to main skips review)",
+          "mark": "waiting",
           "menu": [
             "open",
             "rename",
@@ -75,6 +78,7 @@
           "working": false
         },
         "crashed": {
+          "mark": "failed",
           "menu": [
             "open",
             "rename",
@@ -94,6 +98,7 @@
         },
         "cut": {
           "line": "it was cut off before it finished",
+          "mark": "waiting",
           "menu": [
             "open",
             "rename",
@@ -149,6 +154,7 @@
         },
         "failed": {
           "line": "API Error: 529 overloaded",
+          "mark": "failed",
           "menu": [
             "open",
             "rename",
@@ -167,6 +173,7 @@
         },
         "fin": {
           "line": "Both tests pass now.",
+          "mark": "finished",
           "menu": [
             "open",
             "rename",
@@ -201,6 +208,7 @@
           "working": false
         },
         "helper": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -254,6 +262,7 @@
           "working": false
         },
         "lead": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -340,6 +349,7 @@
           "working": false
         },
         "quiet": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -416,6 +426,7 @@
           "working": false
         },
         "shell": {
+          "mark": "finished",
           "menu": [
             "open",
             "rename",
@@ -434,6 +445,7 @@
         },
         "site": {
           "line": "Open https://example.com in its browser?",
+          "mark": "waiting",
           "menu": [
             "open",
             "rename",
@@ -451,6 +463,7 @@
           "working": false
         },
         "think": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -470,6 +483,7 @@
           "working": true
         },
         "tool": {
+          "mark": "working",
           "menu": [
             "open",
             "rename",
@@ -1042,45 +1056,33 @@
           ]
         },
         {
-          "id": "needsYou",
-          "label": "NEEDS YOU",
+          "id": "open",
+          "label": "",
           "rows": [
-            "fin 0",
-            "crashed 0",
-            "barred 0",
-            "cut 0",
-            "failed 0",
-            "site 0",
-            "ask 0"
-          ]
-        },
-        {
-          "id": "working",
-          "label": "WORKING",
-          "rows": [
-            "again 0",
+            "ask 0",
             "quiet 0",
-            "shell 0",
             "lead 0",
             "helper-done 1",
             "helper 1",
-            "tool 0",
-            "think 0"
-          ]
-        },
-        {
-          "id": "idle",
-          "label": "IDLE",
-          "rows": [
+            "fin 0",
+            "again 0",
+            "crashed 0",
+            "barred 0",
+            "cut 0",
+            "think 0",
             "halted 0",
             "limited 0",
+            "failed 0",
             "resuming 0",
             "untitled 0",
             "carry 0",
             "unused 0",
             "ended 0",
             "paused 0",
-            "refused 0"
+            "refused 0",
+            "shell 0",
+            "tool 0",
+            "site 0"
           ]
         },
         {
@@ -1125,7 +1127,8 @@
       "startedAt": 1700000000100,
       "statusLine": {
         "modelDisplay": "claude-opus-5-6"
-      }
+      },
+      "surfacedAt": 1700000000950
     },
     {
       "browserAsk": {
@@ -1152,7 +1155,8 @@
       "settings": {
         "model": "opus"
       },
-      "startedAt": 1700000000200
+      "startedAt": 1700000000200,
+      "surfacedAt": 1700000000695
     },
     {
       "compacting": false,
@@ -1173,7 +1177,8 @@
       "mode": "input",
       "provider": "claude",
       "sessionId": "lead",
-      "startedAt": 1700000000300
+      "startedAt": 1700000000300,
+      "surfacedAt": 1700000000300
     },
     {
       "compacting": false,
@@ -1184,7 +1189,8 @@
       "projectCwd": "/work/shop",
       "provider": "claude",
       "sessionId": "helper",
-      "startedAt": 1700000000310
+      "startedAt": 1700000000310,
+      "surfacedAt": 1700000000930
     },
     {
       "compacting": false,
@@ -1519,7 +1525,8 @@
       "mode": "responding",
       "provider": "claude",
       "sessionId": "again",
-      "startedAt": 1700000000720
+      "startedAt": 1700000000720,
+      "surfacedAt": 1700000000720
     }
   ],
   "sets": {

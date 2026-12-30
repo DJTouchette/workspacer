@@ -1047,6 +1047,7 @@ impl Session {
             None => {}
         }
         for (target, names) in [
+            (&mut self.surfaced_at, ["surfaced_at", "surfacedAt"]),
             (&mut self.quiet_since, ["quiet_since", "quietSince"]),
             (
                 &mut self.interrupt_unanswered,
