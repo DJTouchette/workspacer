@@ -5,7 +5,7 @@ use super::list::{
     SessionSection, FIRST_TIDY_IDLE_MS,
 };
 use super::mark::Mark;
-use super::menu::{items, Facts, Item, TriageFacts};
+use super::menu::{items, Facts, Item};
 use super::state::Life;
 use super::triage::TriageSet;
 use super::*;
