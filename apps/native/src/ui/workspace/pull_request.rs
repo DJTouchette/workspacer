@@ -722,7 +722,10 @@ impl Workspace {
         let mut standing = standing(link, p);
         // An earlier read found none; whether there are any now is not known.
         if self.pr_details(link).1.is_some()
-            && link.checks.as_ref().is_some_and(|c| c.state == CheckState::None)
+            && link
+                .checks
+                .as_ref()
+                .is_some_and(|c| c.state == CheckState::None)
         {
             standing.retain(|(label, ..)| *label != "Checks");
         }

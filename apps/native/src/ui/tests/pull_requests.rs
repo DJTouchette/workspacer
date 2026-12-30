@@ -275,6 +275,41 @@ fn a_pasted_url_links_on_enter(cx: &mut TestAppContext) {
     });
 }
 
+/// "No checks" from an earlier read is not said beside "Couldn't read its
+/// reviews and checks".
+#[gpui::test]
+fn checks_that_cannot_be_read_are_not_called_none(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    show(
+        &workspace,
+        &mut visual,
+        standing_view(json!({"checks": checks("none", 0)})),
+    );
+    open_page(&workspace, &mut visual);
+    assert!(visual.debug_bounds("pr-standing").is_some());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.put_request(wks_native::requests::RequestState {
+                request: ContextRequest::Workspace(WorkspaceRequest::PrDetails(target())),
+                number: 50,
+                loading: false,
+                error: Some("GitHub is down".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("pr-details-error").is_some());
+    assert!(visual.debug_bounds("pr-standing").is_none());
+}
+
 /// CI, reviews, mergeability and the description come from `pr.get`; a
 /// failed check opens its run, and Refresh reads the state again too.
 #[gpui::test]

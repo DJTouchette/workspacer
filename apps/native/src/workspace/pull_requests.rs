@@ -792,7 +792,8 @@ mod tests {
         assert_eq!(checks.failing[1].url, None, "only web addresses open");
         // A row of the inbox, whose checks are not counted.
         let row = |state: &str| {
-            let checks = json!({"commit": "c", "state": state, "total": 3, "pending": 0, "failed": 0});
+            let checks =
+                json!({"commit": "c", "state": state, "total": 3, "pending": 0, "failed": 0});
             Checks::parse(&checks).unwrap().summary()
         };
         assert_eq!(row("failing"), "Checks failed");
