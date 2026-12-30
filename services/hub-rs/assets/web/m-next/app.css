@@ -731,7 +731,7 @@ textarea.input { height: auto; padding: 10px 14px; line-height: 1.4; resize: non
 .tk-banner span { flex: 1; min-width: 0; }
 
 /* ── a pull request (js/views/pull.js, newpull.js) ─────────────────────── */
-.page > [data-head], .page > [data-reviews], .page > [data-threads], .page > [data-say], .page > [data-form], .page > [data-state], .page [data-left] { display: flex; flex-direction: column; gap: 12px; }
+.page > [data-head], .page > [data-merge], .prcard > [data-rtop], .prcard > [data-runder], .page > [data-reviews], .page > [data-threads], .page > [data-say], .page > [data-form], .page > [data-state], .page [data-left] { display: flex; flex-direction: column; gap: 12px; }
 .page a.btn { text-decoration: none; }
 .page > div:empty, .page [data-left]:empty, .page [data-note]:empty, .page [data-form][hidden] { display: none; }
 .ptitle h1.prtitle { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
@@ -740,6 +740,7 @@ textarea.input { height: auto; padding: 10px 14px; line-height: 1.4; resize: non
 .prchecks .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 6px 14px; font-size: 14px; text-align: left; }
 .prchecks .mi + .mi { border-top: 1px solid var(--wks-border); }
 .prchecks .tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prcard[hidden] { display: none; }
 .prfold { display: flex; justify-content: space-between; align-items: center; min-height: 32px; font-weight: 600; font-size: 14px; }
 .prtext { font-size: 14px; }
 .prthread.done { opacity: .75; }

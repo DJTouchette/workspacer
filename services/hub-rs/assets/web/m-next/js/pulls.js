@@ -22,7 +22,7 @@ export const provider = (pr) => PROVIDER[(pr || {}).provider] || 'the provider';
 export const short = (pr) => `${['azure-devops', 'gitlab'].includes(pr.provider) ? '!' : '#'}${pr.number || ''}`;
 export const over = (pr) => pr.state === 'merged' || pr.state === 'closed';
 export const web = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
-export const sameUrl = (a, b) => web(a).toLowerCase().replace(/\/+$/, '') === web(b).toLowerCase().replace(/\/+$/, '');
+export const sameUrl = (a, b) => keyOf(a) === keyOf(b);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** [words, tone] for its state. */
 export const stateOf = (pr) => ({ open: ['Open', 'success'], draft: ['Draft', 'neutral'], merged: ['Merged', 'accent'], closed: ['Closed', 'error'] }[pr.state] || ['Linked', 'neutral']);
@@ -55,13 +55,16 @@ export const standingKey = (pr) => JSON.stringify([pr.state, pr.reviewDecision, 
 export const place = (t) => (t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'Conversation');
 export const openThread = (t) => t.resolvable === true && t.resolved !== true;
 
+/** One name for an address, however it is spelled. */
+export const keyOf = (url) => web(url).toLowerCase().replace(/\/+$/, '');
+
 // ── what is known of each ───────────────────────────────────────────────
 const known = new Map();
 /** `details`: `pr.get`; `threads`: `pr.threads`; `error` and `threadsError`:
  *  why they could not be read; `loading`; `busy`: what is being posted, by
  *  'comment' or a thread's id; `said`: the same keys to [tone, words]. */
 export function pullOf(url, hint = '') {
-  const key = web(url).toLowerCase().replace(/\/+$/, '');
+  const key = keyOf(url);
   let p = known.get(key);
   if (!p) known.set(key, p = { url: web(url), provider: hint, details: null, threads: null, error: '', threadsError: '', loading: 0, reads: 0, busy: new Set(), said: new Map(), redraw() {} });
   if (hint) p.provider = hint;
@@ -164,6 +167,7 @@ export const forBranch = (s) => call(there(s, 'pr.forBranch'), { cwd: s.cwd }, R
 export const create = (s, { branch, title, body, base, draft }) =>
   call(there(s, 'pr.create'), { cwd: s.cwd, branch, title, body, ...(base ? { base } : {}), ...(draft ? { draft: true } : {}), sessionId: s.sessionId }, CREATE_MS);
 
-export const pageOf = (pr, sessionId = '') => `#/pr?u=${encodeURIComponent(pr.url)}${pr.provider ? `&p=${encodeURIComponent(pr.provider)}` : ''}${sessionId ? `&s=${encodeURIComponent(sessionId)}` : ''}`;
+/** `review`: it waits for the user's review, or is another's. */
+export const pageOf = (pr, sessionId = '', review = false) => `#/pr?u=${encodeURIComponent(pr.url)}${pr.provider ? `&p=${encodeURIComponent(pr.provider)}` : ''}${sessionId ? `&s=${encodeURIComponent(sessionId)}` : ''}${review ? '&r=1' : ''}`;
 export const newPageOf = (sessionId) => `#/pr/new?s=${encodeURIComponent(sessionId)}`;
 export const linkOf = (sessionId, url) => { const pr = (sessions.get(sessionId) || {}).pullRequest; return pr && sameUrl(pr.url, url) ? pr : null; };

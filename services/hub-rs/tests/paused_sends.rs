@@ -264,7 +264,8 @@ async fn run(root: PathBuf) {
     client
         .call(
             "sessions.signal",
-            json!({"sessionId":ended,"signal":"SIGTERM"}),
+            // With what it left running, which changes nothing else.
+            json!({"sessionId":ended,"signal":"SIGTERM","processes":true}),
         )
         .await
         .unwrap();

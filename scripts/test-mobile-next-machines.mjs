@@ -377,7 +377,7 @@ assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', 
   const { leave, signOutHere } = await load('leave.js');
   if (![...bus.machines.values()].some((m) => m.url.includes('den.'))) { await others.add(link(den)); await pass(3000); }
   const D = key(den), about = () => [...st.drafts.keys()].sort().join();
-  for (const id of ['h1', 'd1', `commit:${D}:/w/d1`, 'commit:workpc:/w', 'pr:https://x/1', 'unknown']) st.drafts.set(id, 'words');
+  for (const id of ['h1', 'd1', `commit:${D}:/w/d1`, 'commit:workpc:/w', 'pr:https://x/1', 'prreview:https://x/1', 'unknown']) st.drafts.set(id, 'words');
   assert.deepEqual(JSON.parse(localStorage.getItem('wks-drafts')).find(([id]) => id === 'd1'), ['d1', 'words', D], 'kept with its machine');
   off(den); den.up = false;
   st.sessions.delete('d1'); st.sessionHub.delete('d1');
@@ -386,7 +386,7 @@ assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', 
   assert.ok(bus.machines.has(D) && st.drafts.has('d1'), 'nothing is let go of when this one cannot be');
   const said = await leave(bus.machines.get(D));
   assert.match(said, /could not be told/);
-  assert.equal(about(), 'commit:workpc:/w,h1,pr:https://x/1,unknown');
+  assert.equal(about(), 'commit:workpc:/w,h1,pr:https://x/1,prreview:https://x/1,unknown');
   homeSays = 200;
   const out = await signOutHere(false);
   assert.equal(out.error, '');

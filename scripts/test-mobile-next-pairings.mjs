@@ -87,6 +87,10 @@ function fakeBus({ source, scope, methods }) {
   const prs = new Map([['https://github.com/o/app/pull/7', { url: 'https://github.com/o/app/pull/7', provider: 'github', repo: 'o/app', number: 7, title: 'Draw the page', state: 'open', author: 'dj', sourceBranch: 'draw', targetBranch: 'main', headCommit: 'c'.repeat(40),
     body: 'Draws it.\n\n- [x] tested', reviewDecision: 'changes-requested', mergeable: 'conflicts', checks: { commit: 'c'.repeat(40), state: 'failing', total: 3, pending: 0, failed: 2, failing: [{ id: '9', name: 'test', url: 'https://github.com/o/app/runs/9' }, { name: 'other service', url: 'https://ci.example/1' }], truncated: false },
     reviews: [{ id: 'r1', author: 'sam', verdict: 'changes-requested', body: 'One leak.' }], reviewsTruncated: false }]]);
+  const THEIRS = 'https://github.com/o/app/pull/9';
+  prs.set(THEIRS, { url: THEIRS, provider: 'github', repo: 'o/app', number: 9, title: 'Cache the page', state: 'open', author: 'sam', sourceBranch: 'cache', targetBranch: 'main', headCommit: '9'.repeat(40), body: 'Faster.', mergeable: 'clean',
+    checks: { commit: '9'.repeat(40), state: 'passing', total: 3, pending: 0, failed: 0, failing: [] }, reviews: [] });
+  w.__prs = prs;
   const staging = (p, on) => { for (const f of code.files) if (p.path === '/w/code' || p.path === f.path) { if (on) Object.assign(f, { staged: f.staged === '?' ? 'A' : 'M', unstaged: ' ' }); else Object.assign(f, f.staged === 'A' ? { staged: '?', unstaged: '?' } : { staged: ' ', unstaged: 'M' }); } return { ok: true }; };
   const asShown = (p, what) => { if (p.branch !== code.branch || p.head !== code.head) throw new Error(`The branch has moved since you looked. Nothing was ${what}.`); };
   const may = (m) => methods.includes('*') || methods.includes(m);
@@ -131,7 +135,7 @@ function fakeBus({ source, scope, methods }) {
       case 'sessions.queueSendNow': return queue(p, (s) => { s.queuedMessages = s.queuedMessages.filter((e) => e.id !== p.id); s.queuePaused = false; });
       case 'sessions.queueClear': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
       case 'sessions.queueResume': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
-      case 'remote.pairingInfo': return { scope, canManageTokens: false, decidesSites: w.__maySites };
+      case 'remote.pairingInfo': return { scope, canManageTokens: false, decidesSites: w.__maySites, finishesPullRequests: scope === 'operator' };
       // The hub's own checks: the right, and that the question is still open.
       case 'browser.decideSite': {
         const s = rows.find((r) => r.sessionId === p.sessionId);
@@ -141,7 +145,25 @@ function fakeBus({ source, scope, methods }) {
         setTimeout(() => w.__event('sessions.snapshot', { ...s }), 0);
         return { ok: true };
       }
-      case 'pr.get': return { ...prs.get(p.url) };
+      case 'pr.get': return JSON.parse(JSON.stringify(prs.get(p.url)));
+      case 'pr.inbox': return { review: [{ ...prs.get(THEIRS), createdAt: iso(9000), projects: ['/w/app'], merge: undefined }], mine: [{ ...prs.get('https://github.com/o/app/pull/7'), createdAt: iso(90000), projects: ['/w/app'] }],
+        sources: [{ name: 'github.com', truncated: false, problem: null }, { name: 'dev.azure.com/acme', error: 'not signed in' }], projects: 2 };
+      case 'pr.diff': return { head: prs.get(p.url).headCommit, truncated: false, files: [{ path: 'src/cache.js', oldPath: null, status: 'M', added: 1, deleted: 1, patch: '@@ -1 +1 @@\n-old\n+kept', missing: null }, { path: 'logo.png', oldPath: null, status: 'A', added: null, deleted: null, patch: null, missing: 'noText' }] };
+      case 'pr.markReady': { const x = prs.get(p.url); x.state = 'open'; Object.assign(x.merge, { state: 'checks', canMarkReady: false, canSchedule: true }); return { status: 'ready' }; }
+      case 'pr.merge': {
+        const x = prs.get(p.url);
+        if (p.commit !== x.headCommit) return { status: 'moved', head: x.headCommit };
+        if (p.action === 'when-ready') { x.merge.scheduled = { method: p.method, by: 'dj' }; return { status: 'scheduled' }; }
+        if (p.action === 'cancel') { delete x.merge.scheduled; return { status: 'cancelled' }; }
+        x.state = 'merged'; return { status: 'merged' };
+      }
+      case 'pr.submitReview': {
+        if (p.check) return { status: 'submitted' };
+        const x = prs.get(p.url);
+        if (p.commit !== x.headCommit) return { status: 'moved', head: x.headCommit };
+        x.reviews = [{ id: 'mine', author: 'dj', verdict: 'approved', body: p.body }];
+        throw new Error('call timed out; outcome is unknown, do not automatically retry');
+      }
       case 'pr.threads': return JSON.parse(JSON.stringify({ threads: w.__threads, truncated: false }));
       case 'pr.reply': w.__threads.find((t) => t.id === p.threadId).comments.push({ id: 'c' + now, author: 'me', body: p.body }); return { ok: true };
       case 'pr.resolve': w.__threads.find((t) => t.id === p.threadId).resolved = p.resolved; return { ok: true };
@@ -487,12 +509,59 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     say(JSON.stringify(asked) === JSON.stringify({ cwd: '/w/code', branch: 'fix/uploads', title: 'Retry uploads', body: '- one', draft: true, sessionId: 'code' }), 'it names the branch it is for', JSON.stringify(asked));
     await page.waitForFunction(() => /#31/.test((document.querySelector('[data-head]') || {}).innerText || ''));
     say(/Draft/.test(await it.text('[data-head]')), 'and its page opens');
+
+    // Finishing it: a draft, then left to the provider, then merged.
+    say(!await it.has('[data-merge] .card'), 'nothing is offered where the hub names no way to merge');
+    await page.evaluate(() => { const x = window.__prs.get('https://github.com/o/app/pull/31'); x.headCommit = 'e'.repeat(40); x.merge = { head: x.headCommit, target: 'main', state: 'draft', merged: false, methods: ['squash', 'merge'], canSchedule: false, pushCancels: true, queue: false, canMarkReady: true }; });
+    const act = async (id) => { await page.waitForSelector(`[data-act="${id}"]:not(.held):not([disabled])`); await it.tap(`[data-act="${id}"]`); };
+    await it.tap('[data-refresh]'); await act('ready');
+    await page.waitForSelector('[data-act="when-ready"]');
+    say(/Commit eeeeeee into main, on GitHub as you/.test(await it.text('[data-merge]')) && /Not every check has passed/.test(await it.text('[data-merge]')) && /Ready for review\./.test(await it.text('[data-merge]')), 'a draft can be ended', await it.text('[data-merge]'));
+    await act('when-ready'); await page.waitForSelector('[data-act="cancel"]');
+    say(/merges it by itself \(squash\)/.test(await it.text('[data-merge]')) && !await it.has('[data-act="now"]'), 'it can be left to the provider', await it.text('[data-merge]'));
+    await act('cancel'); await page.waitForSelector('[data-act="now"]');
+    await it.shot('pull-merge');
+    await act('now');
+    say(await it.has('[data-act="confirm"].held') && /Not every check has passed\. Squash and merge eeeeeee into main\?/.test(await it.text('[data-merge]')), 'merging it now is asked about, and a second tap waits', await it.text('[data-merge]'));
+    await it.tap('[data-act="confirm"]');
+    const before = (await it.calls('pr.merge')).length;
+    await it.shot('pull-merge-ask');
+    await page.evaluate(() => { window.__prs.get('https://github.com/o/app/pull/31').headCommit = 'f'.repeat(40); });
+    await act('confirm'); await page.waitForFunction(() => /its head is fffffff now/.test(document.querySelector('[data-merge]').innerText));
+    say((await it.calls('pr.merge')).length === before + 1 && !await it.has('[data-act="confirm"]'), 'commits nobody saw are not merged', await it.text('[data-merge]'));
+    await act('now'); await act('confirm'); await page.waitForFunction(() => /Merged/.test(document.querySelector('[data-head]').innerText));
+    const last = (await it.calls('pr.merge')).at(-1);
+    say(last.commit === 'f'.repeat(40) && last.overChecks === true && last.target === 'main' && last.method === 'squash' && !await it.has('[data-merge] .card'), 'the commit shown is', JSON.stringify(last));
+
+    // The ones that wait, and a review.
+    await it.open('#/prs', '[data-pr]');
+    const list = await it.text('.page');
+    say(/Waiting for your review[\s\S]*Cache the page[\s\S]*sam[\s\S]*Yours[\s\S]*Draw the page/i.test(list) && /dev\.azure\.com\/acme: not signed in/.test(list), 'pull requests that wait are listed, and what could not be read', list);
+    await it.shot('pulls');
+    await it.tap('[data-pr]'); await page.waitForSelector('[data-rbody]');
+    await it.tap('[data-files]'); await page.waitForSelector('.sheet [data-i]');
+    say(/Commit 9999999/.test(await it.text('.sheet')) && /cache\.js/.test(await it.text('.sheet')), 'its files are listed', await it.text('.sheet'));
+    await it.tap('.sheet [data-i="0"]'); await page.waitForSelector('.sheet .diff');
+    say(/\+kept/.test(await it.text('.sheet')), 'with what changed in each');
+    await it.tap('.sheet [data-close]');
+    say(await page.locator('[data-act="submit"]').isDisabled(), 'a comment needs words');
+    await page.fill('[data-rbody]', 'Nice'); await it.tap('[data-verdict="approve"]');
+    await it.shot('pull-review');
+    await act('submit'); await page.waitForSelector('[data-act="check"]');
+    say(/may have been submitted/.test(await it.text('[data-review]')) && await page.inputValue('[data-rbody]') === 'Nice' && !await it.has('[data-act="submit"]'), 'a review without an answer is not sent again', await it.text('[data-review]'));
+    await it.shot('pull-review-lost');
+    await act('check'); await page.waitForFunction(() => /was submitted/.test(document.querySelector('[data-review]').innerText));
+    const reviews = await it.calls('pr.submitReview');
+    say(reviews.length === 2 && reviews[0].commit === '9'.repeat(40) && reviews[1].check && reviews[1].requestId === reviews[0].requestId && await page.inputValue('[data-rbody]') === '', 'the hub says it is there', JSON.stringify(reviews));
     await it.quiet('pull requests');
+
   } else {
     await it.open('#/pr?u=https%3A%2F%2Fgithub.com%2Fo%2Fapp%2Fpull%2F7', '.empty');
     say(/need Full control/.test(await it.text('.page')) && !(await it.calls('pr.get')).length, 'its page asks for nothing');
     await it.open('#/pr/new?s=code', '.empty');
     say(/needs Full control/.test(await it.text('.page')) && !(await it.calls('pr.draft')).length, 'nor does opening one', await it.text('.page'));
+    await it.open('#/prs', '.empty');
+    say(/need Full control/.test(await it.text('.page')) && !(await it.calls('pr.inbox')).length, 'nor the list of them', await it.text('.page'));
     await it.quiet('pull requests');
   }
 

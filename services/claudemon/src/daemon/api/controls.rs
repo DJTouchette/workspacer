@@ -21,6 +21,15 @@ pub(super) struct SignalPayload {
     /// whatever the session went on to.
     #[serde(default, rename = "requestId")]
     pub(super) request_id: Option<String>,
+    /// With SIGTERM or SIGKILL: also end what the agent started and leaves
+    /// running (builds, servers), a few seconds later. Then a session that
+    /// ended before and left something running can be told to end as well.
+    #[serde(default)]
+    pub(super) processes: bool,
+    /// With `processes`: nothing but that. For a session that has no agent
+    /// (the hub paused it): it is not signalled, nor marked as ended.
+    #[serde(default)]
+    pub(super) only_processes: bool,
 }
 
 pub(super) async fn post_signal(
@@ -28,7 +37,53 @@ pub(super) async fn post_signal(
     State(db): State<Db>,
     Path(id): Path<String>,
     Json(payload): Json<SignalPayload>,
-) -> impl IntoResponse {
+) -> Response {
+    let ends = matches!(
+        payload.signal,
+        crate::protocol::Signal::Sigterm | crate::protocol::Signal::Sigkill
+    );
+    if !(payload.processes && ends) {
+        return signal_session(store, db, id, payload).await;
+    }
+    // A CLI warmed up for this session is nobody's work yet. It is discarded
+    // now, or continuing the session would take on one that is listed below.
+    store.warm.discard(Some(&id), None);
+    // Named before the agent ends: after that, nothing says whose a process
+    // it leaves behind is.
+    let session = id.clone();
+    let leftovers =
+        tokio::task::spawn_blocking(move || crate::session_load::Leftovers::of(&session)).await;
+    let signal = payload.signal;
+    if payload.only_processes {
+        // Continued this moment: its new agent may be listed.
+        if store.is_managed(&id) || store.wrapper(&id).is_some() {
+            return (StatusCode::CONFLICT, "the session is running again").into_response();
+        }
+        return match leftovers {
+            Ok(leftovers) => {
+                tokio::spawn(leftovers.end());
+                Json(json!({ "ok": true, "signal": signal })).into_response()
+            }
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    }
+    let response = signal_session(store, db, id, payload).await;
+    let gone = matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE);
+    match leftovers {
+        Ok(leftovers) if !leftovers.is_empty() && (gone || response.status().is_success()) => {
+            tokio::spawn(leftovers.end());
+            Json(json!({ "ok": true, "signal": signal })).into_response()
+        }
+        _ => response,
+    }
+}
+
+async fn signal_session(
+    store: SessionStore,
+    db: Db,
+    id: String,
+    payload: SignalPayload,
+) -> Response {
     if let Some(got) = payload.request_id.as_deref() {
         let Some(state) = store.get(&id) else {
             return (StatusCode::NOT_FOUND, "session not found").into_response();
@@ -754,6 +809,48 @@ mod tests {
         let (status, body) = request(test_state(), req).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body, b"no wrapper attached");
+    }
+
+    /// A session that ended leaves a build running: with `processes` it can
+    /// still be stopped, and without that nothing of it is touched.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn post_signal_ends_what_an_ended_session_left_running() {
+        let mut build = std::process::Command::new("/bin/sleep")
+            .arg("120")
+            .spawn()
+            .unwrap();
+        crate::session_load::note_agent("left-running", build.id());
+        let signal = |body| {
+            request(
+                test_state(),
+                post_json("/sessions/left-running/signal", body),
+            )
+        };
+        let (status, _) = signal(json!({ "signal": "SIGTERM" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = signal(json!({ "signal": "SIGINT", "processes": true })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(build.try_wait().unwrap().is_none());
+        let (status, _) = signal(json!({ "signal": "SIGTERM", "processes": true })).await;
+        assert_eq!(status, StatusCode::OK);
+        let nothing = json!({ "signal": "SIGTERM", "processes": true, "only_processes": true });
+        let request_nothing = post_json("/sessions/left-nothing/signal", nothing);
+        assert_eq!(
+            request(test_state(), request_nothing).await.0,
+            StatusCode::OK
+        );
+        let mut ended = false;
+        for _ in 0..200 {
+            ended = build.try_wait().unwrap().is_some();
+            if ended {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = build.kill();
+        let _ = build.wait();
+        assert!(ended);
     }
 
     #[tokio::test]

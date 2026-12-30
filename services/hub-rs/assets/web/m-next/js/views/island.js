@@ -219,7 +219,7 @@ function statusRow(s, st, path) {
 const head = (title, back) => `<div class="sh">${back ? `<button class="ibtn" data-return aria-label="Back to the files">${ic('chevron-left', 's18')}</button>` : ''}${title}<button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>`;
 /** A sheet that waits for the hub. Returns whether it is still up: closed
  *  meanwhile, the answer must not open another. */
-function waiting(title, text, cls = '') {
+export function waiting(title, text, cls = '') {
   let up = true;
   sheet(`${head(title)}<div class="empty"><p>${esc(text)}</p></div>`, { label: 'Changes', cls, onClose() { up = false; } });
   return () => up;
@@ -227,7 +227,7 @@ function waiting(title, text, cls = '') {
 /** A sheet of changed files. rows: [{path, status?, added?, removed?}]. `top`
  *  goes above them; `open(row, i)` shows one, or null when this phone may
  *  not; `bind` wires `top`; `bar` ({html, bind, stop}) goes under them. */
-function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind, bar }) {
+export function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind, bar }) {
   const lines = (r) => (r.added == null ? '' : `<span class="t-success">+${Number(r.added)}</span> <span class="t-error">−${Number(r.removed)}</span>`);
   sheet(`${head(`<h3>${esc(title)}</h3>`)}${top}
     ${source ? `<div class="muted small">${esc(source)}</div>` : ''}
@@ -244,7 +244,7 @@ function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empt
   });
 }
 /** A diff in a sheet. `texts`: its parts; `back`: the way to the files. */
-function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes in this file.', back } = {}) {
+export function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes in this file.', back } = {}) {
   const all = texts.join('\n').split('\n');
   cut = cut || all.length > 4000;
   const lines = !texts.length ? '' : all.slice(0, 4000).map((l) => {
