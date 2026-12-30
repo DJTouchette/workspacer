@@ -580,6 +580,39 @@ fn a_resolved_windows_path_is_in_its_project() {
     }
 }
 
+/// "Automatic" is saved as nothing, and holds for a repository in a folder
+/// that has a choice, in its worktrees too.
+#[tokio::test]
+async fn a_repository_left_on_automatic_takes_no_choice_from_above() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let key = |path: &str| paths::git_argument(&root.join(path)).unwrap();
+    let repo = root.join("group/app");
+    std::fs::create_dir_all(repo.join("web")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let url = "https://github.com/me/app.git";
+    git(&repo, &["remote", "add", "origin", url]);
+    let tree = key("group/tree");
+    git(&repo, &["worktree", "add", "-q", "-b", "wks/1", &tree]);
+    let config = root.join("config.yaml");
+    let projects = json!({"projects": {
+        key("group"): {"git": {"provider": "azure-devops"}},
+        key("group/app"): {"lastOpened": 1},
+        key("group/app/web"): {"lastOpened": 2},
+    }});
+    std::fs::write(&config, projects.to_string()).unwrap();
+    let config = Arc::new(Config::open(config));
+    let service = Service::new(config, None, Arc::new(Links::memory()), None);
+    for folder in ["group/app", "group/app/web", "group/tree"] {
+        let found = service.detect(&root.join(folder)).await.unwrap();
+        assert_eq!(found.settings.provider, None, "{folder}");
+        assert_eq!(found.repo.unwrap().display(), "me/app", "{folder}");
+    }
+}
+
 /// Worktrees live outside the project's folder, and only the project's
 /// settings say that a GitHub Enterprise address is GitHub.
 #[tokio::test]

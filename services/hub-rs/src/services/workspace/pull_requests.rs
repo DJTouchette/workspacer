@@ -597,11 +597,7 @@ impl Service {
             return found;
         }
         let main = project_git(&config, &main);
-        if main.chosen() || found.project.is_none() {
-            main
-        } else {
-            found
-        }
+        if main.project.is_some() { main } else { found }
     }
 
     /// The repository a remote names. One on a configured server is that
@@ -1212,7 +1208,8 @@ fn main_folder(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
 
 /// Reads `projects.<key>.git` for the project containing `cwd`: the deepest
 /// one with a choice, when projects nest. That a session was started in a
-/// folder makes it a project too, with nothing chosen.
+/// folder makes it a project too, with nothing chosen; for the top of a
+/// repository, that is the choice "Automatic".
 pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
     // Slashes either way, a resolved Windows path's `\\?\` prefix and (on
     // Windows) any case name the same directory.
@@ -1249,9 +1246,10 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
                     .filter(|r| !r.is_empty())
                     .map(str::to_owned),
             };
-            (settings.chosen(), key.len(), settings)
+            let decides = settings.chosen() || Path::new(key).join(".git").exists();
+            (decides, key.len(), settings)
         })
-        .max_by_key(|(chosen, depth, _)| (*chosen, *depth))
+        .max_by_key(|(decides, depth, _)| (*decides, *depth))
         .map(|(.., settings)| settings)
         .unwrap_or_default()
 }

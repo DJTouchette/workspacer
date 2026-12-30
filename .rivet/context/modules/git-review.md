@@ -462,7 +462,8 @@ request service or a ticket service.
   worktree is not recognised as GitHub, and `git.remote` is ignored.
 - The app writes a bare `lastOpened` entry for each folder a session is started
   in, worktrees and the home folder included. Only an entry with a provider or a
-  remote counts, and the deepest of those wins. For a worktree, one on a folder
+  remote counts, or one on the top of a repository (its "Automatic", which is
+  saved as nothing), and the deepest of those wins. For a worktree, one on a folder
   above it is not its own: the main checkout's comes first.
 - A resolved Windows folder starts with `\\?\` and a project's key does not:
   `project_git` compares both through `paths::plain_path`.
