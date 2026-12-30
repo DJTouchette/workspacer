@@ -52,6 +52,9 @@ const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct Output {
     ok: bool,
+    /// `None` when a signal ended the process itself: a shell reports one
+    /// that ended its command as a code, such as 137.
+    code: Option<i32>,
     stdout: String,
     stderr: String,
 }
@@ -61,6 +64,7 @@ async fn capture(command: &mut tokio::process::Command, timeout: Duration) -> Re
             .await?;
     Ok(Output {
         ok: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
@@ -995,6 +999,7 @@ pub async fn run_setup_reported(
     let mut ran = Vec::new();
     for (index, entry) in commands.iter().enumerate() {
         report(&entry.raw, index + 1, commands.len());
+        let mut code = None;
         let error = if let Some(command) = &entry.command {
             // Paths are environment data, not shell source. Native expansion
             // preserves quoted arguments without executing punctuation in cwd.
@@ -1029,11 +1034,14 @@ pub async fn run_setup_reported(
                 .env("WORKTREE", worktree_env);
             match capture(&mut process, timeout).await {
                 Ok(out) if out.ok => None,
-                Ok(out) => Some(if out.stderr.trim().is_empty() {
-                    "command failed".into()
-                } else {
-                    out.stderr.trim().into()
-                }),
+                Ok(out) => {
+                    code = out.code;
+                    Some(if out.stderr.trim().is_empty() {
+                        "command failed".into()
+                    } else {
+                        out.stderr.trim().into()
+                    })
+                }
                 Err(error) => Some(error.to_string()),
             }
         } else {
@@ -1045,8 +1053,12 @@ pub async fn run_setup_reported(
             )
         };
         if let Some(error) = error {
+            let mut failed = json!({"command":entry.raw,"error":error});
+            if let Some(code) = code {
+                failed["exitCode"] = json!(code);
+            }
             return Some(
-                json!({"ran":ran,"failed":{"command":entry.raw,"error":error},"skipped":commands[index+1..].iter().map(|c|c.raw.clone()).collect::<Vec<_>>()}),
+                json!({"ran":ran,"failed":failed,"skipped":commands[index+1..].iter().map(|c|c.raw.clone()).collect::<Vec<_>>()}),
             );
         }
         ran.push(entry.raw.clone());

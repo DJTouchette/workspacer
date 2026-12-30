@@ -1,0 +1,1 @@
+- The hub sends the exit code of a worktree setup command that failed, and the terminal app shows it.
