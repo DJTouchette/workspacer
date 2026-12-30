@@ -5,8 +5,10 @@
 fail-fast = false
 # No retries: a test that only passes the second time is a bug to fix.
 retries = 0
-slow-timeout = "60s"
-status-level = "fail"
+# A test that hangs is stopped and named, rather than holding the job until its
+# own limit with nothing said.
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "slow"
 final-status-level = "slow"
 # This one has its own main; ci runs it with `cargo test --test`.
 default-filter = 'not binary(windows_update_handoff)'
