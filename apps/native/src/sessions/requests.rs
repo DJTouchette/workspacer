@@ -44,6 +44,9 @@ pub enum Request {
         query: String,
         cursor: Option<String>,
     },
+    /// The ports the sessions' and terminals' programs listen on
+    /// (`sessions.servers`).
+    Servers,
     /// Text said in any session (`sessions.search`), for the `Ctrl+K`
     /// palette's Messages. A newer query supersedes one in flight.
     Search {
@@ -396,6 +399,7 @@ impl Policy for Request {
             | Self::HistoryPage { .. }
             | Self::Outside { .. }
             | Self::Search { .. }
+            | Self::Servers
             | Self::Archive
             | Self::OpenSessions
             | Self::Unseen
@@ -426,6 +430,7 @@ impl Policy for Request {
                 cursor: Some(_), ..
             } => "outside-more",
             Self::Search { .. } => "session-search",
+            Self::Servers => "running-servers",
             Self::ForgetSession { .. } => "session-forget",
             Self::Archive => "archive",
             Self::OpenSessions => "session-open",
@@ -508,6 +513,7 @@ impl Policy for Request {
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
             Self::Outside { .. } => Some(methods::SESSIONS_OUTSIDE),
             Self::Search { .. } => Some(methods::SESSIONS_SEARCH),
+            Self::Servers => Some(methods::SESSIONS_SERVERS),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
             _ => None,
@@ -527,6 +533,11 @@ impl Policy for Request {
                 | Self::ClearChildren { .. }
                 | Self::ChangeTriage { .. }
         )
+    }
+
+    /// Read again while on screen: the list stays until the next arrives.
+    fn keeps(&self, before: &Self, _before_failed: bool) -> bool {
+        matches!((self, before), (Self::Servers, Self::Servers))
     }
 
     /// Every archive and triage change settles its own receipt.
@@ -564,6 +575,7 @@ impl Request {
                 history_page(page, query.trim(), cursor.as_deref())
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
             }
+            Self::Servers => backend.call(methods::SESSIONS_SERVERS, json!({})).await,
             Self::Outside { query, cursor } => {
                 let query = query.trim();
                 let mut params = json!({"limit": OUTSIDE_PAGE});

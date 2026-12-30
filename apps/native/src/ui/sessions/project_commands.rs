@@ -105,6 +105,7 @@ impl Workspace {
             }),
             cx,
         );
+        self.extras.servers.soon = true;
         self.dock_run(run, window, cx);
     }
 

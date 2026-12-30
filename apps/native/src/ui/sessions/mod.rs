@@ -23,6 +23,7 @@ pub(super) mod project_commands;
 pub(super) mod questions;
 pub(super) mod references;
 pub(super) mod sent;
+pub(super) mod servers;
 pub(super) mod session_mentions;
 pub(super) mod session_menu;
 pub(super) mod session_refs;

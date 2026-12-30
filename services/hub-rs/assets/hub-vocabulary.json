@@ -222,6 +222,7 @@
     "terminals.create",
     "terminals.open",
     "terminals.run",
+    "sessions.servers",
     "terminals.shells",
     "ui.asset",
     "usage.report",

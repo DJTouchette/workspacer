@@ -82,6 +82,7 @@ enum OmniIcon {
     Ticket,
     PullRequest,
     Play,
+    Port,
     Provider(Provider),
 }
 
@@ -812,6 +813,14 @@ impl Workspace {
                 OmniAction::OpenScreen(Screen::Hosts),
             ),
             (
+                "goto-servers",
+                "Running servers",
+                "Ports your sessions and terminals listen on, dev servers",
+                "g v",
+                OmniIcon::Port,
+                OmniAction::OpenScreen(Screen::Servers),
+            ),
+            (
                 "goto-settings",
                 "Settings",
                 "Appearance, workspace, providers, Jira and remote",
@@ -1479,6 +1488,11 @@ impl Workspace {
                     .flex_shrink_0()
                     .into_any_element(),
                 OmniIcon::PullRequest => crate::ui::workspace::pull_request::icon()
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(if selected { p.accent } else { p.muted }))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                OmniIcon::Port => crate::ui::sessions::servers::icon()
                     .size(px(icon_size::MD))
                     .text_color(rgb(if selected { p.accent } else { p.muted }))
                     .flex_shrink_0()

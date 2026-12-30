@@ -561,6 +561,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "remote.tokensList"
             | "machine.power"
             | "fleet.quiescence"
+            | "sessions.servers"
             | "sessions.snapshots"
             | "sessions.snapshot"
             | "layoutPresets.list"
