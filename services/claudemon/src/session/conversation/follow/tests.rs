@@ -3,7 +3,8 @@ use super::super::saving::tests::{engine, file, open, LONG};
 use super::super::tests::Scratch;
 use super::super::{turn_end, CodexFile, ConversationItem, Step};
 use super::*;
-use crate::providers::codex_rollout::rollout_for_thread;
+use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
+use serde_json::json;
 
 const NEW: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
 const OLD: &str = "01a2cc97-95d6-78e3-99e2-2dbf07ab4aed";
@@ -199,4 +200,75 @@ fn going_back_twice_goes_back_once_though_the_store_is_behind() {
     assert_eq!(said(&conv)[..kept.len()], kept);
     busy.execute_batch("COMMIT").unwrap();
     assert_eq!(said(&conv), shown(&items(&newest, false)));
+}
+
+/// Each time a thread goes back, its new file begins with the same settings.
+#[test]
+fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {
+    let dir = Scratch::new();
+    let _home = HomeInUse::new(&dir.0);
+    let thread = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
+    let sessions = dir.0.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let row = |at: u32, kind: &str, payload: serde_json::Value| {
+        let time = format!("2026-12-31T10:00:{at:02}.000Z");
+        format!("{{\"timestamp\":\"{time}\",\"type\":\"{kind}\",\"payload\":{payload}}}\n")
+    };
+    let says = |at: u32, turn: &str| {
+        let said = json!({ "type": "UserMessage", "id": turn, "content": [{ "type": "text", "text": turn }] });
+        row(
+            at,
+            "event_msg",
+            json!({ "type": "task_started", "turn_id": turn }),
+        ) + &row(
+            at,
+            "event_msg",
+            json!({ "type": "item_completed", "item": said }),
+        ) + &row(
+            at,
+            "event_msg",
+            json!({ "type": "task_complete", "turn_id": turn }),
+        )
+    };
+    let begins = |at: u32, base: serde_json::Value| {
+        let settings = json!({ "type": "thread_settings_applied", "settings": "s".repeat(600) });
+        row(
+            at,
+            "session_meta",
+            json!({ "id": thread, "history_base": base }),
+        ) + &row(at, "event_msg", settings)
+    };
+    let write = |at: u32, part: &str, rows: &str| {
+        let name = format!("rollout-2026-12-31T10-00-{at:02}-{thread}{part}.jsonl");
+        std::fs::write(sessions.join(&name), rows).unwrap();
+        sessions.join(name)
+    };
+    let id = |n: u32| format!("01a2cc97-0000-7000-8000-00000000000{n}");
+    let conv = chat();
+    let reads = |path: &Path| {
+        conv.catch_up("s", path, reader()).unwrap();
+        said(&conv)
+    };
+
+    let kept = begins(1, serde_json::Value::Null) + &says(1, "one");
+    let first = write(1, "", &(kept.clone() + &says(2, "two")));
+    assert_eq!(reads(&first), ["> one", "> two"]);
+    let base = json!({ "thread_id": thread, "end_byte_offset": kept.len() });
+    let start = begins(3, base);
+    let second = write(3, &format!("_{}", id(3)), &start);
+    assert_eq!(reads(&second), ["> one"]);
+    let kept = start + &says(4, "three");
+    std::fs::write(&second, kept.clone() + &says(5, "four")).unwrap();
+    // What the driver heard; it reads the file when it comes back.
+    let handle = conv.from_source("s", "life");
+    for text in ["three", "four"] {
+        handle.begin(Step::Said);
+        let said = json!({ "kind": "user_message", "text": text, "uuid": text });
+        handle.push("s", vec![serde_json::from_value(said).unwrap()]);
+        handle.heard(&turn_end(text));
+        handle.end();
+    }
+    let base = json!({ "thread_id": id(3), "end_byte_offset": kept.len() });
+    let third = write(6, &format!("_{}", id(6)), &begins(6, base));
+    assert_eq!(reads(&third), ["> one", "> three"]);
 }

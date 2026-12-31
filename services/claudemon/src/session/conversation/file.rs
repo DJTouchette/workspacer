@@ -104,22 +104,25 @@ impl Place {
 pub(super) struct FilePlace {
     /// Everything up to this byte is in the chat, or was left out of it.
     pub(super) end: u64,
-    /// What stands just before `end`. It names the records there, so this
-    /// tells the same file, moved or copied, from any other.
+    /// What stands where the file begins, and just before `end`. The records
+    /// there have ids and times, so this tells the same file, moved or copied,
+    /// from any other.
     before: u64,
     /// How long the file was then, if it was read to its end: as long as it
     /// is now, nothing is new.
     pub(super) seen: u64,
 }
 
-/// This much before a place says whether the file is still the same one.
+/// This much of the beginning, and before a place, says whether the file is
+/// still the same one.
 const BEFORE: u64 = 512;
 
 fn before(file: &mut std::fs::File, end: u64) -> std::io::Result<u64> {
-    let start = end.saturating_sub(BEFORE);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::with_capacity(BEFORE as usize);
-    file.take(end - start).read_to_end(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(2 * BEFORE as usize);
+    for start in [0, end.saturating_sub(BEFORE)] {
+        file.seek(SeekFrom::Start(start))?;
+        file.take(BEFORE.min(end - start)).read_to_end(&mut bytes)?;
+    }
     Ok(hash(&bytes))
 }
 
@@ -604,6 +607,10 @@ impl Joining {
             }
             _ => !(heard && self.with_known),
         };
+        if new && matches!(item, ConversationItem::ToolUse { .. }) {
+            // Its answer may stand behind a call that was there.
+            self.held.known.insert(hashed);
+        }
         self.with_known = !new;
         new.then_some(item)
     }

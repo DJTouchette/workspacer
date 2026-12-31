@@ -327,6 +327,28 @@ fn a_reply_cut_short_by_the_engine_is_completed_from_the_transcript() {
 }
 
 #[test]
+fn a_call_that_was_missed_beside_one_that_was_heard_gets_its_answer() {
+    let conv = chat();
+    open(&conv, "s");
+    let life = conv.from_source("s", "life");
+    life.begin(Step::Said);
+    life.push("s", vec![tool("t2")]);
+    life.end();
+    conv.end_saved("s");
+    let mut transcript = Transcript::new();
+    for id in ["t1", "t2"] {
+        transcript.calls(id);
+    }
+    for id in ["t1", "t2"] {
+        transcript.answers(id);
+    }
+    transcript.import(&conv, "s");
+    let mut has = said(&conv, "s");
+    has.sort();
+    assert_eq!(has, ["call t1", "call t2", "out of t1", "out of t2"]);
+}
+
+#[test]
 fn what_a_rewind_outside_took_back_goes_from_the_chat() {
     let conv = chat();
     let mut transcript = Transcript::new();
