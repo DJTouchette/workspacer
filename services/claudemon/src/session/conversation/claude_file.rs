@@ -271,8 +271,9 @@ impl FileReader for ClaudeFile {
             }
             // What `said` had come to by then.
             let mut branch = vec![*said];
-            for ix in *said as usize + 1..known {
-                if branch.binary_search(&self.rows[ix].parent).is_ok() {
+            let rows = self.rows.iter().enumerate().take(known);
+            for (ix, row) in rows.skip(*said as usize + 1) {
+                if branch.binary_search(&row.parent).is_ok() {
                     branch.push(ix as u32);
                 }
             }
