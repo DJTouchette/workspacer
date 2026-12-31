@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""OpenCode, Pi, Copilot and Claude, told apart by their arguments.
+"""OpenCode, Pi, Copilot, Claude and Codex, told apart by their arguments.
 
 Each says what its real CLI says (OpenCode 1.19, Pi 1.12, Copilot 1.0.129,
-Claude 2.1.358), as far as the engine reads it. Turn n of a conversation is a text of WORDS words, a
+Claude 2.1.358, Codex 0.180, or 0.132 where there is a file `old`), as far as
+the engine reads it. Turn n of a conversation is a text of WORDS words, a
 tool call, and a second text; conversations are remembered on disk, so one that
 is continued goes on counting.
 """
-import datetime, http.server, json, os, queue, re, sys, threading, time, uuid
+import base64, datetime, glob, hashlib, http.server, json, os, queue, re, socket, struct, sys, threading, time, uuid
 
 WORDS = 40
 HOME = os.environ['HOME']
@@ -516,9 +517,303 @@ def opencode():
     http.server.ThreadingHTTPServer(('127.0.0.1', int(option('--port'))), Server).serve_forever()
 
 
-if args[0] == 'serve':
+class Codex:
+    """A thread of Codex's: its rollout, and what is written there."""
+
+    def __init__(self, thread=None, tell=lambda method, params: None):
+        self.old, self.tell, self.turns = os.path.exists(HOME + '/old'), tell, []
+        self.running, self.steered = None, queue.Queue()
+        if thread:
+            self.thread, self.path = thread, sorted(glob.glob('%s/.codex/sessions/*/*/*/*-%s*.jsonl' % (HOME, thread)))[-1]
+        else:
+            self.begin(str(uuid.uuid4()))
+
+    def begin(self, thread, builds_on=None, suffix='', rows=()):
+        """A file for `thread`, which begins with a part of another one."""
+        day = datetime.datetime.now().strftime('%Y/%m/%d')
+        folder = '%s/.codex/sessions/%s' % (HOME, day)
+        os.makedirs(folder, exist_ok=True)
+        stamp = datetime.datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f')
+        self.thread, self.path = thread, '%s/rollout-%s-%s%s.jsonl' % (folder, stamp, thread, suffix)
+        meta = {'id': thread, 'cwd': os.getcwd(), 'cli_version': '0.132.0' if self.old else '0.180.0', 'source': 'cli'}
+        self.write('session_meta', {**meta, **({'history_base': builds_on} if builds_on else {})})
+        for row in rows:
+            self.write(row['type'], row['payload'])
+
+    def write(self, kind, payload):
+        with open(self.path, 'a') as file:
+            file.write(json.dumps({'timestamp': now(), 'type': kind, 'payload': payload}) + '\n')
+
+    def event(self, kind, **payload):
+        self.write('event_msg', {'type': kind, **payload})
+
+    def message(self, role, id, text):
+        kind = 'input_text' if role == 'user' else 'output_text'
+        named = {} if self.old else {'id': id}
+        self.write('response_item', {'type': 'message', **named, 'role': role, 'content': [{'type': kind, 'text': text}]})
+
+    def rows(self):
+        with open(self.path) as file:
+            return [(json.loads(row), len(row.encode())) for row in file]
+
+    def part(self, last):
+        """The rows up to the end of the turn `last`, and their bytes."""
+        rows, size = [], 0
+        for row, bytes in self.rows():
+            rows.append(row)
+            size += bytes
+            if last and row['payload'].get('type') == 'task_complete' and row['payload']['turn_id'] == last:
+                break
+        return rows, size
+
+    def physical(self):
+        return re.search('[0-9a-f-]{36}$', self.path[:-len('.jsonl')]).group()
+
+    def fork(self, last):
+        rows, size = self.part(last)
+        fork = Codex.__new__(Codex)
+        fork.old, fork.tell, fork.turns, fork.running, fork.steered = self.old, self.tell, [], None, queue.Queue()
+        if self.old:
+            fork.begin(str(uuid.uuid4()), rows=rows)
+        else:
+            fork.begin(str(uuid.uuid4()), {'thread_id': self.physical(), 'end_byte_offset': size})
+        return fork
+
+    def revert(self, turn):
+        rows, _ = self.part(None)
+        ended = [row['payload']['turn_id'] for row in rows if row['payload'].get('type') == 'task_complete']
+        before = ended[:ended.index(turn)] if turn in ended else ended
+        _, size = self.part(before[-1])
+        self.begin(self.thread, {'thread_id': self.physical(), 'end_byte_offset': size}, '_' + str(uuid.uuid4()))
+
+    def item(self, method, item):
+        self.tell('item/' + method, {'threadId': self.thread, 'turnId': self.running, 'item': item})
+
+    def user(self, prompt, client):
+        id = str(uuid.uuid4())
+        self.message('user', id, prompt)
+        content = [{'type': 'text', 'text': prompt}]
+        if self.old:
+            self.event('user_message', message=prompt, images=[])
+            client = None
+        else:
+            said = {'type': 'UserMessage', 'id': id, 'content': content, **({'client_id': client} if client else {})}
+            self.event('item_completed', thread_id=self.thread, turn_id=self.running, item=said)
+        item = {'type': 'userMessage', 'id': id, 'clientId': client, 'content': content}
+        self.item('started', item)
+        self.item('completed', item)
+
+    def text(self, turn, part):
+        id, text = 'msg_%s_%d%s' % (self.thread, turn, part), whole(turn, part)
+        self.item('started', {'type': 'agentMessage', 'id': id, 'text': ''})
+        for word in words(turn, part):
+            self.tell('item/agentMessage/delta', {'threadId': self.thread, 'turnId': self.running, 'itemId': id, 'delta': word})
+        if self.old:
+            self.event('agent_message', message=text)
+        else:
+            said = {'type': 'AgentMessage', 'id': id, 'content': [{'type': 'Text', 'text': text}]}
+            self.event('item_completed', thread_id=self.thread, turn_id=self.running, item=said)
+        self.message('assistant', id, text)
+        self.item('completed', {'type': 'agentMessage', 'id': id, 'text': text})
+
+    def answer(self, prompt, client):
+        self.user(prompt, client)
+        turn = remembered('codex')
+        self.text(turn, 'a')
+        call = 'call_%d' % turn
+        self.write('response_item', {'type': 'function_call', 'name': 'shell', 'call_id': call, 'arguments': '{"command": "ls"}'})
+        item = {'type': 'commandExecution', 'id': call, 'command': 'ls', 'status': 'inProgress'}
+        self.item('started', item)
+        work()
+        output = json.dumps({'output': 'out-%d' % turn, 'metadata': {'exit_code': 0}})
+        self.write('response_item', {'type': 'function_call_output', 'call_id': call, 'output': output})
+        self.item('completed', {**item, 'status': 'completed', 'aggregatedOutput': 'out-%d' % turn, 'exitCode': 0})
+        self.text(turn, 'b')
+
+    def turn(self, prompt, client=None, id=None):
+        self.running = id or str(uuid.uuid4())
+        told = {'id': self.running, 'items': [], 'status': 'inProgress'}
+        self.event('task_started', turn_id=self.running)
+        self.tell('turn/started', {'threadId': self.thread, 'turn': told})
+        self.answer(prompt, client)
+        while True:
+            try:
+                self.answer(*self.steered.get_nowait())
+            except queue.Empty:
+                break
+        self.event('task_complete', turn_id=self.running)
+        self.tell('turn/completed', {'threadId': self.thread, 'turn': {**told, 'status': 'completed'}})
+        self.running = None
+
+    def compact(self):
+        self.running = str(uuid.uuid4())
+        self.event('task_started', turn_id=self.running)
+        self.tell('turn/started', {'threadId': self.thread, 'turn': {'id': self.running, 'items': [], 'status': 'inProgress'}})
+        self.write('compacted', {'message': 'A summary of it all.'})
+        self.event('context_compacted')
+        item = {'type': 'contextCompaction', 'id': str(uuid.uuid4())}
+        self.item('started', item)
+        self.item('completed', item)
+        self.event('task_complete', turn_id=self.running)
+        self.tell('turn/completed', {'threadId': self.thread, 'turn': {'id': self.running, 'items': [], 'status': 'completed'}})
+        self.running = None
+
+
+def frames(connection):
+    """The texts that come in on a websocket."""
+    while True:
+        head = connection.read(2)
+        if len(head) < 2 or head[0] & 15 == 8:
+            return
+        size = head[1] & 127
+        if size > 125:
+            size = struct.unpack('!H' if size == 126 else '!Q', connection.read(2 if size == 126 else 8))[0]
+        mask = connection.read(4) if head[1] & 128 else bytes(4)
+        body = bytes(byte ^ mask[n % 4] for n, byte in enumerate(connection.read(size)))
+        if head[0] & 15 == 1:
+            yield json.loads(body)
+
+
+def frame(value, masked=False):
+    body = json.dumps(value).encode()
+    mask = 128 if masked else 0  # With a mask of zeros.
+    size = bytes([mask | len(body)]) if len(body) < 126 else bytes([mask | 126]) + struct.pack('!H', len(body))
+    return b'\x81' + size + bytes(4 if masked else 0) + body
+
+
+def codex_server():
+    clients, telling, threads, work_to_do = [], threading.Lock(), {}, queue.Queue()
+
+    def tell(method, params):
+        with telling:
+            for client in list(clients):
+                try:
+                    client.sendall(frame({'method': method, 'params': params}))
+                except OSError:
+                    clients.remove(client)
+
+    def run():
+        while True:
+            work_to_do.get()()
+
+    def do(method, params):
+        """The answer, and what is done after it."""
+        thread = threads.get(params.get('threadId'))
+        named = lambda thread: {'thread': {'id': thread.thread, 'path': thread.path}}
+        if method == 'initialize':
+            return {'userAgent': 'codex/0.180.0'}, None
+        if method == 'thread/start':
+            thread = Codex(tell=tell)
+            threads[thread.thread] = thread
+            return named(thread), None
+        if method == 'thread/loaded/list':
+            return {'data': list(threads)}, None
+        if method == 'thread/resume':
+            if not thread:
+                thread = threads[params['threadId']] = Codex(params['threadId'], tell)
+            return named(thread), None
+        if method == 'thread/fork':
+            fork = (thread or Codex(params['threadId'], tell)).fork(params.get('lastTurnId'))
+            threads[fork.thread] = fork
+            return named(fork), None
+        if method == 'turn/start':
+            id, text = str(uuid.uuid4()), params['input'][-1]['text']
+            turn = lambda: thread.turn(text, params.get('clientUserMessageId'), id)
+            return {'turn': {'id': id, 'items': [], 'status': 'inProgress'}}, turn
+        if method == 'turn/steer' and thread.running == params['expectedTurnId']:
+            thread.steered.put((params['input'][-1]['text'], params.get('clientUserMessageId')))
+            return {'turnId': thread.running}, None
+        if method == 'thread/compact/start':
+            return {}, thread.compact
+        if method == 'thread/revert' and not thread.old:
+            thread.revert(params['beforeTurnId'])
+            return named(thread), None
+        raise LookupError(method)
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if 'Sec-WebSocket-Key' not in self.headers:
+                self.send_response(200)
+                self.send_header('Content-Length', '0')
+                return self.end_headers()
+            key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+            self.end_headers()
+            for asked in frames(self.rfile):
+                if 'id' not in asked or 'method' not in asked:
+                    continue
+                method, after = asked['method'], None
+                try:
+                    result, after = do(method, asked.get('params') or {})
+                    answer = {'id': asked['id'], 'result': result}
+                except (LookupError, AttributeError) as why:
+                    answer = {'id': asked['id'], 'error': {'code': -32600, 'message': 'no %s: %r' % (method, why)}}
+                with telling:
+                    self.connection.sendall(frame(answer))
+                    if method in ('thread/start', 'thread/resume', 'thread/fork') and self.connection not in clients:
+                        clients.append(self.connection)
+                if after:
+                    work_to_do.put(after)
+
+    starts()
+    threading.Thread(target=run, daemon=True).start()
+    port = int(option('--listen').rsplit(':', 1)[1])
+    http.server.ThreadingHTTPServer(('127.0.0.1', port), Server).serve_forever()
+
+
+def codex_terminal():
+    """With `--remote`, a client of its server; else the whole Codex."""
+    import termios, tty
+    tty.setraw(0, termios.TCSANOW)
+    inbox = queue.Queue()
+
+    def run():
+        thread = Codex()
+        while True:
+            thread.turn(inbox.get())
+
+    def ask():
+        server = socket.create_connection(('127.0.0.1', int(option('--remote').rsplit(':', 1)[1])))
+        server.sendall(b'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                       b'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n')
+        answers = server.makefile('rb')
+        while answers.readline() != b'\r\n':
+            pass
+
+        def request(id, method, params):
+            server.sendall(frame({'id': id, 'method': method, 'params': params}, masked=True))
+
+        request(1, 'thread/start', {})
+        heard = (said for said in frames(answers) if said.get('id') == 1)
+        thread = next(heard)['result']['thread']['id']
+        threading.Thread(target=lambda: [None for _ in frames(answers)], daemon=True).start()
+        while True:
+            text = [{'type': 'text', 'text': inbox.get()}]
+            request(2, 'turn/start', {'threadId': thread, 'input': text})
+
+    threading.Thread(target=ask if '--remote' in args else run, daemon=True).start()
+    typed(inbox)
+
+
+if args[:1] == ['serve']:
     opencode()
-elif args[0] == 'attach':
+elif args[:1] == ['app-server']:
+    if os.path.exists(HOME + '/no-server'):
+        sys.exit('no such command')
+    codex_server()
+elif args[:2] == ['exec', 'resume']:
+    Codex(args[2]).turn(args[3])
+elif not args or '--remote' in args or '-c' in args:
+    codex_terminal()
+elif args[:1] == ['attach']:
     for _ in sys.stdin:
         pass
 elif '--version' in args:
