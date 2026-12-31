@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Stand-in for Google's `agy acp` (no public package): ACP over stdio, its
+answers made by the same rules as fake_model.py's SAY and TOOL lines. Its
+conversations are kept in $HOME/.agy-stand-in, so `session/load` recites."""
+import json, os, re, subprocess, sys, uuid
+KEEP = os.path.expanduser('~/.agy-stand-in'); os.makedirs(KEEP, exist_ok=True)
+def out(v): sys.stdout.write(json.dumps(dict(v, jsonrpc='2.0')) + '\n'); sys.stdout.flush()
+def path(s): return '%s/%s.jsonl' % (KEEP, s)
+def update(s, u, keep=True):
+    if keep:
+        with open(path(s), 'a') as f: f.write(json.dumps(u) + '\n')
+    out({'method': 'session/update', 'params': {'sessionId': s, 'update': u}})
+def text(kind, t): return {'sessionUpdate': kind, 'content': {'type': 'text', 'text': t}}
+if '--version' in sys.argv: print('1.5.13 (stand-in)'); sys.exit()
+if 'acp' not in sys.argv: sys.exit('stand-in knows only acp')
+for line in sys.stdin:
+    r = json.loads(line); m, i, p = r.get('method'), r.get('id'), r.get('params') or {}
+    if m == 'initialize': out({'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'promptCapabilities': {}}}})
+    elif m == 'session/new':
+        s = 'agy-' + uuid.uuid4().hex[:12]; open(path(s), 'w').close(); out({'id': i, 'result': {'sessionId': s}})
+    elif m == 'session/load':
+        s = p['sessionId']
+        if not os.path.exists(path(s)): out({'id': i, 'error': {'code': -32000, 'message': 'no such session'}}); continue
+        for l in open(path(s)).read().splitlines(): update(s, json.loads(l), False)
+        out({'id': i, 'result': {}})
+    elif m == 'session/prompt':
+        s = p['sessionId']; asked = '\n'.join(b.get('text', '') for b in p['prompt'])
+        with open(path(s), 'a') as f: f.write(json.dumps(text('user_message_chunk', asked)) + '\n')
+        said = None
+        for n, c in enumerate(re.findall(r'^\s*TOOL (.*)$', asked, re.M)):
+            t = 'tc%d-%s' % (n, uuid.uuid4().hex[:6])
+            update(s, {'sessionUpdate': 'tool_call', 'toolCallId': t, 'title': c, 'kind': 'execute', 'status': 'in_progress', 'rawInput': {'command': c}})
+            got = subprocess.run(c, shell=True, capture_output=True, text=True); said = got.stdout + got.stderr
+            update(s, {'sessionUpdate': 'tool_call_update', 'toolCallId': t, 'status': 'completed', 'content': [{'type': 'content', 'content': {'type': 'text', 'text': said}}]})
+        for t in re.findall(r'^\s*THINK (.*)$', asked, re.M): update(s, text('agent_thought_chunk', t))
+        slow = sum(map(float, re.findall(r'^\s*SLOW (.*)$', asked, re.M)))
+        if slow: __import__('time').sleep(slow)
+        say = '\n'.join(re.findall(r'^\s*SAY (.*)$', asked, re.M)) or ('tool said: ' + said if said else 'echo: ' + asked[:400])
+        for w in re.findall(r'\s*\S+\s*', say): update(s, text('agent_message_chunk', w))
+        out({'id': i, 'result': {'stopReason': 'end_turn'}})
+    elif i is not None: out({'id': i, 'result': {}})
