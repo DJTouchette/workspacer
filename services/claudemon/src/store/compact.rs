@@ -279,28 +279,40 @@ impl Db {
         Ok(last)
     }
 
+    /// Rebuild the file when most of it is free, or when pages can only be
+    /// given back once it was. Needs as much free disk as the rows take; an
+    /// error is that there is not enough, and nothing has changed.
+    pub(crate) fn rebuild_mostly_free(&self) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let free = pragma(&guard, "freelist_count")?;
+        let before = pragma(&guard, "page_count")?;
+        let in_steps = pragma(&guard, "auto_vacuum")? == INCREMENTAL;
+        let mostly_free = free > REBUILD_FREE && before - free < REBUILD_USED;
+        if free <= SPARE_PAGES || (in_steps && !mostly_free) {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        guard.pragma_update(None, "auto_vacuum", INCREMENTAL)?;
+        let rebuilt = guard.execute_batch("VACUUM");
+        // Also what a failed one left in it: it may have filled the disk.
+        truncate_log(&guard)?;
+        rebuilt?;
+        tracing::info!(
+            pages_before = before,
+            pages = pragma(&guard, "page_count")?,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "rebuilt the db file to give its free space back"
+        );
+        Ok(())
+    }
+
     /// Give some of the file's free pages back to the disk. Whether there are
     /// more: the caller asks again, so other work gets the connection between.
     pub(crate) fn give_back_space(&self) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let free = pragma(&guard, "freelist_count")?;
-        if free <= SPARE_PAGES {
-            return Ok(false);
-        }
-        let before = pragma(&guard, "page_count")?;
-        if pragma(&guard, "auto_vacuum")? != INCREMENTAL
-            || (free > REBUILD_FREE && before - free < REBUILD_USED)
+        if pragma(&guard, "freelist_count")? <= SPARE_PAGES
+            || pragma(&guard, "auto_vacuum")? != INCREMENTAL
         {
-            let started = std::time::Instant::now();
-            guard.pragma_update(None, "auto_vacuum", INCREMENTAL)?;
-            guard.execute_batch("VACUUM")?;
-            truncate_log(&guard)?;
-            tracing::info!(
-                pages_before = before,
-                pages = pragma(&guard, "page_count")?,
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "rebuilt the db file to give its free space back"
-            );
             return Ok(false);
         }
         // One page a step, so every row has to be asked for.
@@ -381,6 +393,7 @@ mod tests {
     }
 
     fn give_back_all(db: &Db) {
+        db.rebuild_mostly_free().unwrap();
         while db.give_back_space().unwrap() {}
     }
 
@@ -823,7 +836,7 @@ mod tests {
         }
         trim_all(&db, 0, i64::MAX, 0);
         assert!(number(&db, "PRAGMA freelist_count") > REBUILD_FREE);
-        assert!(!db.give_back_space().unwrap());
+        db.rebuild_mostly_free().unwrap();
         assert_eq!(number(&db, "PRAGMA freelist_count"), 0);
         assert_eq!(number(&db, "PRAGMA auto_vacuum"), INCREMENTAL);
         assert_eq!(number(&db, "SELECT COUNT(*) FROM sessions"), 1);
@@ -834,7 +847,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = older(&dir, 50);
         strip_all(&db);
-        assert!(!db.give_back_space().unwrap());
+        give_back_all(&db);
         assert_eq!(number(&db, "PRAGMA auto_vacuum"), 0, "no rebuild for it");
     }
 }

@@ -123,9 +123,12 @@ pub(super) fn after_an_older_hub(db: &Connection) -> Result<()> {
 }
 
 /// Empty the write-ahead log, which still has what was deleted. Best effort:
-/// what stays in it is overwritten in time.
+/// what stays in it is overwritten in time. Does not wait for another process
+/// that reads the store: every reader here would wait along.
 pub(super) fn empty_log(db: &Connection) {
+    let _ = db.busy_timeout(std::time::Duration::ZERO);
     let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let _ = db.busy_timeout(super::BUSY);
 }
 
 impl Analytics {

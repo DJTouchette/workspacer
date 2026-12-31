@@ -57,6 +57,8 @@ const USAGE: [(&str, &str); 4] = [
     ("unpricedTokens", "unpriced_tokens"),
 ];
 /// What an observation is for.
+/// How long to wait for another process's lock on the store.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
     /// A client asks: fold whatever changed.
@@ -81,7 +83,7 @@ impl Analytics {
             std::fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         // NORMAL is durable across crashes of this process under WAL; only a
         // power loss can drop the last commits, which the next pass rewrites.
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
@@ -100,13 +102,18 @@ impl Analytics {
                 forget::after_an_older_hub(&tx)?;
             }
             tx.commit()?;
-            if store::has_retired(&db)? {
-                match store::clean(&db) {
-                    Ok(()) => forget::empty_log(&db),
-                    // The store works without; the next start tries again.
-                    Err(error) => eprintln!("Analytics store could not be compacted: {error:#}"),
-                }
+            // The store works without these; the next start tries again.
+            if let Err(error) = store::settle(&db) {
+                eprintln!("Analytics store could not be settled: {error:#}");
             }
+            if store::has_retired(&db)?
+                && let Err(error) = store::clean(&db)
+            {
+                eprintln!("Analytics store could not be compacted: {error:#}");
+            }
+            // Also what a failed one left in it, which can be all the space
+            // the disk had.
+            forget::empty_log(&db);
         }
         Ok(Self {
             db: Mutex::new(db),

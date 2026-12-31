@@ -261,7 +261,11 @@ pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()
             )?;
         }
     }
-    // The cost of all the others is right, which settles them.
+    Ok(())
+}
+/// Mark the rows [`add_unpriced`] left as they are: their cost is right. Until
+/// then it looks at them at every start.
+pub fn settle(db: &Connection) -> Result<()> {
     for table in ["session_history", "session_model_usage"] {
         db.execute(
             &format!(

@@ -923,6 +923,13 @@ pub(crate) async fn compact_db(db: &Db, stored_output: &mut Option<i64>) -> anyh
             tokio::task::spawn_blocking(move || db.strip_stored_output(after)).await??;
         tokio::time::sleep(PAUSE).await;
     }
+    let rebuilt = db.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || rebuilt.rebuild_mostly_free()).await? {
+        tracing::warn!(
+            ?err,
+            "rebuilding the db file failed; giving space back in steps"
+        );
+    }
     loop {
         let db = db.clone();
         if !tokio::task::spawn_blocking(move || db.give_back_space()).await?? {
