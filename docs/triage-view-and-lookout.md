@@ -238,13 +238,16 @@ are involved.
 - **Whose they are.** The sessions are the user's: no parent, their own row in
   the sidebar, their own triage. The hub marks the launch (`reportsToLookout`
   on the launch record and the row); only the launcher sets the mark, from who
-  asked. A resume keeps it and a provider switch moves it. It names the role,
+  asked. A resume keeps it and a provider switch moves it and tells the
+  Lookout the new id. It names the role,
   not a conversation, so a reset changes nothing.
 - **What is reported.** The last message each time it finishes, a Pending
   request it still waits on after 20 seconds, a `report_progress` note, a
   message it sends the Lookout (`send_message`, at most 1,500 characters), and
   its end when the user stops it. A session whose own agents still work has not
-  finished. Those agents report to it, never to the Lookout, and their messages
+  finished, unless it escalates, or its agents have been in no turn for 5
+  minutes (one waits on somebody, or left a server running). Those agents
+  report to it, never to the Lookout, and their messages
   to the Lookout are refused, as are any other session's.
 - **How much.** At most the first 1,500 characters of a last message, with
   where to read the rest. The doctrine has the Lookout check the lineage's

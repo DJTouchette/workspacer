@@ -2372,6 +2372,8 @@ async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
         "sessions.conversation",
         "launch.spawn",
         "fleet.reportProgress",
+        "sessions.sendMessage",
+        "sessions.close",
     ] {
         options = options.handler(method, |_, _| async { Ok(json!({})) });
     }

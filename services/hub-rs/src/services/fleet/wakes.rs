@@ -99,11 +99,21 @@ struct State {
     /// Parents whose user's message carries [`Wakes::children_note`] now, and
     /// the children it names as interrupted.
     noting: BTreeMap<String, Vec<String>>,
+    /// Finishes the Lookout is not told yet ([`Wakes::holds`]).
+    held: BTreeMap<String, Held>,
     /// Sessions closed for good in this run.
     closed: BTreeSet<String>,
     primed_at: i64,
     /// The app is closing: what it stops now has not ended.
     closing: bool,
+}
+/// A session of the Lookout's that ended its turn while agents of its own work.
+struct Held {
+    activity: Value,
+    /// It said itself that it cannot go on.
+    escalated: bool,
+    /// Since when none of its agents is in a turn.
+    still: Option<i64>,
 }
 pub struct Wakes {
     remote:
@@ -125,6 +135,9 @@ pub struct Wakes {
 /// reported: a session picked up again first replays what it missed.
 const SETTLE_MS: i64 = 10_000;
 const RETURNED_MS: i64 = 3_000;
+/// How long a finish waits for agents that are in no turn: they wait on
+/// somebody, or left something running (a dev server) that may never end.
+const HELD_MS: i64 = 5 * 60_000;
 /// A child seen again this soon after a start was never interrupted: its
 /// process outlived the hub.
 const PICKED_UP_MS: i64 = 20_000;
@@ -265,6 +278,59 @@ impl Wakes {
     /// someone, with children of their own that do, or done and about to tell
     /// `id`, which then works again.
     pub(crate) fn children_running(&self, id: &str) -> usize {
+        self.children(id, |row| !idle(row))
+    }
+    /// Whether the finish of `row`'s session, which the Lookout started, has
+    /// to wait: its work goes on in agents of its own. The Lookout is not
+    /// their parent, so it is told once all of it is done. An escalation does
+    /// not wait, nor does anything for ever.
+    async fn holds(&self, row: &Value) -> bool {
+        let id = text(row, "sessionId");
+        if over(row) || self.children_running(id) == 0 {
+            self.state.lock().unwrap().held.remove(id);
+            return false;
+        }
+        let activity = &row["lastActivity"];
+        let known = {
+            let state = self.state.lock().unwrap();
+            let held = state.held.get(id);
+            held.is_some_and(|held| held.activity == *activity)
+        };
+        if !known {
+            let (_, reply) = self.final_turn(id).await;
+            let held = Held {
+                activity: activity.clone(),
+                escalated: worker_results::read_escalation(&reply).is_some(),
+                still: None,
+            };
+            self.state.lock().unwrap().held.insert(id.into(), held);
+        }
+        let in_turn = |row: &Value| {
+            !ended(row) && matches!(text(row, "ambientState"), "thinking" | "streaming")
+        };
+        let active = self.children(id, in_turn) > 0;
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut state = self.state.lock().unwrap();
+        let Some(held) = state.held.get_mut(id) else {
+            return false;
+        };
+        held.still = (!active).then(|| held.still.unwrap_or(now));
+        let waits = !held.escalated && held.still.is_none_or(|since| now - since < HELD_MS);
+        if !waits {
+            state.held.remove(id);
+        }
+        waits
+    }
+    /// As if none of `id`'s agents had been in a turn for `ms`.
+    #[cfg(test)]
+    pub(crate) fn still_since(&self, id: &str, ms: i64) {
+        let mut state = self.state.lock().unwrap();
+        let since = chrono::Utc::now().timestamp_millis() - ms;
+        state.held.get_mut(id).unwrap().still = Some(since);
+    }
+    /// The children of `id` that are `at_work`, about to tell it that they
+    /// are done, or have such children of their own.
+    fn children(&self, id: &str, at_work: impl Fn(&Value) -> bool) -> usize {
         let rows: Vec<_> = (self.list)()
             .into_iter()
             .filter(|row| {
@@ -282,6 +348,7 @@ impl Wakes {
             id: &str,
             rows: &[Value],
             told: &BTreeSet<String>,
+            at_work: &dyn Fn(&Value) -> bool,
             seen: &mut BTreeSet<String>,
         ) -> usize {
             rows.iter()
@@ -289,13 +356,19 @@ impl Wakes {
                     let child = text(row, "sessionId");
                     reports::parent(row) == id
                         && seen.insert(child.to_owned())
-                        && (!idle(row)
+                        && (at_work(row)
                             || told.contains(child)
-                            || count(child, rows, told, seen) > 0)
+                            || count(child, rows, told, at_work, seen) > 0)
                 })
                 .count()
         }
-        count(id, &rows, &telling, &mut BTreeSet::from([id.to_owned()]))
+        count(
+            id,
+            &rows,
+            &telling,
+            &at_work,
+            &mut BTreeSet::from([id.to_owned()]),
+        )
     }
     /// Report every child that `parent` is still owed, `wait` ms from now.
     fn schedule_owed(&self, state: &mut State, parent: &str, now: i64, wait: i64) {
@@ -373,7 +446,15 @@ impl Wakes {
     /// `id` was closed or deleted. Whether anyone was still owed news of it
     /// or by it.
     pub fn forget(&self, id: &str) -> bool {
+        self.drop_session(id, None)
+    }
+    /// `from` was closed because its work goes on as the session of `row`.
+    pub(crate) fn continued(&self, from: &str, row: &Value) {
+        self.drop_session(from, Some(row));
+    }
+    fn drop_session(&self, id: &str, continues: Option<&Value>) -> bool {
         let mut state = self.state.lock().unwrap();
+        state.held.remove(id);
         // Work of the Lookout's that ends here: news when the user ended it.
         let stopped = state.owed.get(id).cloned();
         let stopped = stopped.filter(|owed| owed.parent == reports::PARENT);
@@ -412,6 +493,11 @@ impl Wakes {
         drop(state);
         if let Some(reports) = &self.reports {
             match (stopped, by_user) {
+                _ if continues.is_some() => {
+                    if let Some(row) = continues.filter(|row| reports::marked(row)) {
+                        reports.continued(id, row);
+                    }
+                }
                 (Some(owed), Some(true)) => reports.closed_by_user(id, &owed.label, &owed.cwd),
                 (_, Some(false)) => reports.forget(id),
                 _ => (),
@@ -822,9 +908,7 @@ impl Wakes {
                 }
                 continue;
             }
-            if action.parent == reports::PARENT && !over(&row) && self.children_running(&id) > 0 {
-                // Its work goes on in agents of its own. The Lookout is not
-                // their parent, so it is told once all of it is done.
+            if action.parent == reports::PARENT && self.holds(&row).await {
                 let now = chrono::Utc::now().timestamp_millis();
                 let mut state = self.state.lock().unwrap();
                 schedule(&mut state, &action.kind, &target, &id, 0, now, 5000);

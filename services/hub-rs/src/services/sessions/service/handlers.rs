@@ -793,6 +793,12 @@ fn agent_caller(caller_session_id: Option<&str>) -> Option<&str> {
         .filter(|caller| !caller.is_empty() && !caller.contains('.') && segment(caller).is_ok())
 }
 
+/// The session that wrote a message: the one the facade stamped, before one
+/// the sender names itself.
+fn author<'a>(named: Option<&'a SessionId>, caller: Option<&'a str>) -> Option<&'a str> {
+    agent_caller(caller).or(named.map(SessionId::as_str))
+}
+
 /// A send is the user's own words: no Peer hub sent it (`peer`, from the
 /// caller's identity, never from params) and no session sent or is stamped
 /// as sending it.
@@ -1210,11 +1216,13 @@ impl Sessions {
         let mut fresh = None;
 
         // An agent's message to the assistant is a report, told when it is
-        // free to hear, and only from an agent it started.
-        let author = params.from_session_id.as_ref().map(SessionId::as_str);
-        if let Some(author) = author.or(agent_caller(params.caller_session_id.as_deref()))
-            && let Some(lookout) = lookout
-                .filter(|lookout| lookout.is_conversation(&id) && !lookout.is_conversation(author))
+        // free to hear, and only from an agent it started. Who that is says
+        // the facade's stamp, not the `fromSessionId` the agent may write.
+        if let Some(author) = author(
+            params.from_session_id.as_ref(),
+            params.caller_session_id.as_deref(),
+        ) && let Some(lookout) = lookout
+            .filter(|lookout| lookout.is_conversation(&id) && !lookout.is_conversation(author))
         {
             let row = self.local_row(author);
             let text = text.unwrap_or_default();
@@ -1779,6 +1787,14 @@ mod tests {
         parse(params).unwrap()
     }
 
+    /// An agent cannot write to the assistant under another's name.
+    #[test]
+    fn the_facades_stamp_says_who_wrote_a_message() {
+        let named = SessionId::new("lookout");
+        assert_eq!(author(Some(&named), Some("me")), Some("me"));
+        assert_eq!(author(Some(&named), None), Some("lookout"));
+        assert_eq!(author(None, Some("me")), Some("me"));
+    }
     #[test]
     fn a_child_conversation_is_clipped_and_not_sent_twice() {
         let reply = json!({"seq":2,"items":[

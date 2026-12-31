@@ -44,6 +44,8 @@ const MAX_WAIT_MS: i64 = 5 * 60 * 1000;
 const LOOK: Duration = Duration::from_secs(1);
 /// The same while it is not running at all.
 const LOOK_AWAY: Duration = Duration::from_secs(5);
+/// How long a closing hub waits for a delivery under way.
+const CLOSING: Duration = Duration::from_secs(3);
 /// What is shown of an agent's last message; the rest is one read away.
 const LAST_MESSAGE: usize = 1_500;
 /// Of a message shown whole below its line, what the line repeats.
@@ -171,8 +173,11 @@ impl Reports {
                         .retain(|report| !same(report) || report.kind != Kind::Blocked),
                     Kind::Note => {
                         let notes = |report: &Report| same(report) && report.kind == Kind::Note;
+                        // One that needs a decision is the last to go.
+                        let minor = |r: &Report| notes(r) && r.entry["needsDecision"] != true;
                         if state.reports.iter().filter(|r| notes(r)).count() >= MAX_NOTES
-                            && let Some(oldest) = state.reports.iter().position(notes)
+                            && let Some(oldest) = (state.reports.iter().position(minor))
+                                .or_else(|| state.reports.iter().position(notes))
                         {
                             state.reports.remove(oldest);
                         }
@@ -240,6 +245,17 @@ impl Reports {
                 "sessions.sendMessage: the message is {length} characters; the assistant takes at most {MAX_MESSAGE}. Nothing was sent. Say what it must know or decide, and leave the detail in your own conversation, where it can read it."
             );
         }
+        let id = SessionRow::new(row).id_wire().unwrap_or("").to_owned();
+        let untold = {
+            let state = self.state.lock().unwrap();
+            let mine = |r: &&Report| r.kind == Kind::Note && r.session() == id;
+            state.reports.iter().filter(mine).count()
+        };
+        if untold >= MAX_NOTES {
+            bail!(
+                "sessions.sendMessage: the assistant is busy and has {untold} messages of yours to read first. Nothing was sent. Go on, or end your turn with what it must know: your last message reaches it too."
+            );
+        }
         self.note(row, text, false);
         Ok(())
     }
@@ -249,6 +265,31 @@ impl Reports {
             Kind::Finished,
             vec![json!({"label": label, "sessionId": id, "cwd": cwd,
                 "ended": child_finishes::STOPPED_BY_USER})],
+        );
+    }
+    /// The work of `from` goes on as the session of `row`, in another
+    /// provider. `from` was stopped for that, which may have been told as a
+    /// stop: this puts it right. Blocks.
+    pub(crate) fn continued(&self, from: &str, row: &Value) {
+        let view = SessionRow::new(row);
+        {
+            let mut state = self.state.lock().unwrap();
+            state
+                .reports
+                .retain(|report| report.session() != from || report.kind == Kind::Note);
+            for report in &mut state.reports {
+                if report.session() == from {
+                    report.entry["sessionId"] = view.id_wire().into();
+                }
+            }
+        }
+        let provider = row["provider"].as_str().unwrap_or("another one");
+        self.note(
+            row,
+            &format!(
+                "[workspacer] The user moved this agent to another provider ({provider}). Its work was not cancelled: it goes on as this session. session:{from} is over and does not report again, so use the new id."
+            ),
+            false,
         );
     }
     /// An agent closed `id`: the Lookout itself, as a rule. Nothing it still
@@ -271,10 +312,16 @@ impl Reports {
     pub(crate) async fn run(self: Arc<Self>) {
         let mut stop = self.stop.subscribe();
         while !*stop.borrow_and_update() {
-            // A delivery the closing hub cuts short is still saved here.
+            let step = self.clone().step(now_ms());
+            tokio::pin!(step);
             let wait = tokio::select! {
-                _ = stop.changed() => return,
-                wait = self.clone().step(now_ms()) => wait,
+                _ = stop.changed() => {
+                    // One under way may arrive: wait for it, or it would be
+                    // told again after the restart.
+                    let _ = tokio::time::timeout(CLOSING, step).await;
+                    return;
+                }
+                wait = &mut step => wait,
             };
             tokio::select! {
                 _ = stop.changed() => return,
@@ -319,6 +366,9 @@ impl Reports {
         let Some(id) = lookout.session_id().filter(|id| free(id) == Some(true)) else {
             return Some(LOOK);
         };
+        if *self.stop.borrow() {
+            return None;
+        }
         let (batch, entries) = self.batch(&host.lookup);
         let settle = |refused: bool| {
             let now = now.max(now_ms());

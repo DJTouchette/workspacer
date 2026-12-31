@@ -211,6 +211,10 @@ pub(crate) trait WakeObserver: Send + Sync {
     fn forget(&self, id: &str);
     /// `id` is about to be stopped, by the user or (`false`) by an agent.
     fn stopping(&self, _id: &str, _by_user: bool) {}
+    /// `from` is over because its work goes on as the session of `row`.
+    fn continued(&self, from: &str, _row: &Value) {
+        self.forget(from);
+    }
     /// How the children of `id` stand, when the closing app left some of
     /// their work untold: put before the user's next message to it, whose
     /// outcome [`WakeObserver::children_told`] reports.

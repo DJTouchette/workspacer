@@ -193,6 +193,111 @@ async fn a_session_with_agents_at_work_has_not_finished_and_theirs_are_not_told(
     assert!(told[0].contains("All of it is done.") && !told[0].contains("helper"));
 }
 
+/// Its agents may never be done: one left a server running, or waits on
+/// somebody. And what it cannot go on without does not wait for them.
+#[tokio::test]
+async fn a_finish_does_not_wait_for_ever_and_an_escalation_not_at_all() {
+    let desk = Desk::new().await;
+    desk.start("lead");
+    let mut helper = agent("helper", "background");
+    helper["parentSessionId"] = json!("lead");
+    desk.see(helper);
+    desk.finish("lead", "Done, and the server runs.");
+    desk.pass(2_000).await;
+    assert!(desk.told().is_empty());
+    desk.wakes.still_since("lead", 6 * 60_000);
+    desk.pass(6_000).await;
+    let told = desk.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Done, and the server runs."));
+    desk.state("helper", "streaming");
+    desk.state("lead", "thinking");
+    desk.finish(
+        "lead",
+        "```wks-escalation\n{\"type\":\"worker-escalation\",\"status\":\"blocked\",\"reason\":\"Which port?\",\"requiredAuthorityOrDecision\":\"a port\",\"changed\":false,\"nextAction\":\"wait\"}\n```",
+    );
+    desk.pass(2_000).await;
+    let told = desk.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Which port?"));
+}
+
+#[tokio::test]
+async fn work_moved_to_another_provider_was_not_cancelled() {
+    let desk = Desk::new().await;
+    desk.start("old");
+    desk.reports
+        .note(&desk.rows.lock().unwrap()["old"], "halfway", false);
+    desk.wakes.stopping("old", true);
+    let mut new = agent("new", "streaming");
+    (new[MARK], new["provider"]) = (json!(true), json!("codex"));
+    desk.see(new.clone());
+    desk.wakes.continued("old", &new);
+    desk.pass(2_000).await;
+    let told = desk.told().join("\n");
+    assert!(!told.contains("stopped by the user"), "{told}");
+    assert!(told.contains("session:old is over") && told.contains("(session:new"));
+    assert!(told.contains("halfway"));
+    desk.finish("new", "Moved and done.");
+    desk.pass(2_000).await;
+    assert!(desk.told()[0].contains("Moved and done."));
+}
+
+#[tokio::test]
+async fn messages_it_has_no_time_for_are_refused_and_never_dropped() {
+    let desk = Desk::new().await;
+    desk.start("busy");
+    desk.state(&desk.juno.current(), "thinking");
+    let row = desk.rows.lock().unwrap()["busy"].clone();
+    let write = |text: &str| desk.juno.lookout.agent_message(&row, text);
+    for n in 0..10 {
+        write(&format!("message {n}.")).unwrap();
+    }
+    let error = write("message 10.").unwrap_err().to_string();
+    assert!(error.contains("Nothing was sent"), "{error}");
+    desk.state(&desk.juno.current(), "idle");
+    desk.pass(2_000).await;
+    let told = desk.told().join("\n");
+    assert!(told.contains("message 0.") && told.contains("message 9."));
+    write("message 10.").unwrap();
+}
+
+/// The hub closes while a report is on its way: it is waited for, so the next
+/// run does not tell it again.
+#[tokio::test]
+async fn a_report_on_its_way_when_the_hub_closes_is_not_told_again() {
+    let juno = juno(json!({}));
+    juno.open(false).await;
+    let reports = Reports::open(None);
+    juno.lookout.attach_reports(reports.clone());
+    let row = agent(&juno.current(), "idle");
+    let (sending, sent) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(Mutex::new(0)),
+    );
+    let (started, arrived) = (sending.clone(), sent.clone());
+    reports.attach(
+        Arc::downgrade(&juno.lookout),
+        Arc::new(move |_| Some(row.clone())),
+        Arc::new(move |_, _| {
+            let (started, arrived) = (started.clone(), arrived.clone());
+            Box::pin(async move {
+                started.notify_one();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                *arrived.lock().unwrap() += 1;
+                Ok(())
+            })
+        }),
+    );
+    reports.note(&json!({"sessionId": "a"}), "hi", false);
+    let run = tokio::spawn(reports.clone().run());
+    sending.notified().await;
+    reports.close();
+    run.await.unwrap();
+    assert_eq!(*sent.lock().unwrap(), 1);
+    assert_eq!(reports.step(now_ms() + 60_000).await, None);
+}
+
 #[tokio::test]
 async fn reports_that_land_together_go_in_one_message_when_it_is_free() {
     let desk = Desk::new().await;
