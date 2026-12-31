@@ -595,6 +595,47 @@ fn a_deleted_chat_is_not_imported_until_its_session_is_used_again() {
     assert_eq!(said(&conv, "s"), CONVERSATION);
 }
 
+/// The CLI writes each part of a message as it is done.
+#[test]
+fn a_message_that_was_still_being_written_gets_its_later_parts() {
+    let part = |uuid: &str, block: Value| {
+        (
+            uuid.to_owned(),
+            json!({"type": "assistant", "message":
+                {"id": "msg_1", "role": "assistant", "content": [block]}}),
+        )
+    };
+    let thinks = |text: &str| json!({"type": "thinking", "thinking": text, "signature": "x"});
+    let says = |text: &str| json!({"type": "text", "text": text});
+    let parts = [
+        part("p1", thinks("first thought")),
+        part("p2", says("Let me look at it.")),
+        part("p3", thinks("second thought")),
+        part("p4", says("It is broken.")),
+        part("p5", says("It is fixed.")),
+    ];
+    let mut want = Vec::new();
+    for known in 0..=parts.len() {
+        let conv = chat();
+        let mut transcript = Transcript::new();
+        transcript.says("u1", "go");
+        for (at, (uuid, row)) in parts.iter().enumerate() {
+            if at >= known {
+                transcript.import(&conv, "s");
+            }
+            transcript.row(uuid, row.clone());
+        }
+        transcript.import(&conv, "s");
+        transcript.import(&conv, "s");
+        let all = said(&conv, "s").concat();
+        if known == 0 {
+            want.push(all.clone());
+        }
+        assert_eq!(all, want[0], "{known} of its parts at once");
+    }
+    assert!(want[0].contains("second thought") && want[0].contains("It is broken"));
+}
+
 /// A model behind a gateway may name its calls `call_0` in every turn.
 #[test]
 fn calls_that_share_an_id_are_all_in_the_chat() {

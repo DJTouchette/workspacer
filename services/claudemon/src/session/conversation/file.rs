@@ -126,6 +126,11 @@ pub(super) struct FilePlace {
     /// How long the file was then, if it was read to its end: as long as it
     /// is now, nothing is new.
     pub(super) seen: u64,
+    /// The message or thought it is in the middle of, by its id, and how much
+    /// of it was before `end`, in characters that are no white space. The last
+    /// one of each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) within: Vec<(u64, usize)>,
     /// An import got as far as this, and has more to read.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) part: bool,
@@ -152,6 +157,7 @@ impl FilePlace {
             end,
             before: before(&mut file, end)?,
             seen,
+            within: Vec::new(),
             part: false,
         })
     }
@@ -440,6 +446,9 @@ pub(super) struct Joining {
     /// The last record read, and where it ended.
     last: Option<u64>,
     pub(super) end: u64,
+    /// [`FilePlace::within`], here and where it began.
+    within: Vec<(u64, usize)>,
+    began_within: Vec<(u64, usize)>,
     /// The record the chat's place named.
     named: Option<u64>,
     /// [`Place::at`] then.
@@ -482,11 +491,15 @@ impl Joining {
             .retain(|sent| !place.found.contains(&sent.source));
         let mut file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
-        let from = place
-            .file
-            .as_ref()
-            .filter(|place| place.is_in(&mut file, len))
-            .map_or(0, |place| place.end);
+        let known = place.file.as_ref();
+        let known = known.filter(|place| place.is_in(&mut file, len));
+        let from = known.map_or(0, |place| place.end);
+        let within = known.map_or(Vec::new(), |place| place.within.clone());
+        for (id, before) in &within {
+            if let Some(words) = held.last_words.get_mut(id) {
+                *words = words.chars().skip(*before).collect();
+            }
+        }
         let mut tip = None;
         for_each_line(path, 0, len, |line, end| {
             let id = reader.look_over(line, end);
@@ -509,6 +522,8 @@ impl Joining {
             from,
             last: None,
             end: from,
+            within: within.clone(),
+            began_within: within,
             named: place.tip,
             at: place.at,
             sent: place.sent,
@@ -553,6 +568,7 @@ impl Joining {
         }
         let mut items = Vec::new();
         for (ix, item) in record.items.into_iter().enumerate() {
+            self.now_within(&item);
             if let Some((_, first)) = &mut self.undecided {
                 if source_of(&item).is_none() {
                     first.push(item);
@@ -568,6 +584,20 @@ impl Joining {
             items.extend(new);
         }
         Gain { items, took_back }
+    }
+
+    fn now_within(&mut self, item: &ConversationItem) {
+        let Some((id, words)) = source_of(item).zip(words_of(item)) else {
+            return;
+        };
+        let id = record_id(&id);
+        let before = self.within.iter().position(|(within, _)| *within == id);
+        let before = before.map_or(0, |at| self.within.remove(at).1);
+        let words = words.chars().filter(|c| !c.is_whitespace()).count();
+        self.within.push((id, before + words));
+        if self.within.len() > 2 {
+            self.within.remove(0);
+        }
     }
 
     /// The file is read to its end, and nobody adds to it.
@@ -600,12 +630,17 @@ impl Joining {
         // One further on is still the last the chat holds.
         let ahead = matches!(self.tip, Tip::Before(tip) if end < tip);
         let last = self.last.filter(|_| !ahead && waiting.is_none());
+        let mut file = FilePlace::at(path, end, seen.max(end))?;
+        file.within = match waiting {
+            Some(_) => self.began_within.clone(),
+            None => self.within.clone(),
+        };
         Ok(Place {
             tip: last.or(self.named),
             at: self.at.filter(|_| !self.held.since.is_empty()),
             sent: self.sent,
             found: self.found.clone(),
-            file: Some(FilePlace::at(path, end, seen.max(end))?),
+            file: Some(file),
         })
     }
 
