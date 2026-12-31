@@ -857,6 +857,19 @@ impl ServerHandler for Adapter {
                     .call_with_timeout(&method, params.clone(), budget)
                     .await?
             };
+            // A place kept from before its engine counted the conversation as
+            // it does now: what came since cannot be told from it.
+            let since = params["sinceSeq"].as_u64();
+            let lost = conversation
+                && since.is_some_and(|since| value["seq"].as_u64().is_some_and(|seq| seq < since));
+            let value = if lost {
+                if let Some(params) = params.as_object_mut() {
+                    params.remove("sinceSeq");
+                }
+                client.call(&method, params.clone()).await?
+            } else {
+                value
+            };
             let value = if fleet {
                 fleet::merge(&client, &method, params, value).await
             } else {
@@ -872,12 +885,12 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            Ok::<_, anyhow::Error>(Answer::Value(conversation::reduce(
-                value,
-                last_message,
-                text_only,
-                newest,
-            )))
+            let mut value = conversation::reduce(value, last_message, text_only, newest);
+            if let (true, Some(reply)) = (lost, value.as_object_mut()) {
+                let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
+                reply.insert("note".into(), note.into());
+            }
+            Ok::<_, anyhow::Error>(Answer::Value(value))
         }
         .await;
         let result = match result {

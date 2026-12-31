@@ -587,7 +587,11 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     let mut remote_options=Options::default()
         .handler("sessions.snapshots", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
         .handler("sessions.conversation", |_,params| async move {
-            anyhow::ensure!(params==json!({"sessionId":"remote","sinceSeq":2}),"facade options leaked to provider: {params}");
+            let since = params["sinceSeq"].as_u64();
+            anyhow::ensure!(
+                matches!(since, None | Some(2 | 70)) && params.as_object().unwrap().len() == 1 + usize::from(since.is_some()),
+                "facade options leaked to provider: {params}"
+            );
             Ok(json!({"seq":9,"items":[{"kind":"user_message","text":"task"},{"kind":"tool_result"},{"kind":"assistant_text","text":"done"},{"kind":"usage"}]}))
         });
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -681,6 +685,15 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
             .unwrap(),
         json!({"seq":9,"lastMessage":"done"})
     );
+    // A place from before the engine counted the conversation anew.
+    let response=result(rpc(&client,&address,"host-fixture","tools/call",json!({"name":"get_conversation","arguments":{"sessionId":"remote","hub":"worker","sinceSeq":70,"lastMessage":true}})).await).await;
+    let reply: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&reply["seq"], &reply["lastMessage"]),
+        (&json!(9), &json!("done"))
+    );
+    assert!(reply["note"].as_str().unwrap().contains("counted anew"));
     hub.shutdown().unwrap();
     remote.shutdown().unwrap();
     failed_peer.shutdown().unwrap();
