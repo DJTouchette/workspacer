@@ -48,8 +48,13 @@ impl Match {
     }
 
     /// Whether the palette's `hit` is this match. An older hub does not name
-    /// the message: then by its words, which both cut by the same rule.
+    /// the message: then by its words, which both cut by the same rule. A row
+    /// held (see [`Found::in_rows`]) is it if it was said then.
     pub fn is_hit(&self, hit: &SearchHit) -> bool {
+        if let At::Key(_) = self.at {
+            let then = self.timestamp.is_some() && self.timestamp == hit.timestamp;
+            return then || self.snippet == hit.snippet;
+        }
         if self.session == hit.session_id && self.item.is_some() && hit.item.is_some() {
             return self.item == hit.item;
         }
@@ -76,7 +81,11 @@ impl Found {
         let mut matches = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
             // Reasoning is folded to one line, so its words are not on screen.
-            if row.role == "Thinking" || !words.all_in(&fold(&row.copy_text())) {
+            if row.role == "Thinking" {
+                continue;
+            }
+            let text = row.copy_text();
+            if !words.all_in(&fold(&text)) {
                 continue;
             }
             matches.push(Match {
@@ -85,7 +94,7 @@ impl Found {
                 item: None,
                 from_end: rows.len() - ix,
                 kind: String::new(),
-                snippet: String::new(),
+                snippet: words.snippet(&text),
                 timestamp: row.timestamp.clone(),
             });
         }
@@ -183,5 +192,11 @@ mod tests {
         let found = Found::in_rows("s", &rows, &Words::new("retry webhook"));
         assert_eq!(found.total, 1);
         assert_eq!(found.matches[0].at, At::Key(4));
+        let hit = |snippet: &str| SearchHit {
+            snippet: snippet.into(),
+            ..Default::default()
+        };
+        assert!(found.matches[0].is_hit(&hit("Webhook must RETRY")));
+        assert!(!found.matches[0].is_hit(&hit("retry the webhook")));
     }
 }

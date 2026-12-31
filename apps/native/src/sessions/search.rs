@@ -17,6 +17,8 @@ pub struct SearchHit {
     /// As this client keys it: on a linked machine with that machine's name
     /// ([`federation::qualify`]).
     pub session_id: String,
+    /// The subagent of that session whose chat says it, else empty.
+    pub agent: String,
     pub cwd: String,
     /// The hub's name for the session, when it has one.
     pub title: String,
@@ -28,19 +30,34 @@ pub struct SearchHit {
     pub timestamp: Option<String>,
     /// The message, as `sessions.find` names it; `None` from an older hub.
     pub item: Option<u64>,
+    /// Its chat has more matches than are listed.
+    pub more: bool,
 }
 
 impl SearchHit {
+    /// The conversation it is in, as the chat pane names what it shows.
+    pub fn chat(&self) -> String {
+        chat_of(
+            &self.session_id,
+            Some(self.agent.as_str()).filter(|id| !id.is_empty()),
+        )
+    }
+
     /// The speaker, as a row's badge reads.
     pub fn speaker(&self) -> &'static str {
         match self.kind.as_str() {
             "user" => "You",
             "assistant" => "Agent",
-            "tool" => "Tool call",
-            "result" => "Tool output",
-            "command" => "Command",
             _ => "Message",
         }
+    }
+}
+
+/// The name of a session's conversation, or of its subagent's.
+pub fn chat_of(session: &str, agent: Option<&str>) -> String {
+    match agent {
+        Some(agent) => format!("{session}/{agent}"),
+        None => session.to_owned(),
     }
 }
 
@@ -78,12 +95,14 @@ impl Reply for SearchResults {
                     };
                     Some(SearchHit {
                         session_id,
+                        agent: text(&hit["agent_id"]),
                         cwd,
                         title: text(&hit["title"]),
                         kind: text(&hit["kind"]),
                         snippet: text(&hit["snippet"]),
                         timestamp: hit["timestamp"].as_str().map(str::to_owned),
                         item: hit["item"].as_u64(),
+                        more: hit["more"] == true,
                     })
                 })
                 .collect(),
@@ -116,7 +135,7 @@ mod tests {
     #[test]
     fn a_hit_on_a_linked_machine_is_keyed_to_it() {
         let parsed = SearchResults::parse(&json!({"query": "flaky", "results": [
-            {"session_id":"s1","hub":"studio","cwd":"/r","snippet":"flaky","item":7},
+            {"session_id":"s1","hub":"studio","cwd":"/r","snippet":"flaky","item":7,"agent_id":"kid"},
             {"session_id":"s1","hub":"not/a name","snippet":"flaky"},
         ], "machines": [{"hub":"barn","state":"off"}]}))
         .unwrap();
@@ -125,6 +144,7 @@ mod tests {
             (hit.session_id.as_str(), hit.item),
             ("hub:studio/s1", Some(7))
         );
+        assert_eq!(hit.chat(), "hub:studio/s1/kid");
         assert_eq!(hit.cwd, "hub:studio//r");
         assert_eq!(parsed.hits.len(), 1);
         assert!(parsed.missing.unwrap().contains("barn"));

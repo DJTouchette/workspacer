@@ -154,6 +154,9 @@ pub(in crate::ui) struct FindUi {
     current: Option<usize>,
     /// The palette hit to start at, once it is among the matches.
     wanted: Option<SearchHit>,
+    /// Its item and the words it was found with: listed however many matches
+    /// came after it.
+    named: Option<(String, u64)>,
     /// The match being gone to: its row is not known or not in view yet.
     aim: Option<Match>,
     spot: Option<Spot>,
@@ -207,6 +210,7 @@ impl FindUi {
             partly: false,
             current: None,
             wanted: None,
+            named: None,
             aim: None,
             spot: None,
             aims: 0,
@@ -288,7 +292,8 @@ impl Workspace {
         self.find.forget();
         self.find.pending = None;
         self.find.open = true;
-        self.find.owner = hit.session_id.clone();
+        self.find.owner = hit.chat();
+        self.find.named = hit.item.map(|item| (query.trim().to_owned(), item));
         self.find.leaving = Some(self.chat_owner());
         self.find.wanted = Some(hit);
         self.find.input.update(cx, |input, cx| {
@@ -410,9 +415,11 @@ impl Workspace {
         let parts = self.selected_session().map_or_else(Vec::new, |session| {
             wks_native::shell::navigation::earlier_ids(&self.view.sessions.roster, session)
         });
+        let named = self.find.named.as_ref();
         let request = ConversationRequest::Find {
             session,
             parts,
+            item: named.filter(|named| named.0 == query).map(|named| named.1),
             query,
         };
         self.command(Command::Request(request.into()), cx);
@@ -458,7 +465,9 @@ impl Workspace {
         }
         let owner = self.chat_owner();
         if owner != self.find.owner {
-            if self.find.leaving != Some(owner) {
+            // On the way to a subagent's chat its parent's is shown.
+            let parent = self.find.wanted.as_ref().map(|hit| &hit.session_id);
+            if self.find.leaving.as_ref() != Some(&owner) && parent != Some(&owner) {
                 self.shut_find(cx);
             }
             return;

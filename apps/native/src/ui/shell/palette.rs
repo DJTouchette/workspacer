@@ -629,6 +629,10 @@ impl Workspace {
                     None if !hit.title.is_empty() => hit.title.clone(),
                     None => folder_of(&hit.cwd),
                 };
+                let title = match hit.agent.as_str() {
+                    "" => title,
+                    _ => format!("Subagent of {title}"),
+                };
                 items.push(OmniItem {
                     id: format!("message-{ix}-{}", hit.session_id),
                     section: OmniSection::Messages,
@@ -639,7 +643,12 @@ impl Workspace {
                         format!("{title} · {}", folder_of(&hit.cwd))
                     } + &host_of(&hit.session_id)
                         .map(|host| format!(" · on {host}"))
-                        .unwrap_or_default(),
+                        .unwrap_or_default()
+                        + if hit.more {
+                            " · more in this chat"
+                        } else {
+                            ""
+                        },
                     badge: hit.speaker().into(),
                     key_prefix: String::new(),
                     icon: match known {
@@ -1420,6 +1429,9 @@ impl Workspace {
             });
         } else {
             self.with_chat_in_use(window, cx, |chat, window, cx| {
+                if !hit.agent.is_empty() {
+                    chat.view_child(&hit.session_id, &hit.agent, cx);
+                }
                 chat.find_hit(hit, query, window, cx)
             });
         }
