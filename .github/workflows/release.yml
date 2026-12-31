@@ -77,7 +77,7 @@ env:
   # app in the app and its probe, the hub in the standalone backend. As one unit each, the hub compiles on a single core for ten minutes
   # with everything else waiting for it. Measured: the app builds in about 25%
   # less time, no slower in native-harness's benchmarks, 6% larger (about 1 MB
-  # compressed). Turning thin LTO off builds faster still, but ran 7-29% slower.
+  # compressed). Thin LTO off as well builds faster still, but ran up to 29% slower.
   WINDOWS_OWN_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '4' }}
 
 jobs:

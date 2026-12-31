@@ -342,7 +342,8 @@ Windows release builds of the app and its probe compile the hub, claudemon and
 `wks-native` crates with `codegen-units = 4`, and `workspacer-rust` only the hub (`WINDOWS_OWN_CODEGEN_UNITS`, passed with `--config`);
 everything else keeps the profile's 1. Measured on 2026-12-31 on one CPU model
 (EPYC 9V45): app build 21:26 to 15:26, exe +6.3%, no difference in
-`native-harness` benchmarks. LTO off was 7-29% slower at run time. Defender is
+`native-harness` benchmarks. LTO off ran up to 9% slower with 1 unit and
+up to 29% slower with 16. Defender is
 already off on GitHub's Windows images. The same job varies by 60% with the
 CPU GitHub hands out: compare runs only after checking the model.
 
