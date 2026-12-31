@@ -274,9 +274,10 @@ Easy to get wrong:
   `response_item`, which has the same ids in every version.
 - Going back: before 0.155 a `thread_rolled_back {num_turns}` in the same file. Since then a
   new file, `rollout-<time>-<thread>_<own id>.jsonl`, whose `session_meta.history_base` names
-  the earlier file and the byte up to which it counts. `thread/reverted` comes for our own
-  going back too, so the same turns are taken back twice: `go_back` leaves a chat alone whose
-  end is already before that point.
+  the earlier file and the byte up to which it counts, or which has none when the thread went
+  back to its first message. `thread/reverted` comes for our own going back too, so the same
+  turns are taken back twice: `go_back` leaves a chat alone whose end is already before that
+  point.
 - A fork copies the history (old) or names it (`history_base`, new). `CodexFile` reads both as
   one file. Our own fork copies our chat (`ForkedChat::Of`).
 - A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
@@ -296,8 +297,8 @@ What is not covered:
 - Web searches are not read from the file; a call Codex refuses as unsupported is only there.
   The text of a failed turn's error is only heard live.
 - `/new` or `/resume` typed into Codex's own terminal is not followed.
-- A message that Codex acknowledged just before the engine is killed can stand after the
-  replies of its turn. Calls that run side by side stand in the order they ended.
+- A message sent into a running turn less than half a second before the engine is killed can
+  stand at the end of that turn, after ones sent later: until then only Codex has it. Calls that run side by side stand in the order they ended.
 
 ## Antigravity: why old chats are not imported
 
