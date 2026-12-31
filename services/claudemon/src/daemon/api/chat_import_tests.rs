@@ -1,0 +1,206 @@
+//! The import of all earlier sessions' chats, over the routes.
+
+use std::path::{Path as FilePath, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::test_support::{get, post_json, request};
+use super::*;
+use crate::session::conversation::tests::Scratch;
+use crate::session::{Provider, SessionMode, SessionState};
+use crate::store::chats::ImportNote;
+use crate::store::history::{copy_transcript, HistoryFacts};
+
+/// The two databases and a Claude account, in a folder of their own.
+struct Home {
+    dir: Scratch,
+    state: ApiState,
+}
+
+impl Home {
+    fn new() -> Self {
+        let dir = Scratch::new();
+        let db_path = dir.0.join("state.db");
+        let state = ApiState {
+            store: SessionStore::new(),
+            db: Db::open(&db_path).unwrap(),
+            conv: ConversationStore::new(),
+        };
+        let chats = crate::store::chats::beside(&db_path);
+        state.conv.save_chats_in(&chats, &state.db);
+        Self { dir, state }
+    }
+
+    /// The transcript of `id` in `project`, saying `words`.
+    fn transcript(&self, project: &str, id: &str, words: &str) -> PathBuf {
+        let path = self.dir.0.join(".claude/projects").join(project);
+        std::fs::create_dir_all(&path).unwrap();
+        let path = path.join(format!("{id}.jsonl"));
+        write(&path, id, words);
+        path
+    }
+
+    /// A stopped session that is in History only.
+    fn session(&self, id: &str, transcript: Option<&FilePath>, prompts: u32) {
+        let mut row = SessionState::new(id.into(), Some("/work".into()));
+        row.mode = SessionMode::Stopped;
+        row.user_prompts = prompts.into();
+        row.first_prompt = (prompts > 0).then(|| format!("prompt of {id}"));
+        row.config_root = Some(self.dir.0.join(".claude").to_string_lossy().into_owned());
+        row.transcript_path = transcript.map(|path| path.to_string_lossy().into_owned());
+        self.record(&row);
+    }
+
+    fn record(&self, row: &SessionState) {
+        let facts = HistoryFacts::from_state(row);
+        self.state.db.record_history(&[(facts, true)]).unwrap();
+    }
+
+    async fn status(&self) -> Value {
+        self.ask(get("/chats/import")).await
+    }
+
+    async fn ask(&self, asked: axum::http::Request<axum::body::Body>) -> Value {
+        let (status, body) = request(self.state.clone(), asked).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Start it by hand and wait for its end.
+    async fn import(&self) -> Value {
+        self.ask(post_json("/chats/import", json!({}))).await;
+        loop {
+            let status = self.status().await;
+            if status["running"] == false {
+                return status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// What was said in the chat, with whatever provider file is left.
+    async fn said(&self, path: &str) -> Vec<String> {
+        let reply = self
+            .ask(get(&format!("/sessions/{path}/conversation")))
+            .await;
+        let items = reply["items"].as_array().unwrap().iter();
+        items
+            .map(|item| item["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn write(path: &FilePath, id: &str, words: &str) {
+    let question = json!({"type":"user","uuid":format!("{id}-u"),"timestamp":"2026-10-07T10:00:00Z",
+        "message":{"role":"user","content":format!("asked: {words}")}});
+    let answer = json!({"type":"assistant","uuid":format!("{id}-a"),"parentUuid":format!("{id}-u"),
+        "timestamp":"2026-10-07T10:00:05Z",
+        "message":{"id":format!("m-{id}"),"role":"assistant","content":[{"type":"text","text":format!("answered: {words}")}]}});
+    std::fs::write(path, format!("{question}\n{answer}\n")).unwrap();
+}
+
+fn both(words: &str) -> Vec<String> {
+    vec![format!("asked: {words}"), format!("answered: {words}")]
+}
+
+fn counts(status: &Value) -> [u64; 4] {
+    ["saved", "gone", "waiting"]
+        .map(|key| status[key].as_u64().unwrap())
+        .into_iter()
+        .chain([status["failed"].as_array().unwrap().len() as u64])
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
+    let home = Home::new();
+    let here = home.transcript("-work", "here", "here");
+    home.session("here", Some(&here), 1);
+    let children = here.with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    write(&children.join("agent-a1.jsonl"), "child", "the child");
+    // Claude deleted its own; ours is left.
+    let copied = home.transcript("-work", "copied", "from the copy");
+    home.session("copied", Some(&copied), 1);
+    let copy = copy_transcript(&home.state.db, "copied", "claude", &copied);
+    copy.unwrap().expect("a copy");
+    std::fs::remove_file(&copied).unwrap();
+    // Its project's folder has another name now.
+    let moved = home.dir.0.join(".claude/projects/-before/moved.jsonl");
+    home.transcript("-after", "moved", "moved");
+    home.session("moved", Some(&moved), 1);
+    let gone = home.dir.0.join(".claude/projects/-work/gone.jsonl");
+    home.session("gone", Some(&gone), 1);
+    // None of these has a chat to wait for, or it is not in a Claude file.
+    home.session("unused", None, 0);
+    let mut codex = SessionState::new("codex".into(), Some("/work".into()));
+    codex.provider = Provider::Codex;
+    codex.mode = SessionMode::Stopped;
+    codex.user_prompts = 1;
+    home.record(&codex);
+    let outside = home.transcript("-work", "outside", "in a terminal");
+    assert_eq!(counts(&home.status().await), [0, 0, 4, 0]);
+
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
+    assert!(!home.state.conv.has_saved("outside") && outside.exists());
+    std::fs::remove_dir_all(home.dir.0.join(".claude")).unwrap();
+    for (id, words) in [
+        ("here", "here"),
+        ("copied", "from the copy"),
+        ("moved", "moved"),
+    ] {
+        assert_eq!(home.said(id).await, both(words), "{id}");
+    }
+    assert_eq!(home.said("here/subagents/a1").await, both("the child"));
+    // Looked through again, nothing is lost with the files or there twice.
+    assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
+    assert_eq!(home.said("here").await, both("here"));
+}
+
+#[tokio::test]
+async fn one_that_could_not_be_read_is_told_with_the_reason_and_tried_again_by_hand() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "late", "late");
+    home.session("late", Some(&transcript), 1);
+    let why = ImportNote::Failed("permission denied".into());
+    home.state.conv.note_import("late", Some(why));
+    let status = home.status().await;
+    assert_eq!(counts(&status), [0, 0, 0, 1]);
+    assert_eq!(
+        status["failed"],
+        json!([{"session_id": "late", "title": "prompt of late", "why": "permission denied"}])
+    );
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
+    assert_eq!(home.said("late").await, both("late"));
+}
+
+#[tokio::test]
+async fn one_that_is_opened_does_not_wait_for_the_others() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "now", "now");
+    home.session("now", Some(&transcript), 1);
+    assert_eq!(home.said("now").await, both("now"));
+    assert_eq!(counts(&home.status().await), [1, 0, 0, 0]);
+    // It went on in a terminal since.
+    let more = json!({"type":"user","uuid":"more","parentUuid":"now-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"and in a terminal"}});
+    let before = std::fs::read_to_string(&transcript).unwrap();
+    std::fs::write(&transcript, format!("{before}{more}\n")).unwrap();
+    let mut all = both("now");
+    all.push("and in a terminal".into());
+    for _ in 0..2 {
+        assert_eq!(home.said("now").await, all);
+    }
+}

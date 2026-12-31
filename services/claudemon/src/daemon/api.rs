@@ -434,6 +434,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
 }
 
 #[cfg(test)]
+mod chat_import_tests;
+#[cfg(test)]
 mod prewarm_tests;
 #[cfg(test)]
 mod saved_chats_tests;
