@@ -1779,6 +1779,11 @@ mod tests {
         );
     }
 
+    fn save_chats(conv: &ConversationStore, dir: &std::path::Path) {
+        let state = crate::store::Db::open(dir.join("state.db")).unwrap();
+        conv.save_chats_in(&dir.join("chats.db"), &state);
+    }
+
     /// A saved chat of `pi-file` in `dir`, as an engine that starts opens it,
     /// having read the session file `lines` once.
     async fn read_file(dir: &std::path::Path, lines: &[Value], launched_at: i64) -> Vec<Value> {
@@ -1788,9 +1793,9 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let store = SessionStore::new();
         let conv = ConversationStore::new();
-        conv.save_chats_in(&dir.join("chats.db"));
+        save_chats(&conv, dir);
         store.register_managed(sid, "/tmp", "pi");
-        conv.open_chat(sid, "pi", conv.load_chat(sid));
+        conv.open_chat(sid, "pi", None, conv.load_chat(sid));
         // The TUI is gone: one look at all of it.
         let (_, over) = tokio::sync::watch::channel(true);
         tail_session_file(&store, &conv, sid, &path, Some(launched_at), over)
@@ -1883,8 +1888,8 @@ mod tests {
         let lines = session_file();
         let dir = tempfile::tempdir().unwrap();
         let headless = ConversationStore::new();
-        headless.save_chats_in(&dir.path().join("chats.db"));
-        headless.open_chat("pi-file", "pi", None);
+        save_chats(&headless, dir.path());
+        headless.open_chat("pi-file", "pi", None, None);
         let conv = headless.from_source("pi-file", "a process");
         conv.push("pi-file", vec![user_message("look")]);
         headless.close_chats(false, std::time::Duration::from_secs(20));
@@ -1902,8 +1907,8 @@ mod tests {
     async fn a_chat_whose_conversation_pi_no_longer_has_says_so_once() {
         let dir = tempfile::tempdir().unwrap();
         let before = ConversationStore::new();
-        before.save_chats_in(&dir.path().join("chats.db"));
-        before.open_chat("pi-file", "pi", None);
+        save_chats(&before, dir.path());
+        before.open_chat("pi-file", "pi", None, None);
         before.push("pi-file", vec![user_message("earlier")]);
         before.close_chats(false, std::time::Duration::from_secs(20));
 

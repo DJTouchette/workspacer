@@ -111,8 +111,12 @@ Pi goes on under `--session-id`. Where the agent's own conversation is gone, the
 puts a notice in the chat.
 
 Copilot's `history.jsonl` holds what a revive needs besides the chat (messages not sent
-yet, the turn in flight, usage). Its text is shown only for a session without a chat: one
-that an engine from before saved chats left running.
+yet, the turn in flight, usage). An engine from before saved chats also writes what was said
+there. That is put in the chat once: all of it for a session without a chat, and for one that
+ran under such an engine for a while the turns that began after the chat's end
+(`turns_the_chat_lacks`). A turn this engine began and the older one finished is not
+completed. The other providers' chats have no such copy: what was said while an older engine
+ran stays missing, unless the agent still runs and its journal has it.
 
 ## Reading
 
@@ -122,26 +126,55 @@ that an engine from before saved chats left running.
 `daemon/api/conversation.rs` is the one place that chooses between this and a provider's
 file.
 
+A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
+`summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
+what was asked for, that is served.
+
 ## Deleting
 
-`POST /sessions/:id/forget` deletes the row in `state.db`, then the chat. A trigger
-notes every deleted row in `deleted_sessions` (also when an older engine deletes it),
-and `delete_noted_chats` works that list off, right away and at each start, clearing an
-entry only when the chat is gone. So a crash in between, a rollback and a file that
-could not be opened are all the same case. An empty or new `state.db` deletes nothing.
+`POST /sessions/:id/forget` deletes the files, then the chat, then the row in `state.db`.
+`delete_chat` hides the chat at once (`ChatDb::hidden`: no reader finds it), so the id can
+start a new one meanwhile. `Deletion::finish` takes it out of the file:
 
-`secure_delete` blanks the rows and `wal_checkpoint(TRUNCATE)` empties the log, so the
-text is not in either file afterwards. A mark in memory (`deleted`) keeps a driver that
-is still winding down from starting the chat again; `open_chat` lifts it.
+| What happens | The delete | The chat |
+|---|---|---|
+| the disk or another writer refuses | fails with 500, the session stays in History | is back |
+| `chats.db` cannot be opened, or is damaged there | goes on; the reply has `chat_left`, which the hub turns into a message | is noted and goes at the next start that can |
+| another process is reading | goes on | is gone, its text leaves the `-wal` when the reader is done |
+
+The rows are blanked (`secure_delete`), and the text is out of the files once
+`wal_checkpoint(TRUNCATE)` emptied the log. That never waits: the `chat-writer` thread tries
+again (`Saver::tidy`), after 1 s and up to every 30 s.
+
+A trigger in `state.db` notes every deleted session in `deleted_sessions`, also when an
+older engine deletes it. At start the noted chats are hidden before anything is read, and
+the writer thread deletes them one by one and clears their notes. `open_chat` clears a note
+that was left over; a chat opened under an id whose old chat is still in the file replaces
+that in its first write. A mark in memory (`deleted`) keeps a driver that is still winding
+down from starting the chat again; `open_chat` lifts it.
+
+## A lost `state.db`
+
+At start every chat with neither a row in `sessions` nor a note gets a stopped History row
+(`restore_history`): provider, folder (`chats.cwd`), first prompt, prompt count, times. One in
+which nothing was said is left out, as History never had it. A `state.db` that is empty or new
+deletes nothing. Putting an old copy of `chats.db` back brings back what was deleted since.
 
 ## When it does not work
 
-A file that is damaged, or written by a later version (`user_version`), is left as it is:
-chats stay in memory as before, `chats_problem()` says why, and `GET /health` carries it in
-`x-workspacer-chats` (the body stays `ok`). The same header is there while writes fail.
-The hub asks the embedded engine (`EmbeddedClient::chats_problem`) and puts the text in
-the `sessionOpen` document as `chatsProblem`; the native sidebar and `/m-next` show it
-until it is read.
+- A file that is damaged throughout, written by a later version (`user_version`), or missing
+  or empty beside a `-wal` that is not (SQLite would throw that log away) is left as it is.
+  Chats stay in memory.
+- One damaged page costs the chats on it. Reading them is an error, and one that cannot be
+  written is given up (`Saved::given_up`); the others go on.
+- Two engines on one folder: a write compares the chat's revision with the one this engine
+  last saw. On a mismatch it does not write and gives the chat up; opening the session again
+  goes on from the file.
+
+`chats_problem()` says all of it, and `GET /health` carries it in `x-workspacer-chats` (the
+body stays `ok`). The same header is there while writes fail. The hub asks the embedded engine
+(`EmbeddedClient::chats_problem`) and puts the text in the `sessionOpen` document as
+`chatsProblem`; the native sidebar and `/m-next` show it until it is read.
 `state.db` keeps its version, and an older engine never opens `chats.db`.
 
 The stored format is only ever added to. `stored.rs` pins every kind as version 1 wrote it.

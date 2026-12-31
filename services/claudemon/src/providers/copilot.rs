@@ -89,7 +89,7 @@
 use crate::agent_shim::{AgentProcess, Dormant, EngineRecord, Found, FoundDormant, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1420,9 +1420,52 @@ struct Replayed {
     in_flight: bool,
 }
 
+/// The turns in a history that an engine without saved chats ran after `last`,
+/// the time of the chat's end: only it keeps what was said here. The lines of
+/// their starts and of the user's messages, and when the first began.
+///
+/// A turn that such an engine only finished is not one of them: the chat has
+/// its beginning.
+fn turns_the_chat_lacks(
+    lines: &[Value],
+    last: Option<time::OffsetDateTime>,
+) -> Option<(String, HashSet<usize>)> {
+    use time::format_description::well_known::Rfc3339;
+    let mut found: Option<(String, HashSet<usize>)> = None;
+    let mut waiting = VecDeque::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.get("u").is_some() {
+            waiting.push_back(index);
+        } else if line.get("s").is_some() {
+            let said = waiting.pop_front();
+            let rest = lines[index + 1..].iter();
+            let events: Vec<&Value> = rest
+                .take_while(|line| line.get("s").is_none())
+                .filter_map(|line| line.get("e"))
+                .collect();
+            let began = events.iter().find_map(|event| time_of(event));
+            let after = began
+                .as_deref()
+                .is_some_and(|began| time::OffsetDateTime::parse(began, &Rfc3339).ok() > last);
+            if after && events.iter().any(|event| !is_more_than_chat(event)) {
+                let began = began.unwrap_or_default();
+                let (_, lines) = found.get_or_insert_with(|| (began, HashSet::new()));
+                lines.extend(said);
+                lines.insert(index);
+            }
+        }
+    }
+    // What still waits came after them.
+    if let Some((_, lines)) = &mut found {
+        lines.extend(waiting);
+    }
+    found
+}
+
 /// Take in a revived session's history: its usage, plan and subagents, and
 /// what the chat lacks. That is the user's last message, when the engine died
-/// before it was saved; of a session with no chat it is everything. With
+/// before it was saved; the turns an older engine ran in between; and of a
+/// session with no chat it is everything. With
 /// `skip_in_flight` the events of an unfinished last turn are left to its
 /// shim's journal, and out of the file (they are written again as replayed).
 #[allow(clippy::too_many_arguments)]
@@ -1463,6 +1506,22 @@ fn replay_history(
     if show_all {
         events.begin(Step::Said);
     }
+    let lacking = if show_all {
+        None
+    } else {
+        turns_the_chat_lacks(&lines, conv.last_time(session_id))
+    };
+    // One record as well.
+    let late = lacking.as_ref().map(|(began, _)| {
+        let late = conv.from_source(session_id, &format!("{HISTORY_FILE} {began}"));
+        late.begin(Step::Said);
+        late
+    });
+    let lacks = |index: usize| {
+        let lacking = lacking.as_ref();
+        lacking.is_some_and(|(_, lines)| lines.contains(&index))
+    };
+    let mut events_to = &events;
     let mut report = TurnReport::default();
     let mut text = TextReconciler::default();
     let mut kept = Vec::new();
@@ -1474,20 +1533,21 @@ fn replay_history(
         if let Some(shown) = line.get("u").and_then(Value::as_str) {
             let of = |key: &str| line.get(key).and_then(Value::as_str).map(str::to_owned);
             let message = user_message(shown, of("id"), of("at"));
-            if show_all || conv.stops_before(session_id, &message) {
+            if show_all || lacks(index) || conv.stops_before(session_id, &message) {
                 conv.push(session_id, vec![message]);
             }
             replayed.queued.push_back(shown.to_owned());
         } else if line.get("s").is_some() {
             replayed.queued.pop_front();
+            events_to = late.as_ref().filter(|_| lacks(index)).unwrap_or(&events);
             report = TurnReport::default();
             text = TextReconciler::default();
             note_user_send(store, session_id, cur_mode);
         } else if let Some(event) = line.get("e") {
-            events.happened_at(time_of(event));
+            events_to.happened_at(time_of(event));
             handle_event(
                 store,
-                &events,
+                events_to,
                 session_id,
                 event,
                 expected_servers,
@@ -1509,6 +1569,9 @@ fn replay_history(
         kept.push(line);
     }
     events.end();
+    if let Some(late) = late {
+        late.end();
+    }
     if skip_from.is_some() {
         let mut bytes = Vec::new();
         for line in &kept {
@@ -2271,8 +2334,9 @@ mod tests {
     /// session `s`. The chat it then has, and what is still to be sent.
     fn revive(chats: &std::path::Path, file: &std::path::Path) -> (Value, Vec<String>) {
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
-        conv.save_chats_in(chats);
-        conv.open_chat("s", "copilot", conv.load_chat("s"));
+        let state = crate::store::Db::open(chats.with_extension("state")).unwrap();
+        conv.save_chats_in(chats, &state);
+        conv.open_chat("s", "copilot", None, conv.load_chat("s"));
         store.register_managed("s", "/tmp", "copilot");
         let mut mode = SessionMode::Input;
         let mut acc = UsageAcc::new();
@@ -2329,6 +2393,44 @@ mod tests {
         assert_eq!(chat[1]["timestamp"], "2026-12-31T10:00:00.000Z");
         assert_eq!(queued, ["and then"]);
         assert_eq!(revive(&chats, &file).0, chat);
+    }
+
+    #[test]
+    fn the_turns_of_an_older_engine_run_in_between_are_put_in_the_chat_once() {
+        let said = |text: &str, id: &str, at: &str| json!({ "u": text, "id": id, "at": at });
+        let mut lines = vec![said("look", "u1", "2026-12-31T09:59:59Z")];
+        lines.extend(turn("2026-12-31T10:00:00.000Z"));
+        let chats = crate::testtmp::db_path("chats");
+        let (before, ..) = revive(&chats, &history(&lines));
+
+        // As the older engine writes them: messages without an id or a time.
+        for (text, at) in [("again", "11"), ("once more", "12")] {
+            lines.push(json!({ "u": text }));
+            lines.extend(turn(&format!("2026-12-31T{at}:00:00.000Z")));
+        }
+        // Of a turn of this engine only what the chat does not say is there.
+        lines.push(said("later", "u4", "2026-12-31T10:30:00Z"));
+        lines.push(json!({ "s": "later" }));
+        lines.push(
+            json!({ "e": { "type": "result", "timestamp": "2026-12-31T13:00:00Z",
+                                  "exitCode": 0 } }),
+        );
+        lines.push(json!({ "x": true }));
+        lines.push(json!({ "u": "and then" }));
+        let file = history(&lines);
+        for _ in 0..2 {
+            let (chat, queued) = revive(&chats, &file);
+            let chat = chat.as_array().unwrap();
+            assert_eq!(chat[..3], before.as_array().unwrap()[..]);
+            let texts: Vec<&str> = chat[3..]
+                .iter()
+                .map(|item| item["text"].as_str().unwrap())
+                .collect();
+            let turns = ["again", "One. ", "Two.", "once more", "One. ", "Two."];
+            assert_eq!(texts, [&turns[..], &["and then"]].concat());
+            assert_eq!(chat[4]["timestamp"], "2026-12-31T11:00:00.000Z");
+            assert_eq!(queued, ["and then"]);
+        }
     }
 
     #[test]

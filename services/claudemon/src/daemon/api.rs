@@ -1036,7 +1036,7 @@ done
         let state = test_state();
         let path = crate::testtmp::db_path("health-chats");
         std::fs::write(&path, b"not a database, but somebody's file").unwrap();
-        state.conv.save_chats_in(&path);
+        state.conv.save_chats_in(&path, &state.db);
         let response = response(state, get("/health")).await;
         assert_eq!(response.status(), StatusCode::OK);
         let why = response.headers()["x-workspacer-chats"].to_str().unwrap();

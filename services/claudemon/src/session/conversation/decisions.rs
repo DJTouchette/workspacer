@@ -446,6 +446,12 @@ impl ConversationStore {
         None
     }
 
+    /// When the newest item that says so happened.
+    pub fn last_time(&self, session_id: &str) -> Option<time::OffsetDateTime> {
+        let log = self.logs.get(session_id)?;
+        log.items.iter().rev().find_map(time_of)
+    }
+
     /// Whether the message `item` came after everything the chat holds: it was
     /// lost with the engine that had just taken it.
     pub fn stops_before(&self, session_id: &str, item: &ConversationItem) -> bool {

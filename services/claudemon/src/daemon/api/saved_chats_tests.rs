@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 
 use super::test_support::{get, post_json, request};
 use super::*;
-use crate::daemon::delete_noted_chats;
 use crate::session::conversation::ConversationItem;
 use crate::session::{Provider, SessionMode, SessionState};
 
@@ -22,8 +21,7 @@ fn engine(dir: &FilePath) -> ApiState {
         conv: ConversationStore::new(),
     };
     let chats = crate::store::chats::beside(&db_path);
-    state.conv.save_chats_in(&chats);
-    delete_noted_chats(&state.conv, &state.db);
+    state.conv.save_chats_in(&chats, &state.db);
     state.conv.restore_reactions(state.db.reactions());
     state
 }
@@ -47,9 +45,8 @@ fn stopped(dir: &FilePath, id: &str, turns: usize) {
     row.provider = Provider::OpenCode;
     let facts = crate::store::history::HistoryFacts::from_state(&row);
     state.db.record_history(&[(facts, true)]).unwrap();
-    state
-        .conv
-        .open_chat(id, "opencode", state.conv.load_chat(id));
+    let chat = state.conv.load_chat(id);
+    state.conv.open_chat(id, "opencode", Some("/work"), chat);
     for n in 1..=turns {
         let said = json!({"kind": "user_message", "text": format!("question {n} of {id}")});
         state.conv.push(id, vec![item(said)]);
@@ -57,12 +54,25 @@ fn stopped(dir: &FilePath, id: &str, turns: usize) {
         state.conv.push(id, vec![item(said)]);
     }
     state.conv.close_chats(false, LONG);
+    drop(state);
+    eventually("the writer let go of the file", || {
+        !dir.join("chats.db-wal").exists()
+    });
 }
 
 async fn read(state: &ApiState, uri: &str) -> Value {
     let (status, body) = request(state.clone(), get(uri)).await;
     assert_eq!(status, StatusCode::OK, "{uri}");
     serde_json::from_slice(&body).unwrap()
+}
+
+/// What the writer does by itself.
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + LONG;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 async fn delete(state: &ApiState, id: &str) -> StatusCode {
@@ -151,7 +161,121 @@ async fn a_chat_whose_history_row_is_lost_can_still_be_deleted() {
     let state = engine(&dir);
     assert!(state.conv.has_saved("s"));
     assert_eq!(delete(&state, "s").await, StatusCode::OK);
-    assert!(!engine(&dir).conv.has_saved("s"));
+    let state = engine(&dir);
+    assert!(!state.conv.has_saved("s"));
+    assert!(state.db.history_row("s").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn chats_are_in_history_again_when_the_session_database_was_lost() {
+    let dir = folder();
+    stopped(&dir, "s", 2);
+    stopped(&dir, "deleted", 2);
+    // Nothing was said in this one, so History never had it.
+    let state = engine(&dir);
+    state.conv.open_chat("unused", "opencode", None, None);
+    let trouble = json!({"kind": "assistant_text", "text": "⚠️ Error: it did not start\n"});
+    state.conv.push("unused", vec![item(trouble)]);
+    state.conv.close_chats(false, LONG);
+    assert_eq!(delete(&engine(&dir), "deleted").await, StatusCode::OK);
+    let before = engine(&dir).db.history_row("s").unwrap().unwrap();
+
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("state.db{end}")));
+    }
+    for _ in 0..2 {
+        let state = engine(&dir);
+        let history = read(&state, "/history").await;
+        let rows = history["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{history}");
+        let row = &rows[0];
+        assert_eq!(row["session_id"], "s");
+        assert_eq!(
+            (&row["cwd"], &row["provider"]),
+            (&json!("/work"), &json!("opencode"))
+        );
+        assert_eq!(row["first_prompt"], "question 1 of s");
+        assert_eq!(row["user_prompts"], 2);
+        assert_eq!(row["transport_assumed"], true);
+        assert!(!row["ended_at"].is_null());
+        assert!((row["last_event_at"].as_i64().unwrap() - before.last_event_at).abs() < 60);
+    }
+    // Deleted from there like any other.
+    assert_eq!(delete(&engine(&dir), "s").await, StatusCode::OK);
+    let history = read(&engine(&dir), "/history").await;
+    assert_eq!(history["sessions"], json!([]));
+}
+
+#[tokio::test]
+async fn a_delete_the_chats_refuse_keeps_the_session_in_history() {
+    let dir = folder();
+    stopped(&dir, "s", 2);
+    let state = engine(&dir);
+    let refuse = |refuse: bool| {
+        let sql = format!("PRAGMA query_only = {refuse}");
+        let writer = state.conv.hold_writer();
+        writer.connection().execute_batch(&sql).unwrap();
+    };
+    refuse(true);
+    let forget = post_json("/sessions/s/forget", json!({}));
+    let (status, why) = request(state.clone(), forget).await;
+    let why = String::from_utf8(why).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(why.contains("its saved chat"), "{why}");
+    let chat = read(&state, "/sessions/s/conversation").await;
+    assert_eq!(texts(&chat).len(), 4);
+    assert!(state.db.history_row("s").unwrap().is_some());
+    assert!(state.db.deleted_sessions().unwrap().is_empty());
+    refuse(false);
+    assert_eq!(delete(&state, "s").await, StatusCode::OK);
+    assert!(!state.conv.has_saved("s"));
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_read_is_an_error_and_not_an_empty_one() {
+    let dir = folder();
+    stopped(&dir, "s", 400);
+    let chats = dir.join("chats.db");
+    let conn = rusqlite::Connection::open(&chats).unwrap();
+    eventually("all of it is in the file", || {
+        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+        conn.query_row(sql, [], |r| r.get(0)) == Ok(0)
+    });
+    drop(conn);
+    let mut bytes = std::fs::read(&chats).unwrap();
+    let words = b"question 200 of s";
+    let at = memchr::memmem::find(&bytes, words).unwrap() / 4096 * 4096;
+    bytes[at..at + 4096].fill(0);
+    std::fs::write(&chats, bytes).unwrap();
+    let state = engine(&dir);
+    for uri in [
+        "conversation",
+        "conversation?summary_source=1",
+        "find?q=answer",
+    ] {
+        let uri = format!("/sessions/s/{uri}");
+        let (status, why) = request(state.clone(), get(&uri)).await;
+        let why = String::from_utf8(why).unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {why}");
+        assert!(why.contains("cannot be read"), "{why}");
+    }
+    let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
+    let (status, _) = request(state.clone(), handoff).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let end = read(&state, "/sessions/s/conversation?limit=10").await;
+    assert_eq!(texts(&end).len(), 10, "what can be read is");
+
+    // No try will ever delete it, so the session goes and the rest is said.
+    let forget = post_json("/sessions/s/forget", json!({}));
+    let (status, reply) = request(state.clone(), forget).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert!(reply["chat_left"].is_string(), "{reply}");
+    for state in [state, engine(&dir)] {
+        let gone = read(&state, "/sessions/s/conversation").await;
+        assert!(texts(&gone).is_empty());
+        assert!(state.db.history_row("s").unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -164,7 +288,11 @@ async fn a_delete_cut_off_between_the_two_databases_is_finished_at_the_next_star
     drop(state);
     let state = engine(&dir);
     assert!(!state.conv.has_saved("s"));
-    assert!(state.db.deleted_sessions().unwrap().is_empty());
+    eventually("it is out of the file", || {
+        let bytes = std::fs::read(dir.join("chats.db")).unwrap();
+        state.db.deleted_sessions().unwrap().is_empty()
+            && memchr::memmem::find(&bytes, b"of s").is_none()
+    });
 }
 
 #[tokio::test]
@@ -176,7 +304,12 @@ async fn a_delete_the_chats_refuse_is_done_later() {
     std::fs::rename(&chats, &aside).unwrap();
     std::fs::write(&chats, "damaged").unwrap();
     let state = engine(&dir);
-    assert_eq!(delete(&state, "s").await, StatusCode::OK);
+    let forget = post_json("/sessions/s/forget", json!({}));
+    let (status, reply) = request(state.clone(), forget).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    let why = reply["chat_left"].as_str().unwrap();
+    assert!(why.contains("could not be opened"), "{why}");
     assert_eq!(state.db.deleted_sessions().unwrap(), ["s"]);
     drop(state);
     std::fs::rename(&aside, &chats).unwrap();
@@ -213,7 +346,10 @@ async fn what_an_older_engine_deletes_is_deleted_on_return_and_the_rest_is_there
     assert_eq!(std::fs::read(dir.join("chats.db")).unwrap(), chats);
     let state = engine(&dir);
     assert!(!state.conv.has_saved("gone"));
-    assert_eq!(state.conv.whole_chat("kept").unwrap().items.len(), 4);
+    assert_eq!(
+        state.conv.whole_chat("kept").unwrap().unwrap().items.len(),
+        4
+    );
 }
 
 #[tokio::test]
@@ -226,6 +362,6 @@ async fn a_new_state_db_deletes_no_chat() {
     }
     let state = engine(&dir);
     for id in ["a", "b"] {
-        assert_eq!(state.conv.whole_chat(id).unwrap().items.len(), 4);
+        assert_eq!(state.conv.whole_chat(id).unwrap().unwrap().items.len(), 4);
     }
 }

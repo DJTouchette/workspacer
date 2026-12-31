@@ -1615,7 +1615,8 @@ pub(crate) fn start_native_managed(
         conv.set_launch_preambles(&session_id, preambles.clone());
         conv.set_decisions(&session_id, db.decisions(&session_id));
         if adapter.saves_chats() {
-            conv.open_chat(&session_id, payload.provider.as_str(), saved_chat);
+            let provider = payload.provider.as_str();
+            conv.open_chat(&session_id, provider, Some(&payload.cwd), saved_chat);
         }
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
