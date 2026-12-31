@@ -2,12 +2,10 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::super::saving::tests::{engine, file, open, state, tool};
+use super::super::saving::tests::{engine, file, open, tool};
 use super::super::tests::Scratch;
 use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, ReplayedLog, Step, Subject};
 use super::*;
-use crate::session::SessionState;
-use crate::store::history::HistoryFacts;
 
 /// A transcript as the CLI (2.1.358) writes it, row by row.
 pub(in crate::session::conversation) struct Transcript {
@@ -500,39 +498,20 @@ fn a_subagents_chat_is_read_beside_its_parents_and_deleted_with_it() {
 }
 
 #[test]
-fn a_chat_whose_delete_was_cut_short_is_not_imported_again_until_its_session_is_used() {
-    let path = file();
+fn a_chat_whose_session_could_not_be_deleted_with_it_is_not_imported_until_it_is_used() {
+    let conv = chat();
     let transcript = Transcript::conversation();
-    let listed = |path: &Path| {
-        let db = state(path);
-        let mut session = SessionState::new("s".into(), Some("/work".into()));
-        session.first_prompt = Some("one".into());
-        db.record_history(&[(HistoryFacts::from_state(&session), true)])
-            .unwrap();
-        db
-    };
-    let conv = engine(&path);
-    let db = listed(&path);
     transcript.import(&conv, "s");
     conv.delete_chat("s").finish().unwrap();
-    conv.close_chats_as_killed();
     // The transcript is there, and so is the session.
-    let conv = engine(&path);
-    assert_eq!(conv.import_note("s"), Some(ImportNote::Deleted));
     transcript.import(&conv, "s");
     conv.clear_import_notes();
     transcript.import(&conv, "s");
     assert!(said(&conv, "s").is_empty());
-    // It goes on, or the delete is done: nothing is left to remember.
     open(&conv, "s");
     conv.end_saved("s");
     transcript.import(&conv, "s");
     assert_eq!(said(&conv, "s"), CONVERSATION);
-    conv.delete_chat("s").finish().unwrap();
-    db.forget_history("s").unwrap();
-    db.clear_deleted_sessions(&["s".into()]).unwrap();
-    conv.close_chats_as_killed();
-    assert_eq!(engine(&path).import_note("s"), None);
 }
 
 #[test]

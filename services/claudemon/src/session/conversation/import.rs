@@ -55,28 +55,16 @@ pub(super) struct All {
     asked: tokio::sync::Notify,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
+    /// Sessions being deleted: their files may still be there, and are not to
+    /// bring the chat back. A delete that a crash cut off is finished by
+    /// `Db::finish_deletes`, before anything is imported.
+    pub(super) deleting: DashMap<String, ()>,
 }
 
 impl All {
     pub(super) fn known(&self, notes: impl IntoIterator<Item = (String, ImportNote)>) {
         for (session, note) in notes {
             self.notes.insert(session, note);
-        }
-    }
-
-    /// `session_id`'s chat is being deleted. What was noted before.
-    pub(super) fn delete(&self, session_id: &str) -> Option<ImportNote> {
-        self.notes
-            .insert(session_id.to_owned(), ImportNote::Deleted)
-    }
-
-    /// It is not: `was` is what [`Self::delete`] found.
-    pub(super) fn keep(&self, session_id: &str, was: Option<ImportNote>) {
-        let deleted = |_: &String, note: &ImportNote| *note == ImportNote::Deleted;
-        if self.notes.remove_if(session_id, deleted).is_some() {
-            if let Some(was) = was {
-                self.notes.insert(session_id.to_owned(), was);
-            }
         }
     }
 }
@@ -94,12 +82,16 @@ impl ConversationStore {
             .map(|note| note.clone())
     }
 
+    /// Whether `session_id` is being deleted, or was, and nobody used it since.
+    pub fn is_deleting(&self, session_id: &str) -> bool {
+        self.all_imports.deleting.contains_key(session_id)
+    }
+
     /// Keep why `session_id`'s import left no chat, or that it left one
-    /// (blocking). Not of one that was deleted meanwhile.
+    /// (blocking).
     pub fn note_import(&self, session_id: &str, note: Option<ImportNote>) {
         let notes = &self.all_imports.notes;
         match notes.entry(session_id.to_owned()) {
-            Entry::Occupied(noted) if *noted.get() == ImportNote::Deleted => return,
             Entry::Occupied(noted) if note.is_none() => drop(noted.remove()),
             Entry::Vacant(_) if note.is_none() => {}
             noted => drop(noted.insert(note.clone().expect("the other arms had none"))),
@@ -107,9 +99,10 @@ impl ConversationStore {
         self.write_note(session_id, note.as_ref());
     }
 
-    /// The session is gone as well, or in use again: whatever its import came
-    /// to is of no matter (blocking).
+    /// The session is gone, or in use again: whatever its import came to is of
+    /// no matter (blocking).
     pub fn forget_import(&self, session_id: &str) {
+        self.all_imports.deleting.remove(session_id);
         if self.all_imports.notes.remove(session_id).is_some() {
             self.write_note(session_id, None);
         }
@@ -127,7 +120,6 @@ impl ConversationStore {
     /// Everything that could not be imported is to be tried anew (blocking).
     pub fn clear_import_notes(&self) {
         let notes = self.all_imports.notes.iter();
-        let notes = notes.filter(|note| *note.value() != ImportNote::Deleted);
         let sessions: Vec<String> = notes.map(|note| note.key().clone()).collect();
         for session in sessions {
             self.note_import(&session, None);
@@ -241,8 +233,7 @@ impl ConversationStore {
         {
             return Ok(Imported::Whole);
         }
-        let deleted = || self.import_note(owner(key).0) == Some(ImportNote::Deleted);
-        if deleted() {
+        if self.is_deleting(owner(key).0) {
             return Ok(Imported::Not);
         }
         // What a life that just ended has left to write.
@@ -257,7 +248,7 @@ impl ConversationStore {
         }
         self.open_log(key, provider, history.cwd.as_deref(), end, true);
         // A delete that began before that did not find the log.
-        if deleted() {
+        if self.is_deleting(owner(key).0) {
             self.end_saved(key);
             return Ok(Imported::Not);
         }

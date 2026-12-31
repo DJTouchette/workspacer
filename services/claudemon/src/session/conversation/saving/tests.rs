@@ -28,7 +28,7 @@ fn engine_on_damage(path: &Path) -> ConversationStore {
 }
 
 /// The session database beside the chats in `path`.
-pub(in crate::session::conversation) fn state(path: &Path) -> Db {
+fn state(path: &Path) -> Db {
     Db::open(path.with_extension("state")).unwrap()
 }
 
@@ -420,7 +420,12 @@ fn chats_stay_in_memory(path: &Path) {
     let before = std::fs::read(path).unwrap();
     let conv = ConversationStore::new();
     conv.save_chats_in(path, &state(path));
-    let problem = conv.chats_problem().unwrap();
+    let problem = conv.chats_unavailable().unwrap().to_owned();
+    let told = conv.chats_problem().unwrap();
+    assert!(
+        told.starts_with(&problem) && told.contains("lost"),
+        "{told}"
+    );
     open(&conv, "s");
     conv.push("s", vec![user("one")]);
     assert_eq!(all(&conv, "s"), ["user: one"]);

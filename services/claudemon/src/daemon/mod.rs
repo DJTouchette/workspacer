@@ -202,6 +202,11 @@ async fn run_controlled(
     if let Err(err) = db.forget_stop_reasons() {
         tracing::warn!(?err, "forgetting the last run's stop reasons failed");
     }
+    match db.finish_deletes() {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "finished deletes that were cut off"),
+        Err(err) => tracing::warn!(?err, "finishing the deletes that were cut off failed"),
+    }
     crate::session::images::keep_uploads_beside(&cfg.db_path);
     // Usage folds beside the database, so a restart reads only what each
     // transcript gained instead of every transcript from its first line.

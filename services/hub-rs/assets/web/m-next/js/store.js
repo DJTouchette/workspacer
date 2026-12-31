@@ -519,8 +519,9 @@ export const isPaused = (s) =>
   !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
 const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
-/** A stopped session of one of them can be resumed by sending. */
-export const canResume = (s) => !!s && !isLive(s) && RESUMABLE.has(s.provider || 'claude') && !!s.cwd;
+/** A stopped session of one of them can be resumed by sending. Copilot too,
+ *  though it is never paused: a stopped one is started again only on request. */
+export const canResume = (s) => !!s && !isLive(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
 /** What a session is doing, in the words the session list uses. The snapshot
@@ -1134,15 +1135,20 @@ export async function historyRow(id) {
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
 export async function forgetSession(id) {
+  let failed = null;
   try {
     await call('sessions.forget', { sessionId: id });
-  } catch (err) { return errText(err); }
+  } catch (err) {
+    failed = errText(err);
+    // Deleted, with something more to tell.
+    if (!/^This session is deleted from History/.test(failed)) return failed;
+  }
   recents = recents.filter((r) => r && r.sessionId !== id);
   if (historySearch) historySearch = { ...historySearch, rows: historySearch.rows.filter((r) => r && r.sessionId !== id) };
   const s = sessions.get(id);
   if (s && !isLive(s)) sessions.delete(id);
   changed();
-  return null;
+  return failed;
 }
 async function loadNodes() {
   // can('nodes.list') is true even on a hub with no registry; the call's

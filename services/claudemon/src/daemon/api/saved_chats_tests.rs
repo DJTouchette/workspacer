@@ -20,6 +20,7 @@ fn engine(dir: &FilePath) -> ApiState {
         db: Db::open(&db_path).unwrap(),
         conv: ConversationStore::new(),
     };
+    state.db.finish_deletes().unwrap();
     let chats = crate::store::chats::beside(&db_path);
     state.conv.save_chats_in(&chats, &state.db);
     state.conv.restore_reactions(state.db.reactions());
@@ -296,6 +297,45 @@ async fn a_delete_cut_off_between_the_two_databases_is_finished_at_the_next_star
 }
 
 #[tokio::test]
+async fn a_delete_cut_off_after_the_chat_leaves_no_session_with_an_empty_one() {
+    let dir = folder();
+    stopped(&dir, "s", 1);
+    stopped(&dir, "used", 1);
+    let state = engine(&dir);
+    state.db.begin_delete("s").unwrap();
+    state.conv.delete_chat("s").finish().unwrap();
+    // This one goes on under an engine that does not finish deletes.
+    state.db.begin_delete("used").unwrap();
+    let older = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let use_it = "UPDATE sessions SET last_event_at = last_event_at + 1 WHERE id = 'used'";
+    assert_eq!(older.execute(use_it, []).unwrap(), 1);
+    drop(state);
+    for _ in 0..2 {
+        let state = engine(&dir);
+        assert!(state.db.history_row("s").unwrap().is_none());
+        assert!(state.db.history_row("used").unwrap().is_some());
+        assert!(state.conv.has_saved("used"));
+    }
+}
+
+#[tokio::test]
+async fn a_delete_that_cannot_reach_the_row_leaves_the_chat() {
+    let dir = folder();
+    stopped(&dir, "s", 2);
+    let state = engine(&dir);
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON begun_deletes
+        BEGIN SELECT RAISE(ABORT, 'no'); END";
+    let other = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    other.execute_batch(refuse).unwrap();
+    assert_eq!(delete(&state, "s").await, StatusCode::INTERNAL_SERVER_ERROR);
+    let chat = read(&state, "/sessions/s/conversation").await;
+    assert_eq!(texts(&chat).len(), 4);
+    other.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert_eq!(delete(&state, "s").await, StatusCode::OK);
+    assert!(!state.conv.has_saved("s"));
+}
+
+#[tokio::test]
 async fn a_delete_the_chats_refuse_is_done_later() {
     let dir = folder();
     stopped(&dir, "s", 1);
@@ -304,6 +344,11 @@ async fn a_delete_the_chats_refuse_is_done_later() {
     std::fs::rename(&chats, &aside).unwrap();
     std::fs::write(&chats, "damaged").unwrap();
     let state = engine(&dir);
+    // Not shown as one in which nothing was said.
+    let (status, why) = request(state.clone(), get("/sessions/s/conversation")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let why = String::from_utf8(why).unwrap();
+    assert!(why.contains("cannot be read now"), "{why}");
     let forget = post_json("/sessions/s/forget", json!({}));
     let (status, reply) = request(state.clone(), forget).await;
     assert_eq!(status, StatusCode::OK);

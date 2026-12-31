@@ -1124,7 +1124,7 @@ pub async fn handle_managed(
                 state
             });
             let state = Some(state);
-            if conv.import_note(&session_id) == Some(crate::store::chats::ImportNote::Deleted) {
+            if conv.is_deleting(&session_id) {
                 // In use again before the delete was done.
                 let (conv, id) = (conv.clone(), session_id.clone());
                 let _ = tokio::task::spawn_blocking(move || conv.forget_import(&id)).await;

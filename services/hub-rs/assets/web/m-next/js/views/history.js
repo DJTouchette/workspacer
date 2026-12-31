@@ -136,7 +136,9 @@ export function mount(root, ctx, params) {
       if (!confirm('Delete this session from history for good? Its saved transcript copy is removed too. This cannot be undone.')) return;
       b.disabled = true;
       const err = await forgetSession(id);
-      notice(err ? 'Delete failed: ' + err : 'Deleted from history', err ? 'error' : 'success');
+      // One that is deleted all the same says so itself.
+      const gone = /^This session is deleted from History/.test(err || '');
+      notice(gone ? err : err ? 'Delete failed: ' + err : 'Deleted from history', gone ? 'warning' : err ? 'error' : 'success');
       if (err) update();
     } else if (b.dataset.resume) {
       const r = findRow(b.dataset.resume);

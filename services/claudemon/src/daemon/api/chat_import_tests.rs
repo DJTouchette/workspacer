@@ -17,18 +17,31 @@ struct Home {
     state: ApiState,
 }
 
+fn engine(dir: &Scratch) -> ApiState {
+    let db_path = dir.0.join("state.db");
+    let state = ApiState {
+        store: SessionStore::new(),
+        db: Db::open(&db_path).unwrap(),
+        conv: ConversationStore::new(),
+    };
+    state.db.finish_deletes().unwrap();
+    let chats = crate::store::chats::beside(&db_path);
+    state.conv.save_chats_in(&chats, &state.db);
+    state
+}
+
 impl Home {
     fn new() -> Self {
         let dir = Scratch::new();
-        let db_path = dir.0.join("state.db");
-        let state = ApiState {
-            store: SessionStore::new(),
-            db: Db::open(&db_path).unwrap(),
-            conv: ConversationStore::new(),
-        };
-        let chats = crate::store::chats::beside(&db_path);
-        state.conv.save_chats_in(&chats, &state.db);
+        let state = engine(&dir);
         Self { dir, state }
+    }
+
+    /// The next engine, after this one was killed.
+    fn restarted(self) -> Self {
+        self.state.conv.close_chats_as_killed();
+        let state = engine(&self.dir);
+        Self { state, ..self }
     }
 
     /// The transcript of `id` in `project`, saying `words`.
@@ -203,4 +216,30 @@ async fn one_that_is_opened_does_not_wait_for_the_others() {
     for _ in 0..2 {
         assert_eq!(home.said("now").await, all);
     }
+}
+
+/// The transcript is Claude's own, so it is there after a delete.
+#[tokio::test]
+async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_transcript() {
+    let home = Home::new();
+    for id in ["left", "used"] {
+        let transcript = home.transcript("-work", id, id);
+        home.session(id, Some(&transcript), 1);
+        assert_eq!(home.said(id).await, both(id));
+        home.state.db.begin_delete(id).unwrap();
+        home.state.conv.delete_chat(id).finish().unwrap();
+    }
+    // An older engine went on with this one, which calls its delete off.
+    let older = rusqlite::Connection::open(home.dir.0.join("state.db")).unwrap();
+    let use_it = "UPDATE sessions SET last_event_at = last_event_at + 1 WHERE id = 'used'";
+    assert_eq!(older.execute(use_it, []).unwrap(), 1);
+    let home = home.restarted();
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
+    assert!(!home.state.conv.has_saved("left"));
+    assert_eq!(home.said("used").await, both("used"));
 }

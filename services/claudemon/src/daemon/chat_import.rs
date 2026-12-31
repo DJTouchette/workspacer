@@ -66,7 +66,7 @@ pub(crate) async fn bring_up_as(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    if conv.is_driven(id) || conv.import_note(id) == Some(ImportNote::Deleted) {
+    if conv.is_driven(id) || conv.is_deleting(id) {
         return Ok(());
     }
     // Nothing to look up for the usual one: a file that did not grow.
@@ -336,10 +336,10 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
                 }
                 continue;
             }
-            let note = conv.import_note(&id);
-            if note == Some(ImportNote::Deleted) {
+            if conv.is_deleting(&id) {
                 continue;
             }
+            let note = conv.import_note(&id);
             let everywhere = !conv.has_saved(&id) && note.is_none();
             if let Some(files) = files_of(&id, state, Some(row), everywhere).await {
                 looked_at += 1;
@@ -403,7 +403,6 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                     })),
                     _ if conv.has_saved(&row.id) => saved += 1,
                     Some(ImportNote::Gone) => gone += 1,
-                    Some(ImportNote::Deleted) => {}
                     // One nothing was said in has no chat to wait for.
                     None if row.user_prompts > 0
                         || row.tool_calls > 0

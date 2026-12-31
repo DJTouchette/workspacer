@@ -49,7 +49,7 @@ function cleanupHtml() {
 /** The hub cannot save what is said: told once. */
 function chatsProblemHtml() {
   const why = chatsProblem();
-  return why && `<div class="card banner" data-chats>${ic('triangle-alert', 's16 t-warning')}<div class="tx"><b>Chats are not being saved</b><span>New messages may be lost when Workspacer closes. Reason: ${esc(why)}</span></div><button class="btn sm" data-chats-read>OK</button></div>`;
+  return why && `<div class="card banner" data-chats>${ic('triangle-alert', 's16 t-warning')}<div class="tx"><b>There is a problem with your saved chats</b><span>${esc(why)}</span></div><button class="btn sm" data-chats-read>OK</button></div>`;
 }
 /** The first tidy's one-time offer, or the Undo after it. */
 function firstTidyHtml() {

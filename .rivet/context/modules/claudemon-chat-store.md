@@ -185,12 +185,13 @@ with rests as long as its work, and again every hour or when asked. A part is at
 items or 4 MB and saves how far it got, so a kill costs one part. The source is the recorded
 transcript, else one found by session id under the Claude accounts, else our copy.
 
-`imports` in `chats.db` keeps why a session has no chat: `gone` (no file left), `failed`
-(tried again when opened or asked), `deleted` (its delete was cut short: it stays out until
-the session is deleted or resumed). `GET /chats/import` is the state, `POST` clears the first
-two and starts. The hub has `sessions.chatImport` and `sessions.importChats`, the CLI
-`workspacer import-chats`; Session history shows it. Outside conversations are in no
-History, so none is read before one is continued.
+`imports` in `chats.db` keeps why a session has no chat: `gone` (no file left) or `failed`
+(tried again when opened or asked). A session that is being deleted is left alone
+(`is_deleting`); a delete that a crash cut off is finished before the first import.
+`GET /chats/import` is the state, `POST` clears the notes and starts. The hub has
+`sessions.chatImport` and `sessions.importChats`, the CLI `workspacer import-chats`;
+Session history shows it. Outside conversations are in no History, so none is read before
+one is continued.
 
 **Subagents.** The chat of a subagent has the key `session\0agent` (`child_chat`), a row of
 its own with `agent_id`, and goes with its parent when that is deleted. It is brought up
@@ -229,6 +230,9 @@ what was asked for, that is served.
 ## Deleting
 
 `POST /sessions/:id/forget` deletes the files, then the chat, then the row in `state.db`.
+It notes itself in `begun_deletes` before the chat goes, and `Db::finish_deletes` finishes one
+that was cut off there before the next start lists any session (unless the session was used
+since). A session started again meanwhile keeps its chat: 409.
 `delete_chat` hides the chat at once (`ChatDb::hidden`: no reader finds it), so the id can
 start a new one meanwhile. `Deletion::finish` takes it out of the file:
 
@@ -266,6 +270,9 @@ deletes nothing. Putting an old copy of `chats.db` back brings back what was del
 - Two engines on one folder: a write compares the chat's revision with the one this engine
   last saw. On a mismatch it does not write and gives the chat up; opening the session again
   goes on from the file.
+
+While the file cannot be opened, the conversation of a stopped session that may have a saved
+chat is a 500 with the reason, not an empty one.
 
 `chats_problem()` says all of it, and `GET /health` carries it in `x-workspacer-chats` (the
 body stays `ok`). The same header is there while writes fail. The hub asks the embedded engine

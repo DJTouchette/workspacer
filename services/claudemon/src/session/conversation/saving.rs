@@ -39,9 +39,7 @@ use super::{
 };
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
-use crate::store::chats::{
-    is_damage, owner, About, Batch, ChatDb, Head, ImportNote, Select, Writer, Written,
-};
+use crate::store::chats::{is_damage, owner, About, Batch, ChatDb, Head, Select, Writer, Written};
 use crate::store::{history::HistoryFacts, Db};
 
 #[cfg(test)]
@@ -351,13 +349,7 @@ impl Saver {
     fn tidy(&self) -> bool {
         for session in self.db.due() {
             match self.delete(&session) {
-                Ok(()) => {
-                    self.is_deleted(&session);
-                    // Its session went before it.
-                    if let Err(err) = self.db.writer().note_import(&session, None) {
-                        tracing::warn!(%session, ?err, "a finished delete is still noted");
-                    }
-                }
+                Ok(()) => self.is_deleted(&session),
                 Err(err) if is_damage(&err) => {
                     self.note_damage(&err);
                     // The next start tries again.
@@ -793,16 +785,7 @@ impl ConversationStore {
             for session in &noted {
                 db.hide(session, true);
             }
-            let mut notes = db.import_notes()?;
-            let ids = state.history_ids()?;
-            // Of a delete that was done but for this.
-            let done = |id: &String, note: &mut ImportNote| {
-                *note == ImportNote::Deleted && !ids.contains(id)
-            };
-            for (session, _) in notes.extract_if(done) {
-                db.writer().note_import(&session, None)?;
-            }
-            self.all_imports.known(notes);
+            self.all_imports.known(db.import_notes()?);
             let saver = Saver::start(db, state.clone(), self.logs.clone())?;
             if let Err(err) = saver.restore_history(&noted) {
                 tracing::warn!(
@@ -833,23 +816,39 @@ impl ConversationStore {
         }
     }
 
+    /// Why no saved chat can be read at all, when that is so.
+    pub fn chats_unavailable(&self) -> Option<&str> {
+        match self.chats.get()? {
+            Chats::Open(_) => None,
+            Chats::Unavailable(why) => Some(why),
+        }
+    }
+
     /// What is wrong with the saved chats right now, for people: they are not
     /// being saved, or some cannot be read. `None` when all is well.
     pub fn chats_problem(&self) -> Option<String> {
+        const UNSAVED: &str = "New messages are lost when Workspacer closes";
         let saver = match self.chats.get()? {
             Chats::Open(saver) => saver,
-            Chats::Unavailable(why) => return Some(why.clone()),
+            Chats::Unavailable(why) => return Some(format!("{why}. {UNSAVED}")),
         };
+        let mut unsaved = false;
         let mut problems: Vec<String> = {
             let signal = saver.bell.lock();
+            unsaved |= signal.failing.is_some();
             let both = [&signal.failing, &signal.damaged];
             both.into_iter().flatten().cloned().collect()
         };
         let given_up: HashSet<&str> = (self.logs.iter())
             .filter_map(|log| log.saved.as_ref()?.given_up)
             .collect();
+        unsaved |= !given_up.is_empty();
         problems.extend(given_up.into_iter().map(str::to_owned));
-        (!problems.is_empty()).then(|| problems.join("; "))
+        let problems = problems.join("; ");
+        match unsaved {
+            true => Some(format!("{problems}. {UNSAVED}")),
+            false => (!problems.is_empty()).then_some(problems),
+        }
     }
 
     /// Wait until everything pushed so far is on disk (blocking). `false` when
@@ -942,9 +941,7 @@ impl ConversationStore {
         chat: Option<SavedChat>,
     ) {
         self.deleted.remove(session_id);
-        if self.import_note(session_id) == Some(ImportNote::Deleted) {
-            self.forget_import(session_id);
-        }
+        self.all_imports.deleting.remove(session_id);
         self.open_log(session_id, provider, cwd, chat, false);
         self.add_missing_decisions(session_id);
     }
@@ -1134,11 +1131,11 @@ impl ConversationStore {
             conv: self.clone(),
             session: session_id.to_owned(),
             log: None,
-            note: None,
+            done: false,
             open: false,
         };
         // First, so an import that has yet to begin finds it.
-        deletion.note = Some(self.all_imports.delete(session_id));
+        self.all_imports.deleting.insert(session_id.to_owned(), ());
         let Some(saver) = self.saver() else {
             return deletion;
         };
@@ -1431,8 +1428,7 @@ pub struct Deletion {
     session: String,
     /// Its log, with what may not be on disk yet.
     log: Option<TailLog>,
-    /// What there was to say of its import; it is not to be imported now.
-    note: Option<Option<ImportNote>>,
+    done: bool,
     /// To be called off when dropped.
     open: bool,
 }
@@ -1466,15 +1462,15 @@ impl Deletion {
             Err(err) => return Err(err),
         };
         self.open = false;
-        self.note = None;
+        self.done = true;
         Ok(deleted)
     }
 }
 
 impl Drop for Deletion {
     fn drop(&mut self) {
-        if let Some(was) = self.note.take() {
-            self.conv.all_imports.keep(&self.session, was);
+        if !self.done {
+            self.conv.all_imports.deleting.remove(&self.session);
         }
         if !self.open {
             return;

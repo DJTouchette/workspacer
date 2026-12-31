@@ -71,7 +71,6 @@ CREATE INDEX IF NOT EXISTS items_by_source ON items (chat, source) WHERE source 
 CREATE TABLE IF NOT EXISTS imports (
     session_id TEXT PRIMARY KEY,
     -- 'gone': there is no file to import. 'failed': `why`, to be tried again.
-    -- 'deleted': the chat was deleted, and its session was to follow.
     state      TEXT NOT NULL,
     why        TEXT,
     at         INTEGER NOT NULL
@@ -134,8 +133,6 @@ impl Batch {
 pub enum ImportNote {
     /// There is no file to import from.
     Gone,
-    /// The user deleted the chat, and the session is still to go.
-    Deleted,
     Failed(String),
 }
 
@@ -427,7 +424,6 @@ impl ChatDb {
             let why = r.get::<_, Option<String>>(2)?.unwrap_or_default();
             let note = match r.get::<_, String>(1)?.as_str() {
                 "gone" => ImportNote::Gone,
-                "deleted" => ImportNote::Deleted,
                 _ => ImportNote::Failed(why),
             };
             Ok((r.get(0)?, note))
@@ -645,14 +641,13 @@ impl Writer<'_> {
     }
 
     /// Delete the chat of `session` and its subagents'. Its text is out of the
-    /// file once [`Self::empty_log`] worked as well. That it was deleted is
-    /// noted with it: its provider's file is still there to be imported.
+    /// file once [`Self::empty_log`] worked as well.
     pub fn delete(&mut self, session: &str) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let gone = delete_rows(&tx, session)?;
-        note_import(&tx, session, Some(&ImportNote::Deleted))?;
+        note_import(&tx, session, None)?;
         tx.commit()?;
         if gone {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
@@ -711,7 +706,6 @@ fn note_import(
             return Ok(());
         }
         Some(ImportNote::Gone) => ("gone", None),
-        Some(ImportNote::Deleted) => ("deleted", None),
         Some(ImportNote::Failed(why)) => ("failed", Some(why)),
     };
     conn.prepare_cached(

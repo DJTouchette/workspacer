@@ -170,6 +170,15 @@ await A.resumeWith('old', 'go on');
 check('resumed, it keeps the access the hub knows', last('launch.spawn').resumeSessionId === 'old' && last('launch.spawn').provider === 'acp' && !('permissionMode' in last('launch.spawn')), JSON.stringify(last('launch.spawn')));
 S.watchConversation('');
 check('and is in no list after', !S.sessions.has('old'));
+check('a stopped Copilot chat goes on with a message too, a Pi one cannot', S.canResume({ sessionId: 'c', cwd: '/w', provider: 'copilot', mode: 'stopped' })
+  && !S.canResume({ sessionId: 'p', cwd: '/w', provider: 'pi', mode: 'stopped' }));
+
+// Deleted, though something of it is still to be said.
+S.recents.push(past('left'), past('stays'));
+replies.set('sessions.forget', () => { throw new Error('This session is deleted from History, but the text of its chat is still on this computer: damaged.'); });
+check('a session deleted with a remark leaves the list', /still on this computer/.test(await S.forgetSession('left')) && !S.recents.some((r) => r.sessionId === 'left'));
+replies.set('sessions.forget', () => { throw new Error('This session could not be deleted now.'); });
+check('one that was not deleted stays', /could not/.test(await S.forgetSession('stays')) && S.recents.some((r) => r.sessionId === 'stays'));
 S.watchConversation('never');
 await wait(() => S.pastMissing === 'never');
 check('one nobody knows is said to be gone', S.pastMissing === 'never' && !S.sessions.has('never'));
