@@ -91,6 +91,9 @@ impl Engine {
             .env("HOME", home)
             .env(claudemon::agent_shim::BIN_ENV, shim)
             .env_remove(claudemon::agent_shim::MODE_ENV)
+            // Nothing here may start this machine's `claude` or use its sign-in.
+            .env(claudemon::session::account_usage::POLL_ON_BOOT_ENV, "0")
+            .env("WKS_CLAUDE_BIN", home.join("no-claude"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -744,6 +747,16 @@ async fn a_message_whose_copilot_is_gone_without_a_trace_is_reported_lost() {
     engine.stop().await;
 }
 
+/// The engine has written down that `message` waits.
+async fn is_on_record(engine: &Engine, home: &Path, message: &str) {
+    let record = home.join(format!(".workspacer/acp-sessions/{SESSION}.json"));
+    engine
+        .until("it is on record", async |_| {
+            std::fs::read_to_string(&record).is_ok_and(|record| record.contains(message))
+        })
+        .await;
+}
+
 /// Two messages wait behind an ACP agent's turn when the engine goes.
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() {
@@ -753,13 +766,18 @@ async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() 
     };
     let tmp = home();
     let home = tmp.path();
+    let hold = home.join("hold");
+    std::fs::write(&hold, "").unwrap();
     let engine = Engine::start(home, &shim).await;
     engine.spawn(home, false, Some("count, please")).await;
-    shows(&engine, "t1-w10 ").await;
+    shows(&engine, "t1-w1 ").await;
     sends(&engine, "a second").await;
     sends(&engine, "a third").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    is_on_record(&engine, home, "a third").await;
+    // With the one at work, which may not have left this engine.
+    is_on_record(&engine, home, "count, please").await;
     engine.kill();
+    std::fs::remove_file(&hold).unwrap();
     // Killed again while the second is answered.
     let engine = Engine::start(home, &shim).await;
     shows(&engine, "t2-w10 ").await;
@@ -776,14 +794,14 @@ async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() 
     comes_to(&engine, &said).await;
 
     // The agent dies with one waiting: it is shown as not sent.
+    std::fs::write(&hold, "").unwrap();
     sends(&engine, "a fourth").await;
-    shows(&engine, "t4-w10 ").await;
-    std::fs::write(home.join("hold"), "").unwrap();
+    shows(&engine, "t4-w1 ").await;
     sends(&engine, "a fifth").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    is_on_record(&engine, home, "a fifth").await;
     engine.kill();
     all_die(home);
-    std::fs::remove_file(home.join("hold")).unwrap();
+    std::fs::remove_file(&hold).unwrap();
     let engine = Engine::start(home, &shim).await;
     shows(&engine, "stopped before it got the last message").await;
     let chat = engine.chat().await;
@@ -954,9 +972,7 @@ async fn waiting_at_a_stop(agent: Agent) {
         .await;
     sends(&engine, "please 2").await;
     sends(&engine, "please 3").await;
-    engine
-        .until("all are shown", async |e| asked(e).await.len() == 3)
-        .await;
+    // At once: the driver may not have come to them.
     engine.stop().await;
     shows(&engine, "stopped before it got the last 2 messages").await;
     engine.kill();

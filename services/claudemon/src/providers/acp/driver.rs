@@ -598,12 +598,14 @@ struct Driver<P: Preset> {
     suppress_replay: bool,
     terminated_by_us: bool,
     pending_prompts: VecDeque<QueuedPrompt>,
+    /// The one this engine sent last, while the agent works on it.
+    prompt_at_work: Option<Value>,
     /// How many messages the agent was sent.
     prompts_sent: u64,
     /// Those among them that earlier engines sent.
     replayed_prompts: Vec<String>,
-    /// The queue as recorded for a later engine: its length, and
-    /// `prompts_sent` then.
+    /// The queue as recorded for a later engine: its length, and how many
+    /// were sent before it.
     queue_kept: (usize, u64),
     /// Whose queue that is.
     stint: String,
@@ -1048,6 +1050,7 @@ impl<P: Preset> Driver<P> {
             AgentUpdate::UserText(queued.display())
         };
         self.apply(vec![update]);
+        self.prompt_at_work = Some(queued.to_json());
         let QueuedPrompt { prompt, is_compact } = queued;
         self.ts.begin_turn();
         set_mode(
@@ -1085,19 +1088,21 @@ impl<P: Preset> Driver<P> {
     }
 
     /// Record the queue for a later engine, if it is another than the one
-    /// recorded.
+    /// recorded. The prompt at work leads it: what is written to the agent may
+    /// still be in this process, and the journal says whether it got out.
     fn keep_queue(&mut self) {
-        let now = (self.pending_prompts.len(), self.prompts_sent);
+        let at_work = self.prompt_at_work.iter();
+        let sent = self.prompts_sent - at_work.len() as u64;
+        let now = (at_work.len() + self.pending_prompts.len(), sent);
         if now == self.queue_kept || (now.0 == 0 && self.queue_kept.0 == 0) {
             return;
         }
         let queue = Queue {
             stint: self.stint.clone(),
-            sent: self.prompts_sent,
-            waiting: self
-                .pending_prompts
-                .iter()
-                .map(QueuedPrompt::to_json)
+            sent,
+            waiting: at_work
+                .cloned()
+                .chain(self.pending_prompts.iter().map(QueuedPrompt::to_json))
                 .collect(),
         };
         let sidecar = self.preset.sidecar();
@@ -1145,6 +1150,7 @@ impl<P: Preset> Driver<P> {
     /// it, and says so.
     fn leave_unsent(&mut self) {
         let left = std::mem::take(&mut self.pending_prompts);
+        self.prompt_at_work = None;
         self.keep_queue();
         self.show_unsent(left.into(), crate::providers::stopped_before);
     }
@@ -1353,6 +1359,7 @@ impl<P: Preset> Driver<P> {
                 pre_tokens,
             } => {
                 self.in_flight_prompt = false;
+                self.prompt_at_work = None;
                 self.ts.close_thought_block();
                 // Requests the agent left parked at turn end are moot.
                 if self.cancel_parked(out).await {
@@ -2030,6 +2037,7 @@ async fn drive<P: Preset>(
         suppress_replay: false,
         terminated_by_us: false,
         pending_prompts: VecDeque::new(),
+        prompt_at_work: None,
         prompts_sent: 0,
         replayed_prompts: Vec::new(),
         queue_kept: (0, 0),
@@ -2171,9 +2179,7 @@ async fn drive<P: Preset>(
         }
         awaited_user = awaiting_user;
         if live {
-            // Also one that is sent at once, and it stays recorded until the
-            // next round: what is written to the agent leaves this process
-            // only while the loop waits below.
+            // Also one that is sent at once.
             d.keep_queue();
         }
         d.dispatch_next_prompt(&mut out).await?;

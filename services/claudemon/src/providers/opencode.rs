@@ -1175,6 +1175,9 @@ async fn run_session(
                 let why = AgentUpdate::Error(format!("OpenCode did not start: {error:#}"));
                 apply_updates(store, conv, session_id, vec![why], &mut cur_mode, &mut acc);
             }
+            for text in super::left_in(&mut rx) {
+                conv.push(session_id, vec![shown(outbox.take_in(text))]);
+            }
             leave_unread(conv, session_id, &outbox);
             super::save_chat(conv, session_id).await;
             child.stop();
@@ -1467,6 +1470,9 @@ async fn run_session(
         }
     }
 
+    for text in super::left_in(&mut rx) {
+        conv.push(session_id, vec![shown(outbox.take_in(text))]);
+    }
     leave_unread(conv, session_id, &outbox);
     // Before the server goes, which has it too.
     super::save_chat(conv, session_id).await;

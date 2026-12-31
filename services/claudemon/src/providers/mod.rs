@@ -205,6 +205,13 @@ pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
     (unread > 0).then(|| format!("{label} did not get {what}. Send again what you still need."))
 }
 
+/// The messages that a driver whose session was ended had not come to.
+pub(crate) fn left_in(
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> impl Iterator<Item = String> + '_ {
+    std::iter::from_fn(|| messages.try_recv().ok())
+}
+
 /// How long an agent may take to start before the chat says that it is slow.
 pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -237,10 +244,7 @@ pub(crate) async fn failed_to_start(
     mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
     messages.close();
-    let mut updates = Vec::new();
-    while let Ok(text) = messages.try_recv() {
-        updates.push(AgentUpdate::UserText(text));
-    }
+    let mut updates: Vec<_> = left_in(&mut messages).map(AgentUpdate::UserText).collect();
     let unread = updates.len();
     updates.push(AgentUpdate::Error(format!(
         "{label} did not start: {error:#}"

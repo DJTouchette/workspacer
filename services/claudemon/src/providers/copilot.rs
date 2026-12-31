@@ -1846,11 +1846,6 @@ async fn run_session(
             continue;
         }
 
-        // The session ended while a turn ran.
-        if rx.is_closed() && rx.is_empty() {
-            break;
-        }
-
         // Between turns: drain anything queued mid-turn first, else park on the
         // control channels.
         let (text, already_echoed) = match queued.pop_front() {
@@ -1881,6 +1876,11 @@ async fn run_session(
         // (once) to what is actually sent to the agent.
         if !already_echoed {
             conv.push(session_id, vec![history.user(&text)]);
+        }
+        // The session was ended: nothing starts any more.
+        if rx.is_closed() {
+            queued.push_front((text, true));
+            break;
         }
         let yolo = yolo_live.load(Ordering::Relaxed);
         // From this turn on the role brief has gone out (or there is none).
@@ -1933,6 +1933,10 @@ async fn run_session(
         .await;
     }
 
+    for text in super::left_in(&mut rx) {
+        conv.push(session_id, vec![history.user(&text)]);
+        queued.push_back((text, true));
+    }
     if let Some(notice) = super::stopped_before("Copilot", queued.len()) {
         super::say(conv, session_id, notice);
         super::save_chat(conv, session_id).await;

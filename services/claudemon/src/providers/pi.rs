@@ -1091,18 +1091,21 @@ async fn run_tui_session(
         note_user_send(store, session_id, &mut mode);
     }
 
+    let mut typing = tokio::time::interval(std::time::Duration::from_millis(50));
     loop {
         tokio::select! {
+            _ = typing.tick(), if is_ready && lock(&sent).is_waiting() => {
+                type_next(&tui, &mut config, &sent).await;
+            }
             titled = &mut ready, if !is_ready => {
                 is_ready = true;
                 if lock(&sent).is_waiting() {
                     if !titled {
                         super::say(conv, session_id, UNREADY.into());
                     }
-                    type_waiting(&tui, &mut config, &sent).await;
                     // Whether Pi took it shows in its file, or never: it says
                     // nothing of a command either.
-                    if !titled || lock(&sent).unread() == 0 {
+                    if !titled || !lock(&sent).is_for_agent() {
                         set_mode(store, session_id, SessionMode::Input, PendingWrite::Keep, &mut mode);
                     }
                 }
@@ -1116,11 +1119,11 @@ async fn run_tui_session(
             msg = rx.recv() => match msg {
                 Some(text) => {
                     let message = lock(&sent).add(text).clone();
-                    if is_ready {
-                        type_waiting(&tui, &mut config, &sent).await;
-                    } else {
-                        config.keep(&tui, &mut lock(&sent));
+                    if !is_ready {
                         note_user_send(store, session_id, &mut mode);
+                    }
+                    if !(is_ready && type_next(&tui, &mut config, &sent).await) {
+                        config.keep(&tui, &mut lock(&sent));
                     }
                     show_sent(conv, session_id, &[message]);
                 }
@@ -1140,6 +1143,10 @@ async fn run_tui_session(
     }
 
     let _ = crate::wrapper::pty::signal_child(&tui, crate::protocol::Signal::Sigkill);
+    for text in super::left_in(&mut rx) {
+        let message = lock(&sent).add(text).clone();
+        show_sent(conv, session_id, &[message]);
+    }
     // The chat takes the last of the file before the session ends, and a next
     // life of it never has two readers.
     let _ = over.send(true);
@@ -1152,26 +1159,28 @@ async fn run_tui_session(
     Ok(())
 }
 
-/// Type what waits, each submitted as one message: a bracketed paste and Enter.
-async fn type_waiting(
+/// Type the next message, if its time has come, and submit it: a bracketed
+/// paste and Enter.
+async fn type_next(
     tui: &crate::wrapper::pty::PtyHandle,
     config: &mut RpcConfig,
     sent: &Mutex<Sent>,
-) {
-    let texts = {
+) -> bool {
+    let text = {
         let mut sent = lock(sent);
-        let texts = sent.take_untyped();
+        let Some(text) = sent.next() else {
+            return false;
+        };
         // On the record first: none is typed twice.
         config.keep(tui, &mut sent);
-        texts
+        text
     };
-    for text in texts {
-        let body = text.trim_end_matches(['\r', '\n']);
-        let mut bytes = b"\x1b[200~".to_vec();
-        bytes.extend_from_slice(body.as_bytes());
-        bytes.extend_from_slice(b"\x1b[201~\r");
-        let _ = crate::wrapper::pty::write_bytes(tui, &bytes).await;
-    }
+    let body = text.trim_end_matches(['\r', '\n']);
+    let mut bytes = b"\x1b[200~".to_vec();
+    bytes.extend_from_slice(body.as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~\r");
+    let _ = crate::wrapper::pty::write_bytes(tui, &bytes).await;
+    true
 }
 
 /// A TUI an earlier engine left under a shim, the end of its output, and what
@@ -1619,6 +1628,10 @@ async fn drive(
             &mut cur_mode,
             &mut acc,
         );
+    }
+    for text in super::left_in(&mut rx) {
+        conv.push(session_id, vec![user_message(&text)]);
+        unread += 1;
     }
     if let Some(notice) = super::stopped_before("Pi", unread) {
         super::say(conv, session_id, notice);
