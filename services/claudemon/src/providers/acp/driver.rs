@@ -1187,6 +1187,10 @@ impl<P: Preset> Driver<P> {
         {
             if method == "session/request_permission" {
                 let params = msg.get("params").unwrap_or(&Value::Null);
+                let call = params.get("toolCall").unwrap_or(&Value::Null);
+                if let Some(call) = self.ts.show_asking(call) {
+                    self.apply(vec![call]);
+                }
                 let mut perm = p::parse_permission_request(req_id.clone(), params);
                 if let Some(call) = perm.raw["tool_use_id"].as_str() {
                     perm.raw["tool_use_id"] = self.ts.call_asking(call).into();
@@ -1365,7 +1369,7 @@ impl<P: Preset> Driver<P> {
                 if self.cancel_parked(out).await {
                     self.resolve_card();
                 }
-                let mut updates = Vec::new();
+                let mut updates: Vec<_> = self.ts.show_held().collect();
                 if let Some(err) = err {
                     if is_compact {
                         updates.push(AgentUpdate::Compacting(false));

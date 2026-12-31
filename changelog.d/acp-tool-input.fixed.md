@@ -1,0 +1,1 @@
+- Tool calls of custom ACP agents are shown and saved with their input.

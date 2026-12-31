@@ -119,6 +119,11 @@ No provider's tool call id is unique in a chat: some models count `call_0` anew 
 turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
 turn becomes `call_0#2` (`TranslateState::calls`).
 
+A tool call is one item and is not changed later. An ACP agent may announce a call before
+it has its input (OpenCode does), so the item waits for the first `rawInput`, or for the
+call to run, end or ask, or the turn to end (`TranslateState::held`). Input that comes
+only after the call was said to run without any is not taken in.
+
 A message is in the chat as soon as the driver has it, also while the agent still starts
 or works. ACP and Antigravity are the exception: theirs shows when it is sent, or when it
 never will be. What the agent does not have yet is on record for the next engine:

@@ -156,6 +156,9 @@ pub struct TranslateState {
     pub(crate) active_thought_id: Option<String>,
     pub(crate) turn: u64,
     pub(crate) calls: HashMap<String, Call>,
+    /// Calls the agent announced before it had their input, id and name: the
+    /// chat gets a call once, so it waits for that (see [`Self::show_call`]).
+    pub(crate) held: Vec<(String, String)>,
 }
 
 /// The latest tool call under one of the agent's `toolCallId`s. Some agents
@@ -207,6 +210,29 @@ impl TranslateState {
     pub fn begin_turn(&mut self) {
         self.close_thought_block();
         self.turn += 1;
+    }
+
+    /// Show the call the chat knows as `id` with `input`, if it is held.
+    fn show_call(&mut self, id: &str, input: Value) -> Option<AgentUpdate> {
+        let at = self.held.iter().position(|(held, _)| held == id)?;
+        let (id, name) = self.held.remove(at);
+        Some(AgentUpdate::ToolUse { id, name, input })
+    }
+
+    /// The agent asks about `tool_call`: the call it means is shown first.
+    pub fn show_asking(&mut self, tool_call: &Value) -> Option<AgentUpdate> {
+        let id = self.call_asking(tool_call.get("toolCallId")?.as_str()?);
+        self.show_call(&id, extract_tool_input(tool_call))
+    }
+
+    /// The turn is over: calls that never got their input are shown as they are.
+    pub fn show_held(&mut self) -> impl Iterator<Item = AgentUpdate> + '_ {
+        let held = self.held.drain(..);
+        held.map(|(id, name)| AgentUpdate::ToolUse {
+            id,
+            name,
+            input: json!({}),
+        })
     }
 
     /// The id the chat knows the call by that a permission request names. The
@@ -399,11 +425,15 @@ pub fn translate_update(
                     if name.eq_ignore_ascii_case("invoke_subagent") {
                         state.subagent_tool_ids.push(id.clone());
                     }
-                    out.push(AgentUpdate::ToolUse {
-                        id: id.clone(),
-                        name,
-                        input: extract_tool_input(update),
-                    });
+                    state.held.push((id.clone(), name));
+                }
+                let input = extract_tool_input(update);
+                // OpenCode says where a command will run before what it is.
+                let known = input
+                    .as_object()
+                    .is_none_or(|fields| fields.keys().any(|field| field != "cwd"));
+                if known || !matches!(status, "" | "pending") {
+                    out.extend(state.show_call(&id, input));
                 }
                 if ends {
                     out.push(AgentUpdate::ToolResult {
@@ -1300,7 +1330,7 @@ mod tests {
     fn a_tool_call_id_used_again_in_a_later_turn_is_a_new_call() {
         let mut st = TranslateState::default();
         let say = |st: &mut TranslateState, kind: &str, status: &str| {
-            let update = json!({ "sessionUpdate": kind, "toolCallId": "call_0", "status": status });
+            let update = json!({ "sessionUpdate": kind, "toolCallId": "call_0", "status": status, "rawInput": { "n": 1 } });
             let (updates, _) = translate_update(&update, st, false);
             let ids = updates.into_iter().filter_map(|update| match update {
                 AgentUpdate::ToolUse { id, .. } => Some(format!("use {id}")),
@@ -1340,6 +1370,64 @@ mod tests {
             say(&mut st, "tool_call_update", "pending"),
             ["use call_0#3"]
         );
+    }
+
+    #[test]
+    fn a_call_is_shown_once_with_the_input_it_gets_after_it_was_announced() {
+        let mut st = TranslateState::default();
+        let say = |st: &mut TranslateState, mut update: Value| {
+            update["toolCallId"] = "c".into();
+            let (updates, _) = translate_update(&update, st, false);
+            let calls = updates.into_iter().filter_map(|update| match update {
+                AgentUpdate::ToolUse { name, input, .. } => Some((name, input)),
+                _ => None,
+            });
+            calls.collect::<Vec<_>>()
+        };
+        let announced = json!({ "sessionUpdate": "tool_call", "title": "bash", "status": "pending", "rawInput": { "cwd": "/w" } });
+        let runs = json!({ "sessionUpdate": "tool_call_update", "title": "List files", "status": "in_progress", "rawInput": { "command": "ls" } });
+        let done = json!({ "sessionUpdate": "tool_call_update", "status": "completed", "rawInput": { "command": "ls" } });
+        let shown = |input: Value| vec![("bash".to_owned(), input)];
+        assert!(say(&mut st, announced.clone()).is_empty());
+        assert_eq!(
+            say(&mut st, runs.clone()),
+            shown(json!({ "command": "ls" }))
+        );
+        assert!(say(&mut st, runs.clone()).is_empty());
+        assert!(say(&mut st, done.clone()).is_empty());
+
+        // The input comes only with the end.
+        st.begin_turn();
+        let mut empty = announced.clone();
+        empty["rawInput"] = json!({});
+        assert!(say(&mut st, empty).is_empty());
+        assert_eq!(say(&mut st, done), shown(json!({ "command": "ls" })));
+
+        // It runs, and its input was never told.
+        st.begin_turn();
+        assert!(say(&mut st, announced.clone()).is_empty());
+        let mut silent = runs;
+        silent.as_object_mut().unwrap().remove("rawInput");
+        assert_eq!(say(&mut st, silent), shown(json!({})));
+
+        // The agent asks first, or the turn ends first.
+        for ask in [true, false] {
+            st.begin_turn();
+            st.calls.clear();
+            assert!(say(&mut st, announced.clone()).is_empty());
+            let asked = json!({ "toolCallId": "c", "rawInput": { "command": "rm" } });
+            let (update, input) = match ask {
+                true => (st.show_asking(&asked), json!({ "command": "rm" })),
+                false => (st.show_held().next(), json!({})),
+            };
+            let expected = AgentUpdate::ToolUse {
+                id: "c".into(),
+                name: "bash".into(),
+                input,
+            };
+            assert_eq!(update, Some(expected));
+            assert_eq!(st.show_held().count(), 0);
+        }
     }
 
     #[test]
