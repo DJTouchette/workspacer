@@ -28,7 +28,7 @@ fn engine_on_damage(path: &Path) -> ConversationStore {
 }
 
 /// The session database beside the chats in `path`.
-fn state(path: &Path) -> Db {
+pub(in crate::session::conversation) fn state(path: &Path) -> Db {
     Db::open(path.with_extension("state")).unwrap()
 }
 
