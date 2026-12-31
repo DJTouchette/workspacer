@@ -237,13 +237,14 @@ fn import_children(
         slowly,
         ..History::default()
     };
+    if adapter.chat_file(true).is_none() {
+        return;
+    }
+    let reader = || adapter.chat_file(true).expect("asked above");
     for (agent, path) in children {
         let (key, provider) = (child_chat(id, &agent), adapter.provider());
-        let Some(reader) = adapter.chat_file(true) else {
-            return;
-        };
         // One that cannot be read holds up no other, nor its parent.
-        if let Err(err) = conv.import_chat(&key, provider.as_str(), &path, || reader, &history) {
+        if let Err(err) = conv.import_chat(&key, provider.as_str(), &path, reader, &history) {
             tracing::warn!(session = %id, %agent, ?err, "a subagent's chat could not be saved");
         }
     }

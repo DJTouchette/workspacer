@@ -421,6 +421,52 @@ fn a_fork_has_the_part_of_its_parent_once_under_its_own_id() {
     assert!(!conv.has_saved("s"));
 }
 
+/// An engine that saves no Claude chats reads the transcript into this one as
+/// it resumes the session.
+#[test]
+fn what_an_older_engine_added_to_the_chat_again_is_taken_out() {
+    let path = file();
+    let conv = engine(&path);
+    let mut transcript = Transcript::conversation();
+    transcript.import(&conv, "s");
+    let before = conv
+        .seq("s")
+        .max(conv.saver().unwrap().head("s").unwrap().seq);
+    transcript.says("u3", "three");
+    let again = super::super::tests::chat_in(&transcript.path.to_string_lossy());
+    open(&conv, "s");
+    conv.push("s", again);
+    // What it heard itself had ids of its own, and came in pieces.
+    let said_live = |id: &str, text: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        message_id: Some(id.into()),
+        timestamp: None,
+    };
+    transcript.replies("a3", "the third");
+    conv.push(
+        "s",
+        vec![said_live("l-1", "th"), said_live("l-2", "e third")],
+    );
+    // Asked without an id, and answered in it only.
+    let asked = super::super::saving::tests::user("three");
+    conv.push(
+        "s",
+        vec![asked, said_live("l-3", "never got to the transcript")],
+    );
+    assert!(conv.flush_chats(WRITE_WAIT));
+    let sql = format!("UPDATE items SET source = NULL WHERE id > {before}");
+    conv.hold_writer().connection().execute(&sql, []).unwrap();
+    drop(conv);
+    let conv = engine(&path);
+    assert!(!conv.is_up_to("s", &transcript.path).unwrap());
+    transcript.import(&conv, "s");
+    let chat = said(&conv, "s");
+    assert_eq!(chat[..6], CONVERSATION);
+    let rest = ["never got to the transcript", "> three", "the third"];
+    assert_eq!(chat[6..], rest);
+    assert!(conv.is_up_to("s", &transcript.path).unwrap());
+}
+
 #[test]
 fn a_fork_of_a_running_session_has_all_that_was_said() {
     let conv = chat();

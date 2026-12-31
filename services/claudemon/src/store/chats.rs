@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS imports (
     at         INTEGER NOT NULL
 );";
 
+/// An item stored without an id of the provider's.
+pub struct Unnamed {
+    pub id: u64,
+    pub kind: String,
+    pub body: String,
+    /// The last one before it that has an id, or 0.
+    pub after: u64,
+}
+
 /// One item as it is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -396,6 +405,29 @@ impl ChatDb {
         Ok(bodies.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The items stored without an id of the provider's, or those of them among
+    /// the `last` ones, oldest first.
+    pub fn unnamed(&self, session_id: &str, agent_id: &str, last: usize) -> Result<Vec<Unnamed>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT id, kind, body, COALESCE((SELECT MAX(p.id) FROM items p
+                 WHERE p.chat = i.chat AND p.id < i.id AND p.source IS NOT NULL), 0)
+               FROM (SELECT i.* FROM items i JOIN chats c ON c.rowid = i.chat
+                      WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3) i
+              WHERE source IS NULL ORDER BY id",
+        )?;
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
+        let rows = found.query_map(params![session_id, agent_id, last], |r| {
+            Ok(Unnamed {
+                id: r.get::<_, i64>(0)? as u64,
+                kind: r.get(1)?,
+                body: r.get(2)?,
+                after: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The first item with the provider's id `source`, or else, of `kind`,
     /// from the time `at`.
     pub fn find(
@@ -596,6 +628,34 @@ impl Writer<'_> {
     pub fn refresh(&mut self, key: &str) -> Result<()> {
         let (session, agent) = owner(key);
         self.know(key, head_of(&self.conn, session, agent)?);
+        Ok(())
+    }
+
+    /// Take the items `out` out of the chat `key`, and give others the ids of
+    /// their provider's.
+    pub fn name(&mut self, key: &str, out: &[u64], ids: &[(u64, String)]) -> Result<()> {
+        let (session, agent) = owner(key);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(head) = head_of(&tx, session, agent)? else {
+            return Ok(());
+        };
+        for id in out {
+            tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id = ?2")?
+                .execute([head.chat, number(*id)])?;
+        }
+        for (id, source) in ids {
+            tx.prepare_cached("UPDATE items SET source = ?3 WHERE chat = ?1 AND id = ?2")?
+                .execute(params![head.chat, number(*id), source])?;
+        }
+        tx.execute(
+            "UPDATE chats SET revision = revision + 1 WHERE rowid = ?1",
+            [head.chat],
+        )?;
+        let head = head_of(&tx, session, agent)?;
+        tx.commit()?;
+        self.know(key, head);
         Ok(())
     }
 

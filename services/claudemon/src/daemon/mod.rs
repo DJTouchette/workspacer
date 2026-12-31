@@ -520,6 +520,18 @@ async fn open_picked_up(
         }
         missed_from = Some(chat.map_or(0, |chat| chat.last_seq()));
         chat = load().await;
+    } else if adapter.chat_file(false).is_some() {
+        // One before that had the agent in between, and saved all it said as if
+        // this chat had none of it: it is still in the agent's journal.
+        let (owner, owned) = (conv.clone(), session_id.to_owned());
+        let dropped = tokio::task::spawn_blocking(move || owner.drop_replayed(&owned, |_| true));
+        match dropped.await {
+            Ok(Ok(0)) | Err(_) => {}
+            Ok(Ok(_)) => chat = load().await,
+            Ok(Err(err)) => {
+                tracing::warn!(session = %session_id, ?err, "a chat may have some of its items twice");
+            }
+        }
     }
     let cwd = store.get(session_id).and_then(|state| state.cwd);
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);

@@ -12,6 +12,7 @@
 mod claude_file;
 mod codex_file;
 mod decisions;
+mod doubles;
 mod file;
 mod follow;
 mod idle;

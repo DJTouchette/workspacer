@@ -16,8 +16,10 @@ use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
 use super::decisions::time_of;
+use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
 use super::source::Cursor;
+use super::stored::source_of;
 use super::{
     reactions, ConversationDelta, ConversationItem, ConversationStore, Decision, Preambles,
 };
@@ -31,6 +33,8 @@ pub(super) mod tests;
 /// this many bytes.
 const PART_ITEMS: usize = 500;
 const PART_BYTES: u64 = 4 * 1024 * 1024;
+/// An older engine's items are at the end of a chat until this one adds to it.
+const LATEST: usize = 20;
 /// How long one part may take to get to disk.
 const WRITE_WAIT: Duration = Duration::from_secs(60);
 
@@ -187,7 +191,7 @@ impl ConversationStore {
         key: &str,
         provider: &str,
         path: &Path,
-        reader: impl FnOnce() -> Box<dyn FileReader>,
+        reader: impl Fn() -> Box<dyn FileReader>,
         history: &History,
     ) -> Result<Imported> {
         if self.is_driven(key) {
@@ -219,9 +223,43 @@ impl ConversationStore {
     /// that cannot be read.
     pub fn is_up_to(&self, key: &str, path: &Path) -> std::io::Result<bool> {
         match self.saved_place(key).and_then(|place| place.file) {
-            Some(place) => place.is_all_of(path),
+            Some(place) => Ok(place.is_all_of(path)? && self.replayed(key, LATEST).is_empty()),
             None => std::fs::metadata(path).map(|_| false),
         }
+    }
+
+    /// What an older engine added to the chat `key` as it resumed the session,
+    /// if any of that is among its `last` items.
+    fn replayed(&self, key: &str, last: usize) -> Vec<Replayed> {
+        let (session_id, agent_id) = owner(key);
+        let rows = (self.saver()).map(|saver| saver.db.unnamed(session_id, agent_id, last));
+        doubles::replayed(rows.and_then(Result::ok).unwrap_or_default())
+    }
+
+    /// Take those of them out of a chat nobody runs that are `there` anyway
+    /// (blocking). How many that were.
+    pub(crate) fn drop_replayed(
+        &self,
+        key: &str,
+        there: impl Fn(&Replayed) -> bool,
+    ) -> Result<usize> {
+        let replayed = self.replayed(key, usize::MAX);
+        let (out, kept): (Vec<_>, Vec<_>) = replayed.iter().partition(|one| there(one));
+        let _step = self.all_imports.step();
+        let Some(saver) = self.saver().filter(|_| !self.logs.contains_key(key)) else {
+            return Ok(0);
+        };
+        if replayed.is_empty() {
+            return Ok(0);
+        }
+        let out: Vec<u64> = out.iter().map(|one| one.id).collect();
+        let kept = kept.iter();
+        let kept: Vec<_> = kept
+            .filter_map(|one| Some((one.id, source_of(&one.item)?)))
+            .collect();
+        tracing::info!(session = %key, out = out.len(), kept = kept.len(), "an older engine had added to a chat again what it has");
+        saver.db.writer().name(key, &out, &kept)?;
+        Ok(out.len())
     }
 
     /// How much of its files the chat `key` holds.
@@ -242,7 +280,7 @@ impl ConversationStore {
         key: &str,
         provider: &str,
         path: &Path,
-        reader: impl FnOnce() -> Box<dyn FileReader>,
+        reader: impl Fn() -> Box<dyn FileReader>,
         history: &History,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Imported> {
@@ -259,6 +297,8 @@ impl ConversationStore {
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) {
             bail!(self.not_written());
         }
+        let there = doubles::in_file(&self.replayed(key, usize::MAX), path, reader())?;
+        self.drop_replayed(key, |one| there.contains(&one.id))?;
         let step = self.all_imports.step();
         let place = self.saved_place(key).unwrap_or_default();
         let fresh = saver.head(key).is_none_or(|head| head.first_seq.is_none());
