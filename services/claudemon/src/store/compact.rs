@@ -785,7 +785,8 @@ mod tests {
         db.forget_history("unwanted").unwrap().unwrap();
         for end in ["", "-wal"] {
             let bytes = std::fs::read(format!("{}{end}", db.path.display())).unwrap();
-            let found = bytes.windows(8).filter(|w| *w == b"unwanted").count();
+            // Its id alone stays noted until its chat is deleted too.
+            let found = bytes.windows(12).filter(|w| *w == b"for unwanted").count();
             assert_eq!(found, 0, "state.db{end}");
         }
     }
