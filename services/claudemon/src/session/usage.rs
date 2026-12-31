@@ -904,6 +904,45 @@ pub fn persist_usage_under(dir: std::path::PathBuf) {
     }
 }
 
+/// Transcripts whose session was deleted from History, and when. A listing
+/// that started before the delete still folds them, and must not save them.
+static FORGOTTEN: Lazy<Mutex<HashMap<String, std::time::Instant>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+/// Longer than any such listing takes.
+const FORGOTTEN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Drop what is kept of a transcript's usage, in memory and on disk: its
+/// session was deleted from History.
+pub fn forget_usage(path: &str) {
+    {
+        let mut forgotten = FORGOTTEN.lock().unwrap_or_else(|p| p.into_inner());
+        forgotten.retain(|_, at| at.elapsed() < FORGOTTEN_FOR);
+        forgotten.insert(path.to_owned(), std::time::Instant::now());
+    }
+    let slot = USAGE_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(path);
+    // Whoever folds it now saves it before letting go of the slot.
+    let _folded = slot
+        .as_ref()
+        .map(|slot| slot.lock().unwrap_or_else(|p| p.into_inner()).take());
+    if let Ok(mut persisted) = PERSISTED.lock() {
+        persisted.remove(path);
+    }
+    if let Some(saved) = fold_file(path) {
+        let _ = std::fs::remove_file(saved);
+    }
+}
+
+fn was_forgotten(path: &str) -> bool {
+    FORGOTTEN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(path)
+        .is_some_and(|at| at.elapsed() < FORGOTTEN_FOR)
+}
+
 /// Drop saved folds past [`PERSIST_RETENTION`]. `loaded` are the transcripts of
 /// the sessions still listed: theirs stay however old, or every quiet session
 /// would be read from its first line again once a month.
@@ -949,7 +988,7 @@ fn load_fold(key: &str) -> Option<Fold> {
 }
 
 fn store_fold(fold: &Fold, force: bool) {
-    let Some(path) = fold_file(&fold.key) else {
+    let Some(path) = fold_file(&fold.key).filter(|_| !was_forgotten(&fold.key)) else {
         return;
     };
     {
@@ -2351,6 +2390,26 @@ mod tests {
         forget(&path);
         assert!((usage_for_path(Some(p)).cost_usd - resumed.cost_usd).abs() < 1e-12);
         let _ = std::fs::remove_file(&saved);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_deleted_sessions_usage_is_dropped_and_not_saved_again() {
+        let path = temp_transcript("forgotten");
+        let p = path.to_str().unwrap();
+        persist_usage_under(std::env::temp_dir().join("claudemon-usage-test-folds"));
+        let saved = fold_file(p).unwrap();
+        std::fs::write(&path, format!("{}\n", jsonl_row("m1", 500))).unwrap();
+        let first = usage_for_path(Some(p));
+        assert!(saved.exists());
+        forget_usage(p);
+        assert!(!saved.exists());
+        assert!(!USAGE_CACHE.lock().unwrap().contains_key(p));
+        assert!(!PERSISTED.lock().unwrap().contains_key(p));
+
+        // A listing that began before the delete still gets its answer.
+        assert_eq!(usage_for_path(Some(p)).cost_usd, first.cost_usd);
+        assert!(!saved.exists());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -223,10 +223,13 @@ pub(super) async fn get_history(
     }
 }
 
-/// `POST /sessions/:id/forget`: delete a stopped session from History for good: its
-/// in-memory row, its SQLite row and events, and its transcript copy. The
-/// provider's own transcript is never touched. 409 for a live session, 404
-/// when nothing is known about the id.
+/// `POST /sessions/:id/forget`: delete a stopped session from History for good:
+/// its in-memory row and conversation, its SQLite row and everything stored
+/// under its id, its transcript copy, its usage cache and which ACP session it
+/// ran on. The provider's own transcript is never touched, and which Codex
+/// thread it ran on stays: without it that rollout would be offered as a
+/// conversation from outside. 409 for a live session, 404 when nothing is
+/// known about the id.
 pub(super) async fn forget_session(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -237,7 +240,10 @@ pub(super) async fn forget_session(
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
     // The folder its checkpoint refs live in, read before the row goes.
-    let live_cwd = store.get(&id).and_then(|state| state.cwd);
+    let (live_cwd, live_transcript) = store
+        .get(&id)
+        .map(|state| (state.cwd, state.transcript_path))
+        .unwrap_or_default();
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
@@ -253,7 +259,21 @@ pub(super) async fn forget_session(
     let checkpoints_db = db.clone();
     let result =
         tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
-            let Some(row) = db.forget_history(&owned)? else {
+            let row = db.forget_history(&owned)?;
+            let copied = row.as_ref().and_then(|row| row.copy.as_ref());
+            let stored = row.as_ref().and_then(|row| row.transcript_path.as_ref());
+            for path in [
+                live_transcript.as_ref(),
+                stored,
+                copied.map(|copy| &copy.original),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                crate::session::usage::forget_usage(path);
+            }
+            crate::providers::acp::Sidecar::forget(&owned);
+            let Some(row) = row else {
                 return Ok((false, false, None));
             };
             let removed = row
@@ -289,6 +309,8 @@ pub(super) async fn forget_session(
     let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
     match result {
         Ok(Ok((had_row, copy_removed))) if had_row || resident => {
+            // A stopped ACP agent's conversation is still in memory.
+            conv.forget(&id);
             conv.forget_reactions(&id);
             Json(json!({
                 "ok": true,
@@ -2831,6 +2853,23 @@ mod history_api_tests {
             .store
             .set_managed_mode("done", SessionMode::Stopped, PendingWrite::Keep);
         let copy = state.db.history_row("done").unwrap().unwrap().copy.unwrap();
+        // A stopped ACP agent's conversation stays in memory; its lease and
+        // hooks in the database.
+        state.conv.push(
+            "done",
+            vec![
+                crate::session::conversation::ConversationItem::AssistantText {
+                    text: "a secret".into(),
+                    message_id: None,
+                    timestamp: None,
+                },
+            ],
+        );
+        let engine = crate::execution::EngineRef::default();
+        state
+            .db
+            .claim_execution_lease("done", None, &engine)
+            .unwrap();
         let mut removed = state.store.subscribe();
         let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -2838,6 +2877,8 @@ mod history_api_tests {
         assert!(state.store.get("done").is_none());
         assert!(state.db.history_row("done").unwrap().is_none());
         assert!(!std::path::Path::new(&copy.copy).exists());
+        assert!(!state.conv.has_conversation("done"));
+        assert!(state.db.execution_lease("done").unwrap().is_none());
         assert!(std::path::Path::new(&transcript).exists());
         let update = removed.try_recv().expect("removal is published");
         assert_eq!(update.event, "SessionRemoved");

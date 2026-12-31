@@ -698,6 +698,34 @@ pub fn discover_dormant(settings: &Settings) -> Vec<FoundDormant> {
     found.into_iter().map(|(_, found)| found).collect()
 }
 
+/// The sessions with a record under `state_root`, of a shim or dormant: each
+/// may have an agent still running, whether or not this engine reattached it
+/// (or uses shims at all). An error when a record cannot be read, so a caller
+/// about to delete something does not take silence for "none".
+pub fn recorded_sessions(state_root: &Path) -> std::io::Result<std::collections::HashSet<String>> {
+    let entries = match std::fs::read_dir(state_root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(err) => return Err(err),
+    };
+    let mut sessions = std::collections::HashSet::new();
+    for entry in entries {
+        match std::fs::read(entry?.path().join(workspacer_shim::ENGINE_FILE)) {
+            Ok(bytes) => {
+                sessions.insert(serde_json::from_slice::<EngineRecord>(&bytes)?.session_id);
+            }
+            // Not a shim's folder, or one that went away meanwhile.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(sessions)
+}
+
 fn sanitize(id: &str) -> String {
     let clean: String = id
         .chars()

@@ -686,11 +686,11 @@ impl SessionStore {
             .states
             .remove_if(session_id, |_, state| state.mode == SessionMode::Stopped);
         let Some((_, mut state)) = removed else {
-            return if self.states.contains_key(session_id) {
-                Forget::Live
-            } else {
-                Forget::NotResident
-            };
+            if self.states.contains_key(session_id) {
+                return Forget::Live;
+            }
+            self.engines.forget(session_id);
+            return Forget::NotResident;
         };
         self.aliases
             .retain(|alias, canonical| canonical != session_id && alias != session_id);
@@ -701,6 +701,7 @@ impl SessionStore {
         self.input_since.remove(session_id);
         self.flush_epochs.remove(session_id);
         self.pty.term_sizes.remove(session_id);
+        self.engines.forget(session_id);
         state.updated_at = OffsetDateTime::now_utc();
         let _ = self.update_tx.send(SessionUpdate {
             session_id: session_id.to_string(),
