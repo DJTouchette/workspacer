@@ -32,6 +32,8 @@ pub struct OpenSessions {
     pub ended: HashSet<SessionId>,
     /// The hub's cleanup prompt (`cleanup` in the document), when it sent one.
     pub cleanup: Option<Cleanup>,
+    /// Why chats are not being saved (`chatsProblem`); empty while they are.
+    pub chats_problem: String,
 }
 
 /// The hub-derived "too many sessions" block (docs/session-roster.md §6).
@@ -65,7 +67,8 @@ impl OpenSessions {
         self.cleanup.filter(|c| c.suggested)
     }
 
-    /// `{version, open: {sessionId: sinceMs}, ended: {sessionId: endedAtMs}}`.
+    /// `{version, open: {sessionId: sinceMs}, ended: {sessionId: endedAtMs},
+    /// cleanup, chatsProblem}`.
     /// `None` when `version`/`open` are malformed, so a bad payload never
     /// clears a good set. `ended` is read tolerantly: absent or malformed is
     /// no marks.
@@ -99,6 +102,7 @@ impl OpenSessions {
                 .collect(),
             ended,
             cleanup,
+            chats_problem: doc["chatsProblem"].as_str().unwrap_or("").to_owned(),
         })
     }
 
@@ -125,6 +129,7 @@ impl OpenSessions {
             ids,
             ended: HashSet::new(),
             cleanup: None,
+            chats_problem: String::new(),
         }
     }
 

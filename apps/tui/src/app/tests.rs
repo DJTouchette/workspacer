@@ -1242,6 +1242,31 @@ async fn the_cleanup_prompt_follows_the_hub_and_its_undo_expires() {
     assert!(crate::ui::cleanup_notice_for_tests(&app).is_none());
 }
 
+#[tokio::test]
+async fn chats_that_cannot_be_saved_are_told_until_read_and_again_when_it_comes_back() {
+    use crate::open_sessions::OpenSessions;
+    let mut app = test_app();
+    let mut version = 0;
+    let mut says = |app: &mut App, why: Option<&str>| {
+        version += 1;
+        let mut doc = serde_json::json!({"version": version, "open": {}});
+        if let Some(why) = why {
+            doc["chatsProblem"] = why.into();
+        }
+        app.adopt_open_sessions(OpenSessions::from_document(&doc).unwrap(), true);
+        crate::ui::chats_notice_for_tests(app)
+    };
+    assert_eq!(says(&mut app, None), None);
+    let told = " There is a problem with your saved chats (space k ok): disk full ·";
+    assert_eq!(says(&mut app, Some("disk full")).as_deref(), Some(told));
+    press(&mut app, ' ');
+    press(&mut app, 'k');
+    assert_eq!(says(&mut app, Some("disk full")), None, "it was read");
+    assert!(says(&mut app, Some("the file is damaged")).is_some());
+    assert_eq!(says(&mut app, None), None);
+    assert_eq!(says(&mut app, Some("disk full")).as_deref(), Some(told));
+}
+
 #[test]
 fn cleanup_hidden_ids_ignore_junk() {
     let ids = super::cleanup::hidden_ids(&serde_json::json!({"hidden": ["a", "", 3, "b"]}));

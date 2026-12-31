@@ -54,6 +54,12 @@ use sidebar::*;
 #[path = "../ui_render_tests.rs"]
 mod render_tests;
 
+/// The footer's line on saved chats, for the app tests.
+#[cfg(test)]
+pub(crate) fn chats_notice_for_tests(app: &App) -> Option<String> {
+    chats_notice(app)
+}
+
 /// The footer's cleanup line, for the app tests.
 #[cfg(test)]
 pub(crate) fn cleanup_notice_for_tests(app: &App) -> Option<String> {

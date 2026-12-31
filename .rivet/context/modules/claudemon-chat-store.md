@@ -247,7 +247,8 @@ chat is a 500 with the reason, not an empty one.
 `chats_problem()` says all of it, and `GET /health` carries it in `x-workspacer-chats` (the
 body stays `ok`). The same header is there while writes fail. The hub asks the embedded engine
 (`EmbeddedClient::chats_problem`) and puts the text in the `sessionOpen` document as
-`chatsProblem`; the native sidebar and `/m-next` show it until it is read.
+`chatsProblem`; the native sidebar, `/m-next` and the terminal app's footer show it until
+it is read. The terminal app without a hub (`--direct`) does not have it.
 `state.db` keeps its version, and an older engine never opens `chats.db`.
 
 The stored format is only ever added to. `stored.rs` pins every kind as version 1 wrote it.

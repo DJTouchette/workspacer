@@ -108,7 +108,8 @@ analytics and rich browser/editor workflows. See
   sessions, the footer shows a one-line notice; `<leader>C` opens a chooser
   (`a` hide all ended, `o` hide ended older than a day, `n` not now), and
   `<leader>u` undoes a cleanup for a few seconds. Hidden sessions are archived
-  on every device and stay in History. TUI-spawned
+  on every device and stay in History. While chats cannot be saved, the footer
+  says why; `<leader>k` hides that. TUI-spawned
   **shell tabs** are also kept out of the sidebar (and the dashboard / pickers) —
   they live inside their agent's tab bar, not as standalone rows. These prefer
   Claude's

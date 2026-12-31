@@ -88,6 +88,8 @@ pub enum Action {
     // the hub's sidebar-cleanup prompt
     CleanupSidebar,
     UndoCleanup,
+    // what the hub says of the saved chats was read
+    ChatsProblemRead,
 }
 
 impl Action {
@@ -149,6 +151,7 @@ impl Action {
             UseFirstMessage => "use_first_message",
             CleanupSidebar => "cleanup_sidebar",
             UndoCleanup => "undo_cleanup",
+            ChatsProblemRead => "chats_problem_read",
         }
     }
 
@@ -209,6 +212,7 @@ impl Action {
             "use_first_message" => UseFirstMessage,
             "cleanup_sidebar" => CleanupSidebar,
             "undo_cleanup" => UndoCleanup,
+            "chats_problem_read" => ChatsProblemRead,
             _ => return None,
         })
     }
@@ -737,6 +741,8 @@ impl Keymap {
             // stay in History), or snooze; `u` undoes a cleanup for a moment.
             ("C", CleanupSidebar),
             ("u", UndoCleanup),
+            // OK to the notice that chats are not being saved.
+            ("k", ChatsProblemRead),
             ("?", Help),
             ("q", Quit),
         ];
