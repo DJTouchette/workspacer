@@ -78,9 +78,9 @@ env:
   # the app (and Windows' probe), the hub in the standalone server. As one unit
   # each, the hub compiles on a single core for ten minutes with everything else
   # waiting for it, and a Mac's 7 GB runs out while it does. Measured: the app
-  # builds in 25% (Windows) to 45% (Mac) less time, no slower in
-  # native-harness's benchmarks, 6 to 11% larger. Thin LTO off as well builds
-  # faster still, but ran up to 29% slower.
+  # builds in 25% (Windows) to 45% (Mac) less time and is 6 to 11% larger, with
+  # no clear slowdown in native-harness's benchmarks. Thin LTO off as well
+  # builds faster still, but ran up to 29% slower (Windows).
   OWN_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '4' }}
 
 jobs:
