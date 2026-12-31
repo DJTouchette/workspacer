@@ -2613,12 +2613,13 @@ async fn a_resume_is_not_shown_under_a_new_row() {
     app.seen_live.insert("s1".into());
     app.set_agents(app.local_agents.clone());
     let before = app.all_agents.len();
+    let resumed = app.all_agents[0].clone();
     app.spawn_agent_in(
         "/repo".into(),
         crate::profiles::Profile::default_profile(),
         false,
         None,
-        Some("s1".into()),
+        Some(resumed),
     );
     assert_eq!(app.all_agents.len(), before);
     assert!(app.launching.is_empty());

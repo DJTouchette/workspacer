@@ -157,8 +157,8 @@ analytics and rich browser/editor workflows. See
   is idle. An agent started by another is listed under it.
 - **Rename / respawn** — `e` renames an agent. The hub keeps the name and every
   client shows it; with `--direct` the name is for the directory, persisted to
-  `~/.config/workspacer/tui-names.json`. `S` respawns a stopped
-  agent with a fresh Claude in its working directory.
+  `~/.config/workspacer/tui-names.json`. `S` resumes a stopped
+  agent, on its own provider and in its working directory.
 - **Notes** — `N` opens a per-project markdown scratchpad (`i` to edit, `esc` to
   save), persisted per cwd to `~/.config/workspacer/tui-notes.json`.
 - **Reconnect** — survives claudemon restarting; the header shows connection state.
@@ -179,7 +179,7 @@ analytics and rich browser/editor workflows. See
 | `d` | deny with a note (`n` on a waiting plan) |
 | `1`–`9` | answer a pending question |
 | `e` | rename |
-| `S` | respawn a stopped agent (fresh Claude in its cwd) |
+| `S` | resume a stopped agent, on its own provider |
 | `W` | open the runs overlay — workflow runs, subagents + plan |
 | `C` | dock the changes pane — files the agent changed |
 | `N` | open the notes scratchpad |

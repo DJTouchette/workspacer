@@ -473,20 +473,20 @@ impl App {
         profile: profiles::Profile,
         worktree: bool,
         initial_prompt: Option<String>,
-        resume_session_id: Option<String>,
+        resumed: Option<crate::types::Agent>,
     ) {
-        // Resuming reuses the prior session id (which is also claude's transcript
-        // uuid, since we pin `--session-id` at spawn) and passes it as `--resume`
-        // so claude reopens that conversation. A fresh spawn mints a new id and
-        // pins it up front so claude's transcript file, claudemon's id, and the
-        // id we track all agree — no cwd-based guessing.
+        // Resuming reuses the prior session id (for Claude also its transcript's
+        // uuid, since we pin `--session-id` at spawn), so the agent reopens that
+        // conversation. A fresh spawn mints a new id and pins it up front so
+        // claude's transcript file, claudemon's id, and the id we track all
+        // agree — no cwd-based guessing.
         // The driver builds the argv (claudemon-direct) or hands the profile id to
         // the brain (bus mode); either way it pins/returns the session id.
-        let resume = resume_session_id.is_some();
+        let resume = resumed.is_some();
         // A resume respawns a session that already exists, so it keeps that
         // row's transport; the configured transport is for fresh spawns.
-        let mut drv = match &resume_session_id {
-            Some(sid) => self.driver_on(self.respawn_transport(sid)),
+        let mut drv = match &resumed {
+            Some(agent) => self.driver_on(self.respawn_transport(agent.session_id.as_str())),
             None => self.driver(),
         };
         drv.worktree = worktree && !resume;
@@ -513,7 +513,7 @@ impl App {
         tokio::spawn(async move {
             let launched = within_launch_deadline(
                 deadline,
-                drv.spawn_as(cwd, &profile, resume_session_id, proposed.clone()),
+                drv.spawn_as(cwd, &profile, resumed, proposed.clone()),
             )
             .await;
             let sid = match launched {
@@ -550,12 +550,8 @@ impl App {
         });
     }
 
-    /// Restart a stopped agent by resuming its conversation: spawn
-    /// `claude --resume <id>` in its cwd with the default profile. The id is the
-    /// agent's own session id, which doubles as claude's transcript uuid (we pin
-    /// `--session-id` at spawn), so claude reopens the prior conversation instead
-    /// of starting blank. (claudemon keeps the old stopped session in its list
-    /// until it's pruned; this adds a live one in the same directory.)
+    /// Restart a stopped agent in its folder by resuming its conversation,
+    /// under its own session id and on its own provider.
     pub(in crate::app) fn respawn(&mut self) {
         let Some(agent) = self.target_agent() else {
             return;
@@ -575,7 +571,7 @@ impl App {
             self.set_toast("agent is still running");
             return;
         }
-        let session_id = agent.session_id.clone();
+        let agent = agent.clone();
         let cwd = agent.cwd_str().to_string();
         if cwd.is_empty() {
             self.set_toast("no working directory");
@@ -592,7 +588,7 @@ impl App {
             return;
         };
         self.set_toast("Resuming…");
-        self.spawn_agent_in(cwd, profile, false, None, Some(session_id.into_string()));
+        self.spawn_agent_in(cwd, profile, false, None, Some(agent));
     }
 }
 
