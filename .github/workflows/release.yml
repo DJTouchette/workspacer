@@ -73,6 +73,12 @@ env:
   # What ships gets the smallest binary. A pull request only checks that the
   # packages build and start, and 16 units compile in 60% of the time.
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+  # Windows only: our own large crates in 4 units, one per core: hub, engine and
+  # app in the app and its probe, the hub in the standalone backend. As one unit each, the hub compiles on a single core for ten minutes
+  # with everything else waiting for it. Measured: the app builds in about 25%
+  # less time, no slower in native-harness's benchmarks, 6% larger (about 1 MB
+  # compressed). Turning thin LTO off builds faster still, but ran 7-29% slower.
+  WINDOWS_OWN_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '4' }}
 
 jobs:
   # Decides whether this run is a nightly (schedule, or dispatch with the
@@ -170,7 +176,8 @@ jobs:
 
   # Shared Rust backend per OS: the headless-server and claudemon-only bundles,
   # and (Windows) the backend the native installer embeds. The native client
-  # builds in its own jobs below.
+  # builds in its own jobs below. Windows has a job of its own, with these same
+  # steps, so that its installer does not wait for the Mac.
   build:
     needs: gate
     if: needs.gate.outputs.build == 'true'
@@ -178,8 +185,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            server: windows-x64
           # Apple Silicon only: GitHub is retiring the Intel macOS runners and
           # the daemons build natively per arch.
           - os: macos-15
@@ -189,7 +194,7 @@ jobs:
             server: linux-x64
     runs-on: ${{ matrix.os }}
 
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
@@ -212,7 +217,36 @@ jobs:
           printf '%s\n' "$base-nightly.${{ needs.gate.outputs.stamp }}" > VERSION
           node scripts/check-version.mjs
 
+      # The work disk is a local SSD; the default is on the slower system disk.
+      - name: Unpack the dependencies on the work disk
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "CARGO_HOME=$RUNNER_TEMP\\cargo" >> "$GITHUB_ENV"
+
+      # The hub spends much of its build on one core, so the rest build beside it.
+      - name: Build Rust backends (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cargo build --locked --release --manifest-path services/claudemon/Cargo.toml
+            cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+            cd crates/workspacer-shim && cargo build --locked --release # its .cargo, as below
+          ) > "$RUNNER_TEMP/other-builds.log" 2>&1 &
+          others=$!
+          hub_status=0 others_status=0
+          cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust \
+            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" || hub_status=$?
+          wait "$others" || others_status=$?
+          cat "$RUNNER_TEMP/other-builds.log"
+          if [ "$hub_status" != 0 ] || [ "$others_status" != 0 ]; then
+            echo "::error::Backend build failed (hub: $hub_status, claudemon/tui/shim: $others_status)"
+            exit 1
+          fi
+
       - name: Build Rust backends
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -413,6 +447,20 @@ jobs:
             echo 'CHANGELOG_EOF'
           } >> "$GITHUB_OUTPUT"
 
+      # Windows and Linux finish at about the same time, and two first calls can
+      # each create a draft. Let another leg go first; give up after 3 minutes.
+      - name: Wait for the draft release
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 18); do
+            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+            sleep 10
+          done
+          echo "::notice::No draft yet; this leg creates it."
+
       # Only on a version tag: attach this OS's installers to the GitHub Release
       # for the tag (each matrix leg appends its own files to the same release).
       - name: Attach to GitHub Release
@@ -431,6 +479,20 @@ jobs:
     permissions:
       contents: write
 
+  build-windows:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            server: windows-x64
+    name: build (${{ matrix.os }}, ${{ matrix.server }})
+    runs-on: ${{ matrix.os }}
+    steps: *build-steps
+    permissions:
+      contents: write
+
   # Independent runner: native compilation overlaps the backend build. Cargo target locks and the two Cargo.lock graphs stay separate.
   native-windows-build:
     needs: gate
@@ -443,16 +505,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build native Windows application and probe
+      - name: Unpack the dependencies on the work disk
+        shell: bash
+        run: echo "CARGO_HOME=$RUNNER_TEMP\\cargo" >> "$GITHUB_ENV"
+      - name: Build native Windows application
         working-directory: apps/native
-        run: cargo build --locked --release --bin wks-native --bin native-harness
-      # The agent shim links the C runtime statically (its .cargo config):
-      # it runs from a copy in the app data folder, away from the shipped DLLs.
-      - name: Build the agent shim
-        working-directory: crates/workspacer-shim
-        run: cargo build --locked --release
-      - name: Build the terminal client
-        run: cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+        shell: bash
+        run: |
+          cargo build --locked --release --bin wks-native \
+            --config "profile.release.package.wks-native.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.claudemon.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS"
       - name: Capture native binaries and compiler-runner CRT provenance
         shell: pwsh
         run: |
@@ -460,9 +523,6 @@ jobs:
           $inputDir = Join-Path $env:RUNNER_TEMP 'native-windows-build-input'
           New-Item -ItemType Directory -Force "$inputDir/bin", "$inputDir/crt" | Out-Null
           Copy-Item apps/native/target/release/wks-native.exe "$inputDir/bin/"
-          Copy-Item apps/native/target/release/native-harness.exe "$inputDir/bin/"
-          Copy-Item crates/workspacer-shim/target/release/wks-shim.exe "$inputDir/bin/"
-          Copy-Item apps/tui/target/release/wks-tui.exe "$inputDir/bin/"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools not found on native compiler runner' }
@@ -493,8 +553,74 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The installer's other programs, and the probe its smoke test runs, on a
+  # machine of their own beside the app's.
+  native-windows-tools:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unpack the dependencies on the work disk
+        shell: bash
+        run: echo "CARGO_HOME=$RUNNER_TEMP\\cargo" >> "$GITHUB_ENV"
+      # The agent shim links the C runtime statically (its .cargo config):
+      # it runs from a copy in the app data folder, away from the shipped DLLs.
+      - name: Build the agent shim
+        working-directory: crates/workspacer-shim
+        run: cargo build --locked --release
+      - name: Build the terminal client
+        run: cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+      # Not shipped. The app's backend with the app's settings, without its UI.
+      - name: Build the backend probe
+        working-directory: apps/native
+        shell: bash
+        run: |
+          cargo build --locked --release --no-default-features --features rust-hub --bin native-harness \
+            --config "profile.release.package.wks-native.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.claudemon.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS"
+      - name: Capture the programs and their provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:RUNNER_TEMP 'native-windows-tools-input'
+          New-Item -ItemType Directory -Force "$inputDir/bin" | Out-Null
+          Copy-Item crates/workspacer-shim/target/release/wks-shim.exe "$inputDir/bin/"
+          Copy-Item apps/tui/target/release/wks-tui.exe "$inputDir/bin/"
+          Copy-Item apps/native/target/release/native-harness.exe "$inputDir/bin/"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$crt) { throw 'Native compiler-runner x64 CRT not found' }
+          $crtVersion = $crt.Parent.Parent.Name
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ('${{ needs.gate.outputs.nightly }}' -eq 'true') { $version += '-nightly.${{ needs.gate.outputs.stamp }}' }
+          $files = @(Get-ChildItem "$inputDir/bin" -File | ForEach-Object {
+            @{ path = "bin/$($_.Name)"; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+          })
+          @{
+            kind = 'native-windows-tools'; commit = $env:GITHUB_SHA; version = $version
+            platform = 'windows-x64'; run = $env:GITHUB_RUN_ID
+            rustc = (& rustc --version | Out-String).Trim()
+            image = $env:ImageVersion; crtVersion = $crtVersion; files = $files
+          } | ConvertTo-Json -Depth 5 | Set-Content "$inputDir/provenance.json"
+      - name: Upload the programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-tools-input
+          path: ${{ runner.temp }}/native-windows-tools-input/
+          if-no-files-found: error
+          retention-days: 3
+
   native-windows-package:
-    needs: [gate, build, native-windows-build]
+    needs: [gate, build-windows, native-windows-build, native-windows-tools]
     if: needs.gate.outputs.build == 'true'
     runs-on: windows-latest
     permissions:
@@ -524,6 +650,11 @@ jobs:
         with:
           name: native-windows-build-input
           path: ${{ runner.temp }}/native-windows-build-input
+      - name: Download the installer's other programs
+        uses: actions/download-artifact@v4
+        with:
+          name: native-windows-tools-input
+          path: ${{ runner.temp }}/native-windows-tools-input
       - name: Download the build leg's Windows backend
         uses: actions/download-artifact@v4
         with:
@@ -556,16 +687,28 @@ jobs:
             return $receipt
           }
           $nativeDir = Join-Path $env:RUNNER_TEMP 'native-windows-build-input'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'native-windows-tools-input'
           $backendDir = Join-Path $env:RUNNER_TEMP 'rust-windows-backend-input'
           $native = Verify-Inputs $nativeDir 'native-windows-build'
+          $tools = Verify-Inputs $toolsDir 'native-windows-tools'
           $backend = Verify-Inputs $backendDir 'rust-windows-backend'
-          foreach ($path in @('bin/wks-native.exe', 'bin/native-harness.exe', 'bin/wks-shim.exe', 'bin/wks-tui.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
+          foreach ($path in @('bin/wks-native.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
             if ($path -notin $native.files.path) { throw "Missing native build input: $path" }
           }
+          $toolPaths = @('bin/native-harness.exe', 'bin/wks-shim.exe', 'bin/wks-tui.exe')
+          if (Compare-Object $toolPaths @($tools.files.path)) { throw 'Unexpected tools input set' }
+          if (@($native.files.path | Where-Object { $_ -like 'bin/*' }).Count -ne 1) { throw 'Unexpected native build input set' }
           if ($backend.files.Count -ne 1 -or $backend.files[0].path -ne 'workspacer-rust.exe') { throw 'Unexpected backend input set' }
           if (!$native.crtSource -or !$native.rustc) { throw 'Missing native compiler provenance' }
+          if ($tools.rustc -ne $native.rustc) { throw "Compilers differ: $($native.rustc) and $($tools.rustc). Re-run all jobs." }
+          # The shipped CRT comes from the app's machine, and must not be older
+          # than the compiler that built a program using it.
+          $shippedCrt = ($native.crtSource -split '[\\/]')[-3]
+          if (!$tools.crtVersion -or [version]$tools.crtVersion -gt [version]$shippedCrt) {
+            throw "The tools need CRT $($tools.crtVersion), the app's machine has $shippedCrt. Re-run all jobs."
+          }
           New-Item -ItemType Directory -Force apps/native/target/release, services/hub-rs/target/release | Out-Null
-          Copy-Item "$nativeDir/bin/*.exe" apps/native/target/release/
+          Copy-Item "$nativeDir/bin/*.exe", "$toolsDir/bin/*.exe" apps/native/target/release/
           # Carry the same CRT beside the harness too, avoiding runner-global DLL resolution.
           Copy-Item "$nativeDir/crt/*.dll" apps/native/target/release/
           Copy-Item "$backendDir/workspacer-rust.exe" services/hub-rs/target/release/
@@ -947,7 +1090,7 @@ jobs:
   # build legs have created it with the release notes: concurrent softprops
   # calls on a tag with no release yet can each create their own draft.
   attach-native-release:
-    needs: [gate, build, native-windows-package, native-macos, native-linux]
+    needs: [gate, build, build-windows, native-windows-package, native-macos, native-linux]
     if: startsWith(github.ref, 'refs/tags/v') && needs.gate.outputs.nightly != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -1019,7 +1162,7 @@ jobs:
   # `nightly` tag; stable ones resolve /releases/latest, which excludes
   # prereleases (and the `nightly` tag sits outside the landing page's v*).
   publish-nightly:
-    needs: [gate, build, native-windows-package, native-macos, native-linux]
+    needs: [gate, build, build-windows, native-windows-package, native-macos, native-linux]
     if: needs.gate.outputs.nightly == 'true'
     runs-on: ubuntu-latest
     # One lock across ALL refs: a dispatch-nightly from another branch would

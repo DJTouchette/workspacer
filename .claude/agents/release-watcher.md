@@ -10,12 +10,12 @@ You watch runs of `.github/workflows/release.yml` in `DJTouchette/workspacer` an
 ## What this workflow looks like
 
 - `gate` — decides whether this is a nightly run and whether to actually build (a scheduled run can no-op if nothing changed since the last nightly).
-- `build` — a 3-way matrix (`windows-latest`, `macos-14`, `ubuntu-22.04`), each producing installers + a `workspacer-server-*` bundle + a `workspacer-claudemon-*` bundle.
+- `build` (a matrix: `macos-15`, `ubuntu-22.04`) and `build-windows` (shown as `build (windows-latest, windows-x64)`), each leg producing a `workspacer-server-*` bundle + a `workspacer-claudemon-*` bundle.
 - `publish-nightly` — only runs when `gate` decided this is a nightly; rolls the `nightly` prerelease only after all three `build` legs succeed. A tag push (`v*`) skips this job entirely — each `build` leg attaches its own assets straight to the tag's GitHub Release instead.
 
 So "done" means different things:
 - **Nightly**: watch until `publish-nightly` (or `gate` deciding to skip the build entirely) reaches a terminal state.
-- **Tag release (`v*`)**: watch until all three `build` legs are terminal — there's no publish job to wait on.
+- **Tag release (`v*`)**: watch until `attach-native-release` is terminal (it waits for every build and package job), or until a job it needs has failed.
 
 ## How to find the run
 
