@@ -2,8 +2,8 @@
 //! (`machines` and `incomplete` in the answers of `sessions.search` and
 //! `sessions.history`), and how the clients say it.
 
-use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny};
+use serde::Deserialize;
 
 /// What of an answer says how far it reaches.
 #[derive(Debug, Default, Deserialize)]
@@ -92,12 +92,14 @@ mod tests {
 
     #[test]
     fn what_is_missing_names_each_machine_and_why() {
-        let reach = Reach::of(&json!({"incomplete": {"chats": 3}, "results": [], "machines": [
-            {"hub": "studio", "state": "ok"},
-            {"hub": "attic", "state": "ok", "incomplete": {"chats": 1}},
-            {"hub": "barn", "state": "off"},
-            {"hub": "cellar", "state": "old", "error": "no provider"},
-        ]}));
+        let reach = Reach::of(
+            json!({"incomplete": {"chats": 3}, "results": [], "machines": [
+                {"hub": "studio", "state": "ok"},
+                {"hub": "attic", "state": "ok", "incomplete": {"chats": 1}},
+                {"hub": "barn", "state": "off"},
+                {"hub": "cellar", "state": "old", "error": "no provider"},
+            ]}),
+        );
         assert!(reach.asked() && !reach.unasked());
         assert_eq!(
             reach.missing("searched").as_deref(),
@@ -106,13 +108,13 @@ mod tests {
                  Older chats on this machine, attic are still being prepared for search."
             )
         );
-        let named = Reach::of(&json!({"machines": [{"hub": "studio", "state": "unasked"}]}));
+        let named = Reach::of(json!({"machines": [{"hub": "studio", "state": "unasked"}]}));
         assert!(named.unasked() && !named.asked());
         assert_eq!(named.missing("searched"), None);
         for older in [json!({}), json!([]), json!({"machines": 3})] {
             assert_eq!(Reach::of(&older).missing("searched"), None);
         }
-        let damaged = Reach::of(&json!({"incomplete": {"problem": "it is damaged"}}));
+        let damaged = Reach::of(json!({"incomplete": {"problem": "it is damaged"}}));
         assert_eq!(
             damaged.missing("searched").unwrap(),
             "Saved chats could not be searched: it is damaged."
