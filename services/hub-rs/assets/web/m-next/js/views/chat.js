@@ -4,11 +4,11 @@
 import { bus, can, call, isOperator, offlineLabel, awayText, reconnectNow, linkFor, machineKey, machineName, ownMethod } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, online, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
-  providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
+  providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation, pastMissing,
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, siteAsk, needsYou, drafts, loadOlder, earlierOf, restingLeft,
 } from '../store.js';
 import { markSeen } from '../sidebar.js';
-import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
+import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, providerName, errText, copyText } from '../util.js';
 import { chatRows, isNewLine, transcriptBlocks, askText, sentHtml, switchHtml, tickWorked } from './transcript.js';
 import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js';
 import { markRead, readUpTo } from '../readmark.js';
@@ -377,7 +377,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   function renderIsland(s) {
     const st = status(s);
     const c = context(s);
-    const model = modelName(modelOf(s)) || (providerOf(s) === 'codex' ? 'Codex' : 'Claude');
+    const model = modelName(modelOf(s)) || providerName(providerOf(s));
     const dot = isWorking(s) && !siteAsk(s) ? 'busy' : st.tone;
     island.innerHTML = `<span class="dot t-${dot}"></span><span class="tt">${esc(titleOf(s))}</span>` +
       `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) && !readOnlyLookout(s) ? ic('chevron-down', 's12') : ''}</button>` +
@@ -611,7 +611,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       const refused = act.cannotSend(s);
       const access = act.accessLabel(act.accessWire(providerOf(s) === 'codex' ? 'codex' : 'claude', permissionOf(s)));
       const model = modelName(modelOf(s));
-      const same = `same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.`;
+      const same = s.past ? 'same conversation.' : `same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.`;
       notes.push(isPaused(s)
         ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">${(s.stop_reason || s.stopReason) === 'idle' ? 'Paused after a while idle' : 'Paused when the app closed'}</div><div class="nb">${refused ? esc(refused) : `Send a message to pick up where it left off: ${same}`}</div></div></div>`
         : `<div class="ns">${ic('circle-stop', 's16')}<div><div class="nt">This session ended</div><div class="nb">${refused ? esc(refused.replace(/^This session has ended, and this/, 'This')) : `Send a message to resume it: ${same}`}</div></div></div>`);
@@ -621,7 +621,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       const when = ago(Date.now() - cold.expiresAt);
       const head = cold.estimated ? `Cache likely expired ${when} (estimate)` : `Cache expired ${when}`;
       const cost = cold.coldCostUSD != null ? ` (≈${fmtUSD(cold.coldCostUSD)}${cold.warmCostUSD != null ? `, vs ${fmtUSD(cold.warmCostUSD)} warm` : ''})` : '';
-      const fresh = ['claude', 'codex'].includes(providerOf(s)) && !s.isWakeTarget && can('launch.spawn', s);
+      const fresh = act.canHandOff(s) && act.sameAgent(s);
       notes.push(`<div class="ns cold" data-cold>${ic('snowflake', 's16')}<div class="grow"><div class="nt">${esc(head)}</div>` +
         `<div class="nb">Your next message re-sends ~${esc(fmtTokens(cold.contextTokens))} tokens${esc(cost)}.</div>` +
         (fresh ? `<div class="na"><button class="btn sm" data-fresh>${ic('sparkles', 's14')}Start fresh from a summary</button></div>` : '') +
@@ -887,7 +887,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const s = sessions.get(sessionId);
     if (!s) {
       // A reseed can drop the row for a moment: keep what is already drawn.
-      if (!drawn) patchBlocks(tx, [`<div class="empty">${spinner()}<p>Looking for this session…</p></div>`]);
+      if (!drawn) patchBlocks(tx, [pastMissing === sessionId ? '<div class="empty"><p>This session is not in the history any more.</p></div>'
+        : `<div class="empty">${spinner()}<p>Looking for this session…</p></div>`]);
       return;
     }
     if (isArchived(sessionId)) island.classList.add('archived'); else island.classList.remove('archived');

@@ -5,7 +5,7 @@
 import { bus, can, reconnectNow, offlineLabel, awayText, wakeMachine, machines, linkFor } from '../bus.js';
 import { homeName } from '../machines.js';
 import {
-  peers, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
+  peers, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup, chatsProblem, chatsProblemRead,
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
@@ -45,6 +45,11 @@ function cleanupHtml() {
   if (!offer || !bus.connected) return '';
   return `<div class="card banner cleanup">${ic('info', 's16 t-accent')}<div class="tx"><span>${plural(offer.ended, 'ended session')} on your sidebar</span>` +
     `<span class="acts-inline"><button class="btn sm" data-cleanup="all">${ic('eye-off', 's14')}Hide all ended</button><button class="btn sm" data-cleanup="old">${ic('calendar', 's14')}Hide ended older than a day</button><button class="btn sm" data-snooze>${ic('x', 's14')}Not now</button></span></div></div>`;
+}
+/** The hub cannot save what is said: told once. */
+function chatsProblemHtml() {
+  const why = chatsProblem();
+  return why && `<div class="card banner" data-chats>${ic('triangle-alert', 's16 t-warning')}<div class="tx"><b>Chats are not being saved</b><span>New messages may be lost when Workspacer closes. Reason: ${esc(why)}</span></div><button class="btn sm" data-chats-read>OK</button></div>`;
 }
 /** The first tidy's one-time offer, or the Undo after it. */
 function firstTidyHtml() {
@@ -225,7 +230,8 @@ export function mount(root, ctx) {
     else if (d.push) { notice(await ensurePush(false) || 'Notifications on'); update(); }
     else if (d.cleanup) {
       try { if (!(await runCleanup(d.cleanup === 'old' ? DAY_MS : 0)).length) notice('Nothing to hide'); } catch (err) { say(failed(err), 'clean up'); }
-    } else if (d.snooze !== undefined) await snoozeCleanup().catch((err) => say(failed(err), 'snooze'));
+    } else if (d.chatsRead !== undefined) chatsProblemRead();
+    else if (d.snooze !== undefined) await snoozeCleanup().catch((err) => say(failed(err), 'snooze'));
     else if (d.undoCleanup !== undefined) {
       try { const n = await undoCleanup(); if (n) notice(`Restored ${plural(n, 'session')}`, 'success'); } catch (err) { say(failed(err), 'undo'); }
     } else if (d.tidy !== undefined) {
@@ -362,7 +368,7 @@ export function mount(root, ctx) {
 
     // A machine unlinked since, or a project left behind, filters nothing.
     if (host && host !== 'local' && sidebar && !hosts().some((h) => h.name === host)) host = '';
-    const parts = [nodesHtml(), cleanupHtml()];
+    const parts = [nodesHtml(), chatsProblemHtml(), cleanupHtml()];
     if (pushOk && permission() === 'default' && bus.connected) {
       parts.push(`<div class="card banner">${ic('bell', 's18 t-accent')}<div class="tx"><b>Get a notification when an agent needs you</b><span>Approvals and questions reach this phone even when the app is closed.</span></div><button class="btn sm primary" data-push="1">Turn on</button></div>`);
     }

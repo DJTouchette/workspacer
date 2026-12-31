@@ -105,7 +105,7 @@ export const mark = (provider, cls = '') => {
 export const spinner = (cls = '') => `<span class="spin ${cls}" aria-hidden="true">{<span class="trk"><i></i></span>}</span>`;
 export const brand = `<span class="brand" aria-hidden="true">{<span class="bar"></span>}</span>`;
 
-export const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', copilot: 'GitHub Copilot', opencode: 'OpenCode', pi: 'Pi' };
+export const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', copilot: 'GitHub Copilot', opencode: 'OpenCode', pi: 'Pi', antigravity: 'Antigravity', acp: 'Custom agent' };
 export const providerName = (p) => PROVIDER_LABEL[p || 'claude'] || p || 'Agent';
 
 /** shortModelLabel (desktop lib/modelLabel.ts): keeps a `[1m]` marker. */

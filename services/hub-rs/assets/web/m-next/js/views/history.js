@@ -5,12 +5,12 @@
 // sessions.recent still works, without paging or delete.
 import { bus, call, can, machineName, SPAWN_ANSWER_MS } from '../bus.js';
 import {
-  sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, historyRow, forgetSession,
+  sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, forgetSession,
   historyAvailable, historyNext, historySearch, archiveReady,
   isArchived, setArchived, status, titleOf, modelOf, providerOf, seed,
 } from '../store.js';
 import { esc, ic, mark, spinner, when, basename, modelName, errText } from '../util.js';
-import { notice, setHtml, ask } from '../ui.js';
+import { notice, setHtml } from '../ui.js';
 import { searchable, searchMessages, speaker, marked, matchHash, queryOf } from '../search.js';
 
 let tab = 'all';
@@ -85,29 +85,8 @@ export function mount(root, ctx, params) {
   $('[data-found]').onclick = (e) => {
     if (e.target.closest('[data-search-again]')) { found = null; update(); search(); return; }
     const b = e.target.closest('[data-hit]'), h = b && found && found.hits && found.hits[Number(b.dataset.hit)];
-    if (!h) return;
-    if (sessions.has(h.id)) ctx.go(matchHash(h, query)); else openStopped(h, b);
+    if (h) ctx.go(matchHash(h, query));
   };
-  /** A match in a session that is only in the history: resumed, once asked. */
-  async function openStopped(h, b) {
-    const words = query;
-    b.disabled = true;
-    try {
-      const r = await historyRow(h.id);
-      if (!root.isConnected) return;
-      if (!r) { notice('That session is not in the history any more.', 'warning'); return; }
-      if (!can('launch.spawn')) { notice('This session is stopped, and this phone can’t start it again. Resume it on your computer to read it.', 'warning'); return; }
-      if (await ask({ title: 'Resume to open it?', body: `“${r.title || r.name || h.title || basename(r.cwd)}” is stopped. Resuming starts its agent again on the same conversation; it waits for your message.`, confirm: 'Resume' })) {
-        await resume(r, (id) => matchHash({ ...h, id }, words));
-      }
-    } catch (e) { notice('Could not open it: ' + errText(e), 'error'); } finally { b.disabled = false; }
-  }
-  /** Start stopped session `r` again and open it at `to(id)`. */
-  async function resume(r, to) {
-    const out = await call('launch.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId }, SPAWN_ANSWER_MS);
-    await seed();
-    if (root.isConnected) ctx.go(to((out && out.sessionId) || r.sessionId));
-  }
   root.querySelector('.seg').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; update(); } };
   $('[data-more]').onclick = async (e) => {
     if (!e.target.closest('[data-load-more]') || loadingMore) return;
@@ -136,7 +115,9 @@ export function mount(root, ctx, params) {
       if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return; }
       b.disabled = true; b.textContent = 'Resuming…';
       try {
-        await resume(r, (id) => '#/s/' + encodeURIComponent(id));
+        const out = await call('launch.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId }, SPAWN_ANSWER_MS);
+        await seed();
+        if (root.isConnected) ctx.go('#/s/' + encodeURIComponent((out && out.sessionId) || r.sessionId));
       } catch (err) { notice('Could not resume: ' + errText(err), 'error'); update(); }
     }
   };
@@ -183,7 +164,9 @@ export function mount(root, ctx, params) {
         const isHidden = hidden(r.id, r.row);
         const actions = [];
         if (isHidden) actions.push(`<button class="btn sm" data-unhide="${esc(r.id)}">Unhide</button>`);
-        if (r.live) actions.push(`<button class="btn sm${running(r) ? ' primary' : ''}" data-open="${esc(r.id)}">Open</button>`);
+        // A message in the open chat resumes it. An older hub cannot say enough
+        // of one that is in no list to open it.
+        if (r.live || historyAvailable) actions.push(`<button class="btn sm${running(r) ? ' primary' : ''}" data-open="${esc(r.id)}">Open</button>`);
         else actions.push(`<button class="btn sm" data-resume="${esc(r.id)}"${can('launch.spawn') ? '' : ' disabled'}>Resume…</button>`);
         if (historyAvailable && !r.hub) {
           actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}"${running(r) ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);

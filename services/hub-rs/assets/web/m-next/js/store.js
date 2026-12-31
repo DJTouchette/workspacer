@@ -74,6 +74,7 @@ const toldDirectly = (hub) => linkedAs.has(hub) && linkFor(linkedAs.get(hub)).co
 const answers = (hub) => (machineKey(hub) || !hub ? linkFor(hub).connected : bus.connected) && !offlineHubs.has(hub);
 /** Whether `hub` may tell of session `id`; takes it over where it does. */
 function tells(id, hub) {
+  if (sessions.get(id)?.past) sessions.delete(id);
   const held = sessionHub.get(id) || '';
   if (sessions.has(id) && held !== hub && (machineKey(held) || machineKey(hub))) {
     const [near, far] = distance(hub) < distance(held) ? [hub, held] : [held, hub];
@@ -107,7 +108,8 @@ function fold(snap, whole = false) {
   // Whatever the hub last hashed for this row no longer describes what is
   // held: the next list read must send it again (see readFleet).
   rowHashes.delete(snap.sessionId);
-  const prev = sessions.get(snap.sessionId);
+  // A row read from the history says too little to be merged over.
+  const held = sessions.get(snap.sessionId), prev = held && held.past ? undefined : held;
   const next = snap.sparse && prev ? Object.assign({}, prev, snap) : snap;
   // `starting` is present only while the hub calls the row Starting; a later
   // sparse row without it must not inherit the stale flag through the merge.
@@ -231,7 +233,7 @@ export async function seed() {
     // The providers' lists ARE the visible fleet — drop what they no longer
     // show. A down peer answered nothing: its rows are tombstones to keep.
     for (const id of [...sessions.keys()]) {
-      if (seen.has(id)) continue;
+      if (seen.has(id) || (id === watching && sessions.get(id).past)) continue;
       const h = sessionHub.get(id);
       if (h && (machineKey(h) || offlineHubs.has(h))) continue;
       sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id);
@@ -239,6 +241,7 @@ export async function seed() {
     pruneConv();
     seeded = true;
     changed();
+    findPast();
   } catch { if (!upToDate()) readAgain(''); /* the hub line shows offline */ }
 }
 function reconcile() {
@@ -398,7 +401,19 @@ function applyOpen(doc, force) {
     for (const id of Object.keys(doc.ended)) if (id) ended.add(id);
   }
   keptSupported = true;
+  // Told again once it was well in between.
+  if (!doc.chatsProblem && localStorage.getItem(TOLD_CHATS)) localStorage.removeItem(TOLD_CHATS);
   return true;
+}
+const TOLD_CHATS = 'wks.mnext.chatsProblem';
+/** Why this hub cannot save chats, until it was read here once; else ''. */
+export function chatsProblem() {
+  const why = openDoc && typeof openDoc.chatsProblem === 'string' ? openDoc.chatsProblem : '';
+  return why === localStorage.getItem(TOLD_CHATS) ? '' : why;
+}
+export function chatsProblemRead() {
+  localStorage.setItem(TOLD_CHATS, chatsProblem());
+  changed();
 }
 /** The sidebar set read, started early; null where the hub has no such method
  *  or the read failed (the legacy kept set answers instead). */
@@ -1253,9 +1268,35 @@ function settleConversation() {
 }
 /** Poll the conversation of the open chat (one at a time). */
 export function watchConversation(id) {
-  if (watching && watching !== id) { const st = conv.get(watching); if (st) { clearTimeout(st.timer); st.timer = null; } }
+  if (watching && watching !== id) {
+    const st = conv.get(watching);
+    if (st) { clearTimeout(st.timer); st.timer = null; }
+    if (sessions.get(watching)?.past) sessions.delete(watching);
+  }
   watching = id || '';
-  if (id) fetchConv(id);
+  pastMissing = '';
+  if (id) { fetchConv(id); findPast(); }
+}
+/** The open chat's id, when no list and no history has it. */
+export let pastMissing = '';
+/** The open chat is of a session in no list: it stopped long since. The
+ *  history says enough of it to read it, resume it and hand it off, and it is
+ *  held (`past`) while its chat is open. */
+async function findPast() {
+  const id = watching;
+  if (!id || !seeded || sessions.has(id) || !can('sessions.history')) return;
+  let r;
+  try { r = await historyRow(id); } catch { return; /* the next list read asks again */ }
+  if (watching !== id || sessions.has(id)) return;
+  // One that runs is on its way in a list.
+  if (r && r.mode && r.mode !== 'stopped') return;
+  if (!r) pastMissing = id;
+  else {
+    sessions.set(id, { sessionId: id, past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
+      name: r.title || r.name, model: r.model, lastActivity: r.updatedAt || r.startedAt, parentSessionId: r.parentSessionId });
+    settleConversation();
+  }
+  changed(id);
 }
 /** The next poll of the open chat. `soon`: something moved (its snapshot
  *  changed), so read after the short throttle even if it is idle. */
