@@ -570,3 +570,61 @@ fn spawn_parameters_carry_only_ordinary_launch_fields() {
         assert!(model::parse_submit(&bad).is_err(), "{bad}");
     }
 }
+
+/// A custom agent is queued and started by its id, on this hub only: a peer's
+/// config lists other agents under the same names.
+#[tokio::test]
+async fn a_custom_acp_agent_is_queued_by_its_id_and_never_leaves_this_hub() {
+    let spawn = |extra: Value| {
+        let mut spawn = json!({"cwd":ABS,"prompt":"go","provider":"acp"});
+        let extra = extra.as_object().unwrap().clone();
+        spawn.as_object_mut().unwrap().extend(extra);
+        json!({"kind":"spawn","spawn":spawn})
+    };
+    let item = model::parse_submit(&spawn(json!({"acpAgent":"qwen"}))).unwrap();
+    assert_eq!(item.wire()["spawn"]["acpAgent"], "qwen");
+    let params = spawn_params(&item);
+    assert_eq!(params["provider"], "acp");
+    assert_eq!(params["acpAgent"], "qwen");
+    for bad in [
+        spawn(json!({})),
+        spawn(json!({"acpAgent":" "})),
+        spawn(json!({"acpAgent":"qwen","provider":"codex"})),
+    ] {
+        let error = model::parse_submit(&bad).unwrap_err().to_string();
+        assert!(error.contains("acpAgent"), "{error}");
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let hub = crate::Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let queue = WorkQueue::open(
+        directory.path().join("queue.json"),
+        hub.handle(),
+        Arc::new(Monitor::new(directory.path().into())),
+        Limits::Memory(Mutex::new(json!({}))),
+        Wiring {
+            host_fingerprint: "host-fp".into(),
+            execution: None,
+            engine: None,
+        },
+    )
+    .unwrap();
+    let owner = caller(true, false, "operator");
+    let mut work = spawn(json!({"acpAgent":"qwen","cwd":directory.path()}));
+    queue.submit_local(&owner, &work).unwrap();
+    let local = "only on the hub whose config lists it";
+    // Even from a peer that holds this hub's own credential.
+    let mut peer = caller(false, true, "operator");
+    peer.token_id = "host-fp".into();
+    let refused = queue.submit_local(&peer, &work).unwrap_err().to_string();
+    assert!(refused.contains(local), "{refused}");
+    work["host"] = json!("any");
+    let placed = queue.submit_routed(&owner, work.clone()).await.unwrap();
+    assert_eq!(placed["item"]["spawn"]["acpAgent"], "qwen", "{placed}");
+    assert_eq!(queue.snapshot().len(), 2);
+    work["host"] = json!("box");
+    let refused = queue.submit_routed(&owner, work).await.unwrap_err();
+    assert!(refused.to_string().contains(local), "{refused}");
+    hub.shutdown().unwrap();
+}

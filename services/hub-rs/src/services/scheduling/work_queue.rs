@@ -370,6 +370,9 @@ impl WorkQueue {
                 "spawn.fullAccess requires the server owner (or a federation peer paired with this hub's own host credential)"
             );
         }
+        if caller.federated && item.spawn.as_ref().is_some_and(SpawnSpec::is_acp) {
+            bail!("{}, not for a linked machine", model::ACP_IS_LOCAL);
+        }
         model::check_local_paths(&item)?;
         if caller.federated {
             item.source.kind = "remote".into();
@@ -990,6 +993,7 @@ fn spawn_params(item: &Item) -> Value {
     }
     for (key, value) in [
         ("provider", &spec.provider),
+        ("acpAgent", &spec.acp_agent),
         ("model", &spec.model),
         ("effort", &spec.effort),
         ("permissionMode", &spec.permission_mode),

@@ -108,6 +108,9 @@ pub struct Services {
     /// How this hub runs a paired worker's launch (host-supplied, or the
     /// spawn coordinator's); Scheduling and Topology both read it.
     pub(crate) remote_execution: Option<Arc<dyn topology::remote_dispatch::Execution>>,
+    /// The workers linked hubs dispatched here. Topology answers for them;
+    /// Fleet reports to them.
+    pub(crate) remote_receiver: Option<Arc<topology::remote_dispatch::Receiver>>,
 
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
@@ -402,6 +405,26 @@ impl Services {
             _ => None,
         };
 
+        // Topology's receiver of linked hubs' workers, which Fleet's wakes and
+        // progress notes go back through.
+        let remote_receiver = match remote_execution.clone() {
+            Some(execution) => {
+                let directory = host.config_dir.clone().ok_or_else(|| {
+                    anyhow::anyhow!("remote execution requires a config directory")
+                })?;
+                let receiver = topology::remote_dispatch::Receiver::open(
+                    directory,
+                    handle.clone(),
+                    execution,
+                )?;
+                if let Some(wakes) = &wakes {
+                    wakes.attach_returns(Arc::new(Arc::downgrade(&receiver)));
+                }
+                Some(receiver)
+            }
+            None => None,
+        };
+
         // Sessions: the shared open/seen/archive sets, terminals, the roster
         // inputs and live conversation streams.
         let view_sets = host
@@ -522,6 +545,7 @@ impl Services {
             lifecycle,
             spawn_coordinator,
             remote_execution,
+            remote_receiver,
             pull_requests,
             worktrees,
             tickets,

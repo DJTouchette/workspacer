@@ -117,6 +117,7 @@ pub fn sanitize_entry(value: &Value, session: &str) -> Value {
         json!({"label":line(&value["label"]).unwrap_or_else(||"Agent".into()),"sessionId":session});
     for key in [
         "cwd",
+        "ended",
         "lastReply",
         "note",
         "failed",
@@ -151,6 +152,25 @@ pub struct Provider {
     pub found: bool,
     pub authenticated: Option<bool>,
     pub note: String,
+}
+/// Whether this host can ask `provider`'s CLI if it is signed in
+/// ([`readiness`](super::readiness) runs `claude auth status` and
+/// `codex login status`). The other CLIs have no such question.
+pub fn asks_login(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
+}
+/// Whether a worker of `provider` may start on another machine that says this
+/// about its login. A CLI that can be asked must have confirmed it; one that
+/// cannot is given the work, and a login it lacks comes back as the worker's
+/// failure.
+pub fn login_suffices(provider: &str, authenticated: Option<bool>) -> bool {
+    authenticated.unwrap_or(!asks_login(provider))
+}
+impl Provider {
+    /// Installed, and as far as that can be known signed in.
+    pub fn takes_work(&self) -> bool {
+        self.found && login_suffices(&self.provider, self.authenticated)
+    }
 }
 /// One directory choice a host advertises (`fleet.dispatchCapabilities`
 /// cwds, `queue.targets[].cwds`). `name` and `remote` identify the same

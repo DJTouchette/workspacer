@@ -180,6 +180,9 @@ impl WorkQueue {
             Host::Any => {
                 let item = model::parse_submit(&params)?;
                 self.check_origin_authority(caller, &item)?;
+                if item.spawn.as_ref().is_some_and(|spawn| spawn.is_acp()) {
+                    return self.submit_here(caller, params).await;
+                }
                 let (targets, best) = self.place(&request_for(&item), caller).await;
                 match best {
                     Some(best) if best == "local" => self.submit_here(caller, params).await,
@@ -229,6 +232,9 @@ impl WorkQueue {
     ) -> Result<Value> {
         let item = model::parse_submit(&params)?;
         self.check_origin_authority(caller, &item)?;
+        if item.spawn.as_ref().is_some_and(|spawn| spawn.is_acp()) {
+            bail!("{}, so it was not submitted to {peer}", model::ACP_IS_LOCAL);
+        }
         let routes = self
             .routes()
             .ok_or_else(|| anyhow!("unknown federation peer {peer:?}"))?;

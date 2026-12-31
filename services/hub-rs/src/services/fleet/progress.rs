@@ -87,6 +87,14 @@ impl Progress {
         self.replacements = Some(state);
         self
     }
+    /// Send the notes of workers another hub dispatched here back to it.
+    pub(crate) fn with_returns(
+        mut self,
+        returns: Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>,
+    ) -> Self {
+        self.remote = Some(returns);
+        self
+    }
     pub async fn report(&self, params: Value, now: i64) -> Result<Value> {
         if params
             .get("needsDecision")
@@ -237,6 +245,9 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
     if let Some(state) = services.replacements.clone() {
         service = service.with_replacements(state);
     }
+    if let Some(receiver) = services.remote_receiver.clone() {
+        service = service.with_returns(receiver);
+    }
     let service = Arc::new(service);
     registrar.handler(methods::FLEET_REPORT_PROGRESS, move |_, params| {
         let service = service.clone();
@@ -254,14 +265,14 @@ mod remote_tests {
     use crate::services::topology::remote_dispatch::{Kind, return_channel::TestReturns};
     #[tokio::test]
     async fn remote_progress_uses_verified_worker_mapping_and_retains_budget() {
-        let mut service = Progress::new(
+        let service = Progress::new(
             Arc::new(|id| {
                 (id=="worker").then(||json!({"sessionId":"worker","parentSessionId":"foreign-parent","cwd":"/execution/repo"}))
             }),
             Arc::new(|_, _| panic!("remote progress must never reach local sender")),
         );
         let returns = TestReturns::new();
-        service.remote = Some(returns.clone());
+        let service = service.with_returns(returns.clone());
         let result = service
             .report(
                 json!({"callerSessionId":"worker","note":"phase done"}),

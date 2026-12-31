@@ -40,6 +40,9 @@ pub struct Source {
 pub struct SpawnSpec {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
+    /// Which of this hub's configured agents an `acp` item starts, by id.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub acp_agent: String,
     pub cwd: String,
     pub prompt: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -63,6 +66,16 @@ pub struct SpawnSpec {
     /// refuses the submission (`known_keys`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
+}
+
+/// Why an ACP item stays on the hub it was submitted to: the same rule
+/// `SpawnCoordinator::spawn_remote` holds a dispatched worker to.
+pub const ACP_IS_LOCAL: &str = "a custom (ACP) agent runs only on the hub whose config lists it";
+
+impl SpawnSpec {
+    pub fn is_acp(&self) -> bool {
+        self.provider == "acp"
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -234,6 +247,7 @@ const SUBMIT_FIELDS: &[&str] = &[
 ];
 const SPAWN_FIELDS: &[&str] = &[
     "provider",
+    "acpAgent",
     "cwd",
     "prompt",
     "model",
@@ -341,6 +355,7 @@ pub fn parse_submit(params: &Value) -> Result<Item> {
             known_keys(spawn, "spawn", SPAWN_FIELDS)?;
             let spec = SpawnSpec {
                 provider: text(spawn, "provider", "spawn")?.trim().into(),
+                acp_agent: text(spawn, "acpAgent", "spawn")?.trim().into(),
                 cwd: text(spawn, "cwd", "spawn")?.trim().into(),
                 prompt: text(spawn, "prompt", "spawn")?,
                 model: text(spawn, "model", "spawn")?.trim().into(),
@@ -362,6 +377,13 @@ pub fn parse_submit(params: &Value) -> Result<Item> {
                 bail!("spawn.cwd must be an absolute path");
             }
             crate::services::launch::codex_access::named(&spec.provider, &spec.permission_mode)?;
+            match (spec.is_acp(), spec.acp_agent.is_empty()) {
+                (true, true) => {
+                    bail!("an acp spawn needs spawn.acpAgent: the id of an agent under acp.agents")
+                }
+                (false, false) => bail!("spawn.acpAgent only applies to provider acp"),
+                _ => {}
+            }
             if label.is_empty() {
                 label = first_line(&spec.prompt, 80);
             }

@@ -352,7 +352,9 @@ unknown or empty ids and relative commands are refused, and `acpAgent` with any
 other provider is refused. Profiles do not apply to ACP launches. The plan
 records `settings.acpAgent` and `settings.acpAgentName`; a resume refills
 `acpAgent` from the launch record (`agent_spawn.rs`). A peer cannot launch one
-(`spawn_remote` refuses `acp`), and the native app refuses to queue one.
+(`spawn_remote` refuses `acp`, and `Origin` says so before it asks the peer), and
+the native app refuses to queue one. Jobs and `queue.submit` carry `acpAgent`;
+such an item stays on the hub it was submitted to (`model::ACP_IS_LOCAL`).
 `launch.models` takes `acpAgent`; `launch.providers` adds one row per agent
 after the built-ins (`check_all` itself is unchanged, so remote readiness still
 sees only built-ins). The native form (`apps/native/src/shell/acp_agents.rs`)

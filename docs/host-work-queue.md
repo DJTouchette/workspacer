@@ -152,7 +152,7 @@ still has it is read without complaint and the value ignored, and
   "priority": 0,
   "state": "queued" | "running" | "done" | "failed" | "cancelled" | "unknown",
   "source": { "kind": "job" | "prompt" | "agent" | "remote", "jobId": "...", "origin": "peer-name-or-empty" },
-  "spawn": { "provider": "claude", "cwd": "/abs/path", "prompt": "...", "model": "...", "effort": "...", "permissionMode": "...", "contextWindow": 1000000, "fullAccess": false, "worktree": false },
+  "spawn": { "provider": "claude", "acpAgent": "set for provider acp only", "cwd": "/abs/path", "prompt": "...", "model": "...", "effort": "...", "permissionMode": "...", "contextWindow": 1000000, "fullAccess": false, "worktree": false },
   "shell": { "command": "make test", "cwd": "/abs/path", "timeoutSec": 3600 },
   "enqueuedAt": 0, "startedAt": 0, "finishedAt": 0, "updatedAt": 0,
   "sessionId": "set once a spawn item started",
@@ -179,7 +179,9 @@ its own in a new worktree, made on the machine that runs the item when its turn
 comes. It is sent as `worktree` with `requireWorktree`: an item that cannot get
 one fails with the reason, and never runs in the project folder instead. A hub
 that does not know a `spawn` field refuses the submission, so an older peer never
-ignores it.
+ignores it. An `acp` item names one of the hub's own configured agents in
+`acpAgent`. It runs only on the hub it was submitted to: a peer neither sends
+nor accepts one, and `host: "any"` keeps it here.
 
 Ordering is by higher `priority` first, then FIFO by `enqueuedAt`. A head item
 that cannot start for a reason of its own kind does not block the other kind.

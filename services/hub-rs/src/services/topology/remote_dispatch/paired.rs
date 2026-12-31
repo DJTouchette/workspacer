@@ -266,10 +266,8 @@ impl Paired {
         anyhow::ensure!(
             caps.providers
                 .iter()
-                .any(|provider| provider.provider == params["provider"]
-                    && provider.found
-                    && provider.authenticated == Some(true)),
-            "selected provider is not authenticated on the peer"
+                .any(|provider| provider.provider == params["provider"] && provider.takes_work()),
+            "selected provider is not installed or not signed in on the peer"
         );
         anyhow::ensure!(
             text(&params, "worktreeBase").is_empty(),
@@ -480,10 +478,29 @@ pub(crate) fn result_entry(
     update: &super::Update,
     workflow: &WorkflowRuntime,
 ) -> Result<Value> {
-    let Some(session) = &record.local_session_id else {
-        return Ok(update.entry.clone());
-    };
     let mut entry = update.entry.clone();
+    let Some(session) = &record.local_session_id else {
+        // A worker on a linked machine, with no task attempt here. Its result
+        // is read here, by the schema this hub's agent asked for.
+        for key in ["result", "resultError"] {
+            entry.as_object_mut().unwrap().remove(key);
+        }
+        if update.terminal
+            && entry.get("escalation").is_none()
+            && let Some(schema) = &record.result_schema
+        {
+            let reply = entry["fullReply"].as_str().or(entry["lastReply"].as_str());
+            let result =
+                crate::services::fleet::worker_results::read_result(reply.unwrap_or(""), schema);
+            if let Some(value) = result.json {
+                entry["result"] = value.into();
+            }
+            if let Some(error) = result.error {
+                entry["resultError"] = error.into();
+            }
+        }
+        return Ok(entry);
+    };
     entry["sessionId"] = session.clone().into();
     if update.terminal {
         for key in ["escalation", "escalationError", "result", "resultError"] {
