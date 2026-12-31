@@ -165,9 +165,10 @@ pub fn settled(db: &Connection) -> Result<bool> {
         "session_model_usage",
         "analytics_sources",
         "forgotten_sessions",
+        "counted_sources",
         "copied_sessions",
     ];
-    if !wanted.into_iter().all(has) || RETIRED_INDEXES.into_iter().any(has) {
+    if !wanted.into_iter().all(has) || has_retired(db)? {
         return Ok(false);
     }
     for (table, column) in [
@@ -182,14 +183,32 @@ pub fn settled(db: &Connection) -> Result<bool> {
     let uncounted = "SELECT 1 FROM session_model_usage WHERE cost_usd>0 AND unpriced_tokens IS NULL UNION ALL SELECT 1 FROM session_history WHERE cost_usd>0 AND unpriced_tokens IS NULL LIMIT 1";
     Ok(query(db, uncounted, vec![])?.is_empty())
 }
-/// Create what is missing, and drop what an older version left.
+/// Whether an older version of this hub used the store last.
+pub fn has_retired(db: &Connection) -> Result<bool> {
+    let indexes = query(
+        db,
+        "SELECT name FROM sqlite_master WHERE type='index'",
+        vec![],
+    )?;
+    Ok(indexes
+        .iter()
+        .any(|row| RETIRED_INDEXES.contains(&text(&row["name"]))))
+}
+/// Rewrite the file without what older versions deleted from it (they left
+/// the text readable), and only then drop their indexes: those say that this
+/// is still to do.
+pub fn clean(db: &Connection) -> Result<()> {
+    db.execute_batch("VACUUM")?;
+    for index in RETIRED_INDEXES {
+        db.execute_batch(&format!("DROP INDEX IF EXISTS {index};"))?;
+    }
+    Ok(())
+}
+/// Create what is missing.
 pub fn prepare(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))?;
     if !has_column(db, "session_history", "provider")? {
         db.execute_batch("ALTER TABLE session_history ADD COLUMN provider TEXT DEFAULT '';")?;
-    }
-    for index in RETIRED_INDEXES {
-        db.execute_batch(&format!("DROP INDEX IF EXISTS {index};"))?;
     }
     Ok(())
 }
@@ -241,6 +260,15 @@ pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()
                 [model],
             )?;
         }
+    }
+    // The cost of all the others is right, which settles them.
+    for table in ["session_history", "session_model_usage"] {
+        db.execute(
+            &format!(
+                "UPDATE {table} SET unpriced_tokens=0 WHERE cost_usd>0 AND unpriced_tokens IS NULL"
+            ),
+            [],
+        )?;
     }
     Ok(())
 }

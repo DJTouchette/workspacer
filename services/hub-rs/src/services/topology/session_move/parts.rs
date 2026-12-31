@@ -672,6 +672,7 @@ impl Parts {
                 let row = self.store.source.change(|rows| {
                     let row = rows.get_mut(&row.id).context(GONE)?;
                     row.released = Some(released.clone());
+                    row.packed = None;
                     let row = row.clone();
                     keep_newest(rows, |r| r.released.is_some(), |r| r.at);
                     Ok(row)
@@ -1060,6 +1061,48 @@ impl Parts {
         })?;
         self.store.remove_data("target", &row.id)?;
         Ok(Discarded { begun: None, kept })
+    }
+
+    /// Session `id` here was deleted from History: its finished moves keep
+    /// the ids, so that a call that is repeated still gets its answer.
+    /// Whether anything else was there.
+    pub fn forget(&self, id: &str) -> Result<bool> {
+        let source =
+            |row: &Source| row.session_id == id && row.released.is_some() && row.packed.is_some();
+        let sources = self.store.source.list().iter().any(source);
+        if sources {
+            self.store.source.change(|rows| {
+                let rows = rows.values_mut().filter(|row| source(row));
+                rows.for_each(|row| row.packed = None);
+                Ok(())
+            })?;
+        }
+        let target = |row: &Target| {
+            row.started
+                && row.session_id.as_deref() == Some(id)
+                && !row.project.as_os_str().is_empty()
+        };
+        let mut targets = self.store.target.list();
+        targets.retain(target);
+        for row in &targets {
+            // What it was told first is kept while it may not have got it.
+            self.store.remove_data("target", &row.id)?;
+        }
+        if !targets.is_empty() {
+            self.store.target.change(|rows| {
+                for row in rows.values_mut().filter(|row| target(row)) {
+                    row.project = PathBuf::new();
+                    if let Some(arrived) = &mut row.arrived {
+                        (arrived.worktree, arrived.folder) = Default::default();
+                        arrived.branch.clear();
+                        (arrived.setup, arrived.traces) = (None, None);
+                    }
+                    row.untold = false;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(sources || !targets.is_empty())
     }
 
     // Expiry.

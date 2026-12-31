@@ -912,6 +912,36 @@ impl SpawnCoordinator {
             )
         }
     }
+    /// Refuse to resume a session that was deleted from History. One that ran
+    /// in a terminal since is a session again. An id that neither this hub nor
+    /// the engine ever saw may be a conversation of the provider's own, but
+    /// only a caller that names its folder knows that.
+    async fn assert_not_deleted(
+        &self,
+        params: &Value,
+        previous: Option<&crate::services::launch::agent_lifecycle::LaunchRecord>,
+    ) -> Result<()> {
+        let id = text(params, "resumeSessionId");
+        let asked = match previous {
+            Some(record) => record.forgotten(),
+            None => !id.is_empty() && text(params, "cwd").trim().is_empty(),
+        };
+        if !asked || !plain_id(id) {
+            return Ok(());
+        }
+        match (self.lifecycle.engine_lost(id).await, previous) {
+            (Ok(false), _) => Ok(()),
+            (Ok(true), Some(_)) => {
+                bail!("This session was deleted from History and cannot be resumed.")
+            }
+            (Ok(true), None) => bail!(
+                "Workspacer does not know this session: it was deleted from History, or the folder it ran in (cwd) must be named."
+            ),
+            (Err(error), Some(_)) => Err(error.context("the session could not be looked up")),
+            // Nothing says that it was deleted.
+            (Err(_), None) => Ok(()),
+        }
+    }
     async fn spawn_owned(
         &self,
         mut params: Value,
@@ -942,6 +972,7 @@ impl SpawnCoordinator {
         // A wire `lookout` key is no spawn key and reaches nothing: the role
         // rides out of band, and a resume keeps it.
         let previous = self.lifecycle.record(text(&params, "resumeSessionId"));
+        self.assert_not_deleted(&params, previous.as_ref()).await?;
         let lookout = lookout
             || previous
                 .as_ref()

@@ -598,12 +598,38 @@ async fn deleting_a_linked_session_clears_this_hubs_marks_for_it() {
     let near = Hub::start(options).unwrap();
     near.ready().await.unwrap();
     let owner = Client::connect(&near.handle()).await.unwrap();
-    for id in ["hub:studio/gone", "hub:studio/live", "gone"] {
+    for id in ["hub:studio/gone", "hub:studio/live"] {
         for method in ["sessionRead.mark", "sessionTriage.pin"] {
             let marked = owner.call(method, json!({"sessionId": id})).await;
             marked.unwrap_or_else(|error| panic!("{method} {id}: {error}"));
         }
     }
+    // Its rows reach this hub's sidebar under their own id.
+    let listed = async |id: &str| {
+        let open = owner.call("sessionOpen.get", json!({})).await.unwrap();
+        let unseen = owner.call("sessionSeen.get", json!({})).await.unwrap();
+        (
+            open["open"].get(id).is_some(),
+            unseen["unseen"].get(id).is_some(),
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while listed("gone").await != (true, true) || listed("live").await != (true, true) {
+            for (id, mode) in [
+                ("gone", "responding"),
+                ("live", "responding"),
+                ("gone", "input"),
+                ("live", "input"),
+            ] {
+                let row = json!({"sessionId": id, "session_id": id, "mode": mode});
+                let event = Event::new("sessions.snapshot", "fixture", row);
+                far.handle().publish_wait(event).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
     let forget = async |id: &str| {
         let params = json!({"sessionId": id});
         owner.call("hub:studio/sessions.forget", params).await
@@ -618,14 +644,15 @@ async fn deleting_a_linked_session_clears_this_hubs_marks_for_it() {
     assert!(forget("live").await.is_err());
     let pinned = owner.call("sessionTriage.get", json!({})).await.unwrap();
     let pinned: Vec<&String> = pinned["pinned"].as_object().unwrap().keys().collect();
-    assert_eq!(pinned, ["gone", "hub:studio/live"]);
+    assert_eq!(pinned, ["hub:studio/live"]);
     let read = async |id: &str| {
         let mark = owner.call("sessionRead.get", json!({"sessionId": id}));
         mark.await.unwrap()["at"].clone()
     };
     assert!(read("hub:studio/gone").await.is_null());
     assert!(read("hub:studio/live").await.is_number());
-    assert!(read("gone").await.is_number());
+    assert_eq!(listed("gone").await, (false, false));
+    assert_eq!(listed("live").await, (true, true));
     owner.close();
     near.shutdown().unwrap();
     far.shutdown().unwrap();

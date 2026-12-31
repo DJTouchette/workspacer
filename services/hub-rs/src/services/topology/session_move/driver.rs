@@ -113,6 +113,10 @@ pub(super) struct Move {
     pub notes: Vec<String>,
     pub at: i64,
     pub updated_at: i64,
+    /// A session of it was deleted from History meanwhile: this goes when the
+    /// move is over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// Why a step did not come to its end.
@@ -656,6 +660,7 @@ impl Driver {
             notes: checked.notes,
             at: now(),
             updated_at: now(),
+            deleted: false,
         };
         let id = row.move_id.clone();
         let mut running = lock(&self.running);
@@ -775,10 +780,41 @@ impl Driver {
             let row = rows.get_mut(id).context("There is no such move.")?;
             change(row);
             row.updated_at = now();
-            Ok(row.clone())
+            let row = row.clone();
+            if row.deleted && row.state.over() {
+                rows.remove(id);
+            }
+            Ok(row)
         })?;
         self.tell();
         Ok(row)
+    }
+
+    /// Session `id` on `hub` (empty for this one) was deleted from History:
+    /// drop the moves it was part of, which name it. One that is not over
+    /// keeps what it needs until it is. Whether there was any.
+    pub fn forget(&self, hub: &str, id: &str) -> Result<bool> {
+        let part = |row: &Move| {
+            row.from == hub && row.session_id == id
+                || row.to == hub && row.new_session_id.as_deref() == Some(id)
+        };
+        if !self
+            .moves
+            .list()
+            .iter()
+            .any(|row| part(row) && !row.deleted)
+        {
+            return Ok(false);
+        }
+        self.moves.change(|rows| {
+            rows.retain(|_, row| !(part(row) && row.state.over()));
+            for row in rows.values_mut().filter(|row| part(row)) {
+                row.deleted = true;
+            }
+            Ok(())
+        })?;
+        self.tell();
+        Ok(true)
     }
 
     /// The event says nothing: it reaches linked hubs, and they need not know.

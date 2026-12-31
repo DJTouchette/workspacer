@@ -244,14 +244,17 @@ fn forgetting_a_root_drops_its_lineage() {
     assert!(lookout.pending.lock().unwrap().is_empty());
 }
 
-#[test]
-fn a_deleted_session_is_in_no_event() {
-    let lookout = recorded();
+#[tokio::test]
+async fn a_deleted_session_is_in_no_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookout = Lookout::open(Some(dir.path().into()), None, None, None, None);
     finish(&lookout, "child", "root", "Secret worker");
     finish(&lookout, "other", "root", "Other worker");
-    assert!(lookout.delete("child"));
-    assert!(!lookout.delete("child"));
-    let events = lookout.state.lock().unwrap().events.to_value().to_string();
+    lookout.flush();
+    assert!(lookout.delete("child").unwrap());
+    assert!(!lookout.delete("child").unwrap());
+    // On disk already: the delete is not done before.
+    let events = std::fs::read_to_string(dir.path().join(EVENTS_FILE)).unwrap();
     assert!(events.contains("Other worker") && !events.contains("Secret worker"));
 }
 

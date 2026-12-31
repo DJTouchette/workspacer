@@ -613,6 +613,21 @@ async fn run(root: PathBuf) {
             json!({"sessionId": copy}),
             "no launch record",
         ),
+        (
+            "launch.spawn",
+            json!({"resumeSessionId": copy, "message": "go on"}),
+            "was deleted from History",
+        ),
+        (
+            "launch.spawn",
+            json!({"resumeSessionId": copy, "cwd": project, "provider": "claude", "message": "go on"}),
+            "was deleted from History",
+        ),
+        (
+            "launch.spawn",
+            json!({"resumeSessionId": uuid::Uuid::new_v4().to_string(), "provider": "claude"}),
+            "does not know this session",
+        ),
     ] {
         let refused = fixture.client.call(method, params).await.unwrap_err();
         assert!(refused.to_string().contains(why), "{method}: {refused}");

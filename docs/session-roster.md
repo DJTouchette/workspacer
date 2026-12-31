@@ -227,19 +227,32 @@ seen, including hidden (archived) ones, which are labelled as such.
   file is missing, claudemon restores the copy to the original path. History
   conversation reads fall back to the copy. Copies are deleted only by an
   explicit delete from History.
-- **Delete from History**: `sessions.forget {sessionId}` → claudemon
-  `POST /sessions/{id}/forget` (409 for a live session, and then nothing is
-  touched). It removes the row, events and transcript copy, then what the hub
-  keeps: the sidebar, archive, triage and reading marks, queued and sent
-  messages, attached tickets and links. In the analytics its rows move to a
-  random id without name, folder or branch, so past totals keep the cost; the
-  session's own id is remembered there and never counted again. Its launch
-  record is stripped to a mark that the id was used. Each context registers
-  its part (`sessions/forget.rs`). Every part runs even when one fails; the
-  call then says so, and deleting again finishes it though claudemon no longer
-  knows the session. Deleting a linked machine's session also clears this
-  hub's own marks for it. It is the only way anything leaves History. Clients
-  ask for confirmation first.
+- **Delete from History**: `sessions.forget {sessionId}` first counts once more
+  what the session used (the analytics pass may be a minute behind; when that
+  fails, nothing is deleted), notes the delete in `session-deletes.json`, and
+  asks claudemon: `POST /sessions/{id}/forget`, 409 for a live session, and
+  then nothing is touched. claudemon removes the row, events, transcript copy
+  and its handoff briefs. Then the hub clears what it keeps: the sidebar,
+  archive, triage and reading marks, queued and sent messages, attached tickets
+  and links, the handoff briefs written here (one an agent wrote for an older
+  version does not say whose it is, and stays), and the records of finished
+  moves. In the analytics its rows move to a random id without name, folder or
+  branch, so past totals keep the cost. Its launch record is stripped to a mark
+  that the id was used: it cannot be resumed, forked or started again from
+  here. Each context registers its part (`sessions/forget.rs`). Every part runs
+  even when one fails; the call then says what is left. The hub finishes noted
+  deletes by itself, at its next start and every half minute, unless the
+  session was started again meanwhile. Deleting a linked machine's session also
+  clears this hub's own marks for it. It is the only way anything leaves
+  History. Clients ask for confirmation first.
+- **A deleted session that runs again** (in a terminal, or under an older hub
+  after a rollback) is a new row: the analytics remembers its id and when it
+  was deleted, and only what it uses after that counts. The same goes for the
+  next copy of an outside conversation whose earlier copy was deleted. Claude's
+  transcript says when what was used. Of the other providers only running
+  totals are known, so the first totals such a session reports are taken as
+  what was used before, and its first turn may be missing from the totals. What
+  one of them used under an older hub is not counted.
 
 ### 6. "Too many sessions": hub-owned cleanup prompt
 

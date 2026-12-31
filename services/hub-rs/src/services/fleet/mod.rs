@@ -95,7 +95,7 @@ fn forgotten_with(services: &Services) {
     }
     if let Some(lookout) = &services.lookout {
         forgetters.add_blocking("the assistant's log of it", lookout, |lookout, id| {
-            Ok(lookout.delete(id))
+            lookout.delete(id)
         });
     }
 }

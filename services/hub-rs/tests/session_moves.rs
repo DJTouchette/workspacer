@@ -464,7 +464,11 @@ impl World {
         }
     }
     async fn start_there(&mut self) {
-        let mut options = self.there.options();
+        // Its engine's answer to a delete, for the tests that have none.
+        let mut options = self
+            .there
+            .options()
+            .handler("sessions.forget", |_, _| async { Ok(json!({"ok": true})) });
         options.listen = Some("127.0.0.1:0".parse().unwrap());
         options.token = "owner-of-there".into();
         let hub = Hub::start(options).unwrap();
@@ -667,6 +671,37 @@ async fn work_is_brought_here_from_a_linked_hub() {
     assert!(everything(&world.there.project) == before);
 }
 
+/// Its session is deleted from History while the move goes on, and another
+/// after it was over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_of_a_deleted_session_is_forgotten_once_it_is_over() {
+    let world = World::new().await;
+    world.session(&world.there);
+    let forget = async || {
+        let id = json!({"sessionId": SESSION});
+        world.call("hub:box/sessions.forget", id).await.unwrap();
+    };
+    world.here.fake.hold.send_replace("start");
+    let id = world.begin(json!({"from": "box"})).await;
+    world.here.fake.wait_at("start").await;
+    forget().await;
+    assert_eq!(world.row(&id).await["title"], "Fix the thing");
+    world.here.fake.hold.send_replace("");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !world.here.journal("moves").is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("nothing names it once it is over");
+    assert_eq!(world.here.fake.launches().len(), 1);
+
+    let id = world.begin(json!({"from": "box"})).await;
+    world.settles(&id, "done").await;
+    forget().await;
+    assert!(world.here.journal("moves").is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bringing_work_here_needs_no_right_to_run_work_there() {
     let world = World::with(Scope::Operator, false).await;
@@ -853,7 +888,13 @@ async fn what_nobody_continues_is_removed_after_seven_days() {
     world.start_here().await;
     let row = world.settles_again(&id, "cancelled").await;
     assert!(row["why"].as_str().unwrap().contains("for 7 days"));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The other hub cleans up by itself after its start.
+    for _ in 0..400 {
+        if world.there.data("target").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     world.here.assert_clean();
     world.there.assert_clean();
 }
@@ -1993,5 +2034,36 @@ async fn real_sessions() {
         json!(world.there.project),
         "{checked:#}"
     );
+
+    // Both are deleted there: what is left of the moves are ids and digests.
+    let folders = ["project", "trees"].map(|name| world.there.home.join(name));
+    let texts = ["Real", "Fix the thing", "wks/"].map(str::to_owned);
+    let named = |side: &Side, part: &str| {
+        let rows = json!(side.journal(part)).to_string();
+        let folders = folders.iter().map(|folder| folder.display().to_string());
+        let words = texts.iter().cloned().chain(folders);
+        words
+            .filter(|word| rows.contains(word.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert!(!named(&world.here, "moves").is_empty() && !named(&world.there, "target").is_empty());
+    for session in [old, new] {
+        let id = json!({"sessionId": session});
+        owner.call("sessions.close", id.clone()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Err(error) = world.call("hub:box/sessions.forget", id.clone()).await {
+                assert!(error.to_string().contains("still running"), "{error}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(named(&world.there, "source"), Vec::<String>::new());
+    assert_eq!(named(&world.there, "target"), Vec::<String>::new());
+    assert!(world.here.journal("moves").is_empty());
+    // Asked again, as after a lost answer, it still says what it started.
+    let target = &world.there.journal("target")[0];
+    assert_eq!(target["sessionId"], new);
     drop(there);
 }

@@ -56,6 +56,16 @@ const USAGE: [(&str, &str); 4] = [
     ("costUSD", "cost_usd"),
     ("unpricedTokens", "unpriced_tokens"),
 ];
+/// What an observation is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A client asks: fold whatever changed.
+    Query,
+    /// The watcher's periodic pass, which leaves out what it read just now.
+    Background,
+    /// The session is deleted next: nothing may be left for a later pass.
+    Last,
+}
 pub struct Analytics {
     db: Mutex<Connection>,
     pricing: Arc<Pricing>,
@@ -86,7 +96,17 @@ impl Analytics {
             store::prepare(&tx)?;
             let rates = pricing.overrides();
             store::add_unpriced(&tx, |model| Pricing::prices(&rates, model))?;
+            if store::has_retired(&tx)? {
+                forget::after_an_older_hub(&tx)?;
+            }
             tx.commit()?;
+            if store::has_retired(&db)? {
+                match store::clean(&db) {
+                    Ok(()) => forget::empty_log(&db),
+                    // The store works without; the next start tries again.
+                    Err(error) => eprintln!("Analytics store could not be compacted: {error:#}"),
+                }
+            }
         }
         Ok(Self {
             db: Mutex::new(db),
@@ -113,7 +133,7 @@ impl Analytics {
         roots: &[PathBuf],
         now_ms: i64,
     ) -> Result<Value> {
-        self.observe(method, params, snapshots, roots, now_ms, false)
+        self.observe(method, params, snapshots, roots, now_ms, Reading::Query)
     }
     /// The watcher's periodic pass: as [`observe_and_read`](Self::observe_and_read),
     /// but a live transcript is re-folded at most every [`REFOLD_EVERY`] and a
@@ -126,7 +146,22 @@ impl Analytics {
         roots: &[PathBuf],
         now_ms: i64,
     ) -> Result<Value> {
-        self.observe(method, params, snapshots, roots, now_ms, true)
+        self.observe(
+            method,
+            params,
+            snapshots,
+            roots,
+            now_ms,
+            Reading::Background,
+        )
+    }
+    /// Record a stopped session for the last time, before it is deleted.
+    /// Fails when what it used cannot be read now but may be later.
+    pub fn count_last(&self, snapshot: &Value, roots: &[PathBuf], now_ms: i64) -> Result<()> {
+        let snapshots = std::slice::from_ref(snapshot);
+        let (method, params) = ("analytics.recent", json!({"limit": 1}));
+        self.observe(method, &params, snapshots, roots, now_ms, Reading::Last)
+            .map(drop)
     }
     /// Log why a session's transcripts are left out, once per reason.
     fn note_unread(&self, id: &str, error: &anyhow::Error) {
@@ -144,8 +179,9 @@ impl Analytics {
         snapshots: &[Value],
         roots: &[PathBuf],
         now_ms: i64,
-        background: bool,
+        reading: Reading,
     ) -> Result<Value> {
+        let background = reading == Reading::Background;
         let mut db = self.db.lock().unwrap();
         // Listing every project's transcripts is only needed for a session
         // whose snapshot does not name its own.
@@ -170,11 +206,6 @@ impl Analytics {
             {
                 continue;
             }
-            // Asked under the write lock: a pass that read the session's row
-            // before it was deleted must not bring it back.
-            if forget::is_forgotten(&tx, id)? {
-                continue;
-            }
             let prior = store::query(
                 &tx,
                 "SELECT * FROM session_history WHERE session_id=?",
@@ -186,12 +217,15 @@ impl Analytics {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("claude");
-            let counted_until = forget::counted_until(&tx, id, &row["copiedFrom"], &prior)?;
-            if counted_until > 0 && provider != "claude" {
-                // Only its running totals are known, and they hold what the
-                // deleted copy used too.
+            let updated = iso(row
+                .get("updated_at")
+                .or_else(|| row.get("lastActivity"))
+                .unwrap_or(&Value::Null));
+            // Asked under the write lock, for a pass read its rows before.
+            if prior.is_null() && forget::is_gone(&tx, id, &updated)? {
                 continue;
             }
+            let counted_until = forget::counted_until(&tx, id, &row["copiedFrom"], &prior)?;
             let sl = row
                 .get("statusLine")
                 .or_else(|| row.get("status_line"))
@@ -224,10 +258,6 @@ impl Analytics {
             } else {
                 started
             };
-            let updated = iso(row
-                .get("updated_at")
-                .or_else(|| row.get("lastActivity"))
-                .unwrap_or(&Value::Null));
             let end = if stopped {
                 if updated.is_empty() {
                     text(&prior["ended_at"]).to_string()
@@ -266,8 +296,24 @@ impl Analytics {
     "inputTokens":n(&[&usage["totalInputTokens"],&sl["totalInputTokens"],&sl["total_input_tokens"],&prior["input_tokens"]]),"outputTokens":n(&[&usage["totalOutputTokens"],&sl["totalOutputTokens"],&sl["total_output_tokens"],&prior["output_tokens"]]),
     "costUSD":if provider=="claude"{n(&[&prior["cost_usd"],&usage["costUSD"],&usage["cost_usd"],&sl["costUSD"],&sl["cost_usd"]])}else{n(&[&sl["costUSD"],&sl["cost_usd"],&prior["cost_usd"]])},
     "peakContext":n(&[&row["peakContext"],&usage["contextTokens"],&usage["context_tokens"]]).max(n(&[&prior["peak_context"]])),"toolCalls":n(&[&row["totalToolCalls"],&row["tool_calls"],&prior["tool_calls"]]),"messageCount":n(&[&row["messageCount"],&prior["message_count"]]),"subagentCount":subagents,"workflowRuns":if workflows.is_empty(){n(&[&prior["workflow_runs"]])}else{workflows.len() as f64},"workflowFailed":workflows.iter().filter(|w|w["status"]=="failed").count(),"status":if stopped{"ended"}else{"active"},"updatedAt":iso(&now_ms.into())});
+            if counted_until > 0 && provider != "claude" {
+                let reported = [
+                    n(&[
+                        &usage["totalInputTokens"],
+                        &sl["totalInputTokens"],
+                        &sl["total_input_tokens"],
+                    ]),
+                    n(&[
+                        &usage["totalOutputTokens"],
+                        &sl["totalOutputTokens"],
+                        &sl["total_output_tokens"],
+                    ]),
+                    n(&[&sl["costUSD"], &sl["cost_usd"]]),
+                ];
+                forget::leave_out_baseline(&tx, id, &prior, reported, &mut record)?;
+            }
             record["unpricedTokens"] = unpriced(&prior, &record, sl).into();
-            if counted_until > 0 {
+            if counted_until > 0 && provider == "claude" {
                 // Only its transcript says which usage is its own.
                 for (to, from) in USAGE {
                     record[to] = n(&[&prior[from]]).into();
@@ -352,6 +398,9 @@ impl Analytics {
                         let deleted = error
                             .downcast_ref::<std::io::Error>()
                             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                        if reading == Reading::Last && !deleted && error.is::<std::io::Error>() {
+                            return Err(error.context("its transcript cannot be read"));
+                        }
                         if !deleted {
                             self.note_unread(id, &error);
                         }

@@ -132,16 +132,7 @@ impl Watcher {
             .as_array()
             .context("analytics session source returned invalid rows")?
             .iter()
-            .map(|row| {
-                let row = crate::services::sessions::snapshots::compat(row.clone());
-                let mut row = self.enrichers.apply(row);
-                let id = crate::services::sessions::row::SessionRow::new(&row).id_str();
-                let from = self.lifecycle.as_ref().and_then(|l| l.copied_from(id));
-                if let Some((source, at)) = from {
-                    row["copiedFrom"] = json!({"sessionId": source, "at": at});
-                }
-                row
-            })
+            .map(|row| self.row(row.clone()))
             .collect::<Vec<_>>();
         sessions.store(rows.len(), std::sync::atomic::Ordering::Relaxed);
         let watcher = self.clone();
@@ -158,6 +149,30 @@ impl Watcher {
             }
         })
         .await?
+    }
+    /// An engine row with what this hub knows of the session.
+    fn row(&self, row: Value) -> Value {
+        let row = crate::services::sessions::snapshots::compat(row);
+        let mut row = self.enrichers.apply(row);
+        let id = crate::services::sessions::row::SessionRow::new(&row).id_str();
+        let from = self.lifecycle.as_ref().and_then(|l| l.copied_from(id));
+        if let Some((source, at)) = from {
+            row["copiedFrom"] = json!({"sessionId": source, "at": at});
+        }
+        row
+    }
+    /// Count what a stopped session used up to its end, before it is deleted
+    /// from History: a pass may be a minute behind. `row` is the engine's.
+    pub(crate) async fn count_last(self: &Arc<Self>, row: Value) -> Result<()> {
+        // No pass reads a session the engine only has in its History any
+        // more: the last one that did counted it.
+        if row["history"] == true {
+            return Ok(());
+        }
+        let (watcher, row) = (self.clone(), self.row(row));
+        let now = chrono::Utc::now().timestamp_millis();
+        tokio::task::spawn_blocking(move || watcher.service.count_last(&row, &watcher.roots(), now))
+            .await?
     }
     /// Own and join this task. Query work is allowed to finish before stop returns;
     /// no detached blocking transcript fold can outlive the backend owner.

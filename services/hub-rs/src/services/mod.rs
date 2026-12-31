@@ -129,6 +129,9 @@ pub struct Services {
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
     /// What each context drops when a session is deleted from History.
     pub(crate) forgetters: sessions::forget::Forgetters,
+    /// What each drops of a linked machine's session (`hub:<name>/<id>`) when
+    /// that is deleted there.
+    pub(crate) linked_forgetters: sessions::forget::Forgetters,
 
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
@@ -531,6 +534,7 @@ impl Services {
             roster,
             live_streams,
             forgetters: Default::default(),
+            linked_forgetters: Default::default(),
             browsers,
             boards,
             work_queue,
@@ -547,16 +551,6 @@ impl Services {
     /// metadata: who owns a dispatch record, whom a wake reaches.
     pub(crate) fn local_lookup(&self) -> sessions::snapshots::RowLookup {
         sessions::snapshots::local_lookup(self.session_snapshots.clone(), self.enrichers.clone())
-    }
-
-    /// What this hub keeps of a linked machine's session, for when that is
-    /// deleted there.
-    pub(crate) fn linked_marks(&self) -> sessions::forget::Forgetters {
-        let marks = sessions::forget::Forgetters::default();
-        if let Some(sets) = &self.view_sets {
-            sets.forgotten_with(&marks);
-        }
-        marks
     }
 
     /// The shared open set, with a data directory.

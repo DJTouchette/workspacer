@@ -552,6 +552,28 @@ impl Sidebar {
         }
     }
 
+    /// A linked machine's session `key` was deleted there. Its row goes at
+    /// once: that machine only sends what changed, and says nothing of it.
+    fn forget(&self, key: &str) -> Result<bool> {
+        let gone = {
+            let mut fleet = self.fleet.lock().unwrap();
+            let gone = fleet.index.contains_key(key);
+            fleet.retain(|session| session.key != key);
+            if let Some((host, id)) = super::linked_session(key)
+                && let Some(read) = fleet.reads.get_mut(host)
+            {
+                read.known.remove(id);
+                read.since
+                    .retain(|row| session_seen::row_id(row) != Some(id));
+                // An answer on its way may still have it.
+                read.due |= read.running;
+            }
+            gone
+        };
+        self.refresh();
+        Ok(gone)
+    }
+
     async fn get(self: Arc<Self>, params: Get) -> Result<Value> {
         self.published.lock().unwrap().wanted_until = Some(Instant::now() + WANTED_FOR);
         // Nobody looked for a while: what that left unread is read now, and
@@ -944,6 +966,11 @@ pub(super) fn install(registrar: &mut Registrar, sets: &ViewSets, services: &Ser
                 }
                 tokio::task::spawn_blocking(move || sidebar.clear(params)).await?
             }
+        });
+    services
+        .linked_forgetters
+        .add_blocking("its row on the sidebar", &sidebar, |sidebar, key| {
+            sidebar.forget(key)
         });
     let hub = services.handle.clone();
     // Held weakly: the handlers own it, and it ends with them.

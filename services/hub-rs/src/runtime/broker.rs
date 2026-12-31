@@ -1099,7 +1099,7 @@ impl Core {
             let routes = self.federation.clone();
             // A session deleted there leaves this hub's own marks for it.
             let marks = (method == workspacer_kernel::methods::SESSIONS_FORGET)
-                .then(|| self.services.linked_marks());
+                .then(|| self.services.linked_forgetters.clone());
             Some(Arc::new(move |caller: Caller, params: Value| {
                 let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
                 let marks = marks.clone();
@@ -1107,11 +1107,16 @@ impl Core {
                     let viewer = caller.connection_id;
                     let id = params["sessionId"].as_str().unwrap_or("").to_owned();
                     let answer = routes.forward_for(viewer, &peer, &method, params).await?;
-                    if let Some(marks) = marks
-                        && let Err(error) = marks.run(&format!("hub:{peer}/{id}")).await
-                    {
-                        // It is deleted all the same; only ids and times stay.
-                        tracing::warn!(peer, %error, "marks of a deleted linked session remain");
+                    if let Some(marks) = marks {
+                        let gone = crate::services::sessions::forget::Gone {
+                            id: format!("hub:{peer}/{id}"),
+                            known: true,
+                        };
+                        let left = marks.run(&gone).await.left;
+                        if !left.is_empty() {
+                            // It is deleted all the same.
+                            tracing::warn!(peer, ?left, "marks of a deleted linked session remain");
+                        }
                     }
                     Ok(answer)
                 })

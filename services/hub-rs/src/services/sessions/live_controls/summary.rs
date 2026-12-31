@@ -241,6 +241,24 @@ fn document(id: &str, by: &str, body: &str, digest: &str) -> String {
     )
 }
 
+/// How the names of the briefs end.
+pub(super) const NAME: &str = "-summary.md";
+
+/// Whether the brief at `path` summarizes session `id`. Its first source line
+/// says so; the summary below it may quote another brief's.
+pub(super) fn is_about(path: &Path, id: &str) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)?
+        .take(1024)
+        .read_to_end(&mut head)?;
+    let head = String::from_utf8_lossy(&head);
+    let source = head
+        .lines()
+        .find_map(|line| line.strip_prefix("- Source session: "));
+    Ok(source == Some(&format!("`{id}`")))
+}
+
 /// Write a brief to a name no one else holds.
 async fn write_new(target: &Path, markdown: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -310,7 +328,7 @@ where
                         None => attempt.provider.clone(),
                     };
                     let target = directory.join(format!(
-                        "{}-{}-summary.md",
+                        "{}-{}{NAME}",
                         chrono::Utc::now().format("%Y%m%d-%H%M%S"),
                         &uuid::Uuid::new_v4().to_string()[..8]
                     ));

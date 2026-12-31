@@ -371,6 +371,24 @@ impl Lifecycle {
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         Ok(rows.iter().any(|row| row["session_id"] == session))
     }
+    /// Whether the engine has no session `session`, running or in its history.
+    /// An answer that cannot be had is an error.
+    pub async fn engine_lost(&self, session: &str) -> Result<bool> {
+        match self
+            .phase("engine session", self.engine.session(session))
+            .await
+        {
+            Ok(_) => Ok(false),
+            Err(error)
+                if error
+                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+                    .is_some_and(|rejected| rejected.status == 404) =>
+            {
+                Ok(true)
+            }
+            Err(error) => Err(error),
+        }
+    }
     /// Which folders sessions are in, for [`Worktrees::create_for_job`].
     ///
     /// [`Worktrees::create_for_job`]: crate::services::workspace::worktrees::Worktrees::create_for_job

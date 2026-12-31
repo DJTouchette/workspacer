@@ -157,6 +157,8 @@ pub(crate) async fn install(
     uploads::install_front(registrar, host.uploads_to_worker, handle.clone());
     if let Some(sets) = &services.view_sets {
         sets.forgotten_with(&services.forgetters);
+        sets.forgotten_with(&services.linked_forgetters);
+        forget_republished(sets, services);
         install_view_sets(registrar, sets, services);
         sidebar::install(registrar, sets, services);
     }
@@ -232,6 +234,41 @@ pub(crate) async fn install(
     live_controls::install(registrar, services);
     registrar.leave();
     Ok(session_task)
+}
+
+/// A linked machine's rows reach the open and unseen sets under their bare id,
+/// which is not this hub's own session. They go when it is deleted there.
+fn forget_republished(sets: &ViewSets, services: &Services) {
+    let (open, unseen) = (sets.open.clone(), sets.unseen.clone());
+    let (rows, lifecycle) = (
+        services.session_snapshots.clone(),
+        services.lifecycle.clone(),
+    );
+    services
+        .linked_forgetters
+        .add("its row on the sidebar", move |gone| {
+            let (open, unseen) = (open.clone(), unseen.clone());
+            let id = linked_session(&gone.id).map_or("", |(_, id)| id).to_owned();
+            // Unless this hub has a session of that name too (a copied
+            // configuration folder).
+            let own = rows.read().unwrap().contains_key(id.as_str())
+                || lifecycle.as_ref().is_some_and(|l| l.contains(&id));
+            async move {
+                if own || id.is_empty() {
+                    return Ok(false);
+                }
+                tokio::task::spawn_blocking(move || {
+                    let open = open.forget_history(&id);
+                    Ok(unseen.forget(&id)? | open?)
+                })
+                .await?
+            }
+        });
+}
+
+/// The link and the session id that `hub:<name>/<id>` names.
+pub(crate) fn linked_session(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("hub:")?.split_once('/')
 }
 
 /// `sessionTriage.*`: pin, Later, Done and restore, each returning the whole
