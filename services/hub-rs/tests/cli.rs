@@ -2016,3 +2016,64 @@ async fn token_bind_peer_records_the_links_credential_and_list_shows_it() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn import_chats_waits_for_the_end_and_names_what_could_not_be_read() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let looks = Arc::new(AtomicUsize::new(0));
+    let status = |running: bool, failed: serde_json::Value| {
+        json!({"running": running, "summary": if running { "3 to go." } else { "All done." },
+            "failed": failed})
+    };
+    let counted = looks.clone();
+    let mut options = Options::default()
+        .handler("sessions.importChats", move |_, _| async move {
+            Ok(status(true, json!([])))
+        })
+        .handler("sessions.chatImport", move |_, _| {
+            let look = counted.fetch_add(1, Ordering::SeqCst);
+            let failed = json!([{"session_id": "s1", "title": "Fix it", "why": "no access"}]);
+            async move {
+                Ok(status(
+                    look == 0,
+                    if look == 0 { json!([]) } else { failed },
+                ))
+            }
+        });
+    options.token = "host-fixture".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let port = match *hub.handle().status().borrow() {
+        Status::Ready {
+            address: Some(address),
+            ..
+        } => address.port().to_string(),
+        _ => panic!(),
+    };
+    let run = |more: &[&str]| {
+        let mut words = vec!["workspacer", "import-chats", "--hub-port", &port];
+        words.extend(["--token", "host-fixture"]);
+        words.extend(more);
+        CommandLine::try_parse_from(words).unwrap()
+    };
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = execute(&run(&[]), &mut out, &mut err).await.unwrap();
+    assert_eq!(code, 1);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "All done.\n  s1 Fix it: no access\n"
+    );
+    // Only told: it does not wait.
+    looks.store(0, Ordering::SeqCst);
+    let mut out = vec![];
+    let code = execute(&run(&["--status"]), &mut out, &mut err)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(String::from_utf8(out).unwrap(), "3 to go.\n");
+    hub.shutdown().unwrap();
+}

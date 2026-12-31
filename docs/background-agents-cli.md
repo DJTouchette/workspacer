@@ -57,6 +57,7 @@ session, under the agent's own credential.
 | `stop AGENT…` | End the agent, paused ones included; `--interrupt` ends only the current turn |
 | `resume AGENT [TEXT…]` | Start a paused or ended agent again on its own settings; `--wait` prints the reply |
 | `serve --detach` / `shutdown` | Start and stop the background hub |
+| `import-chats` | Save the chats of earlier sessions from their transcripts, which the hub also does by itself. Waits and exits 1 if some could not be read; `--status` only says how far it is |
 | `link-app` | Show the background hub's agents in the desktop app |
 | `service install\|start\|stop\|restart\|status\|remove` | Keep the desktop app's own hub running with the app closed. See [hub-service.md](hub-service.md) |
 

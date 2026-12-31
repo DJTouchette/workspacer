@@ -463,6 +463,8 @@ pub(super) async fn post_start(
     }
     let owner = conv.clone();
     let _ = tokio::task::spawn_blocking(move || owner.clear_import_notes()).await;
+    // It begins in a moment.
+    conv.set_importing_all(true);
     conv.ask_for_import();
     Json(status(&store, &conv, &db).await).into_response()
 }

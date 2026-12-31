@@ -1785,19 +1785,20 @@ mod history_tests {
         };
         let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir()?;
-        // Nothing here is of an agent whose chat is saved, but the last one.
-        std::fs::write(dir.path().join("chats.db"), "damaged")?;
-        let mut engine = EmbeddedDaemon::start_with_options(
-            ServeConfig {
-                host: "127.0.0.1".into(),
-                hook_port: 0,
-                api_port: 0,
-                db_path: dir.path().join("state.db"),
-            },
-            EngineOptions {
-                usage_poll_on_boot: Some(false),
-            },
-        )?;
+        let start = || {
+            EmbeddedDaemon::start_with_options(
+                ServeConfig {
+                    host: "127.0.0.1".into(),
+                    hook_port: 0,
+                    api_port: 0,
+                    db_path: dir.path().join("state.db"),
+                },
+                EngineOptions {
+                    usage_poll_on_boot: Some(false),
+                },
+            )
+        };
+        let mut engine = start()?;
         let ready = engine.ready().await?;
         let mut options = Options::default();
         options.engine = Some(engine.client());
@@ -2135,6 +2136,16 @@ mod history_tests {
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("no session"), "{unknown}");
+        // Of an agent whose chat is saved, in a file that cannot be opened.
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        std::fs::write(dir.path().join("chats.db"), "damaged")?;
+        let mut engine = start()?;
+        engine.ready().await?;
+        let controls = restarted(Controls {
+            engine: engine.client(),
+            ..Arc::try_unwrap(controls).ok().expect("one owner")
+        });
         rusqlite::Connection::open(dir.path().join("state.db"))?.execute(
             "INSERT INTO sessions (id, name, project, cwd, worktree_path, state, created_at,
                                    last_event_at, ended_at, provider)
@@ -2151,7 +2162,6 @@ mod history_tests {
                 .await
                 .is_err()
         );
-        hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())
     }

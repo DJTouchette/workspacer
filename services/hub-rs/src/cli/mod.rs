@@ -126,6 +126,14 @@ pub enum Command {
         #[command(subcommand)]
         command: service::ServiceCommand,
     },
+    /// Save the chats of earlier sessions from their transcripts. The hub does
+    /// so by itself; this looks again now, also at what could not be read, and
+    /// waits
+    ImportChats {
+        /// Only say how far it is
+        #[arg(long)]
+        status: bool,
+    },
     /// Reclaim generated artifacts from stopped agent worktrees (dry run
     /// unless --apply); prints a JSON report.
     CleanupAgents(cleanup::CleanupArgs),
@@ -687,6 +695,10 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::Status { claudemon_api_port } => {
             admin::status(args, *claudemon_api_port, out).await
         }
+        Command::ImportChats { status } => match admin::import_chats(args, *status, out).await {
+            Err(error) if error.is::<target::Stop>() => settle(Err(error), err),
+            result => result,
+        },
         Command::Jobs { command } => match admin::jobs(args, command, out).await {
             Err(error) if error.is::<target::Stop>() => settle(Err(error), err),
             result => result,

@@ -113,8 +113,10 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     let chat = call("sessions.conversation", named.clone()).await;
     assert!(chat.to_string().contains("The walrus is fixed"), "{chat}");
     let transcript = call("sessions.transcript", named.clone()).await;
-    // The engine's own notice comes first.
-    let said = transcript["messages"].as_array().unwrap()[1..]
+    // Without the engine's own notice, which nobody said.
+    let said = transcript["messages"]
+        .as_array()
+        .unwrap()
         .iter()
         .map(|m| (m["role"].as_str(), m["content"][0]["text"].as_str()));
     assert_eq!(
@@ -128,6 +130,12 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     assert!(listed.to_string().contains(id), "{listed}");
     let found = call("sessions.search", json!({"query":"walrus is fixed"})).await;
     assert_eq!(found["results"][0]["session_id"], id, "{found}");
+    // Nothing here has a transcript an earlier chat could be read from.
+    for method in ["sessions.chatImport", "sessions.importChats"] {
+        let import = call(method, json!({})).await;
+        assert_eq!(import["saved"], 0, "{import}");
+        assert_eq!(import["summary"], "", "{import}");
+    }
     let brief = call("launch.handoffBrief", named).await;
     let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
     assert!(brief.contains("The walrus is fixed"), "{brief}");

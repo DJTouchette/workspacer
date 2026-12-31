@@ -81,6 +81,23 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/chats/import",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::chat_import::get_status",
+        "POST": "crate::daemon::chat_import::post_start"
+      },
+      "proofs": {
+        "GET": "daemon-policy",
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "tells how many chats of the sessions in History are saved, and starts the engine's own look through their transcripts again. Neither takes a parameter; what could not be read is named by session id and title, as /history names it",
+      "twin": "sessions.chatImport",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/history",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
@@ -693,7 +710,7 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the on-disk transcript, with the session id validated against traversal by valid_session_id. sessions.transcript is VIEW-tier on the bus",
+      "reason": "the session's saved chat as the messages of a Claude transcript. A conversation Workspacer never had is read from its file in the folder ?cwd= names, the session id validated against traversal by valid_session_id. sessions.transcript is VIEW-tier on the bus",
       "twin": "sessions.transcript",
       "twinKind": "bus-method"
     },
