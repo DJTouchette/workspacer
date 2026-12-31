@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""A stand-in ACP agent like `agy`, that can also end a turn short: a line
+`STOP <reason>` in the message gives that stopReason (max_tokens, refusal,
+max_turn_requests). Chunked and without memory of its own."""
+import json, re, sys, time, uuid
+def out(v): sys.stdout.write(json.dumps(dict(v, jsonrpc='2.0')) + '\n'); sys.stdout.flush()
+for line in sys.stdin:
+    r = json.loads(line); m, i, p = r.get('method'), r.get('id'), r.get('params') or {}
+    if m == 'initialize': out({'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'promptCapabilities': {}}}})
+    elif m == 'session/new': out({'id': i, 'result': {'sessionId': 's-' + uuid.uuid4().hex[:12]}})
+    elif m == 'session/prompt':
+        asked = '\n'.join(b.get('text', '') for b in p['prompt'])
+        time.sleep(sum(map(float, re.findall(r'^\s*SLOW (.*)$', asked, re.M))))
+        say = '\n'.join(re.findall(r'^\s*SAY (.*)$', asked, re.M)) or 'echo: ' + asked[:200]
+        for w in re.findall(r'\s*\S+\s*', say):
+            out({'method': 'session/update', 'params': {'sessionId': p['sessionId'], 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': w}}}})
+        out({'id': i, 'result': {'stopReason': (re.findall(r'^\s*STOP (\S+)$', asked, re.M) or ['end_turn'])[0]}})
+    elif i is not None: out({'id': i, 'result': {}})
