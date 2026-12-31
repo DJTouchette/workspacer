@@ -885,11 +885,23 @@ async fn a_codex_that_is_only_a_terminal_has_its_chat_saved_from_its_rollout() {
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     reads(&engine, &said).await;
+    // The next terminal begins a conversation of its own, in the same chat.
+    engine.launch(CODEX_TERMINAL, home, true, "please 3").await;
+    shows(&engine, "t3-a1 ").await;
+    let notice = engine.chat().await.swap_remove(said.len());
+    assert!(notice.1.contains("rollout"), "{notice:?}");
+    said.push(notice);
+    said.extend(turn_of(CODEX, 3));
+    comes_to(&engine, &said).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    engine.at_its_prompt().await;
+    sends(&engine, "please 4").await;
+    said.extend(turn_of(CODEX, 4));
+    comes_to(&engine, &said).await;
     engine.kill();
 }
 
-/// Going back to an earlier message and a compaction, each with the engine
-/// killed right after.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_codex_chat_went_back_on_is_gone_and_a_compaction_takes_nothing() {
     let Some((shim, tmp)) = agents() else { return };

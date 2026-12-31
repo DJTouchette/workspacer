@@ -484,6 +484,7 @@ pub(super) async fn run_rollout_fallback(
             session_id.to_string(),
             cwd.to_string(),
             Some(evidence.generation),
+            !is_reattach,
         );
 
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no

@@ -554,9 +554,14 @@ impl ConversationStore {
                     let found = saver.db.find(session_id, agent_id, &source, command);
                     found.ok().flatten()
                 });
+                let first = log.item_ids.first().copied();
                 let (Some(id), Some(saved)) = (id, &mut log.saved) else {
                     return;
                 };
+                // One the log would have is gone from it, and soon from the store.
+                if first.map_or(saved.older.is_none(), |first| id >= first) {
+                    return;
+                }
                 saved.cut_from(id);
                 saved.older = saved.older.filter(|older| *older < id);
                 kept = Some(0);

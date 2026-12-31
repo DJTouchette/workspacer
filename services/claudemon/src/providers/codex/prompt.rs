@@ -588,7 +588,7 @@ pub(super) async fn run_session(
                         let (mut torn, mut theirs) = (false, None);
                         if own {
                             missed &= method != "turn/started";
-                            torn = messages.is_torn(method, params);
+                            torn = messages.is_torn(conv, session_id, method, params);
                             theirs = history.observe(method, params);
                         }
                         // One the user typed in the TUI.

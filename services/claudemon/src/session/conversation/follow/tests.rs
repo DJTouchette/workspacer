@@ -1,5 +1,5 @@
 use super::super::codex_file::tests::{home, items, records, shown};
-use super::super::saving::tests::{engine, file, open};
+use super::super::saving::tests::{engine, file, open, LONG};
 use super::super::tests::Scratch;
 use super::super::{turn_end, CodexFile, ConversationItem, Step};
 use super::*;
@@ -172,4 +172,31 @@ fn what_a_driver_heard_is_not_added_again_and_the_rest_is() {
             }
         }
     }
+}
+
+/// Codex tells a driver that it went back, which had seen to it already.
+#[test]
+fn going_back_twice_goes_back_once_though_the_store_is_behind() {
+    let _home = home("0.180");
+    let newest = rollout_for_thread(NEW).unwrap();
+    let name = newest.file_name().unwrap().to_str().unwrap();
+    let first = newest.with_file_name(format!("{}.jsonl", name.split_once('_').unwrap().0));
+    let back = records(&newest, false)
+        .into_iter()
+        .find_map(|record| record.took_back.into_iter().next())
+        .unwrap();
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.catch_up("s", &first, reader()).unwrap();
+    assert!(conv.flush_chats(LONG));
+    let busy = rusqlite::Connection::open(&path).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(conv.truncate_before_user("s", &back.uuid));
+    let kept = said(&conv);
+    assert!(!kept.is_empty());
+    conv.catch_up("s", &newest, reader()).unwrap();
+    assert_eq!(said(&conv)[..kept.len()], kept);
+    busy.execute_batch("COMMIT").unwrap();
+    assert_eq!(said(&conv), shown(&items(&newest, false)));
 }

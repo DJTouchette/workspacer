@@ -399,6 +399,22 @@ pub fn record_thread(session_id: &str, thread_id: &str) {
     write_sidecar(session_id, "thread_id", Some(thread_id));
 }
 
+/// A terminal starts that is not on the session's thread: it begins one of its
+/// own with its first message. Until then a resume goes on with this one.
+fn leave_thread(session_id: &str) {
+    write_sidecar(session_id, "left", thread_for(session_id).as_deref());
+}
+
+/// The rollout a session's running terminal is on, if it is known.
+fn rollout_of_terminal(session_id: &str) -> Option<PathBuf> {
+    rollout_for_session(session_id).filter(|_| thread_for(session_id) != left_thread(session_id))
+}
+
+fn left_thread(session_id: &str) -> Option<String> {
+    let left = read_sidecar(session_id).remove("left")?;
+    Some(left.as_str()?.to_owned())
+}
+
 /// Persist the access level this session is at, or forget it (`None`) for one
 /// that is at whatever its launch says.
 pub fn record_access(session_id: &str, access: Option<CodexAccess>) {
@@ -775,20 +791,31 @@ async fn discover_rollout(
     }
 }
 
-/// Whether another session that runs has the thread whose rollout is at `path`.
+/// Whether another session that runs has the thread whose rollout is at `path`,
+/// or this one left it.
 fn of_another(store: &SessionStore, session_id: &str, path: &Path) -> bool {
     let thread = thread_in(path);
+    if thread.is_some() && thread == left_thread(session_id) {
+        return true;
+    }
     recorded_threads().into_iter().any(|(session, of)| {
         let runs = |state: crate::session::SessionState| state.mode != SessionMode::Stopped;
         session != session_id && Some(of) == thread && store.get(&session).is_some_and(runs)
     })
 }
 
-/// Follow the rollout of a Codex TUI in a plain PTY. Returns immediately; the
-/// session id is already registered by the caller. Ends when the session is
-/// deregistered or the daemon shuts down.
-pub fn spawn_tailer(store: SessionStore, conv: ConversationStore, session_id: String, cwd: String) {
-    spawn_tailer_owned(store, conv, session_id, cwd, None);
+/// Follow the rollout of a Codex TUI in a plain PTY, which just started or was
+/// left running by an earlier engine. Returns immediately; the session id is
+/// already registered by the caller. Ends when the session is deregistered or
+/// the daemon shuts down.
+pub fn spawn_tailer(
+    store: SessionStore,
+    conv: ConversationStore,
+    session_id: String,
+    cwd: String,
+    is_new: bool,
+) {
+    spawn_tailer_owned(store, conv, session_id, cwd, None, is_new);
 }
 
 pub(crate) fn spawn_tailer_owned(
@@ -797,10 +824,10 @@ pub(crate) fn spawn_tailer_owned(
     session_id: String,
     cwd: String,
     generation: Option<u64>,
+    is_new: bool,
 ) {
     tokio::spawn(async move {
         let since = std::time::SystemTime::now();
-        // One an earlier engine left running has its rollout already.
         let (id, owner) = (session_id.clone(), conv.clone());
         let dir = cwd.clone();
         let known = tokio::task::spawn_blocking(move || {
@@ -808,7 +835,11 @@ pub(crate) fn spawn_tailer_owned(
                 let chat = owner.load_chat(&id);
                 owner.open_chat(&id, "codex", Some(&dir), chat);
             }
-            rollout_for_session(&id)
+            if is_new {
+                leave_thread(&id);
+                return None;
+            }
+            rollout_of_terminal(&id)
         });
         let known = known.await.ok().flatten();
         let path = match known {

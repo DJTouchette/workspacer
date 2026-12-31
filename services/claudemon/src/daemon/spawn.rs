@@ -461,6 +461,7 @@ pub fn start_native_pty(
             conv.clone(),
             session_id.clone(),
             cwd.clone(),
+            true,
         );
     }
 
@@ -698,6 +699,7 @@ pub fn reattach_native_pty(
                 conv.clone(),
                 session_id.clone(),
                 payload.cwd.clone(),
+                false,
             );
         }
         tracing::info!(session = %session_id, "reattached a terminal agent");
