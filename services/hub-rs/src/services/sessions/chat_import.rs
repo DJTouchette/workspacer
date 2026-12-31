@@ -1,8 +1,8 @@
 //! How far the engine is with saving the chats of earlier sessions, which it
 //! reads from their transcripts by itself (`sessions.chatImport`), and having
 //! it look through History again now (`sessions.importChats`). Both answer
-//! `{running, saved, gone, waiting, failed: [{session_id, title, why}],
-//! problem, summary}`.
+//! `{running, saved, gone, gone_titles, waiting, failed: [{session_id, title,
+//! why}], problem, summary}`.
 use anyhow::{Result, ensure};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use serde_json::{Value, json};
@@ -34,8 +34,16 @@ fn summary(status: &Value) -> String {
         said.push(format!("The chats of {} are saved.", sessions(saved)));
     }
     if gone > 0 {
+        let titles = status["gone_titles"].as_array().into_iter().flatten();
+        let titles: Vec<_> = titles.filter_map(Value::as_str).collect();
+        let more = gone.saturating_sub(titles.len() as u64);
+        let named = match (titles.join(", "), more) {
+            (titles, _) if titles.is_empty() => String::new(),
+            (titles, 0) => format!(": {titles}"),
+            (titles, more) => format!(": {titles} and {more} more"),
+        };
         said.push(format!(
-            "{} had no transcript left to read.",
+            "{} had no transcript left to read{named}.",
             sessions(gone)
         ));
     }
@@ -99,6 +107,16 @@ mod tests {
         assert_eq!(
             told(false, 200, 0, 1, 3),
             "The chats of 200 sessions are saved. 1 session had no transcript left to read. 3 sessions could not be read."
+        );
+        let named =
+            |gone: u64| summary(&json!({"gone": gone, "gone_titles": ["Fix it", "Tidy up"]}));
+        assert_eq!(
+            named(2),
+            "2 sessions had no transcript left to read: Fix it, Tidy up."
+        );
+        assert_eq!(
+            named(9),
+            "9 sessions had no transcript left to read: Fix it, Tidy up and 7 more."
         );
     }
 }

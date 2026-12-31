@@ -161,7 +161,9 @@ async fn every_earlier_session_gets_its_chat_or_is_told_to_have_none() {
         home.state.conv.clone(),
         home.state.db.clone(),
     );
-    assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
+    let status = home.import().await;
+    assert_eq!(counts(&status), [3, 1, 0, 0]);
+    assert_eq!(status["gone_titles"], json!(["prompt of gone"]));
     assert!(!home.state.conv.has_saved("outside") && outside.exists());
     std::fs::remove_dir_all(home.dir.0.join(".claude")).unwrap();
     for (id, words) in [

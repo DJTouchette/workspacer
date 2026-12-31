@@ -410,12 +410,15 @@ async fn bring_up_children(conv: &ConversationStore, state: &SessionState) {
     let _ = tokio::task::spawn_blocking(import).await;
 }
 
+/// Sessions without a transcript that are named.
+const NAMED: usize = 5;
+
 /// How the import stands, over the sessions of History that have a file.
 pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &Db) -> Value {
     let (store, conv, db) = (store.clone(), conv.clone(), db.clone());
     let counted = tokio::task::spawn_blocking(move || {
-        let (mut saved, mut gone, mut waiting) = (0, 0, 0);
-        let mut failed = Vec::new();
+        let (mut saved, mut waiting) = (0, 0);
+        let (mut gone, mut failed) = (Vec::new(), Vec::new());
         let mut before = None;
         loop {
             let (rows, next) = db.history_rows(before.as_deref(), PAGE)?;
@@ -427,19 +430,20 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 if adapter.chat_file(false).is_none() {
                     continue;
                 }
-                match conv.import_note(&row.id) {
+                let note = conv.import_note(&row.id);
+                let has_words =
+                    row.user_prompts > 0 || row.tool_calls > 0 || row.first_prompt.is_some();
+                let title = row.title.or(row.first_prompt).unwrap_or(row.name);
+                match note {
                     Some(ImportNote::Failed(why)) => failed.push(json!({
                         "session_id": row.id,
-                        "title": row.title.or(row.first_prompt).unwrap_or(row.name),
+                        "title": title,
                         "why": why,
                     })),
                     _ if conv.has_saved(&row.id) => saved += 1,
-                    Some(ImportNote::Gone) => gone += 1,
+                    Some(ImportNote::Gone) => gone.push(title),
                     // One nothing was said in has no chat to wait for.
-                    None if row.user_prompts > 0
-                        || row.tool_calls > 0
-                        || row.first_prompt.is_some() =>
-                    {
+                    None if has_words => {
                         waiting += u64::from(
                             store
                                 .get(&row.id)
@@ -457,7 +461,8 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
         anyhow::Ok(json!({
             "running": conv.importing_all(),
             "saved": saved,
-            "gone": gone,
+            "gone": gone.len(),
+            "gone_titles": &gone[..gone.len().min(NAMED)],
             "waiting": waiting,
             "failed": failed,
             "problem": conv.chats_problem(),
@@ -471,8 +476,9 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
 }
 
 /// `GET /chats/import`: how far the chats of earlier sessions are saved:
-/// `{running, saved, gone, waiting, failed: [{session_id, title, why}],
-/// problem}`. `gone` have no transcript left, nor a copy of ours.
+/// `{running, saved, gone, gone_titles, waiting, failed: [{session_id, title,
+/// why}], problem}`. `gone` have no transcript left, nor a copy of ours; the
+/// newest of them are named.
 pub(super) async fn get_status(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
