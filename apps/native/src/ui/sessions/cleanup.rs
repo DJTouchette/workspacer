@@ -177,10 +177,7 @@ impl Workspace {
             self.sidebar_card()
                 .debug_selector(|| "chats-problem".into())
                 .child(chrome::notice_line(
-                    format!(
-                        "Chats are not being saved. New messages may be lost when Workspacer \
-                         closes. Reason: {why}"
-                    ),
+                    format!("There is a problem with your saved chats: {why}"),
                     chrome::Tone::Warning,
                     p,
                 ))

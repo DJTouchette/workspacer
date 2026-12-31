@@ -244,6 +244,11 @@ async fn forget_checkpoints(store: &SessionStore, db: &Db, id: &str, cwd: Option
     }
 }
 
+/// A session that was started again while it was being deleted.
+#[derive(Debug, thiserror::Error)]
+#[error("the session was started again")]
+struct StartedAgain;
+
 /// `POST /sessions/:id/forget`: delete a stopped session from History for good:
 /// its in-memory row and conversation, its saved chat, its SQLite row and
 /// everything stored under its id, its transcript copy, its usage cache and
@@ -318,7 +323,23 @@ pub(super) async fn forget_session(
             .context("the copy of its transcript")
         };
         let mut removed = known.as_ref().map_or(Ok(false), remove)?;
-        let chat = chat.finish().context("its saved chat")?;
+        // From here to the row's end a crash is finished by the next start.
+        db.begin_delete(&owned).context("its row")?;
+        let chat = if store.get(&owned).is_some() {
+            // Started again while its files were deleted: the chat is its own.
+            Err(anyhow::Error::new(StartedAgain))
+        } else {
+            chat.finish().context("its saved chat")
+        };
+        let chat = match chat {
+            Ok(chat) => chat,
+            Err(err) => {
+                if let Err(err) = db.call_off_delete(&owned) {
+                    tracing::warn!(?err, session = %owned, "a refused delete is still noted");
+                }
+                return Err(err);
+            }
+        };
         // Notes the session, for a chat that is still there.
         let row = db.forget_history(&owned)?;
         let chat_left = match chat {
@@ -360,6 +381,7 @@ pub(super) async fn forget_session(
             Json(reply).into_response()
         }
         Ok(Ok(_)) => (StatusCode::NOT_FOUND, "session not found").into_response(),
+        Ok(Err(err)) if err.is::<StartedAgain>() => live(),
         Ok(Err(err)) => {
             tracing::warn!(?err, session = %id, "deleting session history failed");
             (
@@ -583,6 +605,25 @@ pub(super) async fn whole_chat(
 /// empty one.
 pub(super) fn unreadable(err: &anyhow::Error) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")).into_response()
+}
+
+/// Why nothing is shown of stopped session `id`, when its chat may well be
+/// saved in a file that cannot be opened now.
+fn withheld(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> Option<anyhow::Error> {
+    let why = conv.chats_unavailable()?;
+    let provider = match store.get(id) {
+        Some(state) if state.mode != SessionMode::Stopped => return None,
+        Some(state) => state.provider,
+        None => Provider::from(db.history_row(id).ok()??.provider()),
+    };
+    crate::providers::adapter::managed_adapter(&provider)
+        .is_some_and(|adapter| adapter.saves_chats())
+        .then(|| anyhow::anyhow!("this chat cannot be read now: {why}"))
 }
 
 /// `id`'s whole conversation, for a reader that must not work from a view's
@@ -972,6 +1013,9 @@ pub(super) async fn get_conversation(
         Err(err) => return unreadable(&err),
     };
     let Some(mut window) = window else {
+        if let Some(why) = withheld(&store, &conv, &db, &id) {
+            return unreadable(&why);
+        }
         // Nothing replayed, so nothing named: a reader cannot be told that a
         // file which was not there still is not, and reads again after ready.
         let mut reply =

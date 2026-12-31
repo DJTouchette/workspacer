@@ -156,6 +156,9 @@ what was asked for, that is served.
 ## Deleting
 
 `POST /sessions/:id/forget` deletes the files, then the chat, then the row in `state.db`.
+It notes itself in `begun_deletes` before the chat goes, and `Db::finish_deletes` finishes one
+that was cut off there before the next start lists any session (unless the session was used
+since). A session started again meanwhile keeps its chat: 409.
 `delete_chat` hides the chat at once (`ChatDb::hidden`: no reader finds it), so the id can
 start a new one meanwhile. `Deletion::finish` takes it out of the file:
 
@@ -193,6 +196,9 @@ deletes nothing. Putting an old copy of `chats.db` back brings back what was del
 - Two engines on one folder: a write compares the chat's revision with the one this engine
   last saw. On a mismatch it does not write and gives the chat up; opening the session again
   goes on from the file.
+
+While the file cannot be opened, the conversation of a stopped session that may have a saved
+chat is a 500 with the reason, not an empty one.
 
 `chats_problem()` says all of it, and `GET /health` carries it in `x-workspacer-chats` (the
 body stays `ok`). The same header is there while writes fail. The hub asks the embedded engine

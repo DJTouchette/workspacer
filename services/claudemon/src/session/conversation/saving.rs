@@ -773,23 +773,39 @@ impl ConversationStore {
         }
     }
 
+    /// Why no saved chat can be read at all, when that is so.
+    pub fn chats_unavailable(&self) -> Option<&str> {
+        match self.chats.get()? {
+            Chats::Open(_) => None,
+            Chats::Unavailable(why) => Some(why),
+        }
+    }
+
     /// What is wrong with the saved chats right now, for people: they are not
     /// being saved, or some cannot be read. `None` when all is well.
     pub fn chats_problem(&self) -> Option<String> {
+        const UNSAVED: &str = "New messages are lost when Workspacer closes";
         let saver = match self.chats.get()? {
             Chats::Open(saver) => saver,
-            Chats::Unavailable(why) => return Some(why.clone()),
+            Chats::Unavailable(why) => return Some(format!("{why}. {UNSAVED}")),
         };
+        let mut unsaved = false;
         let mut problems: Vec<String> = {
             let signal = saver.bell.lock();
+            unsaved |= signal.failing.is_some();
             let both = [&signal.failing, &signal.damaged];
             both.into_iter().flatten().cloned().collect()
         };
         let given_up: HashSet<&str> = (self.logs.iter())
             .filter_map(|log| log.saved.as_ref()?.given_up)
             .collect();
+        unsaved |= !given_up.is_empty();
         problems.extend(given_up.into_iter().map(str::to_owned));
-        (!problems.is_empty()).then(|| problems.join("; "))
+        let problems = problems.join("; ");
+        match unsaved {
+            true => Some(format!("{problems}. {UNSAVED}")),
+            false => (!problems.is_empty()).then_some(problems),
+        }
     }
 
     /// Wait until everything pushed so far is on disk (blocking). `false` when

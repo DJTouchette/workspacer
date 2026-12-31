@@ -490,6 +490,7 @@ impl Db {
             "decisions",
             "reactions",
             "execution_leases",
+            "begun_deletes",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
@@ -505,6 +506,47 @@ impl Db {
             .expect("forgotten mutex poisoned")
             .note(id, OffsetDateTime::now_utc());
         Ok(found)
+    }
+
+    /// The saved chat of `id` goes next and its row last. Until then this
+    /// note is what finishes the delete after a crash. An error means nothing
+    /// may be deleted: the row could not be either.
+    pub fn begin_delete(&self, id: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute_cached(
+            "INSERT OR REPLACE INTO begun_deletes (session_id, last_event_at)
+             VALUES (?1, (SELECT last_event_at FROM sessions WHERE id = ?1))",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The delete of `id` was refused before anything of it was gone.
+    pub fn call_off_delete(&self, id: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute_cached("DELETE FROM begun_deletes WHERE session_id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Finish the deletes a crash cut off, before any session is listed. One
+    /// whose session was used since (by an older engine, which knows of no
+    /// such note) is called off instead.
+    pub fn finish_deletes(&self) -> Result<usize> {
+        let ids: Vec<String> = {
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            guard.execute_cached(
+                "DELETE FROM begun_deletes WHERE EXISTS (SELECT 1 FROM sessions s
+                 WHERE s.id = session_id AND s.last_event_at IS NOT begun_deletes.last_event_at)",
+                [],
+            )?;
+            let mut stmt = guard.prepare_cached("SELECT session_id FROM begun_deletes")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            self.forget_history(id)?;
+        }
+        Ok(ids.len())
     }
 
     /// The sessions deleted from History whose saved chat may still be there:

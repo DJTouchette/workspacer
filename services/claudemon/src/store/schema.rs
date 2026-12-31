@@ -151,6 +151,12 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS note_deleted_session AFTER DELETE ON sessions
         BEGIN INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (OLD.id); END",
     )?;
+    // A delete that takes the saved chat first: what a crash before the row
+    // went leaves here, the next start finishes (`Db::finish_deletes`).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS begun_deletes (
+        session_id TEXT PRIMARY KEY, last_event_at INTEGER)",
+    )?;
     // History pages order by (last_event_at, id) with a keyset cursor; the
     // v2 index has no id tiebreak. An index is invisible to an older binary.
     conn.execute_batch(
