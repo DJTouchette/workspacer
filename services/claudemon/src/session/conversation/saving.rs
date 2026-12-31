@@ -223,7 +223,7 @@ enum Gain {
     Nothing,
     /// A record is being taken in: later.
     MidRecord,
-    Items(Gathered),
+    Items(Box<Gathered>),
 }
 
 /// What a log had to write, taken under its lock and written outside of it.
@@ -423,7 +423,7 @@ impl Saver {
         let (mut gathered, mut left_out) = (Vec::new(), Vec::new());
         for session in sessions {
             match self.gather(&session) {
-                Gain::Items(gain) => gathered.push(gain),
+                Gain::Items(gain) => gathered.push(*gain),
                 Gain::MidRecord => left_out.push(session),
                 Gain::Nothing => {}
             }
@@ -540,7 +540,7 @@ impl Saver {
                 )
             })
             .collect();
-        Gain::Items(Gathered {
+        Gain::Items(Box::new(Gathered {
             key: key.to_owned(),
             provider: saved.provider.clone(),
             cwd: saved.cwd.clone(),
@@ -550,7 +550,7 @@ impl Saver {
             cut: saved.cut.take(),
             cursor: saved.cursor.clone().filter(|_| !saved.cursor_saved),
             items,
-        })
+        }))
     }
 
     /// `gain` was written, or not: say so to its log, and let the log go if

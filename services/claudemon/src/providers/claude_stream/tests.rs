@@ -3587,3 +3587,44 @@ mod refused {
         }
     }
 }
+
+/// An engine from before chats were saved drove the CLI, so the chat was read
+/// from the transcript: what of the journal it holds is told by the records.
+#[test]
+fn a_life_the_chat_never_heard_is_taken_up_after_what_the_transcript_had() {
+    use crate::agent_shim::Stream;
+    use crate::session::conversation::record_id;
+    use std::collections::HashSet;
+
+    let conv = ConversationStore::new();
+    conv.push(
+        "s",
+        vec![
+            serde_json::from_value(json!({"kind": "user_message", "text": "one", "uuid": "u1"}))
+                .unwrap(),
+        ],
+    );
+    let line = |stream: Stream, value: Value| (stream, value.to_string().into_bytes());
+    let lines = [
+        line(
+            Stream::Stdin,
+            json!({"type": "control_request", "uuid": "u1"}),
+        ),
+        line(Stream::Stdin, json!({"type": "user", "uuid": "u1"})),
+        line(Stream::Stdout, json!({"type": "system", "uuid": "x1"})),
+        line(Stream::Stdout, json!({"type": "assistant", "uuid": "a1"})),
+        // A subagent's record is in another file.
+        line(
+            Stream::Stdout,
+            json!({"type": "assistant", "uuid": "a2", "parent_tool_use_id": "t"}),
+        ),
+        line(Stream::Stdin, json!({"type": "user", "uuid": "u2"})),
+        line(Stream::Stdout, json!({"type": "assistant", "uuid": "a3"})),
+    ];
+    let records = HashSet::from([record_id("a1"), record_id("a2")]);
+    assert_eq!(driver::in_transcript(&lines, &records, &conv, "s"), (2, 1));
+    assert_eq!(
+        driver::in_transcript(&lines, &HashSet::new(), &ConversationStore::new(), "s"),
+        (0, 0)
+    );
+}

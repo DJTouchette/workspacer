@@ -318,7 +318,6 @@ fn read_transcript_file(path: PathBuf) -> Result<Transcript> {
     Ok(Transcript {
         path: Some(path.to_string_lossy().into_owned()),
         messages,
-        ..Default::default()
     })
 }
 

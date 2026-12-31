@@ -1306,7 +1306,7 @@ const REPLY_WITHIN: usize = 50;
 /// of it: the CLI writes most of them on its output too, in that order. What it
 /// was sent it repeats later, or puts into a record of its own, so that is told
 /// apart by the messages.
-fn in_transcript(
+pub(super) fn in_transcript(
     lines: &[(Stream, Vec<u8>)],
     records: &HashSet<u64>,
     conv: &ConversationStore,

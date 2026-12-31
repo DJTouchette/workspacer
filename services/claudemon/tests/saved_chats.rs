@@ -506,6 +506,8 @@ async fn tells(engine: &Engine, agent: Agent, text: &str) {
     let typed = format!("\u{1b}[200~{text}\u{1b}[201~\r");
     let typed = json!({ "text": typed, "newline": false });
     engine.session("/input", typed).await;
+    // An engine killed at once would not have passed it on.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
 /// The shim, where the stand-ins can run.
@@ -535,16 +537,22 @@ async fn a_whole_life(agent: Agent) {
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     let mut said = turn_of(agent, 1);
-    comes_to(&engine, &said).await;
+    // A terminal says that its turn ended in a hook, which the engine that was
+    // killed may have had.
+    if agent == TERMINAL {
+        reads(&engine, &said).await;
+    } else {
+        comes_to(&engine, &said).await;
+    }
 
     // Killed in a tool call, and the turn ends while there is no engine.
-    sends(&engine, "please 2").await;
+    tells(&engine, agent, "please 2").await;
     shows(&engine, "call_2 bash").await;
     engine.kill();
     tokio::time::sleep(Duration::from_millis(2000)).await;
     let engine = Engine::start(home, &shim).await;
     said.extend(turn_of(agent, 2));
-    // A terminal says that its turn ended in a hook, which nobody took.
+    // Nobody took the terminal's hook.
     if agent != TERMINAL {
         engine.at_its_prompt().await;
     }
@@ -848,8 +856,8 @@ async fn a_claude_fork_begins_with_the_part_of_its_source() {
         .get(&format!("/sessions/{SESSION}/conversation"))
         .await;
     let second = rows["items"].as_array().unwrap().iter();
-    let second = second.filter(|item| item["text"] == "please 2");
-    let second = second.last().unwrap()["uuid"].clone();
+    let second = second.rev().find(|item| item["text"] == "please 2");
+    let second = second.unwrap()["uuid"].clone();
     let source = said.clone();
     for (n, (id, before)) in [
         ("0a1b2c3d-0000-4000-8000-0000000000f1", Value::Null),

@@ -2218,7 +2218,7 @@ mod tests {
         let (_dir, path) = transcript_fixture(&rows);
         let store = SessionStore::new();
         let conv = ConversationStore::new();
-        let db = crate::store::Db::open(&crate::testtmp::db_path("fork")).unwrap();
+        let db = crate::store::Db::open(crate::testtmp::db_path("fork")).unwrap();
         conv.save_chats_in(&crate::testtmp::db_path("fork-chats"), &db);
         // How many items the fork's chat starts with.
         let chat_of = |conv: &ConversationStore, id: &str, plan: &ForkPlan| {
@@ -2273,7 +2273,7 @@ mod tests {
     async fn fork_refuses_what_it_cannot_resolve() {
         let store = SessionStore::new();
         let conv = ConversationStore::new();
-        let db = crate::store::Db::open(&crate::testtmp::db_path("fork")).unwrap();
+        let db = crate::store::Db::open(crate::testtmp::db_path("fork")).unwrap();
         // Codex: the source thread must be recorded.
         let no_thread = resolve_fork(&store, &conv, &db, &fork_payload("codex", None))
             .await

@@ -401,7 +401,7 @@ impl Joining {
                     continue;
                 }
             }
-            let new = self.new(item, heard);
+            let new = self.lacking(item, heard);
             if let Some((_, first)) = self.undecided.take() {
                 if !self.with_known {
                     items.extend(first);
@@ -443,7 +443,7 @@ impl Joining {
 
     /// `item`, or what of it the chat lacks. `heard`: it is from before the
     /// chat's tip.
-    fn new(&mut self, mut item: ConversationItem, heard: bool) -> Option<ConversationItem> {
+    fn lacking(&mut self, mut item: ConversationItem, heard: bool) -> Option<ConversationItem> {
         let Some(id) = source_of(&item) else {
             return (!self.with_known).then_some(item);
         };

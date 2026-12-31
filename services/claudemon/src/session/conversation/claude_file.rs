@@ -458,6 +458,15 @@ mod tests {
     }
 
     #[test]
+    fn what_the_cli_puts_in_to_close_a_cut_off_turn_is_not_shown() {
+        let mut rows = rewound();
+        let mut closing = reply("a5", "a4", "No response requested.");
+        closing["message"]["model"] = json!("<synthetic>");
+        rows.push(closing);
+        assert_eq!(whole(&rows), ["one", "first", "two again", "fourth"]);
+    }
+
+    #[test]
     fn a_row_written_twice_is_read_once() {
         let mut rows = rewound();
         rows.push(reply("a4", "u4", "fourth"));

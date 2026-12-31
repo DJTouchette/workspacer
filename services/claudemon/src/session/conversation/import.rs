@@ -261,7 +261,9 @@ impl ConversationStore {
             self.end_saved(key);
             return Ok(Imported::Not);
         }
-        let result = self.read_into(key, path, reader, &place, history, fresh, wanted);
+        let result = Joining::begin(path, reader(), &place, self.held(key))
+            .map_err(Into::into)
+            .and_then(|joining| self.read_into(key, path, joining, history, fresh, wanted));
         // Whatever came of it: the log is not to stay.
         if self.is_importing(key) {
             self.end_saved(key);
@@ -287,14 +289,12 @@ impl ConversationStore {
         &self,
         key: &str,
         path: &Path,
-        reader: impl FnOnce() -> Box<dyn FileReader>,
-        place: &Place,
+        mut joining: Joining,
         history: &History,
         fresh: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Imported> {
         let len = std::fs::metadata(path)?.len();
-        let mut joining = Joining::begin(path, reader(), place, self.held(key))?;
         let (mut from, mut last) = (joining.start(), joining.end);
         let mut gains = Vec::new();
         let mut items = 0;
