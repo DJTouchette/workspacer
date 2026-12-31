@@ -10,12 +10,14 @@ use super::*;
 
 /// Items read at a time, newest first.
 const PAGE: usize = 1_000;
-/// Matches named; past it the oldest are only counted.
+/// Matches named; past it the oldest are only counted, but for one asked for.
 const MAX_MATCHES: usize = 500;
 
 #[derive(Debug, Deserialize)]
 pub(in crate::daemon::api) struct FindParams {
     q: Option<String>,
+    /// Name the match in this item, however many there are after it.
+    item: Option<u64>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -40,6 +42,8 @@ struct Found {
     total: usize,
     /// Items looked at so far.
     read: usize,
+    /// Looked for ([`FindParams::item`]).
+    wanted: Option<u64>,
     /// Results named here whose call was not come to yet.
     calls: HashMap<String, Vec<u64>>,
 }
@@ -64,7 +68,7 @@ impl Found {
                 continue;
             }
             self.total += 1;
-            if self.matches.len() >= MAX_MATCHES {
+            if self.matches.len() >= MAX_MATCHES && self.wanted != Some(*id) {
                 continue;
             }
             if let ConversationItem::ToolResult { tool_use_id, .. } = item {
@@ -93,6 +97,10 @@ fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &O
         | ConversationItem::SlashCommand { timestamp, .. } => {
             let (kind, text) = said(item)?;
             (kind, text.into(), timestamp)
+        }
+        ConversationItem::Decision(decision) => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), &decision.timestamp)
         }
         ConversationItem::AssistantNotice {
             text, timestamp, ..
@@ -142,7 +150,10 @@ pub(in crate::daemon::api) async fn get_find(
     }
     let query = p.q.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let words = Words::new(&query);
-    let mut found = Found::default();
+    let mut found = Found {
+        wanted: p.item,
+        ..Found::default()
+    };
     let mut older_omitted = false;
     if !words.is_empty() {
         let log = retained_conversation(&store, &conv, &db, &id).await;
@@ -269,6 +280,15 @@ mod tests {
         }
         assert_eq!(v["matches"][1]["kind"], "result");
         assert_eq!(v["matches"][1]["snippet"], "ok: RETRY of webhook");
+
+        // More than are named, and the one asked for beside them.
+        for (query, named) in [("", 0), ("&item=5", 1)] {
+            let v = find(&state, &format!("/sessions/s/find?q=filler{query}")).await;
+            assert_eq!(v["total"], PAGE + 5);
+            let matches = v["matches"].as_array().unwrap();
+            assert_eq!(matches.len(), (PAGE + 5).min(MAX_MATCHES) + named);
+            assert_eq!(matches[0]["item"] == 5, named == 1);
+        }
 
         let v = find(&state, "/sessions/s/find?q=%20").await;
         assert_eq!((&v["matches"], &v["total"]), (&json!([]), &json!(0)));

@@ -396,6 +396,8 @@ pub(super) struct ConversationQuery {
 #[derive(Debug, Deserialize)]
 pub(super) struct SubagentQuery {
     since: Option<usize>,
+    before: Option<u64>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1041,7 +1043,9 @@ pub(super) async fn get_conversation(
 /// With `?since=N` a reader that holds the items up to sequence N gets only
 /// the ones after it, and the reply echoes `since`. It is left out, and the
 /// reply whole, when N cannot be continued from: the transcript is shorter
-/// than that now, or no longer holds the item after it.
+/// than that now, or no longer holds the item after it. A saved chat pages back
+/// as a session's does: `?before=N` asks for the items older than N, and the
+/// reply echoes `before`. `?limit=N` asks for the newest N of whichever it is.
 pub(super) async fn get_subagent_conversation(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -1067,7 +1071,7 @@ pub(super) async fn get_subagent_conversation(
                 return refuse("subagent not found for that session");
             }
             return match replay.await {
-                Ok(replay) => subagent_reply(&id, &agent_id, q.since, replay),
+                Ok(replay) => subagent_reply(&id, &agent_id, &q, replay),
                 Err(error) => refuse(&error),
             };
         }
@@ -1080,12 +1084,13 @@ pub(super) async fn get_subagent_conversation(
         }
     }
     let key = child_chat(&id, &agent_id);
-    let since = q.since.map(|since| since as u64);
+    let (since, before) = (q.since.map(|since| since as u64), q.before);
+    let limit = q.limit.unwrap_or(MAX_CHILD_ITEMS).max(1);
     let read = tokio::task::spawn_blocking(move || {
-        let read = |since| conv.snapshot_window(&key, since, None, Some(MAX_CHILD_ITEMS));
+        let read = |since| conv.snapshot_window(&key, since, before, Some(limit));
         // As many as fit may not be all there are after `since`.
         let new = read(since).filter(|window| {
-            since.is_some_and(|since| since <= window.seq) && window.items.len() < MAX_CHILD_ITEMS
+            since.is_some_and(|since| since <= window.seq) && window.items.len() < limit
         });
         Some(match new {
             Some(window) => (window, true),
@@ -1109,25 +1114,32 @@ pub(super) async fn get_subagent_conversation(
     if continues {
         reply["since"] = json!(q.since);
     }
+    if let Some(before) = q.before {
+        reply["before"] = json!(before);
+    }
     Json(reply).into_response()
 }
 
-/// Newest conversation items a child's chat returns.
+/// Newest items of a child's chat a reply has when nobody says how many.
 const MAX_CHILD_ITEMS: usize = 2000;
 
 fn subagent_reply(
     id: &str,
     agent_id: &str,
-    since: Option<usize>,
+    q: &SubagentQuery,
     mut replay: crate::providers::adapter::SubagentReplay,
 ) -> axum::response::Response {
     // Every child numbers its items one by one, the last `seq`.
-    let new = since
+    let new = q
+        .since
         .and_then(|since| replay.seq.checked_sub(since))
         .filter(|new| *new <= replay.items.len());
     if let Some(new) = new {
         replay.items.drain(..replay.items.len() - new);
     }
+    let limit = q.limit.unwrap_or(usize::MAX);
+    let left_out = replay.items.len().saturating_sub(limit);
+    replay.items.drain(..left_out);
     let mut reply = json!({
         "session_id": id,
         "agent_id": agent_id,
@@ -1135,11 +1147,11 @@ fn subagent_reply(
         "items": replay.items,
     });
     if new.is_some() {
-        reply["since"] = json!(since);
+        reply["since"] = json!(q.since);
     }
     // Codex rollouts have no window, and their reply never carried one.
     if let Some(first_seq) = replay.first_seq {
-        reply["first_seq"] = json!(first_seq);
+        reply["first_seq"] = json!(first_seq + left_out);
     }
     Json(reply).into_response()
 }

@@ -172,6 +172,19 @@ async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
         assert_eq!(home.said(id).await, both(words), "{id}");
     }
     assert_eq!(home.said("here/subagents/a1").await, both("the child"));
+    let page = |q: &str| {
+        get(&format!(
+            "/sessions/here/subagents/a1/conversation?limit=1{q}"
+        ))
+    };
+    let end = home.ask(page("")).await;
+    assert_eq!(end["items"][0]["text"], "answered: the child");
+    let start = home
+        .ask(page(&format!("&before={}", end["first_seq"])))
+        .await;
+    assert_eq!(start["items"][0]["text"], "asked: the child");
+    assert_eq!(start["items"].as_array().unwrap().len(), 1);
+    assert_eq!(start["before"], end["first_seq"]);
     // Looked through again, nothing is lost with the files or there twice.
     assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
     assert_eq!(home.said("here").await, both("here"));
