@@ -15,6 +15,9 @@ mod idle;
 mod reactions;
 mod replay;
 mod rows;
+mod saving;
+mod source;
+mod stored;
 mod tail;
 mod tasks;
 #[cfg(test)]
@@ -23,7 +26,7 @@ pub(crate) mod tests;
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -40,6 +43,9 @@ pub use replay::{
 };
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
+pub(crate) use saving::Memory;
+pub use saving::{SavedChat, WholeChat};
+pub use source::Step;
 /// A replayed file's (path, length, mtime).
 pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
@@ -69,6 +75,9 @@ pub struct ConversationWindow {
     /// live log and has no sequence space a stream continues.
     pub epoch: Option<u64>,
     pub first_seq: u64,
+    /// The name of what a saved chat served with no live log (see
+    /// [`ConversationStore::idle_epoch`]).
+    pub idle_epoch: Option<u64>,
     /// Sequence of `items[0]`; `None` when the window is empty.
     pub window_first_seq: Option<u64>,
     pub items: Vec<ConversationItem>,
@@ -79,7 +88,10 @@ pub struct ConversationWindow {
 }
 
 /// One structured event parsed out of the transcript, in timeline order.
-#[derive(Debug, Clone, Serialize)]
+///
+/// Read back from a saved chat (see [`stored`]) by names of its own: on the
+/// wire three of these share one kind.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConversationItem {
     UserMessage {
@@ -124,7 +136,7 @@ pub enum ConversationItem {
     /// Its own variant, not two more fields on `AssistantText`, so streamed
     /// text can never coalesce into it (or it into streamed text) and drop the
     /// questions — the conversation store only folds `AssistantText` runs.
-    #[serde(rename = "assistant_text")]
+    #[serde(rename(serialize = "assistant_text", deserialize = "assistant_questions"))]
     AssistantQuestions {
         text: String,
         questions: Vec<AsyncQuestion>,
@@ -140,7 +152,7 @@ pub enum ConversationItem {
     /// server asked for input Workspacer cannot show. Same `assistant_text`
     /// kind so any client renders it, flagged `notice: true` so a client that
     /// coalesces streamed text keeps it a message of its own.
-    #[serde(rename = "assistant_text")]
+    #[serde(rename(serialize = "assistant_text", deserialize = "assistant_notice"))]
     AssistantNotice {
         text: String,
         /// Always true.
@@ -240,7 +252,7 @@ pub enum ConversationItem {
     /// (mirroring how ToolResult joins ToolUse).
     CommandOutput {
         output: String,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
@@ -250,7 +262,7 @@ pub enum ConversationItem {
 /// One non-blocking question inside [`ConversationItem::AssistantQuestions`]
 /// (Codex `AsyncUserInputQuestion`). `options` is empty for a free-text
 /// question; the user may always answer in their own words.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsyncQuestion {
     pub title: String,
     pub options: Vec<String>,
@@ -344,9 +356,28 @@ struct TailLog {
     /// When this session's sub-agent transcripts were last looked over for
     /// their cards.
     children_scanned_at: Option<std::time::Instant>,
+    /// Set for a session opened by [`ConversationStore::open_chat`]: such a
+    /// log is there before anything is in it.
+    opened: bool,
+    /// The log is saved as it grows (see [`saving`]).
+    saved: Option<saving::Saved>,
+    /// What comes next is from another life of the agent than the last item:
+    /// text and reasoning without an id of its own starts an item.
+    sealed: bool,
 }
 
 impl TailLog {
+    /// Whether there is a log to read here: one merely opened is not.
+    fn begun(&self) -> bool {
+        self.seq > 0 || !self.opened
+    }
+
+    /// The retained items the agent's present life added.
+    fn this_life(&self) -> &[ConversationItem] {
+        let from = self.saved.as_ref().map_or(0, |saved| saved.life_from);
+        &self.items[self.item_ids.partition_point(|id| *id <= from)..]
+    }
+
     /// Append items to the in-memory log, enforcing [`MAX_CONVERSATION_ITEMS`]
     /// by draining the oldest. Preserves ordering and the newest items. Note it
     /// does NOT touch `seq`: the caller bumps that by the number of items pushed
@@ -360,13 +391,21 @@ impl TailLog {
             self.item_seqs.push(first_of + i as u64);
             self.item_ids.push(first_of + i as u64);
         }
-        if self.items.len() > MAX_CONVERSATION_ITEMS {
-            self.history_truncated = true;
-            let overflow = self.items.len() - MAX_CONVERSATION_ITEMS;
-            self.items.drain(0..overflow);
-            self.item_seqs.drain(0..overflow);
-            self.item_ids.drain(0..overflow);
-        }
+        self.let_go_of_oldest();
+    }
+
+    /// Of a saved log only items that are on disk go, and readers find them
+    /// there; anything else is gone, and said to be.
+    fn let_go_of_oldest(&mut self) {
+        let overflow = self.items.len().saturating_sub(MAX_CONVERSATION_ITEMS);
+        let (overflow, lost) = match &mut self.saved {
+            Some(saved) => saved.evictable(overflow, &self.item_seqs),
+            None => (overflow, overflow > 0),
+        };
+        self.history_truncated |= lost;
+        self.items.drain(0..overflow);
+        self.item_seqs.drain(0..overflow);
+        self.item_ids.drain(0..overflow);
     }
 
     /// Start the log over: a resume re-tails from a new transcript path, so the
@@ -389,10 +428,12 @@ impl TailLog {
         self.children_scanned_at = None;
     }
 
-    /// The sequence of the first retained item, or `seq` when nothing is
-    /// retained. Never derived from the item count — see [`TailLog::item_seqs`].
+    /// The sequence of the first item there is, retained here or saved, or
+    /// `seq` when there is none. Never derived from the item count — see
+    /// [`TailLog::item_seqs`].
     fn first_seq(&self) -> u64 {
-        self.item_seqs.first().copied().unwrap_or(self.seq)
+        let saved = self.saved.as_ref().and_then(|saved| saved.older);
+        saved.unwrap_or_else(|| self.item_seqs.first().copied().unwrap_or(self.seq))
     }
 
     /// Fold a streamed assistant-text delta into the trailing item when the log
@@ -414,7 +455,19 @@ impl TailLog {
     ///
     /// Reasoning fragments fold the same way, but only into a trailing
     /// reasoning item with the SAME `item_id`, so two thinking blocks stay two.
+    /// Drivers count those ids anew in each life of an agent, so the first
+    /// fragment of one never folds into what an earlier life left.
     fn try_coalesce_assistant_text(&mut self, item: &ConversationItem) -> bool {
+        let named = matches!(
+            item,
+            ConversationItem::AssistantText {
+                message_id: Some(_),
+                ..
+            }
+        );
+        if self.sealed && !named {
+            return false;
+        }
         match (item, self.items.last_mut()) {
             (
                 ConversationItem::AssistantText {
@@ -472,6 +525,14 @@ pub struct ConversationStore {
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
+    /// The saved chats, once an engine opened them (see [`saving`]).
+    chats: Arc<std::sync::OnceLock<saving::Chats>>,
+    /// Sessions whose saved chat was deleted: a driver still winding down must
+    /// not start it again.
+    deleted: Arc<DashMap<String, ()>>,
+    /// This handle is a driver's, and what it pushes comes from its agent
+    /// (see [`source`]).
+    source: Option<Arc<source::Source>>,
 }
 
 impl ConversationStore {
@@ -487,6 +548,9 @@ impl ConversationStore {
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
+            chats: Default::default(),
+            deleted: Arc::new(DashMap::new()),
+            source: None,
         }
     }
 
@@ -498,11 +562,15 @@ impl ConversationStore {
     /// log that begins afterwards arrives as its first, `reset`, delta. See
     /// the `idle` module.
     ///
-    /// Only a session a read has replayed a file for can be named: the memo
-    /// holds that file's path, never the choice a read would make.
+    /// A saved chat is named by its revision. Of any other session, only one a
+    /// read has replayed a file for can be named: the memo holds that file's
+    /// path, never the choice a read would make.
     pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
-        if self.logs.contains_key(session_id) {
+        if self.logs.get(session_id).is_some_and(|log| log.begun()) {
             return None;
+        }
+        if let Some(name) = self.saved_name(session_id) {
+            return Some(name);
         }
         let facts = RowFacts::of(store, session_id);
         let path = self.idle.path(session_id)?;
@@ -564,17 +632,21 @@ impl ConversationStore {
         self.tx.subscribe()
     }
 
-    /// Full parsed history + current seq for one session (for clients joining
-    /// mid-session or recovering from a missed delta).
+    /// What the live log retains + its current seq. Older items of a saved
+    /// chat are not in it: see [`Self::whole_chat`].
     pub fn snapshot(&self, session_id: &str) -> Option<(u64, Vec<ConversationItem>)> {
-        self.logs.get(session_id).map(|l| (l.seq, l.items.clone()))
+        self.logs
+            .get(session_id)
+            .filter(|l| l.begun())
+            .map(|l| (l.seq, l.items.clone()))
     }
 
     /// The agent's last message, when nothing but its own notes came after the
-    /// last thing the user said.
+    /// last thing the user said. Of its present life: an earlier one's was
+    /// noted then.
     pub fn last_reply(&self, session_id: &str) -> Option<String> {
         let log = self.logs.get(session_id)?;
-        log.items
+        log.this_life()
             .iter()
             .rev()
             .take_while(|item| !matches!(item, ConversationItem::UserMessage { .. }))
@@ -588,14 +660,15 @@ impl ConversationStore {
 
     /// Whether a tool call of the running turn has no result yet. A message
     /// may have been steered into the turn while its tool ran, so the look
-    /// goes on past one, up to the last thing the agent said before it.
+    /// goes on past one, up to the last thing the agent said before it. A call
+    /// an earlier life of the agent left without a result is not running.
     pub fn tool_running(&self, session_id: &str) -> bool {
         let Some(log) = self.logs.get(session_id) else {
             return false;
         };
         let mut answered = std::collections::HashSet::new();
         let mut steered = false;
-        for item in log.items.iter().rev() {
+        for item in log.this_life().iter().rev() {
             match item {
                 ConversationItem::UserMessage { .. } => steered = true,
                 ConversationItem::AssistantText { .. } if steered => return false,
@@ -618,66 +691,14 @@ impl ConversationStore {
             .is_some_and(|l| l.history_truncated)
     }
 
-    /// Like [`snapshot`], plus the sequence of the first retained item — the
+    /// Like [`Self::snapshot`], plus the sequence of the first item — the
     /// number a caller needs to place the window, and which cannot be derived
     /// from the item count. See [`TailLog::first_seq`].
     pub fn snapshot_windowed(&self, session_id: &str) -> Option<(u64, u64, Vec<ConversationItem>)> {
         self.logs
             .get(session_id)
+            .filter(|l| l.begun())
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
-    }
-
-    /// The newest `limit` items (after `since`, when given), plus the sequence
-    /// of the first returned item so a client can tell whether older retained
-    /// items remain. Only the returned items are cloned. `None` limit returns
-    /// every matching item.
-    /// `since` filters by each item's last update sequence: coalesced assistant
-    /// text advances its sequence without adding an item, so array positions
-    /// cannot be used as cursors.
-    /// `before` ends the window just short of that sequence: a client pages
-    /// back by passing the `window_first_seq` it holds, and gets the `limit`
-    /// items that precede it, each exactly once. (Only the newest item is
-    /// ever coalesced, so the sequence of a window's first item is stable.)
-    pub fn snapshot_window(
-        &self,
-        session_id: &str,
-        since: Option<u64>,
-        before: Option<u64>,
-        limit: Option<usize>,
-    ) -> Option<ConversationWindow> {
-        self.logs.get(session_id).map(|l| {
-            let end = before.map_or(l.items.len(), |before| {
-                l.item_seqs.partition_point(|seq| *seq < before)
-            });
-            let start = since.map_or(0, |since| l.item_seqs.partition_point(|seq| *seq <= since));
-            let start = match limit {
-                Some(limit) => start.max(end.saturating_sub(limit)),
-                None => start,
-            }
-            .min(end);
-            ConversationWindow {
-                seq: l.seq,
-                epoch: Some(l.epoch.0),
-                first_seq: l.first_seq(),
-                window_first_seq: (start < end).then(|| l.item_seqs[start]),
-                items: l.items[start..end].to_vec(),
-                item_ids: l.item_ids[start..end].to_vec(),
-            }
-        })
-    }
-
-    /// Project under the log lock: never clone arbitrary tool inputs/results.
-    pub fn summary_source(&self, session_id: &str) -> super::summary_source::SummarySource {
-        match self.logs.get(session_id) {
-            Some(l) => super::summary_source::project(
-                session_id,
-                l.seq,
-                l.first_seq(),
-                l.history_truncated,
-                l.items.iter().zip(l.item_seqs.iter().copied()),
-            ),
-            None => super::summary_source::project(session_id, 0, 0, false, std::iter::empty()),
-        }
     }
 
     /// Whether the retained log already holds reasoning for `item_id`, so a
@@ -685,7 +706,7 @@ impl ConversationStore {
     /// already streamed.
     pub fn has_reasoning(&self, session_id: &str, item_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|l| {
-            l.items.iter().rev().take(RECENT_SCAN).any(
+            l.this_life().iter().rev().take(RECENT_SCAN).any(
                 |i| matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id),
             )
         })
@@ -715,7 +736,10 @@ impl ConversationStore {
     /// Where a session's live log stands: the sequence of its last item and
     /// the epoch that sequence counts in. `None` with no live log.
     pub fn position(&self, session_id: &str) -> Option<(u64, u64)> {
-        self.logs.get(session_id).map(|log| (log.seq, log.epoch.0))
+        self.logs
+            .get(session_id)
+            .filter(|log| log.begun())
+            .map(|log| (log.seq, log.epoch.0))
     }
 
     pub fn has_conversation(&self, session_id: &str) -> bool {
@@ -729,19 +753,34 @@ impl ConversationStore {
     /// live event stream). Maintains the same per-session seq + broadcast
     /// contract as the transcript tailer, so existing clients consume managed
     /// and Claude sessions identically. The first push for a session carries
-    /// `reset` so late joiners adopt history wholesale. No-op for empty items.
+    /// `reset` so late joiners adopt history wholesale. No-op for empty items,
+    /// and on a driver's handle for what is saved already (see [`source`]).
+    ///
+    /// Never waits for the disk: a saved log is written behind it.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
-        if items.is_empty() {
+        if items.is_empty() || self.replays_what_is_saved(session_id) {
             return;
         }
         self.strip_launch_preambles(session_id, &mut items);
-        self.restore_decisions(session_id, &mut items, self.seq(session_id) == 0);
+        let fresh = self.seq(session_id) == 0 && !self.has_saved(session_id);
+        self.restore_decisions(session_id, &mut items, fresh);
         let writing = self.writing.get(session_id).map(|id| id.clone());
         let delta = {
-            let mut log = self.logs.entry(session_id.to_string()).or_default();
+            let mut log = self
+                .logs
+                .entry(session_id.to_string())
+                .or_insert_with(|| self.log_to_append_to(session_id));
+            // Looked at under the log's lock: a delete takes it after the mark.
+            if self.deleted.contains_key(session_id) {
+                drop(log);
+                self.logs
+                    .remove_if(session_id, |_, _| self.deleted.contains_key(session_id));
+                return;
+            }
             let reset = log.seq == 0;
             let at = (log.epoch.0, log.seq);
-            reactions::name_live(&mut items, writing.as_deref(), log.items.last(), at);
+            let last = log.items.last().filter(|_| !log.sealed);
+            reactions::name_live(&mut items, writing.as_deref(), last, at);
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;
             // The delta broadcast below is unchanged either way — live clients
@@ -758,6 +797,8 @@ impl ConversationStore {
             } else {
                 log.extend_bounded(items.iter().cloned(), first_of);
             }
+            log.sealed = false;
+            self.save_soon(session_id, &mut log, Some(&items));
             ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
@@ -784,7 +825,8 @@ impl ConversationStore {
     /// is given — the provider dropped that turn and everything after it
     /// (Codex `thread/revert`). The rebuilt log goes out as a `reset` delta,
     /// so every client adopts it wholesale. Returns whether the message was
-    /// found (nothing changes otherwise).
+    /// found (nothing changes otherwise). A saved chat is cut in the store too,
+    /// and its numbers go on from where they were: they name its items for good.
     pub fn truncate_before_user(&self, session_id: &str, uuid: &str) -> bool {
         let delta = {
             let Some(mut log) = self.logs.get_mut(session_id) else {
@@ -794,12 +836,22 @@ impl ConversationStore {
                 return false;
             };
             log.items = kept;
-            // A reset restarts the sequence space at the retained items, the
-            // way a transcript rebuild (`reset_log`) does.
-            let kept = log.items.len() as u64;
-            log.seq = kept;
-            log.item_seqs = (1..=kept).collect();
-            log.item_ids = (1..=kept).collect();
+            let kept = log.items.len();
+            if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
+                log.item_seqs.truncate(kept);
+                log.item_ids.truncate(kept);
+                if let Some(saved) = &mut log.saved {
+                    saved.cut_from(cut);
+                }
+                self.save_soon(session_id, &mut log, None);
+            } else {
+                // A reset restarts the sequence space at the retained items,
+                // the way a transcript rebuild (`reset_log`) does.
+                let kept = kept as u64;
+                log.seq = kept;
+                log.item_seqs = (1..=kept).collect();
+                log.item_ids = (1..=kept).collect();
+            }
             // The same count may come round again with different items.
             log.epoch = LogEpoch::default();
             ConversationDelta {
@@ -817,10 +869,11 @@ impl ConversationStore {
 
     /// Drop a session's accumulated conversation log. Called when a session ends
     /// so the full transcript (kept in memory for late-joiner snapshots) is
-    /// reclaimed instead of living for the daemon's lifetime. Late `/conversation`
-    /// snapshot requests after this simply return None (the session is gone).
+    /// reclaimed instead of living for the daemon's lifetime. A saved chat is
+    /// read from the store from then on; one with something not written yet
+    /// keeps its log until it is. Of any other nothing is left here.
     pub fn forget(&self, session_id: &str) {
-        if self.logs.remove(session_id).is_some() {
+        if !self.end_saved(session_id) && self.logs.remove(session_id).is_some() {
             crate::memory::release_soon();
         }
         // A later replay or resume reads them back from the store.

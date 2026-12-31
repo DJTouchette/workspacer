@@ -351,6 +351,17 @@ impl AgentProcess {
         !matches!(self, AgentProcess::Group(_))
     }
 
+    /// A name for this process that no other has, the same for every engine
+    /// that connects to it: what a driver counts its records under
+    /// (`session::conversation::source`). Take it once, as an agent that only
+    /// this engine can know gets a new one each time.
+    pub fn life(&self) -> String {
+        match self {
+            AgentProcess::Group(_) => uuid::Uuid::new_v4().to_string(),
+            AgentProcess::Shim(shim) => shim.life(),
+        }
+    }
+
     /// Whether the shim this agent was reattached through reported a write
     /// to the agent's stdin that its journal does not hold. Then a journal
     /// with no stdin records does not prove nothing was sent: a driver must
@@ -953,6 +964,12 @@ pub mod shim {
 
         pub fn take_io(&mut self) -> Option<AgentIo> {
             self.io.take()
+        }
+
+        /// The name of the shim's directory: a new one for every launch.
+        pub fn life(&self) -> String {
+            let name = self.dir.file_name().unwrap_or(self.dir.as_os_str());
+            name.to_string_lossy().into_owned()
         }
 
         /// A terminal agent's window size as of connecting.

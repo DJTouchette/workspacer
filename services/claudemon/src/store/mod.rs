@@ -6,6 +6,7 @@
 //! survive a daemon restart — `load_recent_sessions` rehydrates the in-memory
 //! list on boot so prior agents reappear as resumable.
 
+pub mod chats;
 mod compact;
 mod forgotten;
 pub mod history;

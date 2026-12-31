@@ -386,6 +386,9 @@ impl ConversationStore {
     /// [`Self::record_decision`], also kept for a later replay: for one that
     /// comes with the provider's stream, not through a card's route.
     pub(crate) fn keep_decision(&self, session_id: &str, decision: Decision) {
+        if self.replays_what_is_saved(session_id) {
+            return;
+        }
         if let (Some(kept), Some(keep)) = (
             self.record_decision(session_id, decision),
             self.decision_store.get(),
