@@ -649,7 +649,8 @@ For an install that already has its own data:
   `--local` install (not `--rust-local-dir`, not attached to another hub).
 - `wks-native --local --import-electron` does the same immediately.
 
-Either way the current `config`, `hub` and `state.db` are first moved to a
+Either way the current `config`, `hub`, `state.db` and `chats.db` (the saved
+chats) are first moved to a
 `…before-electron-import-<time>` folder beside the data folder. If putting the
 import in place fails, they are moved back and the app starts with the data it
 had. The backup folder is never deleted by the app.

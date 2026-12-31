@@ -335,6 +335,21 @@ mod tests {
         assert!(empty.title.starts_with("Background task shows no output"));
     }
 
+    /// Whatever else the hub knows, such as the session's chat, stays out.
+    #[test]
+    fn a_notice_is_told_with_its_screen_and_provider_and_nothing_else() {
+        let subject = Subject::notice("Not sent", "Conversation", Some("pi"), "1.2.3");
+        let labels: Vec<_> = subject
+            .details
+            .lines()
+            .map(|line| line.split(':').next().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Kind", "Screen", "Notice", "Session provider", "App"]
+        );
+    }
+
     #[test]
     fn replies_read_as_a_diagnosis_or_a_plain_reason() {
         let ok = read_reply(&json!({"ok":true,"provider":"claude","model":"sonnet",

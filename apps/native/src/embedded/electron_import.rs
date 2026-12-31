@@ -8,10 +8,11 @@
 //!   Chromium's own caches;
 //! - the hub's data directory: the same directory, except on macOS where it is
 //!   `~/Library/Application Support/workspacer-hub`;
-//! - claudemon's session database (`claudemon::store::default_db_path`).
+//! - claudemon's session database (`claudemon::store::default_db_path`), with
+//!   the saved chats beside it once a newer engine ran on it.
 //!
-//! The native store keeps those as `config/`, `hub/` and `state.db` under one
-//! directory. Everything is staged in a sibling directory and moved into place
+//! The native store keeps those as `config/`, `hub/`, `state.db` and `chats.db`
+//! under one directory. Everything is staged in a sibling directory and moved into place
 //! only once complete, so a failed or interrupted import leaves no partial
 //! store behind and is simply retried on the next launch. Sources are only
 //! read: SQLite files are copied with `VACUUM INTO`, a consistent snapshot even
@@ -108,9 +109,11 @@ pub struct Report {
     pub backup: Option<PathBuf>,
 }
 
-/// The target already holds native data: a session database or a config.
+/// The target already holds native data: a session database, chats or a config.
 fn has_native_data(target: &Path) -> bool {
-    target.join("state.db").exists() || target.join("config").join("config.yaml").exists()
+    ["state.db", "chats.db", "config/config.yaml"]
+        .iter()
+        .any(|file| target.join(file).exists())
 }
 
 /// Run the import `mode` asks for. `Ok(None)`: nothing to do.
@@ -157,6 +160,16 @@ fn import(sources: &Sources, target: &Path, replace: bool) -> Result<Report> {
                 .context("Copy the session database")?;
             report.database = true;
         }
+        let chats = claudemon::store::chats::beside(&sources.database);
+        if chats.is_file() {
+            // They stay where they are too, so one that cannot be read does
+            // not cost the rest of the import.
+            let copy = staging.join("chats.db");
+            if let Err(error) = snapshot_sqlite(&chats, &copy) {
+                tracing::warn!("Saved chats were not imported: {error:#}");
+                let _ = std::fs::remove_file(copy);
+            }
+        }
         // Usage history is worth having but never worth failing an import.
         match import_analytics(&sources.config, &staging) {
             Ok(rows) => report.usage_sessions = rows,
@@ -170,7 +183,17 @@ fn import(sources: &Sources, target: &Path, replace: bool) -> Result<Report> {
     }
 
     std::fs::create_dir_all(target)?;
-    const STORE: [&str; 5] = ["config", "hub", "state.db", "state.db-wal", "state.db-shm"];
+    const STORE: [&str; 8] = [
+        "config",
+        "hub",
+        "state.db",
+        "state.db-wal",
+        "state.db-shm",
+        "chats.db",
+        "chats.db-wal",
+        "chats.db-shm",
+    ];
+    let mut aside = Vec::new();
     let placed = (|| -> Result<()> {
         if replace {
             let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
@@ -178,17 +201,19 @@ fn import(sources: &Sources, target: &Path, replace: bool) -> Result<Report> {
                 "{}.before-electron-import-{stamp}",
                 name.to_string_lossy()
             ));
-            std::fs::create_dir_all(&backup)?;
+            // Never into an earlier backup: it may be the only copy.
+            std::fs::create_dir(&backup).with_context(|| format!("Create {}", backup.display()))?;
             report.backup = Some(backup.clone());
             for entry in STORE {
                 let from = target.join(entry);
                 if from.exists() {
                     std::fs::rename(&from, backup.join(entry))
                         .with_context(|| format!("Back up {}", from.display()))?;
+                    aside.push(entry);
                 }
             }
         }
-        for entry in ["config", "hub", "state.db"] {
+        for entry in ["config", "hub", "state.db", "chats.db"] {
             let from = staging.join(entry);
             if !from.exists() {
                 continue;
@@ -210,11 +235,8 @@ fn import(sources: &Sources, target: &Path, replace: bool) -> Result<Report> {
         // leaves that data in use. Whatever cannot go back stays in the
         // backup directory, which is never deleted.
         if let Some(backup) = &report.backup {
-            for entry in STORE {
+            for entry in aside {
                 let (saved, home) = (backup.join(entry), target.join(entry));
-                if !saved.exists() {
-                    continue;
-                }
                 if home.exists() {
                     let _ = if home.is_dir() {
                         std::fs::remove_dir_all(&home)
@@ -355,8 +377,26 @@ fn snapshot_sqlite(from: &Path, to: &Path) -> Result<()> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     source.busy_timeout(std::time::Duration::from_secs(30))?;
+    only_the_owner_reads(to)?;
     let destination = to.to_str().context("Database path is not UTF-8")?;
     source.execute("VACUUM INTO ?1", [destination])?;
+    Ok(())
+}
+
+/// Sessions and chats are the user's alone, also while they are copied: SQLite
+/// writes into the empty file made here.
+#[cfg(unix)]
+fn only_the_owner_reads(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    Ok(())
+}
+#[cfg(not(unix))]
+fn only_the_owner_reads(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -434,7 +474,7 @@ fn import_analytics(electron_config: &Path, staging: &Path) -> Result<usize> {
 /// Move everything in `from` into `to`, keeping files `to` already has.
 fn merge_into(from: &Path, to: &Path) -> Result<()> {
     if from.is_file() {
-        return Ok(()); // An existing state.db is never replaced here.
+        return Ok(()); // An existing database is never replaced here.
     }
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -572,6 +612,84 @@ mod tests {
             std::fs::read_to_string(target.join("config/config.yaml")).unwrap(),
             "theme: dark\n"
         );
+    }
+
+    /// A store whose engine was killed: words said last are in the journal only.
+    fn killed_with_chats(target: &Path, words: &str) {
+        let live = target.join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        let db = closed_sqlite(&live.join("chats.db"), words);
+        for file in ["chats.db", "chats.db-wal", "chats.db-shm"] {
+            std::fs::copy(live.join(file), target.join(file)).unwrap();
+        }
+        drop(db);
+        std::fs::remove_dir_all(live).unwrap();
+        // Without its journal the file does not have them.
+        let alone = target.join("alone.db");
+        std::fs::copy(target.join("chats.db"), &alone).unwrap();
+        let said =
+            rusqlite::Connection::open(&alone)
+                .unwrap()
+                .query_row("SELECT v FROM t", [], |r| r.get::<_, String>(0));
+        assert!(said.is_err());
+        std::fs::remove_file(alone).unwrap();
+    }
+
+    #[test]
+    fn saved_chats_are_set_aside_whole_and_never_deleted() {
+        let root = temp("chats");
+        let sources = electron(&root);
+        let target = root.join("native");
+        std::fs::create_dir_all(&target).unwrap();
+        killed_with_chats(&target, "what was said");
+        // Chats alone are data already: nothing is imported unasked.
+        let unasked = run(ElectronImport::IfFresh, &sources, &target).unwrap();
+        assert!(unasked.is_none());
+
+        let report = run(ElectronImport::Force, &sources, &target).unwrap();
+        let backup = report.unwrap().backup.unwrap();
+        assert!(!target.join("chats.db").exists() && !target.join("chats.db-wal").exists());
+        assert_eq!(read(&backup.join("chats.db")), "what was said");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chats_come_back_when_the_import_cannot_be_put_in_place() {
+        let root = temp("chats-back");
+        let sources = electron(&root);
+        let target = root.join("native");
+        std::fs::create_dir_all(&target).unwrap();
+        killed_with_chats(&target, "what was said");
+        // A folder cannot take the place of a link that leads nowhere.
+        std::os::unix::fs::symlink(root.join("nowhere"), target.join("hub")).unwrap();
+        run(ElectronImport::Force, &sources, &target).unwrap_err();
+        assert_eq!(read(&target.join("chats.db")), "what was said");
+        assert!(!target.join("state.db").exists());
+    }
+
+    #[test]
+    fn chats_beside_the_imported_sessions_come_along() {
+        let root = temp("chats-along");
+        let sources = electron(&root);
+        sqlite(&sources.database.with_file_name("chats.db"), "their words");
+        let target = root.join("native");
+        run(ElectronImport::IfFresh, &sources, &target).unwrap();
+        assert_eq!(read(&target.join("chats.db")), "their words");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(target.join("chats.db")).unwrap();
+            assert_eq!(mode.permissions().mode() & 0o077, 0);
+        }
+
+        // Damaged ones do not cost the rest.
+        let sources = electron(&root.join("other"));
+        let damaged = sources.database.with_file_name("chats.db");
+        std::fs::write(&damaged, "not a database, nor ever was one").unwrap();
+        let target = root.join("other/native");
+        let report = run(ElectronImport::IfFresh, &sources, &target).unwrap();
+        assert!(report.unwrap().database);
+        assert!(!target.join("chats.db").exists() && damaged.is_file());
     }
 
     #[test]
