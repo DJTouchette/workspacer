@@ -307,6 +307,19 @@ async fn reports(root: &Path) {
     let message = told(&stopped).remove(0);
     assert!(message.contains("stopped by the user"), "{message}");
 
+    // One that is closed there as soon as it is done, which is before its
+    // finish is due: no row is left to show it.
+    let closed = child("Closed", "go").await;
+    let close = async || {
+        let target = json!({"sessionId":closed});
+        there.client.call("sessions.close", target).await.is_ok()
+    };
+    until("it closed", &there.home, close).await;
+    until("the parent heard of the close", &there.home, async || {
+        !told(&closed).is_empty()
+    })
+    .await;
+
     // One that its machine closes on. It is told of once that machine is back.
     let cut = child("Cut off", "work until never").await;
     let address = there.address;
@@ -325,7 +338,7 @@ async fn reports(root: &Path) {
 
     // Each once, restart and all.
     tokio::time::sleep(Duration::from_secs(4)).await;
-    for id in [&finished, &stopped, &cut] {
+    for id in [&finished, &stopped, &closed, &cut] {
         assert_eq!(told(id).len(), 1, "{:?}", told(id));
     }
     here.stop().await;

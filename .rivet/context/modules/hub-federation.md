@@ -244,6 +244,11 @@ hub, so its row on the peer names no parent. How it goes gets back over
   arrive; it is sent again with `fleet::delivery::retry_after`. Any other
   failure may have arrived and is never repeated, but no longer blocks a later
   `seq`.
+- `sessions.close` and a provider switch forget the worker's row, so
+  `Wakes::report_leaving` reports first.
+- A blocked wake its owner did not take is sent again only while the peer says
+  that the worker still waits. A finished record is acknowledged to the peer
+  once (`OriginRecord::settled`): every write rewrites a whole journal.
 - `resultSchema` never leaves the origin: `paired::result_entry` reads the
   worker's reply by it here, and drops a `result` the peer claims.
 

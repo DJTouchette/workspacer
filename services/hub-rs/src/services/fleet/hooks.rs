@@ -121,6 +121,13 @@ impl WakeObserver for Wakes {
     fn forget(&self, id: &str) {
         Wakes::forget(self, id);
     }
+    fn report_leaving<'a>(
+        &'a self,
+        id: &'a str,
+        switched: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(Wakes::report_leaving(self, id, switched))
+    }
     fn stopping(&self, id: &str, by_user: bool) {
         Wakes::stopping(self, id, by_user)
     }

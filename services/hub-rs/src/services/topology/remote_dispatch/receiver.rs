@@ -474,6 +474,10 @@ impl Receiver {
             .transpose()?
             && seq > 0
         {
+            // An older hub says it every few seconds.
+            if row.acked_at > 0 && row.last.as_ref().is_some_and(|last| last.seq == seq) {
+                return Ok(json!({"state":"acknowledged"}));
+            }
             self.journal.change(|rows| {
                 let row = rows
                     .get_mut(id)

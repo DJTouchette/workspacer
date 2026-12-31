@@ -131,8 +131,8 @@ const PICKED_UP_MS: i64 = 20_000;
 /// How long to wait before a report to the dispatching hub that could not be
 /// written down is tried again.
 const RETURN_AGAIN_MS: i64 = 30_000;
-/// The backstop leaves a dispatched worker alone that has rested longer: it
-/// was dispatched before this hub reported any.
+/// A dispatched worker that has rested longer is no news: it was dispatched
+/// before this hub reported any.
 const RETURN_STALE_MS: i64 = 24 * 60 * 60 * 1000;
 fn schedule(
     state: &mut State,
@@ -397,6 +397,42 @@ impl Wakes {
             self.schedule_owed(&mut state, id, now, RETURNED_MS);
         }
     }
+    /// The dispatched worker `id` is about to be closed here, or goes on as
+    /// `switched`: no later row will show its end, so its hub hears it now.
+    /// Before [`Self::forget`].
+    pub(crate) async fn report_leaving(&self, id: &str, switched: Option<&str>) {
+        let Some(receiver) = self.remote.get().filter(|_| self.awaited(id)) else {
+            return;
+        };
+        let Some(row) = self.child(id) else {
+            return;
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(3), self.final_turn(id))
+            .await
+            .map(|(_, reply)| reply)
+            .unwrap_or_default();
+        let mut entry = json!({"label":label(&row),"sessionId":id,"cwd":row["cwd"]});
+        match switched {
+            Some(to) => {
+                entry["ended"] = format!("{}session:{to}", child_finishes::SWITCHED).into();
+            }
+            None => entry["stopped"] = (!idle(&row) || over(&row)).into(),
+        }
+        if let Some(reason) = failure_reason(&row, &reply) {
+            entry["failed"] = reason.into();
+        }
+        if !reply.is_empty() {
+            let excerpt = fleet_messages::excerpt(&reply);
+            if excerpt != reply.trim() {
+                entry["fullReply"] = reply.into();
+            }
+            entry["lastReply"] = excerpt.into();
+        }
+        let kind = crate::services::topology::remote_dispatch::Kind::WorkerFinished;
+        if let Err(error) = receiver.report(id.into(), kind, entry).await {
+            eprintln!("the end of dispatched worker {id} was not reported: {error:#}");
+        }
+    }
     /// `id` was closed or deleted. Whether anyone was still owed news of it
     /// or by it.
     pub fn forget(&self, id: &str) -> bool {
@@ -643,7 +679,12 @@ impl Wakes {
         // because its CLI is not signed in: nobody on its own hub sees that.
         let finished = mode == "idle"
             && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)))
-            || remote && over(row) && self.awaited(id);
+            || remote
+                && over(row)
+                && self.awaited(id)
+                && row["lastActivity"]
+                    .as_i64()
+                    .is_none_or(|at| at <= 0 || now.saturating_sub(at) < RETURN_STALE_MS);
         if working(mode) || blocked(mode) || worked {
             self.owe(&mut state, row, now);
         }
@@ -1584,6 +1625,41 @@ mod remote_tests {
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert_eq!(entries[0].0, Kind::WorkerFinished);
         assert!(sent.lock().unwrap().is_empty());
+    }
+    /// One that ended long ago, before this hub reported any, is no news.
+    #[tokio::test]
+    async fn a_dispatched_worker_long_over_is_not_reported() {
+        let (service, returns, rows, _) = fixture();
+        let mut row = rows.lock().unwrap()["worker"].clone();
+        row["ambientState"] = json!("idle");
+        row["status"] = json!("ended");
+        rows.lock().unwrap().insert("worker".into(), row.clone());
+        service.prime(&[row.clone()]);
+        let now = RETURN_STALE_MS + 1_000;
+        service.observe(&row, now);
+        service.tick(now + 60_000).await.unwrap();
+        assert!(returns.entries.lock().unwrap().is_empty());
+    }
+    /// Closed, or continued as another session: no later row shows its end.
+    #[tokio::test]
+    async fn a_dispatched_worker_that_leaves_is_reported_first() {
+        for switched in [None, Some("other")] {
+            let (service, returns, rows, _) = fixture();
+            let row = rows.lock().unwrap()["worker"].clone();
+            service.prime(&[row]);
+            service.report_leaving("worker", switched).await;
+            service.report_leaving("remote-parent", switched).await;
+            service.forget("worker");
+            let entries = returns.entries.lock().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].0, Kind::WorkerFinished);
+            let entry = &entries[0].1;
+            assert_eq!(entry["lastReply"], "done");
+            match switched {
+                None => assert_eq!(entry["stopped"], true),
+                Some(_) => assert!(entry["ended"].as_str().unwrap().ends_with("session:other")),
+            }
+        }
     }
     /// A dispatch has one result: not the turn it hands work on in.
     #[tokio::test]

@@ -103,6 +103,26 @@ fn cap(text: &str, max: usize) -> String {
         })
         .collect()
 }
+/// A final message within `max`: its beginning and its end, where a structured
+/// result or an escalation stands.
+fn cap_message(text: &str, max: usize) -> String {
+    const CUT: &str = "\n\n[… the middle of this message was left out …]\n\n";
+    if text.encode_utf16().count() <= max {
+        return text.into();
+    }
+    let half = (max - CUT.encode_utf16().count()) / 2;
+    let mut count = 0;
+    let tail: Vec<char> = text
+        .chars()
+        .rev()
+        .take_while(|c| {
+            count += c.len_utf16();
+            count <= half
+        })
+        .collect();
+    let tail: String = tail.into_iter().rev().collect();
+    format!("{}{CUT}{tail}", cap(text, half))
+}
 fn line(value: &Value) -> Option<String> {
     let raw = value.as_str()?;
     let flat = raw
@@ -141,7 +161,12 @@ pub fn sanitize_entry(value: &Value, session: &str) -> Value {
             .as_str()
             .filter(|s| !s.trim_matches(js_space).is_empty())
         {
-            out[key] = cap(value, 24_000).into();
+            out[key] = if key == "fullReply" {
+                cap_message(value, 24_000)
+            } else {
+                cap(value, 24_000)
+            }
+            .into();
         }
     }
     out
@@ -340,6 +365,9 @@ pub struct OriginRecord {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<Value>,
+    /// The peer knows that the final report arrived: nothing is left to say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
 }
 
 #[cfg(test)]

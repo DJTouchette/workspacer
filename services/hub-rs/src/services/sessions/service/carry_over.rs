@@ -58,6 +58,7 @@ impl Sessions {
         };
         // Its end is not news to the parent any more.
         if let Some(wakes) = &self.wakes {
+            wakes.report_leaving(from, Some(to)).await;
             wakes.forget(from);
         }
         for id in children.iter().map(String::as_str).chain([from, to]) {

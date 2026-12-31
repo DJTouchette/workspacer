@@ -563,6 +563,7 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
         state: "open".into(),
         note: None,
         result_schema: None,
+        settled: false,
     };
     std::fs::write(
         root.path().join("remote-dispatch-origin.json"),
@@ -615,6 +616,88 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
     hub.shutdown().unwrap();
 }
 
+/// A peer that answers replays with `state`, and counts them.
+struct Answers {
+    state: &'static str,
+    calls: AtomicUsize,
+}
+impl Link for Answers {
+    fn dispatch_enabled(&self, _: &str) -> bool {
+        true
+    }
+    fn call<'a>(&'a self, _: &'a str, method: &'a str, _: Value) -> Operation<'a, Value> {
+        Box::pin(async move {
+            if method == "fleet.dispatchCapabilities" {
+                return Ok(serde_json::to_value(
+                    FakeExecution::new().capabilities().await?,
+                )?);
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            anyhow::ensure!(
+                method == "agents.dispatchReplay",
+                "provider is not authenticated"
+            );
+            Ok(json!({"state":self.state}))
+        })
+    }
+}
+#[tokio::test]
+async fn a_finished_dispatch_is_settled_once_and_an_answered_block_is_dropped() {
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let open = |root: &std::path::Path, state, sink: &Arc<Sink>| {
+        let record = json!([{"dispatchId":"abcdefghijklmnop","peer":"worker",
+            "ownerSessionId":"local-owner","sessionId":"worker-session","openedAt":now(),
+            "state":"open"}]);
+        std::fs::write(root.join("remote-dispatch-origin.json"), record.to_string()).unwrap();
+        let link = Arc::new(Answers {
+            state,
+            calls: AtomicUsize::new(0),
+        });
+        let origin = Origin::open(root.into(), hub.handle(), link.clone(), sink.clone()).unwrap();
+        (origin, link)
+    };
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, link) = open(root.path(), "acknowledged", &sink);
+    assert!(origin.update(&finish(2)).await.unwrap());
+    for _ in 0..3 {
+        origin.reconcile("worker").await.unwrap();
+    }
+    assert_eq!(link.calls.load(Ordering::SeqCst), 1);
+    assert!(origin.records()[0].settled);
+
+    // A finish does not wait out the refusals of the note before it.
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, _) = open(root.path(), "running", &sink);
+    sink.refuses.store(true, Ordering::SeqCst);
+    assert!(origin.update(&finish(1)).await.is_err());
+    sink.refuses.store(false, Ordering::SeqCst);
+    assert!(origin.update(&finish(2)).await.unwrap());
+
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, _) = open(root.path(), "running", &sink);
+    let mut blocked = finish(1);
+    blocked.data.as_mut().unwrap()["kind"] = "blocked".into();
+    sink.refuses.store(true, Ordering::SeqCst);
+    assert!(origin.update(&blocked).await.is_err());
+    sink.refuses.store(false, Ordering::SeqCst);
+    origin.reconcile("worker").await.unwrap();
+    origin.refused.lock().unwrap().clear();
+    assert!(!origin.update(&blocked).await.unwrap());
+    assert!(sink.sent.lock().unwrap().is_empty());
+    assert_eq!(origin.records()[0].state, "open");
+
+    // Refused before it was asked to spawn: nothing runs there to wait for.
+    let error = origin
+        .forward_sanitized(&caller(), "worker", params())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not authenticated"), "{error}");
+    let records = origin.records();
+    assert!(records.iter().any(|record| record.state == "failed"));
+    hub.shutdown().unwrap();
+}
 fn finish(seq: u64) -> Event {
     let update = Update {
         protocol: PROTOCOL,
@@ -657,7 +740,7 @@ async fn a_refused_wake_is_retried_and_a_lost_one_does_not_hold_up_the_next() {
     sink.refuses.store(false, Ordering::SeqCst);
     origin.reconcile("worker").await.unwrap();
     assert!(sink.sent.lock().unwrap().is_empty(), "it waits first");
-    for (_, again) in origin.refused.lock().unwrap().values_mut() {
+    for (_, _, again) in origin.refused.lock().unwrap().values_mut() {
         *again = 0;
     }
     origin.reconcile("worker").await.unwrap();
@@ -1039,6 +1122,7 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
         result_schema: Some(
             json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}),
         ),
+        settled: false,
     };
     let mut update = Update {
         protocol: 2,
@@ -1087,6 +1171,21 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     update.entry["fullReply"] = "no structured result".into();
     let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
     assert!(result["resultError"].is_string() && result.get("result").is_none());
+    // Cut off, it never got to one.
+    update.entry["ended"] = "interrupted when the app closed".into();
+    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
+    assert!(result.get("resultError").is_none());
+    // One at the end of a very long message comes over the link whole.
+    let long = format!(
+        "{}\n```wks-result\n{{\"ok\":true}}\n```",
+        "é ".repeat(20_000)
+    );
+    update.entry = sanitize_entry(&json!({"label":"worker","fullReply":long}), "remote-worker");
+    let reply = update.entry["fullReply"].as_str().unwrap();
+    assert!(reply.encode_utf16().count() <= 24_000 && reply.contains("left out"));
+    assert_eq!(sanitize_entry(&update.entry, "remote-worker"), update.entry);
+    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
+    assert!(result["result"].is_string());
 }
 #[tokio::test]
 async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields() {
@@ -1111,6 +1210,7 @@ async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields(
         state: "open".into(),
         note: None,
         result_schema: None,
+        settled: false,
     };
     let proxies = Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new()));
     super::paired::project_snapshot(&record,&json!({"sessionId":"local-owner","parentSessionId":"other-manager","isWakeTarget":true,"hub":"","_wksConfig":{"fullAccess":true},"settings":{"permissionMode":"bypassPermissions"},"cwd":"Z:\\still-remote","status":"running"}),&proxies,None,&hub.handle()).await.unwrap();

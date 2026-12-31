@@ -487,6 +487,11 @@ pub(crate) fn result_entry(
         }
         if update.terminal
             && entry.get("escalation").is_none()
+            // Cut off, or gone on under another name: it never got to its result.
+            && !entry["ended"].as_str().is_some_and(|how| {
+                how == crate::services::fleet::child_finishes::INTERRUPTED
+                    || how.starts_with(crate::services::fleet::child_finishes::SWITCHED)
+            })
             && let Some(schema) = &record.result_schema
         {
             let reply = entry["fullReply"].as_str().or(entry["lastReply"].as_str());
