@@ -322,6 +322,10 @@ impl super::adapter::ProviderAdapter for PiAdapter {
         )
     }
 
+    fn saves_chats(&self) -> bool {
+        true
+    }
+
     fn lists_models(&self) -> bool {
         true
     }

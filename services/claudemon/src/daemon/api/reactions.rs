@@ -43,7 +43,7 @@ pub(super) async fn post_react(
             .filter(|item| item.message_id() == Some(body.message_id.as_str()))
             .find_map(ConversationItem::message)
     };
-    let mut found = source.snapshot(&id).and_then(|(_, items)| named(&items));
+    let mut found = source.snapshot(&id).await.and_then(|items| named(&items));
     if found.is_none() && source.truncated(&id) {
         // It may be in the part of a long transcript only a page reads.
         let window = source.snapshot_window(&id, None, None, None).await;

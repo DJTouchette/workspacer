@@ -245,6 +245,15 @@ async fn run_controlled(
     conv.restore_reactions(db.reactions());
     let kept = db.clone();
     conv.set_decision_store(move |id, decision| kept.record_decision(id, decision));
+    {
+        let (conv, db) = (conv.clone(), db.clone());
+        let chats = crate::store::chats::beside(&cfg.db_path);
+        tokio::task::spawn_blocking(move || {
+            conv.save_chats_in(&chats);
+            delete_noted_chats(&conv, &db);
+        })
+        .await?;
+    }
     if let Some(control) = &control {
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }
@@ -368,6 +377,7 @@ async fn run_controlled(
     // Retained past the `store` move into ApiState so shutdown can kill the PTY
     // children the daemon spawned (they have no kill-on-drop).
     let store_for_shutdown = store.clone();
+    let conv_for_shutdown = conv.clone();
     let api_app = api::router_with_host(
         api::ApiState { store, db, conv },
         // Accept the daemon's own bind address as a valid Host (loopback is
@@ -447,11 +457,37 @@ async fn run_controlled(
     store_for_shutdown.shutdown_children().await;
     // Let managed drivers observe closed input channels and run their teardown.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        conv_for_shutdown.close_chats(crate::agent_shim::detaching(), CHATS_LIMIT)
+    })
+    .await;
     admission_result?;
     result?;
 
     Ok(())
 }
+
+/// Delete the saved chats of every session deleted from History: by the engine
+/// that ran before (an older one leaves them, a crash may come between the two
+/// deletes), or just now. Blocking. What cannot be deleted stays noted.
+pub(crate) fn delete_noted_chats(conv: &ConversationStore, db: &Db) {
+    let result = db.deleted_sessions().and_then(|noted| {
+        if noted.is_empty() {
+            return Ok(());
+        }
+        conv.delete_chats(&noted)?;
+        db.clear_deleted_sessions(&noted)
+    });
+    if let Err(err) = result {
+        tracing::warn!(
+            ?err,
+            "a deleted session's chat could not be deleted yet; the next delete or start tries again"
+        );
+    }
+}
+
+/// How long an engine that stops waits for its chats to be written.
+const CHATS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long boot waits to learn which restored sessions were never used.
 const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -464,6 +500,27 @@ const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// journals to be replayed.
 /// How many of a reattached terminal agent's latest hooks rebuild its state.
 const REATTACH_HOOKS: usize = 2000;
+
+/// Open the log of a session whose agent an earlier engine left running,
+/// before its driver replays anything into it.
+async fn open_picked_up(conv: &ConversationStore, session_id: &str, provider: &str) {
+    let id = crate::session::state::Provider::from(provider);
+    let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
+        return;
+    };
+    if !adapter.saves_chats() {
+        return;
+    }
+    if !adapter.picks_up_saved_chats() {
+        conv.open_unsaved(session_id);
+        return;
+    }
+    let (owner, owned) = (conv.clone(), session_id.to_owned());
+    let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
+        .await
+        .unwrap_or_default();
+    conv.open_chat(session_id, provider, chat);
+}
 
 async fn reattach_shims(
     settings: &crate::agent_shim::Settings,
@@ -543,6 +600,7 @@ async fn reattach_shims(
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        open_picked_up(conv, &session_id, &provider).await;
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -560,6 +618,7 @@ async fn reattach_shims(
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        open_picked_up(conv, &session_id, &provider).await;
         let companion = companions.remove(&session_id);
         let replay = store.replaying(&session_id);
         store.note_found_running(&session_id);

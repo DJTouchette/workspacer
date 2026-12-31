@@ -22,7 +22,7 @@ async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str)
     // A paused/stopped session hands off from what its transcript retains:
     // all of it, where a view would read only the end.
     let source = whole_conversation(store, conv, db, id).await;
-    let (_, items) = source.snapshot(id).unwrap_or((0, Vec::new()));
+    let items = source.snapshot(id).await.unwrap_or_default();
     let provider = match store.get(id) {
         Some(state) => Some(state.provider.to_string()),
         None => db

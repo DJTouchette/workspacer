@@ -1128,6 +1128,10 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
         true
     }
 
+    fn saves_chats(&self) -> bool {
+        true
+    }
+
     fn lists_models(&self) -> bool {
         true
     }

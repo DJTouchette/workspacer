@@ -133,6 +133,25 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
+    /// The session's chat is saved in `chats.db` and read from there
+    /// ([`ConversationStore::open_chat`]). Off where the chat is still read
+    /// from the provider's own transcript.
+    fn saves_chats(&self) -> bool {
+        false
+    }
+
+    /// The driver that picks up an agent of an earlier engine pushes only what
+    /// its saved chat does not hold (`session::conversation::source`). Where it
+    /// does not yet, that life of the session runs on a log of its own, as
+    /// before chats were saved, and what it says is not saved.
+    ///
+    /// TODO(chats): Copilot (`revive_session`), OpenCode (`reattach_session`)
+    /// and Pi (`reattach_session`, `reattach_tui_session`) answer `true` once
+    /// their drivers use a source; then this method goes.
+    fn picks_up_saved_chats(&self) -> bool {
+        false
+    }
+
     /// `GET /providers/:provider/models` is served for this provider.
     fn lists_models(&self) -> bool {
         false
@@ -370,6 +389,11 @@ mod tests {
             ["claude", "codex", "copilot", "antigravity", "acp"]
         );
         assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
+        assert_eq!(
+            which(&|a| a.saves_chats()),
+            ["copilot", "antigravity", "opencode", "pi", "acp"]
+        );
+        assert_eq!(which(&|a| a.picks_up_saved_chats()), ["antigravity", "acp"]);
         assert_eq!(
             which(&|a| a.subagent_conversation(&state, "a").is_some()),
             ["claude", "codex", "antigravity"]

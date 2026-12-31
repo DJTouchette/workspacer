@@ -782,6 +782,10 @@ pub struct SpawnManagedPayload {
     /// Resolved by `handle_managed` for a fork; never on the wire.
     #[serde(skip)]
     pub fork_plan: Option<ForkPlan>,
+    /// The session's saved chat, which its log continues: read by
+    /// `handle_managed`, off the runtime; never on the wire.
+    #[serde(skip)]
+    pub saved_chat: Option<crate::session::conversation::SavedChat>,
     /// The conversation from outside Workspacer this session continues in a
     /// copy of its own, sent on its first launch (a `fork` of it) and on
     /// every resume (see [`super::outside`]).
@@ -1091,6 +1095,14 @@ pub async fn handle_managed(
             && crate::providers::adapter::managed_adapter(&payload.provider)
                 .is_some_and(|adapter| adapter.stamps_message_uuids())
     });
+    if crate::providers::adapter::managed_adapter(&payload.provider)
+        .is_some_and(|adapter| adapter.saves_chats())
+    {
+        let (conv, id) = (conv.clone(), session_id.clone());
+        payload.saved_chat = tokio::task::spawn_blocking(move || conv.load_chat(&id))
+            .await
+            .unwrap_or_default();
+    }
     // Last, once nothing below can refuse: a pre-warm of this session is
     // this spawn's now, or (no or another token) discarded before it starts.
     let claimed = warm.claim(&session_id);
@@ -1560,10 +1572,11 @@ pub(crate) fn start_native_managed(
     conv: &ConversationStore,
     db: &crate::store::Db,
     session_id: &str,
-    payload: SpawnManagedPayload,
+    mut payload: SpawnManagedPayload,
     bin: String,
     persisted_selection: Option<crate::session::windows::PersistedModelSelection>,
 ) -> bool {
+    let saved_chat = payload.saved_chat.take();
     let session_id = session_id.to_string();
     let adapter = crate::providers::adapter::managed_adapter(&payload.provider)
         .expect("handle_managed admits only providers with a managed adapter");
@@ -1601,6 +1614,9 @@ pub(crate) fn start_native_managed(
         // cannot drop them, and before any seed or prompt reaches the log.
         conv.set_launch_preambles(&session_id, preambles.clone());
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        if adapter.saves_chats() {
+            conv.open_chat(&session_id, payload.provider.as_str(), saved_chat);
+        }
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`

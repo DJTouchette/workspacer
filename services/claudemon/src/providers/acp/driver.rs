@@ -29,7 +29,7 @@ use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::providers::adapter::BoxFuture;
 use crate::providers::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, UsageAcc};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{PendingOwner, PendingWrite, Provider, SessionMode, Transport};
 use crate::session::store::{
     ConfirmedModelSwitch, Delivery, ManagedDecision, ManagedPermissionSwitch, ManagedPrompt,
@@ -286,7 +286,9 @@ pub fn spawn<P: Preset>(store: SessionStore, conv: ConversationStore, preset: Ar
             tracing::warn!(session = %session_id, ?err, agent = preset.label(), "ACP driver failed");
             report_failure(&store, &conv, &session_id, preset.label(), &err);
         }
-        let _ = store.deregister_managed(&session_id, generation);
+        if store.deregister_managed(&session_id, generation) && conv.is_saved(&session_id) {
+            conv.forget(&session_id);
+        }
     });
 }
 
@@ -393,7 +395,9 @@ pub fn reattach<P: Preset>(
             // that ends without a word leaves a row that looks merely idle.
             report_failure(&store, &conv, &session_id, preset.label(), &err);
         }
-        let _ = store.deregister_managed(&session_id, generation);
+        if store.deregister_managed(&session_id, generation) && conv.is_saved(&session_id) {
+            conv.forget(&session_id);
+        }
     });
     done
 }
@@ -774,7 +778,7 @@ impl<P: Preset> Driver<P> {
                 let replays = method == "session/load";
                 if replays {
                     self.replaying = true;
-                    self.suppress_replay = self.conv.has_conversation(&self.session_id);
+                    self.suppress_replay = self.conv.had_messages();
                 }
                 let params = json!({
                     "sessionId": acp_id,
@@ -965,6 +969,8 @@ impl<P: Preset> Driver<P> {
         let Some(QueuedPrompt { prompt, is_compact }) = self.pending_prompts.pop_front() else {
             return Ok(());
         };
+        // Shown and sent as one: a message is saved once the agent has it.
+        self.conv.begin(Step::Sent);
         note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
         if is_compact {
             self.apply(vec![AgentUpdate::Compacting(true)]);
@@ -1005,7 +1011,9 @@ impl<P: Preset> Driver<P> {
                 pre_tokens,
             },
         )
-        .await
+        .await?;
+        self.conv.end();
+        Ok(())
     }
 
     // ── Lines from the agent ─────────────────────────────────────────────
@@ -1674,7 +1682,9 @@ impl<P: Preset> Driver<P> {
                 } else {
                     AgentUpdate::UserText(text)
                 };
+                self.conv.begin(Step::Sent);
                 self.apply(vec![update]);
+                self.conv.end();
                 set_mode(
                     &self.store,
                     &self.session_id,
@@ -1765,6 +1775,7 @@ async fn drive<P: Preset>(
     let run = preset.run().clone();
     let session_id = run.session_id.clone();
     let label = preset.label().to_owned();
+    let conv = conv.from_source(&session_id, &agent.life());
     let io = agent.take_io()?;
 
     // Drain stderr so the child never blocks on a full pipe; keep a bounded
@@ -1823,6 +1834,11 @@ async fn drive<P: Preset>(
     // or may have, holds a session this engine cannot place (no request of
     // ours is on record), and replaying it would leave the session silent
     // for good, never ready and never timed out: it is ended, and said so.
+    let unheard = reattach.as_ref().map_or(0, |found| {
+        let lines = crate::agent_shim::journal_lines(found.records.clone());
+        let said = lines.iter().filter(|(stream, _)| *stream == Stream::Stdout);
+        said.count()
+    });
     let (reattach, mut untold) = match reattach {
         Some(found)
             if never_told(&found.records)
@@ -1849,11 +1865,16 @@ async fn drive<P: Preset>(
         }
         other => (other, None),
     };
+    if reattach.is_none() {
+        // Nothing is replayed. What it wrote before anyone spoke to it counts.
+        conv.skip(unheard);
+        conv.caught_up();
+    }
 
     let mut d = Driver {
         preset: preset.clone(),
         store: store.clone(),
-        conv: conv.clone(),
+        conv,
         session_id: session_id.clone(),
         cur_mode: SessionMode::Input,
         acc,
@@ -1960,6 +1981,7 @@ async fn drive<P: Preset>(
                     }
                 }
                 out = real;
+                d.conv.caught_up();
                 d.finish_replay(&mut out).await;
                 if output_unsure {
                     unanswered = d
@@ -1998,7 +2020,9 @@ async fn drive<P: Preset>(
                     None => break,
                     Some(Incoming::Received(line)) => {
                         let was_loading = d.loading.is_some();
+                        d.conv.begin(Step::Said);
                         d.on_line(&mut out, &line).await?;
+                        d.conv.end();
                         if live && answer_deadline.is_some() {
                             unanswered.retain(|id| d.inflight.contains_key(id));
                             answer_deadline = (!unanswered.is_empty())

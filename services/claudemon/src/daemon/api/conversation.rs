@@ -245,9 +245,9 @@ async fn forget_checkpoints(store: &SessionStore, db: &Db, id: &str, cwd: Option
 }
 
 /// `POST /sessions/:id/forget`: delete a stopped session from History for good:
-/// its in-memory row and conversation, its SQLite row and everything stored
-/// under its id, its transcript copy, its usage cache and which ACP session it
-/// ran on. The provider's own transcript is never touched, and which Codex
+/// its in-memory row and conversation, its saved chat, its SQLite row and
+/// everything stored under its id, its transcript copy, its usage cache and
+/// which ACP session it ran on. The provider's own transcript is never touched, and which Codex
 /// thread it ran on stays: without it that rollout would be offered as a
 /// conversation from outside. 409 for a live session, 404 when nothing is
 /// known about the id.
@@ -286,6 +286,7 @@ pub(super) async fn forget_session(
     // be started again while the rest is deleted.
     conv.forget(&id);
     let owned = id.clone();
+    let chats = conv.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool)> {
         // The files first: with one of them still there the session stays
         // in History, where the delete can be tried again.
@@ -314,8 +315,13 @@ pub(super) async fn forget_session(
             .context("the copy of its transcript")
         };
         let mut removed = known.as_ref().map_or(Ok(false), remove)?;
-        let Some(row) = db.forget_history(&owned)? else {
-            return Ok((false, removed));
+        let row = db.forget_history(&owned)?;
+        // Its saved chat, with any an older engine could not delete. A crash
+        // before this is finished at the next start.
+        let had_chat = chats.has_saved(&owned);
+        crate::daemon::delete_noted_chats(&chats, &db);
+        let Some(row) = row else {
+            return Ok((had_chat, removed));
         };
         // One made in between.
         removed |= remove(&row)?;
@@ -455,22 +461,23 @@ pub(super) fn clip_chars(text: &mut String, chars: usize) {
     }
 }
 
-/// A session's conversation for a read: the live log, or a finished
-/// transcript's replay.
+/// A session's conversation for a read: the engine's own (the live log, and
+/// the saved chat behind it or without it), or a finished transcript's replay.
 pub(super) enum Retained {
     Live(ConversationStore),
     Replayed(ReplayedLog),
 }
 
 impl Retained {
-    pub(super) fn snapshot(&self, id: &str) -> Option<(u64, Vec<ConversationItem>)> {
+    /// Every item there is of it here (of a replay: that it holds).
+    pub(super) async fn snapshot(&self, id: &str) -> Option<Vec<ConversationItem>> {
         match self {
-            Self::Live(conv) => conv.snapshot(id),
-            Self::Replayed(log) => Some(log.snapshot(id)),
+            Self::Live(conv) => whole_chat(conv, id).await.map(|chat| chat.items),
+            Self::Replayed(log) => Some(log.snapshot(id).1),
         }
     }
 
-    /// Off the async workers when a replay may have to read its file for it.
+    /// Off the async workers when it has to be read from a file.
     pub(super) async fn snapshot_window(
         &self,
         id: &str,
@@ -479,7 +486,17 @@ impl Retained {
         limit: Option<usize>,
     ) -> Option<crate::session::conversation::ConversationWindow> {
         match self {
-            Self::Live(conv) => conv.snapshot_window(id, since, before, limit),
+            Self::Live(conv) => {
+                use crate::session::conversation::Memory;
+                if let Memory::Whole(window) = conv.window_in_memory(id, since, before, limit) {
+                    return Some(window);
+                }
+                let (conv, id) = (conv.clone(), id.to_owned());
+                tokio::task::spawn_blocking(move || conv.snapshot_window(&id, since, before, limit))
+                    .await
+                    .ok()
+                    .flatten()
+            }
             Self::Replayed(log) if log.reads_file() => {
                 let (log, id) = (log.clone(), id.to_owned());
                 tokio::task::spawn_blocking(move || log.snapshot_window(&id, since, before, limit))
@@ -513,12 +530,37 @@ impl Retained {
         }
     }
 
-    pub(super) fn summary_source(&self, id: &str) -> crate::session::summary_source::SummarySource {
+    pub(super) async fn summary_source(
+        &self,
+        id: &str,
+    ) -> crate::session::summary_source::SummarySource {
         match self {
+            Self::Live(conv) if !conv.has_conversation(id) && conv.has_saved(id) => {
+                let (saved, owned) = (conv.clone(), id.to_owned());
+                tokio::task::spawn_blocking(move || saved.summary_source(&owned))
+                    .await
+                    .unwrap_or_else(|_| conv.summary_source(id))
+            }
             Self::Live(conv) => conv.summary_source(id),
             Self::Replayed(log) => log.summary_source(id),
         }
     }
+}
+
+/// [`ConversationStore::whole_chat`], off the async workers when it has to be
+/// read from the store.
+pub(super) async fn whole_chat(
+    conv: &ConversationStore,
+    id: &str,
+) -> Option<crate::session::conversation::WholeChat> {
+    if !conv.has_saved(id) {
+        return conv.whole_chat(id);
+    }
+    let (conv, id) = (conv.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || conv.whole_chat(&id))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// `id`'s whole conversation, for a reader that must not work from a view's
@@ -558,8 +600,10 @@ pub(super) async fn whole_conversation(
     }
 }
 
-/// `id`'s conversation, replaying it when the live log is
-/// gone. A Codex rollout read whole is pushed into `conv` (its tailer never
+/// `id`'s conversation: the one answer every reader in the engine works from.
+/// A live log or a saved chat is it. Without either (a provider whose chats
+/// are not saved yet, a session from before they were) it is replayed from
+/// what the provider keeps. A Codex rollout read whole is pushed into `conv` (its tailer never
 /// refills it); the tail of a long one is served read-only, so a resume or a
 /// fork never inherits a cut log.
 /// A stopped Claude session's live log is released once its transcript has
@@ -573,7 +617,7 @@ pub(super) async fn retained_conversation(
     db: &Db,
     id: &str,
 ) -> Retained {
-    if conv.has_conversation(id) {
+    if conv.has_conversation(id) || conv.has_saved(id) {
         return Retained::Live(conv.clone());
     }
     // Only the path that leaves the live log: a replay or a history lookup.
@@ -832,9 +876,13 @@ pub(super) async fn settle_reactions(
     if conv.reactions(id).is_empty() {
         return;
     }
-    let Some((_, items)) = source.snapshot(id) else {
-        return;
+    let items = match source {
+        // A saved chat's messages keep the ids they were given. What a live
+        // log let go of was settled while it held it.
+        Retained::Live(conv) => conv.snapshot(id).map(|(_, items)| items),
+        Retained::Replayed(log) => Some(log.snapshot(id).1),
     };
+    let Some(items) = items else { return };
     let moved = conv.settle_reactions(id, &items);
     if moved.is_empty() {
         return;
@@ -891,7 +939,7 @@ pub(super) async fn get_conversation(
         if version != 1 {
             return (StatusCode::BAD_REQUEST, "unsupported summary projection").into_response();
         }
-        return Json(source.summary_source(&id)).into_response();
+        return Json(source.summary_source(&id).await).into_response();
     }
     let limit = q.limit.filter(|limit| *limit > 0);
     let Some(mut window) = source.snapshot_window(&id, q.since, q.before, limit).await else {
@@ -960,6 +1008,11 @@ pub(super) async fn get_conversation(
     // same `seq` in the same epoch from one after the log was rebuilt.
     if let Some(epoch) = window.epoch {
         reply["epoch"] = json!(epoch);
+    } else if let Some(idle) = window.idle_epoch {
+        // A saved chat with no live log, named by its revision.
+        if !conv.has_conversation(&id) {
+            reply["idle_epoch"] = json!(idle);
+        }
     } else if let Some(replayed) = source.replayed_from() {
         // Read with no live log (a stopped session's replay): what it served,
         // named by the row facts and the file's (path, length, mtime), so a
