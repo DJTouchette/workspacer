@@ -137,7 +137,7 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     // Only the harnesses this machine can launch (App::offered_providers);
     // `provider_idx` indexes into this list, not the full vocabulary.
-    let providers = app.offered_providers(None);
+    let providers = app.offered_providers();
     let provider = providers
         .get(form.provider_idx)
         .cloned()

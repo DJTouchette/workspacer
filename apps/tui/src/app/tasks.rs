@@ -57,7 +57,7 @@ pub(super) async fn fetch_transcript(
         Ok(v) => AppMsg::Transcript {
             session_id: session_id.into(),
             snapshot: Box::new(v),
-            limit: Some(limit),
+            limit,
         },
         Err(error) => AppMsg::TranscriptFailed {
             session_id: session_id.into(),

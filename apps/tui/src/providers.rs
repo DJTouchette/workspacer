@@ -1,12 +1,11 @@
 //! Which agent CLIs exist on the host — the TUI's side of the same detection
 //! the desktop pickers use.
 //!
-//! Workspacer speaks five harnesses (claude/codex/copilot/opencode/pi) and most
-//! machines have one or two installed; a spawn modal that cycles through all
-//! five is cycling through four spawn failures. The hub already answers this:
-//! `launch.providers` (services/hub/cmd/brain/providers.go, the Go twin of
-//! the desktop's agentProviders.ts) returns one `{provider, found, ...}` row per
-//! harness, honouring the `agents.binaries` overrides.
+//! Workspacer speaks six harnesses and most machines have one or two
+//! installed; a spawn modal that cycles through all of them is mostly cycling
+//! through spawn failures. The hub already answers this: `launch.providers`
+//! returns one `{provider, found, ...}` row per harness, honouring the
+//! `agents.binaries` overrides, and one per custom agent of its settings.
 //!
 //! Two rules, matching the desktop (renderer lib/providerAvailability.ts):
 //!
@@ -22,9 +21,9 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::methods;
 
-use crate::app::AppMsg;
-use crate::bus::BusClient;
-use crate::types::{lenient, Provider};
+use crate::app::{AppMsg, PickerItem};
+use crate::bus::{BusClient, Driver};
+use crate::types::{lenient, Provider, SessionId};
 
 /// Every harness the spawn modal / handoff picker knows how to launch.
 pub const ALL_PROVIDERS: &[Provider] = &[
@@ -33,7 +32,31 @@ pub const ALL_PROVIDERS: &[Provider] = &[
     Provider::Copilot,
     Provider::OpenCode,
     Provider::Pi,
+    Provider::Antigravity,
 ];
+
+/// What a handoff can go to, as picker rows: the harnesses of `offered`, then
+/// the custom agents the hub can start, under `acp:<id>`.
+pub fn successors(rows: Option<&serde_json::Value>, source: Option<&Provider>) -> Vec<PickerItem> {
+    let installed = rows.map(installed_from_rows);
+    let harness = |p: Provider| PickerItem {
+        id: p.to_string(),
+        label: p.to_string(),
+    };
+    let custom = |row: &serde_json::Value| {
+        let agent = row["acpAgent"].as_str().filter(|_| row["found"] == true)?;
+        Some(PickerItem {
+            id: format!("acp:{agent}"),
+            label: row["name"].as_str().unwrap_or(agent).to_string(),
+        })
+    };
+    let rows = rows.and_then(serde_json::Value::as_array);
+    offered(installed.as_deref(), source)
+        .into_iter()
+        .map(harness)
+        .chain(rows.into_iter().flatten().filter_map(custom))
+        .collect()
+}
 
 /// Provider ids reported as `found` by a `launch.providers` answer. A row
 /// that is not `{provider: <string>, found: true}` is skipped.
@@ -87,6 +110,14 @@ pub async fn probe(bus: BusClient, tx: UnboundedSender<AppMsg>) {
     }
 }
 
+/// Ask the hub `drv` drives, a peer's or this one, what a handoff of
+/// `session_id` can go to.
+pub async fn probe_successors(drv: Driver, session_id: SessionId, tx: UnboundedSender<AppMsg>) {
+    if let Some(rows) = drv.providers().await {
+        let _ = tx.send(AppMsg::Successors { session_id, rows });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +132,27 @@ mod tests {
             { "provider": "copilot", "found": "yes" },
         ]);
         assert_eq!(installed_from_rows(&v), vec!["claude", "pi"]);
+    }
+
+    #[test]
+    fn a_handoff_can_go_to_the_hubs_custom_agents_too() {
+        let rows = json!([
+            { "provider": "claude", "found": true },
+            { "provider": "codex", "found": false },
+            { "provider": "acp", "acpAgent": "gem", "name": "Gemini", "found": true },
+            { "provider": "acp", "acpAgent": "gone", "name": "Gone", "found": false },
+        ]);
+        let ids = |source: &Provider| -> Vec<(String, String)> {
+            successors(Some(&rows), Some(source))
+                .into_iter()
+                .map(|item| (item.id, item.label))
+                .collect()
+        };
+        let row = |id: &str, label: &str| (id.to_string(), label.to_string());
+        assert_eq!(
+            ids(&Provider::Acp),
+            [row("claude", "claude"), row("acp:gem", "Gemini")]
+        );
     }
 
     #[test]

@@ -67,12 +67,6 @@ impl App {
         if self.blocked_by_launch(&sid) {
             return;
         }
-        // A handoff spawns the successor HERE, in a cwd that names the peer's
-        // filesystem — spawning stays local-only.
-        if self.is_remote_session(&sid) {
-            self.set_toast("remote session — hand off on its own machine");
-            return;
-        }
         let Some(cwd) = self
             .target_agent()
             .and_then(|a| a.cwd.clone())
@@ -81,20 +75,17 @@ impl App {
             self.set_toast("no working directory for a handoff");
             return;
         };
-        // Only harnesses this machine can launch — a successor spawned on a
-        // missing CLI dies on argv. The SOURCE session's own harness is kept
-        // listed either way: same-harness handoff (fresh context) is the common
-        // case, and that session is demonstrably running.
-        self.probe_providers();
-        let source = self.target_agent().map(|a| a.provider.clone());
-        let items: Vec<PickerItem> = self
-            .offered_providers(source.as_ref())
-            .iter()
-            .map(|p| PickerItem {
-                id: p.to_string(),
-                label: p.to_string(),
-            })
-            .collect();
+        // The successor starts on the session's own machine, so only what that
+        // one can launch: a missing CLI dies on argv. The SOURCE session's own
+        // harness is kept listed either way: same-harness handoff (fresh
+        // context) is the common case, and that session did run. Until the
+        // machine has answered, every harness is listed.
+        let items = crate::providers::successors(None, None);
+        tokio::spawn(crate::providers::probe_successors(
+            self.driver_for(&sid),
+            sid.as_str().into(),
+            self.tx.clone(),
+        ));
         let mut picker = Picker {
             title: "hand off to".into(),
             kind: PickerKind::Handoff {
@@ -110,6 +101,28 @@ impl App {
         };
         picker.rematch();
         self.picker = Some(picker);
+    }
+
+    /// Narrow the handoff picker open on `sid` to what its machine can start.
+    pub(in crate::app) fn set_successors(&mut self, sid: &str, rows: &serde_json::Value) {
+        let agent = self.all_agents.iter().find(|a| a.session_id == *sid);
+        let source = agent.map(|a| a.provider.clone());
+        let Some(p) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.session_id == sid && matches!(p.kind, PickerKind::Handoff { .. }))
+        else {
+            return;
+        };
+        let chosen = p.chosen().map(|item| item.id.clone());
+        p.items = crate::providers::successors(Some(rows), source.as_ref());
+        p.rematch();
+        // The row under the cursor stays under it.
+        let at = p
+            .matched
+            .iter()
+            .position(|&i| Some(&p.items[i].id) == chosen.as_ref());
+        p.selected = at.unwrap_or(0);
     }
 
     pub(in crate::app) fn handle_picker_key(&mut self, key: KeyEvent) {
@@ -213,7 +226,7 @@ impl App {
                         match (reopen_hub, bus) {
                             (Some(hub), Some(bus)) => {
                                 crate::federation::fetch_remote_conversation(
-                                    bus, hub, reopen_sid, tx,
+                                    bus, hub, reopen_sid, limit, tx,
                                 )
                                 .await;
                             }
@@ -233,12 +246,13 @@ impl App {
     }
 
     /// Build a handoff brief from `sid`, then spawn `target` (in `cwd`) primed to
-    /// read it and continue — any harness → any harness. A claude successor seeds
-    /// the brief into its composer (pasted, unsent) like the library-spawn flow;
-    /// a managed successor receives it as its first message.
+    /// read it and continue — any harness → any harness, on the machine `sid` is
+    /// on. A claude successor here seeds the brief into its composer (pasted,
+    /// unsent) like the library-spawn flow; any other receives it as its first
+    /// message.
     pub(in crate::app) fn do_handoff(&mut self, sid: String, cwd: String, target: String) {
         let target = Provider::from(target);
-        let drv = self.driver();
+        let drv = self.driver_for(&sid);
         let roster = self.roster();
         let tx = self.tx.clone();
         let default_profile = self
@@ -265,7 +279,7 @@ impl App {
                  left off — don't start over or redo completed steps. Reply with a one-paragraph \
                  summary of the state and your next step."
             );
-            if target.is_claude() {
+            if target.is_claude() && drv.hub.is_none() {
                 let Some(profile) = default_profile else {
                     let _ = tx.send(AppMsg::Toast("no claude profile to hand off to".into()));
                     return;
@@ -301,7 +315,10 @@ impl App {
                     Ok(launch) => {
                         let _ = tx.send(AppMsg::ManagedSpawned {
                             session_id: launch.session_id.clone(),
-                            provider: target.clone(),
+                            provider: match target.as_str().starts_with("acp:") {
+                                true => Provider::Acp,
+                                false => target.clone(),
+                            },
                         });
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
                         roster.read().await;

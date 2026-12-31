@@ -11,8 +11,8 @@ use crate::types::{Provider, SessionId};
 
 use super::tasks::{bracketed_paste, complete_path, fetch_search_index, seed_prompt};
 use super::{
-    App, AppMsg, ChatMode, NotesState, PaletteAction, PaletteItem, Picker, PickerItem, PickerKind,
-    RenameForm, SearchState, SpawnForm, SplitDir, Tab, TabKind, View, Workspace,
+    App, AppMsg, ChatMode, NotesState, PaletteAction, PaletteItem, Picker, PickerKind, RenameForm,
+    SearchState, SpawnForm, SplitDir, Tab, TabKind, View, Workspace,
 };
 
 /// Ex-command verbs surfaced in the Ctrl-K palette as a "command" source — the

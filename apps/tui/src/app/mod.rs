@@ -698,7 +698,6 @@ impl App {
                 snapshot,
                 limit,
             } => {
-                let limit = limit.unwrap_or(usize::MAX);
                 // A read asked before a wider one landed would put back the
                 // narrower window: what the fold holds is newer and wider.
                 // The read is over either way: its slot is free, so the next
@@ -708,7 +707,7 @@ impl App {
                 // asked for it since its limits were last reset: asked
                 // before a close or a log rebuild. Adopting it would raise
                 // the limits the reset just put back.
-                let wide = limit != usize::MAX && limit > self.conv_limit(session_id.as_str());
+                let wide = limit > self.conv_limit(session_id.as_str());
                 if wide
                     && self
                         .wide_reads
@@ -738,7 +737,7 @@ impl App {
                 // wider read adopted, not only the one `older_loading` names:
                 // that slot is one for all sessions, and a scroll-up in
                 // another chat takes it while this one's read is out.
-                if limit != usize::MAX && limit > self.conv_limit(session_id.as_str()) {
+                if limit > self.conv_limit(session_id.as_str()) {
                     self.conv_limits.insert(session_id.clone(), limit);
                 }
                 self.read_limits.insert(session_id.clone(), limit);
@@ -932,10 +931,13 @@ impl App {
                 // The answer can land while the spawn modal is open and shrink
                 // the list under the cursor; clamp so it never points past the
                 // end (which would silently read as claude on submit).
-                let last = self.offered_providers(None).len().saturating_sub(1);
+                let last = self.offered_providers().len().saturating_sub(1);
                 if let Some(form) = self.spawn_form.as_mut() {
                     form.provider_idx = form.provider_idx.min(last);
                 }
+            }
+            AppMsg::Successors { session_id, rows } => {
+                self.set_successors(session_id.as_str(), &rows)
             }
             AppMsg::Nodes(nodes) => self.set_nodes(nodes),
             AppMsg::NodeWake { id, node, error } => {
@@ -1269,8 +1271,10 @@ impl App {
                     if let Some(sid) = reopen {
                         match (reopen_hub, bus) {
                             (Some(hub), Some(bus)) => {
-                                crate::federation::fetch_remote_conversation(bus, hub, sid, tx)
-                                    .await;
+                                crate::federation::fetch_remote_conversation(
+                                    bus, hub, sid, limit, tx,
+                                )
+                                .await;
                             }
                             (Some(_), None) => {} // remote without a bus: nothing to refetch
                             (None, _) => fetch_transcript(&cm, &tx, sid, limit).await,

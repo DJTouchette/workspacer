@@ -1117,7 +1117,7 @@ impl ConvFold {
     pub fn note_epoch(&mut self, reset: bool, epoch: Option<u64>) {
         if reset {
             self.epoch = epoch;
-            // A rebuilt log arrives whole, from its first item.
+            // Which item it starts at only a snapshot says.
             self.window_first = None;
         } else if epoch.is_some() && epoch != self.epoch {
             self.epoch = None;
@@ -1244,7 +1244,8 @@ impl ConvFold {
             self.clear();
             self.apply_items(items);
             self.seq = seq;
-            // A rebuilt log arrives whole in its reset frame.
+            // A read tells whether there is more before it: a chat picked up
+            // again arrives as its end only (see `App::apply_conv_delta`).
             self.older = false;
             return true;
         }

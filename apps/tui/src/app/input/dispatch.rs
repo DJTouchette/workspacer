@@ -658,6 +658,7 @@ impl App {
                                 bus,
                                 hub,
                                 sid.into_string(),
+                                limit,
                                 tx,
                             )
                             .await;
