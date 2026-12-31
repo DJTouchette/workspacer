@@ -521,6 +521,7 @@ async fn a_whole_life(agent: Agent) {
     sends(&engine, "please 3").await;
     shows(&engine, "t3-a1 ").await;
     sends(&engine, "please 4").await;
+    shows(&engine, "please 4").await;
     shows(&engine, "call_3 bash").await;
     engine.kill();
     let engine = Engine::start(home, &shim).await;

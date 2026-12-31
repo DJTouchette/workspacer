@@ -1092,40 +1092,19 @@ async fn run_tui_session(
     }
 
     loop {
-        if is_ready && lock(&sent).is_waiting() {
-            let texts = {
-                let mut sent = lock(&sent);
-                let texts = sent.take_untyped();
-                // On the record first: none is typed twice.
-                config.keep(&tui, &mut sent);
-                texts
-            };
-            // Bracketed paste + Enter so the TUI submits each as one message.
-            for text in texts {
-                let body = text.trim_end_matches(['\r', '\n']);
-                let mut bytes = b"\x1b[200~".to_vec();
-                bytes.extend_from_slice(body.as_bytes());
-                bytes.extend_from_slice(b"\x1b[201~\r");
-                let _ = crate::wrapper::pty::write_bytes(&tui, &bytes).await;
-            }
-            // Nobody says when a command is done.
-            if mode != SessionMode::Input && lock(&sent).unread() == 0 {
-                set_mode(
-                    store,
-                    session_id,
-                    SessionMode::Input,
-                    PendingWrite::Keep,
-                    &mut mode,
-                );
-            }
-        }
         tokio::select! {
             titled = &mut ready, if !is_ready => {
                 is_ready = true;
-                if !titled && lock(&sent).is_waiting() {
-                    // Whether Pi took it shows in its file, or never.
-                    super::say(conv, session_id, UNREADY.into());
-                    set_mode(store, session_id, SessionMode::Input, PendingWrite::Keep, &mut mode);
+                if lock(&sent).is_waiting() {
+                    if !titled {
+                        super::say(conv, session_id, UNREADY.into());
+                    }
+                    type_waiting(&tui, &mut config, &sent).await;
+                    // Whether Pi took it shows in its file, or never: it says
+                    // nothing of a command either.
+                    if !titled || lock(&sent).unread() == 0 {
+                        set_mode(store, session_id, SessionMode::Input, PendingWrite::Keep, &mut mode);
+                    }
                 }
             }
             () = &mut slow, if !is_slow && !is_ready => {
@@ -1136,14 +1115,14 @@ async fn run_tui_session(
             }
             msg = rx.recv() => match msg {
                 Some(text) => {
-                    let mut sent = lock(&sent);
-                    let message = sent.add(text).clone();
-                    config.keep(&tui, &mut sent);
-                    drop(sent);
-                    show_sent(conv, session_id, &[message]);
-                    if !is_ready {
+                    let message = lock(&sent).add(text).clone();
+                    if is_ready {
+                        type_waiting(&tui, &mut config, &sent).await;
+                    } else {
+                        config.keep(&tui, &mut lock(&sent));
                         note_user_send(store, session_id, &mut mode);
                     }
+                    show_sent(conv, session_id, &[message]);
                 }
                 None => break, // managed input dropped → terminated
             },
@@ -1171,6 +1150,28 @@ async fn run_tui_session(
         super::save_chat(conv, session_id).await;
     }
     Ok(())
+}
+
+/// Type what waits, each submitted as one message: a bracketed paste and Enter.
+async fn type_waiting(
+    tui: &crate::wrapper::pty::PtyHandle,
+    config: &mut RpcConfig,
+    sent: &Mutex<Sent>,
+) {
+    let texts = {
+        let mut sent = lock(sent);
+        let texts = sent.take_untyped();
+        // On the record first: none is typed twice.
+        config.keep(tui, &mut sent);
+        texts
+    };
+    for text in texts {
+        let body = text.trim_end_matches(['\r', '\n']);
+        let mut bytes = b"\x1b[200~".to_vec();
+        bytes.extend_from_slice(body.as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~\r");
+        let _ = crate::wrapper::pty::write_bytes(tui, &bytes).await;
+    }
 }
 
 /// A TUI an earlier engine left under a shim, the end of its output, and what
