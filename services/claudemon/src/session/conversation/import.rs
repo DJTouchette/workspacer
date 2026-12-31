@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -59,6 +59,16 @@ pub(super) struct All {
     /// bring the chat back. A delete that a crash cut off is finished by
     /// `Db::finish_deletes`, before anything is imported.
     pub(super) deleting: DashMap<String, ()>,
+    /// Held while a chat is opened by who runs its session, and by an import
+    /// for each step it takes only if nobody does. So what an import added is
+    /// there to be seen by who opens the chat, and nothing comes after.
+    pub(super) step: Mutex<()>,
+}
+
+impl All {
+    pub(super) fn step(&self) -> MutexGuard<'_, ()> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl All {
@@ -240,6 +250,7 @@ impl ConversationStore {
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) {
             bail!(self.not_written());
         }
+        let step = self.all_imports.step();
         let place = self.saved_place(key).unwrap_or_default();
         let fresh = saver.head(key).is_none_or(|head| head.first_seq.is_none());
         let end = self.load_end(key, super::file::LAST_WORDS);
@@ -252,13 +263,16 @@ impl ConversationStore {
             self.end_saved(key);
             return Ok(Imported::Not);
         }
+        drop(step);
         let result = Joining::begin(path, reader(), &place, self.held(key))
             .map_err(Into::into)
             .and_then(|joining| self.read_into(key, path, joining, history, fresh, wanted));
         // Whatever came of it: the log is not to stay.
+        let step = self.all_imports.step();
         if self.is_importing(key) {
             self.end_saved(key);
         }
+        drop(step);
         let result = result?;
         if !self.flush_chats(WRITE_WAIT) {
             bail!(self.not_written());
@@ -309,12 +323,14 @@ impl ConversationStore {
             from = end;
             last = last.max(end);
             items = 0;
+            let place = joining.place(path, if done { len } else { 0 })?;
+            let step = self.all_imports.step();
             if !self.is_importing(key) {
                 runs = true;
                 break;
             }
-            let place = joining.place(path, if done { len } else { 0 })?;
             self.take_in(key, std::mem::take(&mut gains), Some(place), history, fresh);
+            drop(step);
             if done {
                 break;
             }

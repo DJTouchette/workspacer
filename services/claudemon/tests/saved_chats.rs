@@ -817,6 +817,8 @@ async fn a_terminals_clear_compaction_and_rewind_are_in_the_chat_once() {
             .await;
         engine.at_its_prompt().await;
         if n != 1 {
+            // What the hook told is saved a moment later.
+            tokio::time::sleep(Duration::from_millis(300)).await;
             engine.kill();
             engine = Engine::start(home, &shim).await;
         }

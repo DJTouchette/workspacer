@@ -1,5 +1,6 @@
 //! A terminal session's chat comes from its transcript alone.
 
+use super::super::file::FileReader;
 use super::super::import::tests::{said, Transcript};
 use super::super::saving::tests::{engine, file, LONG};
 use super::*;
@@ -106,4 +107,32 @@ async fn a_cleared_terminal_goes_on_in_its_new_transcript() {
     let engine = terminal(&chats);
     let chat = tail(&engine, &before).await;
     assert_eq!(chat[chat.len() - 2..], ["> a new start", "> three"]);
+}
+
+/// A reader finds the transcript of a terminal that just started before the
+/// tailer does, and brings the chat up to it while the tailer opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_read_while_the_tailer_opens_it_has_everything_once() {
+    let transcript = Transcript::conversation();
+    crate::session::transcript::allow_root(transcript.path.parent().unwrap().to_path_buf());
+    let path = transcript.path.to_str().unwrap();
+    let whole = tail(&terminal(&file()), &transcript).await;
+    for n in 0..150 {
+        let engine = terminal(&file());
+        let conv = engine.1.clone();
+        let file = transcript.path.clone();
+        let reader = tokio::task::spawn_blocking(move || {
+            let reader = || -> Box<dyn FileReader> {
+                Box::new(ClaudeFile::new(false, ApiErrorMarking::Tailer))
+            };
+            conv.import_chat("s", "claude", &file, reader, &History::default())
+                .unwrap();
+        });
+        tokio::time::sleep(std::time::Duration::from_micros(n * 20)).await;
+        tail_one(&engine.0, &engine.1, "s", path).await.unwrap();
+        reader.await.unwrap();
+        assert_eq!(said(&engine.1, "s"), whole);
+        // The importer has not ended the chat of a session that runs.
+        assert!(engine.1.is_driven("s"));
+    }
 }

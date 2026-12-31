@@ -940,6 +940,7 @@ impl ConversationStore {
         cwd: Option<&str>,
         chat: Option<SavedChat>,
     ) {
+        let _step = self.all_imports.step();
         self.deleted.remove(session_id);
         self.all_imports.deleting.remove(session_id);
         self.open_log(session_id, provider, cwd, chat, false);
@@ -985,9 +986,10 @@ impl ConversationStore {
             saved.ended = false;
             saved.importing = importing;
             saved.mid_record = false;
-            // Written to since it was loaded, by a life that had just ended.
+            // Written to since it was loaded, by a life that had just ended or
+            // an import.
             let loaded = chat.as_ref().map(|chat| chat.head);
-            let chat = if !held && saver.head(session_id) != loaded {
+            let chat = if saver.head(session_id) != loaded {
                 self.read_end(session_id, saved.keeps())
             } else {
                 chat

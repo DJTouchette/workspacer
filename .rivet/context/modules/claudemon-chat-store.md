@@ -176,7 +176,8 @@ tree: `claude_file` leaves it out, and a rewind seen while the chat grows
 summary as before and takes nothing away.
 
 A live agent is heard on the wire; its transcript is read only when it was picked up and on
-a resume. `is_driven` keeps the import off a chat somebody runs. A terminal session is only
+a resume. `is_driven` keeps the import off a chat somebody runs. Who opens a chat and an import
+take turns (`All::step`), so neither adds what the other just did. A terminal session is only
 in its transcript, so the tail (400 ms) puts it in the chat.
 
 **Import.** `bring_up` runs before a chat nobody runs is read, searched, forked, handed on or
