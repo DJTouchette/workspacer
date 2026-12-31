@@ -79,6 +79,8 @@ function fakeBus(source) {
         : p.query === 'hello' ? [hit('short', 'user', 'Hello there')]
           : [hit('long', 'assistant', '… The Flaky **Test** is <b>here</b>.', 40), hit('short', 'user', 'a flaky thing in a long log', 1), hit('old', 'user', 'flaky, long ago', 1, { title: 'Old one' })] };
     if (method === 'sessions.history') return { sessions: p.query === 'old' ? [{ sessionId: 'old', title: 'Old one', cwd: '/w/a', provider: 'codex' }] : [], next: null };
+    if (method === 'sessions.chatImport') return w.__saving || { running: false, saved: 0, gone: 0, waiting: 0, failed: [], problem: null, summary: '' };
+    if (method === 'sessions.importChats') { w.__saving = { running: false, saved: 12, gone: 0, waiting: 0, failed: [], problem: null, summary: 'The chats of 12 sessions are saved.' }; return { ...w.__saving, running: true }; }
     if (method === 'launch.spawn') { rows.push({ ...rows[0], sessionId: 'old', label: 'old' }); return { sessionId: 'old' }; }
     if (method === 'sessionRead.get' && w.__read) return { at: w.__read };
     if (method === 'sessions.sendMessage') return p.sessionId === 'moved' ? { redirected: true, sessionId: 'short' } : {};
@@ -313,6 +315,17 @@ await shot('stopped');
 await page.fill('[data-input]', 'go on'); await page.click('[data-send] button');
 await waits(() => window.__calls.some((c) => c.method === 'launch.spawn'));
 check(JSON.stringify((await calls('launch.spawn')).map((c) => [c.params.resumeSessionId, c.params.provider])) === '[["old","codex"]]', 'a message to it resumes it as what it was');
+
+// ── the chats of earlier sessions, saved from their transcripts ────────────
+await page.evaluate(() => { window.__saving = { running: false, saved: 10, gone: 1, waiting: 0, problem: null, summary: '2 sessions could not be read.', failed: [{ session_id: 'x', title: 'Fix <the> login', why: 'permission denied' }, { session_id: 'y', title: 'Docs', why: 'gone' }] }; location.hash = '#/history'; });
+await page.waitForSelector('[data-import-again]');
+const told = await page.evaluate(() => document.querySelector('[data-import]').textContent);
+check(told.includes('2 sessions could not be read.') && told.includes('Fix <the> login: permission denied') && told.includes('Try again'), 'History says whose chat could not be saved, and why', told);
+await shot('saving');
+await page.click('[data-import-again]');
+await waits(() => !document.querySelector('[data-import-again]'));
+await waits(() => /Check again/.test(document.querySelector('[data-import]').textContent));
+check((await calls('sessions.importChats')).length === 1 && /The chats of 12 sessions are saved/.test(await page.evaluate(() => document.querySelector('[data-import]').textContent)), 'trying again follows it to its end');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));
