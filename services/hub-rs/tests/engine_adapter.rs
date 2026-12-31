@@ -120,7 +120,6 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
         matches!(first,WrapperMessage::Input {bytes} if base64::engine::general_purpose::STANDARD.decode(&bytes).unwrap()==b"positive-floor\r")
     );
     for (method, mut params, expected) in [
-        ("sessions.transcript", json!({"cwd":42}), "cwd must be text"),
         (
             "sessions.conversation",
             json!({"sinceSeq":"1"}),

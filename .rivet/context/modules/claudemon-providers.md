@@ -94,11 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `chat_file`, `find_transcript` and
-  `child_chat_files` (the saved chat, and what of the provider's file it lacks:
-  [saved chats](claudemon-chat-store.md)), `writes_claude_transcript`,
-  `source_transcript`, `subagent_conversation`
-  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+- **Conversation.** `chat_file`, `find_transcript`, `child_chat_files` and
+  `children_of` (what the saved chats of a session and of its subagents lack of the
+  provider's files: [saved chats](claudemon-chat-store.md)),
+  `writes_claude_transcript`, `source_transcript`.
 
 Controls that depend on a *registered channel* (permission mode, model
 confirmation, Codex extras) still check the channel, not the adapter: a

@@ -42,7 +42,7 @@ use axum::http::StatusCode;
 
 use super::{Facade, ModelInfo};
 use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
-use crate::session::conversation::{ConversationItem, FileReader};
+use crate::session::conversation::FileReader;
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -70,14 +70,6 @@ pub struct ManagedLaunch<'a> {
     /// The row generation claimed with the spawn; `Some` exactly for an
     /// adapter whose [`ProviderAdapter::claims_generation_at_spawn`] is true.
     pub generation: Option<u64>,
-}
-
-/// A provider-owned child agent's conversation, for a provider whose subagents
-/// have no saved chats.
-pub struct SubagentReplay {
-    pub seq: usize,
-    pub first_seq: usize,
-    pub items: Vec<ConversationItem>,
 }
 
 /// One provider driver's answers to the engine. Defaults are the
@@ -261,14 +253,14 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
-    /// The conversation of a child agent the parent's snapshot exposes.
-    /// `None` when the provider has no subagent conversations.
-    fn subagent_conversation<'a>(
-        &self,
-        _state: &'a SessionState,
-        _agent_id: &'a str,
-    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
-        None
+    /// [`Self::child_chat_files`] of a session as its row has it.
+    fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        Box::pin(async move {
+            match self.source_transcript(state).await {
+                Some(main) => self.child_chat_files(&main).await,
+                None => Vec::new(),
+            }
+        })
     }
 }
 
@@ -370,7 +362,6 @@ mod tests {
         let which = |flag: &dyn Fn(&dyn ProviderAdapter) -> bool| -> Vec<&str> {
             names.into_iter().filter(|name| flag(row(name))).collect()
         };
-        let state = SessionState::new("s".into(), None);
 
         assert_eq!(
             which(&|a| a.lists_models()),
@@ -386,8 +377,8 @@ mod tests {
             ["claude", "codex"]
         );
         assert_eq!(
-            which(&|a| a.subagent_conversation(&state, "a").is_some()),
-            ["antigravity"]
+            which(&|a| a.chat_file(true).is_some()),
+            ["claude", "codex", "antigravity"]
         );
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
         assert_eq!(

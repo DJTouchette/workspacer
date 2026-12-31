@@ -7,3 +7,5 @@
   of Claude: in the background after Workspacer starts, and at once when you open
   one. Old chats with other agents cannot be brought back, unless the agent
   itself tells them again when you resume the session.
+- The chats of Antigravity's subagents are saved too, and stay readable after
+  Antigravity deleted its own files.

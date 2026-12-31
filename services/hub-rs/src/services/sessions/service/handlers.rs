@@ -383,14 +383,12 @@ pub(super) struct Reparent {
     pub(super) to_session_id: Option<SessionId>,
 }
 
-/// `sessions.transcript { sessionId, cwd?, view?, known? }`.
+/// `sessions.transcript { sessionId, view?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Transcript {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
-    #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
     /// `"chat"`: only what a chat page draws (see [`chat_view`]), with a
     /// `hash` of it.
     #[serde(deserialize_with = "lenient")]
@@ -1014,15 +1012,7 @@ impl Sessions {
     }
 
     async fn transcript(self: Arc<Self>, params: Transcript) -> Result<Value> {
-        let mut path = format!("{}/transcript", root(session(&params.session_id)?));
-        if let Some(cwd) = non_empty(&params.cwd) {
-            path.push('?');
-            path.push_str(
-                &url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("cwd", cwd)
-                    .finish(),
-            );
-        }
+        let path = format!("{}/transcript", root(session(&params.session_id)?));
         let transcript = self.request("GET", path, None).await?;
         if params.view.as_deref() != Some("chat") {
             return Ok(transcript);

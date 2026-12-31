@@ -15,25 +15,13 @@ use crate::session::conversation::{child_chat, ConversationItem, Deleted};
 use crate::session::{transcript, Provider, SessionMode};
 use crate::store::chats::ImportNote;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct TranscriptQuery {
-    /// Fallback working directory for sessions this daemon isn't tracking:
-    /// with `?cwd=`, an unknown id is resolved against the on-disk JSONL at
-    /// `~/.claude/projects/<encoded-cwd>/<id>.jsonl` instead of 404ing, so
-    /// clients can fetch historical transcripts recorded before the daemon
-    /// started (e.g. a timeline replaying an old session).
-    pub(super) cwd: Option<String>,
-}
-
 /// `GET /sessions/:id/transcript`: the session's chat as the messages of a
-/// Claude transcript, one for each of its items. `?cwd=` is where to find the
-/// file of a conversation Workspacer never had, which is only read here.
+/// Claude transcript, one for each of its items.
 pub(super) async fn get_transcript(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
     State(db): State<Db>,
     Path(id): Path<String>,
-    Query(q): Query<TranscriptQuery>,
 ) -> impl IntoResponse {
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
@@ -47,18 +35,7 @@ pub(super) async fn get_transcript(
     if store.get(&id).is_some() || history_session(&db, &id).await.is_some() {
         return Json(transcript::Transcript::default()).into_response();
     }
-    let Some(cwd) = q.cwd.filter(|c| !c.is_empty()) else {
-        return (StatusCode::NOT_FOUND, "session not found").into_response();
-    };
-    // Confined to the projects root.
-    let read = tokio::task::spawn_blocking(move || transcript::read_for_session(&cwd, &id)).await;
-    match read.map_err(anyhow::Error::from).and_then(|read| read) {
-        Ok(read) => Json(read).into_response(),
-        Err(err) => {
-            tracing::warn!(?err, "outside transcript read failed");
-            (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
-        }
-    }
+    (StatusCode::NOT_FOUND, "session not found").into_response()
 }
 
 fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
@@ -767,8 +744,7 @@ pub(super) async fn get_conversation(
 }
 
 /// Parsed conversation for one provider-owned child agent: its saved chat,
-/// brought up to the child's own transcript first, or what its file says for a
-/// provider whose subagents have none (Antigravity). A child is asked for through
+/// brought up to the child's own transcript first. A child is asked for through
 /// its parent: the one on record in its snapshot, or with a saved chat.
 /// With `?since=N` a reader that holds the items up to sequence N gets only
 /// the ones after it, and the reply echoes `since`. It is left out, and the
@@ -794,15 +770,6 @@ pub(super) async fn get_subagent_conversation(
     let mut problem = None;
     if let Some(state) = &state {
         let adapter = session_adapter(state);
-        if let Some(replay) = adapter.subagent_conversation(state, &agent_id) {
-            if !listed {
-                return refuse("subagent not found for that session");
-            }
-            return match replay.await {
-                Ok(replay) => subagent_reply(&id, &agent_id, q.since, replay),
-                Err(error) => refuse(&error),
-            };
-        }
         if adapter.chat_file(true).is_none() {
             return refuse("subagent conversation is unavailable for this provider");
         }
@@ -847,32 +814,6 @@ pub(super) async fn get_subagent_conversation(
 /// Newest conversation items a child's chat returns.
 const MAX_CHILD_ITEMS: usize = 2000;
 
-fn subagent_reply(
-    id: &str,
-    agent_id: &str,
-    since: Option<usize>,
-    mut replay: crate::providers::adapter::SubagentReplay,
-) -> axum::response::Response {
-    // Every child numbers its items one by one, the last `seq`.
-    let new = since
-        .and_then(|since| replay.seq.checked_sub(since))
-        .filter(|new| *new <= replay.items.len());
-    if let Some(new) = new {
-        replay.items.drain(..replay.items.len() - new);
-    }
-    let mut reply = json!({
-        "session_id": id,
-        "agent_id": agent_id,
-        "seq": replay.seq,
-        "first_seq": replay.first_seq,
-        "items": replay.items,
-    });
-    if new.is_some() {
-        reply["since"] = json!(since);
-    }
-    Json(reply).into_response()
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -890,32 +831,6 @@ mod tests {
         let (status, body) = request(test_state(), get("/sessions/nope/transcript")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body, b"session not found");
-    }
-
-    #[tokio::test]
-    async fn get_transcript_unknown_session_with_cwd_reads_disk_not_404() {
-        // An untracked id + a cwd hint is the historical-transcript path: the
-        // handler goes to the on-disk projects dir instead of 404ing. Nothing
-        // exists there for this cwd, so it serves an empty transcript.
-        let (status, body) = request(
-            test_state(),
-            get("/sessions/nope/transcript?cwd=/definitely/not/a/project"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::from_slice::<Value>(&body).unwrap();
-        assert_eq!(v["messages"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn get_transcript_traversal_id_with_cwd_is_rejected() {
-        // valid_session_id must gate the disk-fallback path too.
-        let (status, _) = request(
-            test_state(),
-            get("/sessions/..%2F..%2Fetc/transcript?cwd=/tmp"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

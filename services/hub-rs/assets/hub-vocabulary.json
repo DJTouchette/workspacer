@@ -746,7 +746,7 @@
       "Server": "claudemon-api",
       "Pattern": "/sessions/:id/transcript",
       "Disposition": "loopback-confined",
-      "Reason": "the session's saved chat as the messages of a Claude transcript. A conversation Workspacer never had is read from its file in the folder ?cwd= names, the session id validated against traversal by valid_session_id. sessions.transcript is VIEW-tier on the bus",
+      "Reason": "the session's saved chat as the messages of a Claude transcript. sessions.transcript is VIEW-tier on the bus",
       "Twin": "sessions.transcript",
       "TwinKind": "bus-method",
       "Gate": ""

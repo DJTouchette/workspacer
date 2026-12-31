@@ -191,30 +191,18 @@ async fn import(
     };
     let children = files.adapter.child_chat_files(&main).await;
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
+    let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
     let result = tokio::task::spawn_blocking(move || {
         let history = History {
             preambles: db.launch_preambles(&key),
             decisions: db.decisions(&key),
-            cwd: files.cwd.clone(),
+            cwd: cwd.clone(),
             slowly,
         };
-        let read = |chat: &str, path: &Path, child: bool, history: &History| {
-            let reader = || files.adapter.chat_file(child).expect("asked above");
-            owner.import_chat(chat, files.provider.as_str(), path, reader, history)
-        };
-        let done = read(&key, &main, false, &history)?;
+        let reader = || adapter.chat_file(false).expect("asked above");
+        let done = owner.import_chat(&key, provider.as_str(), &main, reader, &history)?;
         owner.note_read(&key, &main);
-        let history = History {
-            cwd: files.cwd.clone(),
-            slowly,
-            ..History::default()
-        };
-        for (agent, path) in children {
-            // One that cannot be read holds up no other, nor its parent.
-            if let Err(err) = read(&child_chat(&key, &agent), &path, true, &history) {
-                tracing::warn!(session = %key, %agent, ?err, "a subagent's chat could not be saved");
-            }
-        }
+        import_children(&owner, adapter, &key, cwd, children, slowly);
         anyhow::Ok(done)
     });
     let result = match result.await {
@@ -231,6 +219,32 @@ async fn import(
             tracing::warn!(session = %id, %why, "a chat could not be read from its transcript");
             note(conv, id, Some(ImportNote::Failed(why.clone()))).await;
             Err(why)
+        }
+    }
+}
+
+/// Bring the chats of the subagents of `id` up to their files (blocking).
+fn import_children(
+    conv: &ConversationStore,
+    adapter: &dyn ProviderAdapter,
+    id: &str,
+    cwd: Option<String>,
+    children: Vec<(String, PathBuf)>,
+    slowly: bool,
+) {
+    let history = History {
+        cwd,
+        slowly,
+        ..History::default()
+    };
+    for (agent, path) in children {
+        let (key, provider) = (child_chat(id, &agent), adapter.provider());
+        let Some(reader) = adapter.chat_file(true) else {
+            return;
+        };
+        // One that cannot be read holds up no other, nor its parent.
+        if let Err(err) = conv.import_chat(&key, provider.as_str(), &path, || reader, &history) {
+            tracing::warn!(session = %id, %agent, ?err, "a subagent's chat could not be saved");
         }
     }
 }
@@ -281,10 +295,7 @@ pub(crate) async fn bring_up_child(
     agent_id: &str,
 ) -> Result<(), String> {
     let adapter = session_adapter(state);
-    let Some(main) = adapter.source_transcript(state).await else {
-        return Ok(());
-    };
-    let children = adapter.child_chat_files(&main).await;
+    let children = adapter.children_of(state).await;
     let Some((_, path)) = children.into_iter().find(|(id, _)| id == agent_id) else {
         return Ok(());
     };
@@ -331,10 +342,14 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
         for row in rows {
             let id = row.id.clone();
             let state = store.get(&id);
-            if conv.is_driven(&id) {
+            let adapter = adapter_for(
+                &Provider::from(row.provider()),
+                &Transport::from(row.transport()),
+            );
+            if conv.is_driven(&id) || adapter.chat_file(false).is_none() {
                 // Its subagents' files are nobody else's to read.
                 if let Some(state) = state {
-                    bring_up_children(conv, db, &state).await;
+                    bring_up_children(conv, &state).await;
                 }
                 continue;
             }
@@ -361,23 +376,15 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     );
 }
 
-async fn bring_up_children(conv: &ConversationStore, db: &Db, state: &SessionState) {
+async fn bring_up_children(conv: &ConversationStore, state: &SessionState) {
     let adapter = session_adapter(state);
-    if adapter.chat_file(true).is_none() {
+    if adapter.chat_file(true).is_none() || conv.is_deleting(&state.session_id) {
         return;
     }
-    let Some(main) = adapter.source_transcript(state).await else {
-        return;
-    };
-    // The parent itself is told apart as running by the import.
-    let files = Files {
-        adapter,
-        cwd: state.cwd.clone(),
-        provider: state.provider.clone(),
-        main: Some(main),
-        used: true,
-    };
-    let _ = import(conv, db, &state.session_id, files, true).await;
+    let children = adapter.children_of(state).await;
+    let (conv, id, cwd) = (conv.clone(), state.session_id.clone(), state.cwd.clone());
+    let import = move || import_children(&conv, adapter, &id, cwd, children, true);
+    let _ = tokio::task::spawn_blocking(import).await;
 }
 
 /// How the import stands, over the sessions of History that have a file.

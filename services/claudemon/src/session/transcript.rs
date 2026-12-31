@@ -20,10 +20,8 @@
 //! We surface them as `Value` and let the renderer interpret. That keeps
 //! us forward-compatible with new block kinds.
 
-use std::fs;
 use std::path::PathBuf;
 
-use anyhow::Result;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -206,10 +204,7 @@ pub fn claude_project_dir_name(cwd: &str) -> Option<String> {
 /// it names the projects dir itself — and `"/"` encodes to `"-"`, which is a
 /// legal component but names no project.
 ///
-/// The two other copies refuse exactly `""`, `"."` and `".."`. This one is only
-/// reachable through [`read_for_cwd`], which currently has no callers, so the
-/// escape was latent rather than live — but "unreachable today" is not a
-/// property a shared encoder should rely on.
+/// The two other copies refuse exactly `""`, `"."` and `".."`.
 pub fn project_dir_name(cwd: &str) -> Option<String> {
     let name = encoded_cwd(cwd);
     if name.is_empty() || name == "." || name == ".." {
@@ -242,109 +237,6 @@ pub struct Transcript {
 /// Roles we display by default. Everything else (summary, meta entries)
 /// is filtered out unless the client opts in.
 const RENDERABLE_ROLES: &[&str] = &["user", "assistant"];
-
-/// Best-effort: find the most-recently-modified JSONL for a given cwd and
-/// parse it into a flat list of messages. Returns an empty transcript if
-/// nothing is found.
-pub fn read_for_cwd(cwd: &str) -> Result<Transcript> {
-    read_for_cwd_and_session(cwd, None)
-}
-
-/// Find and parse the transcript for a cwd, preferring the exact session
-/// transcript file when the caller knows the Claude session id.
-pub fn read_for_session(cwd: &str, session_id: &str) -> Result<Transcript> {
-    read_for_cwd_and_session(cwd, Some(session_id))
-}
-
-fn read_for_cwd_and_session(cwd: &str, session_id: Option<&str>) -> Result<Transcript> {
-    let Some(root) = projects_dir() else {
-        return Ok(Transcript::default());
-    };
-    // Refuse a cwd that does not encode to one plain component, rather than
-    // joining it: see project_dir_name.
-    let Some(name) = project_dir_name(cwd) else {
-        return Ok(Transcript::default());
-    };
-    let dir = root.join(name);
-
-    if let Some(session_id) = session_id {
-        // Exact match only. We must NOT fall back to "newest jsonl in cwd" here:
-        // when several sessions share a cwd that returns a *different* session's
-        // transcript. Showing nothing beats showing the wrong conversation.
-        let path = dir.join(format!("{session_id}.jsonl"));
-        // Defense-in-depth: the API boundary already rejects traversal-shaped
-        // ids, but never read a path the id pushed outside the projects root.
-        if is_within(&root, &path) && path.exists() {
-            return read_transcript_file(path);
-        }
-        if let Some(path) = find_session_file(&root, session_id)? {
-            return read_transcript_file(path);
-        }
-        return Ok(Transcript::default());
-    }
-
-    // No session id known: best-effort newest jsonl in the cwd dir.
-    if !dir.exists() {
-        return Ok(Transcript::default());
-    }
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let mtime = entry
-            .metadata()?
-            .modified()
-            .unwrap_or(std::time::UNIX_EPOCH);
-        match &newest {
-            Some((best, _)) if *best >= mtime => {}
-            _ => newest = Some((mtime, path)),
-        }
-    }
-
-    let Some((_, path)) = newest else {
-        return Ok(Transcript::default());
-    };
-
-    read_transcript_file(path)
-}
-
-fn read_transcript_file(path: PathBuf) -> Result<Transcript> {
-    let text = fs::read_to_string(&path)?;
-    let messages = parse_jsonl(&text);
-
-    Ok(Transcript {
-        path: Some(path.to_string_lossy().into_owned()),
-        messages,
-    })
-}
-
-fn find_session_file(root: &std::path::Path, session_id: &str) -> Result<Option<PathBuf>> {
-    let filename = format!("{session_id}.jsonl");
-    // A machine that has never run Claude Code has no projects dir at all —
-    // that's "no transcript", not an error (the API contract is an empty
-    // transcript for sessions with nothing on disk).
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let path = entry.path().join(&filename);
-        // Defense-in-depth: a session id carrying `..`/separators must not let
-        // `join` climb out of the project subdirectory it's scanning.
-        if is_within(root, &path) && path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
 
 /// True if `path`, resolved lexically (so `..` segments are accounted for),
 /// stays under `root`. Purely lexical — no `canonicalize`, so it doesn't depend
@@ -696,6 +588,7 @@ pub fn flatten_tool_result(content: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn line(v: serde_json::Value) -> String {
         serde_json::to_string(&v).unwrap()
@@ -764,8 +657,6 @@ mod tests {
         .unwrap();
 
         assert!(path_is_allowed(&file));
-        let tx = read_transcript_file(file).expect("profile transcript reads");
-        assert_eq!(tx.messages.len(), 1);
 
         // The shape rule is not a way back out: a real profile must not become a
         // springboard to anything above its projects dir.
@@ -1572,23 +1463,5 @@ mod tests {
             refusals > 0,
             "no refusal cases ran — the escape half of this block is not being exercised"
         );
-    }
-
-    /// The WIRING, as far as it can be asserted without repointing $HOME (which
-    /// `projects_dir` reads through `BaseDirs`, and which these tests share a
-    /// process for): `read_for_cwd_and_session` consults `project_dir_name` and
-    /// returns an empty transcript rather than joining a refused name onto the
-    /// projects root.
-    #[test]
-    fn read_for_cwd_returns_nothing_for_a_refused_cwd() {
-        for cwd in ["..", ".", "", "/"] {
-            let t = read_for_cwd(cwd).expect("must not error");
-            if project_dir_name(cwd).is_none() {
-                assert!(
-                    t.messages.is_empty(),
-                    "read_for_cwd({cwd:?}) returned messages for a cwd the encoder refuses — the refusal is not wired into the join"
-                );
-            }
-        }
     }
 }

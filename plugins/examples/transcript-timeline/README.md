@@ -20,10 +20,9 @@ tool calls, and file edits replay in order.
   keeps the scrubber pinned to now.
 
 Data comes from two capabilities, normalized into one item shape:
-`sessions.conversation` (claudemon's structured log, used for sessions the
-daemon tracks) and `sessions.transcript { sessionId, cwd }` (raw parsed
-JSONL — the `cwd` lets claudemon resolve historical sessions from
-`~/.claude/projects` after the daemon has forgotten them).
+`sessions.conversation` (the session's saved chat) and
+`sessions.transcript { sessionId }` (the same chat as the messages of a Claude
+transcript).
 
 No sidecar and no build step: the hub serves `ui/` statically and the page
 connects straight to the bus with its pane token.

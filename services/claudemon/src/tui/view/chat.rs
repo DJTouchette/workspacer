@@ -388,11 +388,7 @@ fn build_transcript_lines(chat: &ChatState, inner_width: usize) -> Vec<Line<'sta
             Style::default().fg(Color::DarkGray),
         )));
         lines.push(Line::from(Span::styled(
-            "  reply will land here once Claude Code has written it out",
-            Style::default().fg(Color::DarkGray),
-        )));
-        lines.push(Line::from(Span::styled(
-            "  to ~/.claude/projects/.",
+            "  reply will land here.",
             Style::default().fg(Color::DarkGray),
         )));
     } else {
