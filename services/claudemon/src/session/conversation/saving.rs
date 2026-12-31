@@ -32,6 +32,7 @@ use dashmap::DashMap;
 use time::OffsetDateTime;
 
 use super::decisions::time_of;
+use super::search::Index;
 use super::source::Cursor;
 use super::{
     stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
@@ -148,8 +149,23 @@ impl Saved {
         }
     }
 
+    /// Everything up to this sequence can be read from the store by anybody.
+    fn stored(&self) -> u64 {
+        if self.given_up.is_some() {
+            return 0;
+        }
+        self.seq
+    }
+
     fn unwritten(&self, log_seq: u64) -> bool {
         self.given_up.is_none() && (log_seq > self.seq || self.cut.is_some() || !self.cursor_saved)
+    }
+}
+
+impl TailLog {
+    /// Everything up to this sequence is in the store as well.
+    pub(super) fn stored_to(&self) -> u64 {
+        self.saved.as_ref().map_or(0, Saved::stored)
     }
 }
 
@@ -208,6 +224,7 @@ pub(super) struct Saver {
     state: Db,
     logs: Arc<DashMap<String, TailLog>>,
     bell: Arc<Bell>,
+    pub(super) index: Index,
 }
 
 impl Drop for Saver {
@@ -280,11 +297,13 @@ impl Saver {
             state,
             logs,
             bell: bell.clone(),
+            index: Index::default(),
         });
         let weak = Arc::downgrade(&saver);
         std::thread::Builder::new()
             .name("chat-writer".into())
             .spawn(move || Self::run(&weak, &bell))?;
+        saver.start_index()?;
         Ok(saver)
     }
 
@@ -371,7 +390,12 @@ impl Saver {
             // It was replaced by a new one, or somebody was faster.
             return Ok(());
         }
-        writer.delete(session)?;
+        match writer.delete(session) {
+            Err(err) if is_damage(&err) && self.renew_index(&mut writer) => {
+                writer.delete(session)?
+            }
+            deleted => deleted?,
+        }
         let emptied = writer.empty_log();
         drop(writer);
         if !emptied {
@@ -427,8 +451,13 @@ impl Saver {
         } else {
             writer.save(&batches)
         };
+        let saved = match saved {
+            // A damaged index must not keep the chats from being saved.
+            Err(err) if is_damage(&err) && self.renew_index(&mut writer) => writer.save(&batches),
+            saved => saved,
+        };
         let result = match saved {
-            // One damaged chat must not keep the others from being saved.
+            // Nor must one damaged chat keep the others.
             Err(err) if is_damage(&err) => {
                 self.note_damage(&err);
                 self.save_each(&mut writer, &gathered, &batches, &mut damaged)
@@ -453,6 +482,13 @@ impl Saver {
             for session in &written.replaced {
                 self.is_deleted(session);
                 self.tidy_in(Duration::ZERO);
+            }
+            if gathered.iter().any(|gain| gain.cut.is_some()) {
+                // What was taken back is still in the write-ahead log.
+                self.tidy_in(Duration::ZERO);
+            }
+            if !gathered.is_empty() {
+                self.index.written();
             }
         });
         let mut signal = self.bell.lock();
@@ -874,6 +910,7 @@ impl ConversationStore {
         }
         saver.bell.lock().closed = true;
         saver.bell.1.notify_all();
+        saver.index.close();
     }
 
     // ── Opening and ending a session ─────────────────────────────────────
@@ -1531,6 +1568,7 @@ impl ConversationStore {
         // A write that has begun ends first.
         let _writer = saver.db.writer();
         saver.bell.lock().closed = true;
+        saver.index.close();
     }
 
     /// The writing connection, held: nothing is saved meanwhile.

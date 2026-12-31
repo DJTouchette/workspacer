@@ -7,7 +7,9 @@
 //!
 //! This module knows rows, not what is in them: the item format is
 //! `session::conversation::stored`, who writes when is
-//! `session::conversation::saving`.
+//! `session::conversation::saving`. [`index`] finds what was said.
+
+pub mod index;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -192,8 +194,9 @@ pub struct ChatDb {
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
-    /// The write-ahead log may still hold text of a deleted chat.
+    /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
+    path: PathBuf,
 }
 
 /// Whether `err` says that the file is damaged, which no later try mends.
@@ -254,6 +257,7 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        write.execute_batch(index::SCHEMA)?;
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
@@ -262,6 +266,7 @@ impl ChatDb {
             hidden: DashMap::new(),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
+            path: path.to_owned(),
         })
     }
 
@@ -500,6 +505,7 @@ impl Writer<'_> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut written = Written::default();
         let mut heads = Vec::with_capacity(batches.len());
+        let mut taken_back = false;
         for batch in batches {
             let (key, session) = (batch.key(), &batch.session_id);
             let hidden = self.db.is_hidden(session);
@@ -545,8 +551,10 @@ impl Writer<'_> {
                     |r| r.get(0),
                 )?;
             if let Some(cut) = batch.cut {
-                tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id >= ?2")?
-                    .execute(params![chat, number(cut)])?;
+                taken_back |= tx
+                    .prepare_cached("DELETE FROM items WHERE chat = ?1 AND id >= ?2")?
+                    .execute(params![chat, number(cut)])?
+                    > 0;
             }
             let mut put = tx.prepare_cached(
                 "INSERT INTO items (chat, id, seq, kind, at, body, source)
@@ -571,6 +579,9 @@ impl Writer<'_> {
         tx.commit()?;
         for (key, head) in heads {
             self.know(&key, head);
+        }
+        if taken_back {
+            self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
         for session in &written.replaced {
             self.db.hidden.remove(session);

@@ -60,8 +60,7 @@ impl Found {
             let Some((kind, text, timestamp)) = searchable(item) else {
                 continue;
             };
-            let lower = text.to_lowercase();
-            if !words.all_in(&lower) {
+            if !words.all_in(&fold(&text)) {
                 continue;
             }
             self.total += 1;
@@ -77,24 +76,58 @@ impl Found {
                 row: *id,
                 from_end: self.read,
                 kind,
-                snippet: palette_snippet(&text, &lower, words),
+                snippet: words.snippet(&text),
                 timestamp: timestamp.clone(),
             });
         }
     }
 }
 
-/// Cut as `/search` cuts it, which holds only the start of a long text: a
-/// client goes from its hit to this match by it.
-fn palette_snippet(text: &str, lower: &str, words: &Words) -> String {
-    if let Some((end, _)) = text.char_indices().nth(MAX_ENTRY_CHARS) {
-        let start = &text[..end];
-        let start_lower = start.to_lowercase();
-        if words.all_in(&start_lower) {
-            return snippet(start, &start_lower, words);
+/// An item's kind, whole text and time, when it is one to look in: what was
+/// said, as `/search` has it, and what else the chat shows.
+fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &Option<String>)> {
+    Some(match item {
+        ConversationItem::UserMessage { timestamp, .. }
+        | ConversationItem::AssistantText { timestamp, .. }
+        | ConversationItem::AssistantQuestions { timestamp, .. }
+        | ConversationItem::SlashCommand { timestamp, .. } => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), timestamp)
         }
+        ConversationItem::AssistantNotice {
+            text, timestamp, ..
+        } => ("assistant", text.into(), timestamp),
+        ConversationItem::ToolUse {
+            name,
+            input,
+            timestamp,
+            ..
+        } => (
+            "tool",
+            format!("{name} {}", tool_text(input)).into(),
+            timestamp,
+        ),
+        ConversationItem::ToolResult {
+            content, timestamp, ..
+        } => ("result", content.into(), timestamp),
+        ConversationItem::CommandOutput {
+            output, timestamp, ..
+        } => ("command", output.into(), timestamp),
+        _ => return None,
+    })
+}
+
+/// A tool input as words: its string values, not its JSON punctuation.
+fn tool_text(input: &serde_json::Value) -> String {
+    match input {
+        serde_json::Value::Object(map) => map
+            .values()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
-    snippet(text, lower, words)
 }
 
 pub(in crate::daemon::api) async fn get_find(
@@ -172,7 +205,9 @@ pub(in crate::daemon::api) async fn get_find(
 mod tests {
     use super::*;
     use crate::daemon::api::test_support::{get, request, test_state};
+    use crate::session::{Provider, SessionState, Transport};
     use serde_json::Value;
+    use workspacer_kernel::hub_blocks;
 
     fn said(text: &str) -> ConversationItem {
         ConversationItem::AssistantText {
@@ -261,24 +296,6 @@ mod tests {
         );
         assert_eq!(find(&state, "/sessions/s/find?q=secret").await["total"], 0);
         assert_eq!(find(&state, "/sessions/s/find?q=plan").await["total"], 1);
-    }
-
-    /// The palette holds the start of a long text; both cut the same piece.
-    #[test]
-    fn a_long_text_is_cut_as_the_palette_cuts_it() {
-        let apart = format!("retry {} webhook ", "x ".repeat(200));
-        let text = format!("{apart}{} retry webhook at last", "y ".repeat(4_000));
-        let item = said(&text);
-        let words = Words::new("retry webhook");
-        let entries = extract(std::slice::from_ref(&item));
-        let hit = snippet(&entries[0].text, &entries[0].lower, &words);
-        let mut found = Found::default();
-        found.add(&[item], &[1], &words);
-        assert_eq!(found.matches[0].snippet, hit);
-        let late = Words::new("last");
-        let mut found = Found::default();
-        found.add(&[said(&text)], &[1], &late);
-        assert!(found.matches[0].snippet.contains("at last"));
     }
 
     /// One longer than what is held in memory is still looked through from

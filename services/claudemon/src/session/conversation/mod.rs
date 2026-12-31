@@ -18,6 +18,7 @@ mod reactions;
 mod replay;
 mod rows;
 mod saving;
+mod search;
 mod source;
 mod stored;
 mod tail;
@@ -48,6 +49,7 @@ pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
+pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
 /// A replayed file's (path, length, mtime).
 pub type ReplayKeyOf = replay::ReplayKey;

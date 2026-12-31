@@ -52,6 +52,8 @@ pub struct History {
 #[derive(Default)]
 pub(super) struct All {
     running: AtomicBool,
+    /// When it last came to its end.
+    ended: Mutex<Option<Instant>>,
     asked: tokio::sync::Notify,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
@@ -142,6 +144,18 @@ impl ConversationStore {
 
     pub fn set_importing_all(&self, is: bool) {
         self.all_imports.running.store(is, Ordering::Relaxed);
+        if !is {
+            let ended = self.all_imports.ended.lock();
+            *ended.unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        }
+    }
+
+    /// How long ago the chats of all earlier sessions were up to their files;
+    /// `None` when that is still to come.
+    pub fn all_imported(&self) -> Option<Duration> {
+        let ended = self.all_imports.ended.lock();
+        let ended = *ended.unwrap_or_else(PoisonError::into_inner);
+        ended.map(|at| at.elapsed())
     }
 
     pub fn ask_for_import(&self) {
@@ -399,7 +413,9 @@ impl ConversationStore {
         let tip = tip.or_else(|| self.saved_place(from)?.tip);
         let cursor = Cursor::of_files(Place { tip, file: None });
         let mut writer = saver.db.writer();
-        writer.copy(from, to, below, Some(&cursor.to_json()))
+        writer.copy(from, to, below, Some(&cursor.to_json()))?;
+        saver.index.written();
+        Ok(())
     }
 
     /// What the chat `key` holds, in its log and in the store (blocking).
