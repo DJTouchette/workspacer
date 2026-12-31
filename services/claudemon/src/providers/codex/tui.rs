@@ -10,7 +10,7 @@ use workspacer_kernel::CodexAccess;
 use super::*;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::state::SessionMode;
+use crate::session::state::{SessionMode, SubagentStatus};
 use crate::session::{ConversationStore, Delivery, SessionStore};
 use crate::wrapper::pty;
 
@@ -353,6 +353,12 @@ pub(super) fn handle_message_inner(
             )
         });
     }
+    if !headless
+        && *subscribed
+        && goes_on_elsewhere(value, store, session_id, thread_id.as_deref(), input)
+    {
+        crate::providers::say(conv, session_id, ELSEWHERE.into());
+    }
     // The rollout told of it already, when the chat was brought up to that.
     updates.retain(|update| match update {
         AgentUpdate::ToolUse { id, .. } => !conv.has_call(session_id, id, false),
@@ -436,6 +442,45 @@ pub(super) fn handle_message_inner(
             headless,
         );
     }
+}
+
+const ELSEWHERE: &str = "This terminal went on to another Codex conversation. What is said there \
+     is not shown or saved in this chat. To go on with this one, pick it with /resume in the terminal.";
+
+/// Whether `value` tells that the user left our thread for another one, with
+/// `/new`, `/fork` or `/resume` in the terminal. Codex names every thread that
+/// begins, and every one that works, to all that are connected to it; those of
+/// subagents too.
+fn goes_on_elsewhere(
+    value: &Value,
+    store: &SessionStore,
+    session_id: &str,
+    ours: Option<&str>,
+    input: &TurnInput,
+) -> bool {
+    let params = &value["params"];
+    let theirs = match value["method"].as_str() {
+        Some("thread/started") if params["thread"]["parentThreadId"].is_null() => {
+            params["thread"]["id"].as_str()
+        }
+        // While our turn runs, the terminal cannot leave it.
+        Some("thread/status/changed")
+            if params["status"]["type"] == "active" && !input.turns.running() =>
+        {
+            params["threadId"].as_str()
+        }
+        _ => None,
+    };
+    let (Some(ours), Some(theirs)) = (ours, theirs) else {
+        return false;
+    };
+    let is_subagent = |id: &str| {
+        store.get(session_id).is_some_and(|state| {
+            let mut agents = state.subagents.iter();
+            agents.any(|agent| agent.id == id || agent.status == SubagentStatus::Running)
+        })
+    };
+    ours != theirs && !is_subagent(theirs)
 }
 
 /// The thread id wherever a `thread/start` result or `thread/started`

@@ -634,6 +634,10 @@ fn apply_updates_current(
                 // renders known item kinds, so ride it in as assistant text with
                 // a clear marker rather than a bespoke variant it would drop.
                 tracing::warn!(session = %session_id, error = %msg, "managed session error");
+                // Codex reports a failure by itself, then with the turn's end.
+                if items.is_empty() && conv.ends_in_error(session_id, msg) {
+                    continue;
+                }
                 // The trailing newline is load-bearing, not cosmetic: the
                 // conversation store COALESCES consecutive assistant_text
                 // items, so an error followed by the turn's real reply ran

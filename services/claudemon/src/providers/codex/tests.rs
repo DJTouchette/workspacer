@@ -1841,6 +1841,58 @@ fn what_a_subagent_says_is_not_in_its_parents_chat() {
     assert_eq!(d.cur_mode, SessionMode::Responding);
 }
 
+#[test]
+fn a_terminal_that_goes_on_to_another_conversation_says_so_in_the_chat_it_leaves() {
+    let started = |thread: Value| json!({"method": "thread/started", "params": {"thread": thread}});
+    let works = |thread: &str| {
+        json!({"method": "thread/status/changed",
+            "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})
+    };
+    let mut d = Driver::new(true);
+    d.headless = false;
+    let notices = |d: &Driver| {
+        d.conversation_text()
+            .matches("another Codex conversation")
+            .count()
+    };
+    // Its own turns, and a subagent's, named only after it began to work.
+    d.feed(works("th"));
+    d.started("u1");
+    d.feed(works("child"));
+    d.feed(started(json!({"id": "child", "parentThreadId": "th"})));
+    d.completed("u1", "completed");
+    d.feed(works("child"));
+    assert_eq!(notices(&d), 0, "{}", d.conversation_text());
+    // `/new`, and all that is said there.
+    d.feed(started(json!({"id": "other", "parentThreadId": null})));
+    assert_eq!(notices(&d), 1);
+    d.feed(works("other"));
+    d.feed(works("other"));
+    assert_eq!(notices(&d), 1);
+}
+
+#[test]
+fn a_failed_turn_says_why_once() {
+    let mut d = Driver::new(true);
+    d.cur_mode = SessionMode::Input;
+    d.started("u1");
+    let error = json!({"message": "the model broke"});
+    d.feed(
+        json!({"method": "error", "params": {"threadId": "th", "turnId": "u1",
+        "willRetry": false, "error": error}}),
+    );
+    d.feed(
+        json!({"method": "turn/completed", "params": {"threadId": "th",
+        "turn": {"id": "u1", "status": "failed", "error": error}}}),
+    );
+    assert_eq!(d.conversation_text().matches("the model broke").count(), 1);
+    let end = d.store.get(d.sid).unwrap().last_turn.unwrap();
+    assert_eq!(
+        serde_json::to_value(&end).unwrap()["reason"],
+        "the model broke"
+    );
+}
+
 fn user_input_request(id: u64, turn: &str) -> Value {
     json!({
         "jsonrpc": "2.0", "id": id, "method": "item/tool/requestUserInput",
