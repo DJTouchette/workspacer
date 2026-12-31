@@ -384,30 +384,6 @@ assert.equal(den.devices.size, 0, 'it is told to forget the phone');
 assert.equal(ids(), 'h1,h2,w1,w2');
 assert.equal(kept.size, 1);
 
-// ── one search asks every machine ─────────────────────────────────────────
-{
-  const { searchMessages, matchHash } = await load('search.js');
-  const hit = (session_id, rank, over) => ({ session_id, kind: 'user', snippet: 'the zebra', item: 1, rank, ...over });
-  // The same chat, told by this page's hub over its link and by the machine itself.
-  home.said = { results: [hit('h1', 2)], machines: [{ hub: 'workpc', state: 'unasked' }] };
-  work.said = { results: [hit('w1', 5)], next: 'w-more' };
-  const early = [];
-  const all = async () => { const asked = searchMessages('zebra', { first: (some) => early.push(some.hits.map((h) => h.id)) }); await pass(6000); return asked; };
-  let got = await all();
-  assert.deepEqual(early, [['h1']], 'what this hub has is shown first');
-  assert.deepEqual(got.hits.map((h) => [h.id, h.hub]), [['w1', key(work)], ['h1', '']], 'the best first, wherever it was said');
-  assert.equal(matchHash(got.hits[0], 'zebra'), `#/s/w1?on=${encodeURIComponent(key(work))}&q=zebra`);
-  assert.equal(called(home, 'sessions.search').at(-1).params.linked, true, 'this hub asks the machines linked to it');
-  work.said = { results: [hit('w2', 1)] };
-  got = await searchMessages('zebra', { next: got.next });
-  assert.deepEqual(got.hits.map((h) => h.id), ['w2']);
-  assert.equal(called(work, 'sessions.search').at(-1).params.cursor, 'w-more', 'more is asked of the one that has more');
-  work.mute = true;
-  got = await all();
-  assert.deepEqual([got.hits.map((h) => h.id), got.missing], [['h1'], 'Not searched: work (did not answer in time).'], 'one that is silent holds up nothing and is named');
-  work.mute = false;
-}
-
 // ── one on an older hub, which groups by state ──────────────────────────────────────
 home.triage = { pinned: { h1: { at: 1 } } }; home.version = 9;
 work.view = 'status'; work.version = 9;
@@ -428,6 +404,51 @@ event(work, 'sidebar.changed', { version: 11, base: 8 });
 await pass(500);
 assert.deepEqual(list({ open: new Set(['later', 'done']) }), [['pinned', ['h1']], ['open', ['h2']], ['later', ['w1']], ['done', ['w2']]]);
 assert.ok('until' in side.shownList({ open: new Set(['later']) }).sections[2].rows[0].lineage, 'and says how long it is set aside');
+
+// ── one search asks every machine ─────────────────────────────────────────
+{
+  const { searchMessages, matchHash } = await load('search.js');
+  const hit = (session_id, rank, over) => ({ session_id, kind: 'user', snippet: 'the zebra', item: 1, rank, ...over });
+  // The same chat, told by this page's hub over its link and by the machine itself.
+  home.said = { results: [hit('h1', 2)], machines: [{ hub: 'workpc', state: 'unasked' }] };
+  work.said = { results: [hit('w1', 5)], next: 'w-more', machines: [] };
+  const early = [];
+  const all = async () => { const asked = searchMessages('zebra', { first: (some) => early.push(some.hits.map((h) => h.id)) }); await pass(6000); return asked; };
+  let got = await all();
+  assert.deepEqual(early, [['h1']], 'what this hub has is shown first');
+  assert.deepEqual(got.hits.map((h) => [h.id, h.hub]), [['w1', key(work)], ['h1', '']], 'the best first, wherever it was said');
+  assert.equal(matchHash(got.hits[0], 'zebra'), `#/s/w1?on=${encodeURIComponent(key(work))}&q=zebra`);
+  assert.equal(called(home, 'sessions.search').at(-1).params.linked, true, 'this hub asks the machines linked to it');
+  work.mute = true;
+  const missed = searchMessages('zebra', { next: got.next });
+  await pass(6000);
+  got = await missed;
+  assert.equal(got.missing, 'Not searched: work (did not answer in time).', 'one that misses a page is named');
+  work.mute = false;
+  work.said = { results: [hit('w2', 1)], machines: [] };
+  got = await searchMessages('zebra', { next: got.next });
+  assert.deepEqual(got.hits.map((h) => h.id), ['w2']);
+  assert.equal(called(work, 'sessions.search').at(-1).params.cursor, 'w-more', 'and asked for that page again');
+  assert.deepEqual([got.next, got.missing], [null, '']);
+  work.mute = true;
+  got = await all();
+  assert.deepEqual([got.hits.map((h) => h.id), got.missing], [['h1'], 'Not searched: work (did not answer in time).'], 'one that is silent holds up nothing and is named');
+  work.mute = false;
+  // An older release, which also finds what tools answered.
+  work.said = { results: [hit('w3', 0), hit('w4', 0, { kind: 'result' })], truncated: true };
+  got = await all();
+  assert.deepEqual([got.hits.map((h) => h.id), got.missing], [['h1', 'w3'], 'Only partly searched: work (older version).']);
+  // One that missed the first page is named with each, and does not page alone.
+  home.said = { ...home.said, next: 'h-more' };
+  work.mute = true;
+  got = await all();
+  const next = got.next;
+  got = await searchMessages('zebra', { next });
+  assert.equal(got.missing, 'Not searched: work (did not answer in time).');
+  home.said = { results: [], machines: [] };
+  assert.equal((await searchMessages('zebra', { next })).next, null);
+  work.mute = false;
+}
 
 // ── what was written goes with its machine, and only that ────────────────
 {

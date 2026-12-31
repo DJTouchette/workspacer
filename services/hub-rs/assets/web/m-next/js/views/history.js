@@ -81,9 +81,9 @@ export function mount(root, ctx, params) {
     held.loading = true; update();
     try {
       const got = await searchMessages(held.query, { next: held.next });
-      const had = new Set(held.hits.map((h) => JSON.stringify([h.id, h.agent, h.at, h.snippet])));
-      held.hits = held.hits.concat(got.hits.filter((h) => !had.has(JSON.stringify([h.id, h.agent, h.at, h.snippet]))));
-      held.next = got.next;
+      const had = new Set(held.hits.map((h) => h.key));
+      held.hits = held.hits.concat(got.hits.filter((h) => !had.has(h.key)));
+      held.next = got.next; held.missing = got.missing;
     } catch (e) { notice('Could not load more matches: ' + errText(e), 'error'); }
     held.loading = false;
     if (found === held && root.isConnected) update();
@@ -98,7 +98,7 @@ export function mount(root, ctx, params) {
           : `<div class="group">${found.hits.map((h, i) => {
             const s = sessions.get(h.id), title = (s && titleOf(s)) || h.title || basename(h.cwd) || h.id.slice(0, 8);
             return `<button class="hhit" data-hit="${i}"><span class="n">${marked(h.snippet, queryOf(query)).map(([text, on]) => (on ? `<mark>${esc(text)}</mark>` : esc(text))).join('')}</span>` +
-              `<span class="m">${[speaker(h.kind), title, h.hub ? 'on ' + machineName(h.hub) : '', h.at ? when(h.at) : ''].filter(Boolean).map(esc).join(' · ')}</span></button>`;
+              `<span class="m">${[speaker(h.kind), h.agent ? 'Subagent of ' + title : title, h.hub ? 'on ' + machineName(h.hub) : '', h.at ? when(h.at) : '', h.more ? 'more in this chat' : ''].filter(Boolean).map(esc).join(' · ')}</span></button>`;
           }).join('')}</div>${found.going ? `<div class="hnote">${spinner()}Searching the other machines…</div>` : ''}${missed}${found.next ? `<button class="btn sm self-start" data-more-hits${found.loading ? ' disabled' : ''}>${found.loading ? 'Loading more matches…' : 'More matches'}</button>` : ''}`;
     return `<div class="hgroup"><div class="hh">${ic('message-square-plus', 's14 muted')}Messages</div>${body}</div>`;
   }

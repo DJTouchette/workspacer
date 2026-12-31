@@ -5,8 +5,8 @@ import { askEverywhere, missing } from './everywhere.js';
 
 export const SEARCH_LIMIT = 30, MIN_QUERY = 2;
 const MAX_QUERY_BYTES = 200;
-const SPEAKER = { user: 'You', assistant: 'Agent', tool: 'Tool call', result: 'Tool output', command: 'Command', reference: 'Attached' };
-export const speaker = (kind) => (Object.hasOwn(SPEAKER, kind) ? SPEAKER[kind] : 'Message');
+const SPEAKER = { user: 'You', assistant: 'Agent', reference: 'Attached' };
+export const speaker = (kind) => SPEAKER[kind];
 
 /** The query as the hub takes it: trimmed, and no longer than it allows. */
 export function queryOf(text) {
@@ -24,11 +24,12 @@ export async function searchMessages(text, { next, first } = {}) {
     const hits = [], seen = new Set();
     for (const [key, r] of answer.rows) {
       for (const h of (r && r.results) || []) {
-        if (!h || !word(h.session_id)) continue;
+        // An older release also finds what tools were given and answered.
+        if (!h || !word(h.session_id) || !Object.hasOwn(SPEAKER, h.kind)) continue;
         const hit = { id: h.session_id, hub: key || word(h.hub), agent: word(h.agent_id), cwd: word(h.cwd), title: word(h.title), kind: word(h.kind), snippet: word(h.snippet), at: Date.parse(h.timestamp) || 0,
-          rank: h.kind === 'reference' ? Infinity : Number(h.rank) || 0 };
-        const id = JSON.stringify([hit.id, hit.agent, hit.kind, h.item ?? hit.snippet]);
-        if (!seen.has(id)) { seen.add(id); hits.push(hit); }
+          more: h.more === true, rank: h.kind === 'reference' ? Infinity : Number(h.rank) || 0 };
+        hit.key = JSON.stringify([hit.id, hit.agent, hit.kind, h.item ?? hit.snippet]);
+        if (!seen.has(hit.key)) { seen.add(hit.key); hits.push(hit); }
       }
     }
     // An answer of one hub is in its order already.
@@ -43,30 +44,40 @@ export const chatHash = (id, hub, more = {}) => {
   const params = new URLSearchParams({ ...(hub ? { on: hub } : {}), ...more }).toString();
   return `#/s/${encodeURIComponent(id)}${params ? '?' + params : ''}`;
 };
+/** The address of a subagent's chat. */
+export const childHash = (id, agent, hub, more) => chatHash(id, hub, more).replace(/(?=\?|$)/, `/a/${encodeURIComponent(agent)}`);
 /** A chat's address that opens at a match. What is attached to a session was
  *  said nowhere in it. */
-export const matchHash = (hit, text) => (hit.agent ? `#/s/${encodeURIComponent(hit.id)}/a/${encodeURIComponent(hit.agent)}`
-  : chatHash(hit.id, hit.hub, hit.kind === 'reference' ? {} : { q: queryOf(text), ...(hit.at ? { at: hit.at } : {}) }));
+export const matchHash = (hit, text) => {
+  const at = hit.kind === 'reference' ? {} : { q: queryOf(text), ...(hit.at ? { at: hit.at } : {}) };
+  return hit.agent ? childHash(hit.id, hit.agent, hit.hub, at) : chatHash(hit.id, hit.hub, at);
+};
 
-const PLAIN = { 'đ': 'd', 'ł': 'l', 'ø': 'o', 'ı': 'i', 'ς': 'σ', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"' };
+const PLAIN = { 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'ø': 'o', 'ı': 'i', 'ς': 'σ', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"' };
 const ACCENTS = /^[\u0300-\u036f]*$/;
+// A character with what joins it: marks, the rest of a Korean syllable, a
+// half-width Japanese voice mark.
+const CHARACTER = /[^][\p{M}\u1160-\u11ff\uff9e\uff9f]*/gu;
+const WIDE = /[\ufb00-\uffef]/, SPACE = /^(?:[^\S\ufeff]|[\0\x85])$/;
 /** `text` as words are looked for in it (workspacer-kernel search_text.rs
  *  `fold`), and for each unit of that where in `text` it is from. */
 function fold(text) {
   let low = '', at = 0, inSpace = false;
   const from = [];
   const push = (c) => { for (let i = 0; i < c.length; i++) from.push(at); low += c; };
-  for (const c of text) {
-    const space = c === '\0' || /\s/.test(c);
-    if (space) { if (!inSpace) push(' '); }
-    else if (c < '\x80') push(c.toLowerCase());
-    else for (const l of c.toLowerCase()) {
-      if (ACCENTS.test(l)) continue;
-      const [letter, ...marks] = l.normalize('NFD');
-      push(ACCENTS.test(marks.join('')) ? PLAIN[letter] || letter : l);
+  for (const [character] of text.matchAll(CHARACTER)) {
+    for (const c of character < '\x80' ? character : character.normalize(WIDE.test(character) ? 'NFKC' : 'NFC')) {
+      const space = SPACE.test(c);
+      if (space) { if (!inSpace) push(' '); }
+      else if (c < '\x80') push(c.toLowerCase());
+      else for (const l of c.toLowerCase()) {
+        if (ACCENTS.test(l)) continue;
+        const [letter, ...marks] = l.normalize('NFD');
+        push(ACCENTS.test(marks.join('')) ? PLAIN[letter] || letter : l);
+      }
+      inSpace = space;
     }
-    inSpace = space;
-    at += c.length;
+    at += character.length;
   }
   from.push(text.length);
   return { low, from };
@@ -99,7 +110,9 @@ export const saysAll = (text, words) => words.length > 0 && countWords(text, wor
 /** Where any of `words` is in `text`, in order, as [from, to]. */
 export function placesOf(text, words) {
   const { low, from } = fold(text), places = [];
-  for (const w of words) for (let i = find(low, w); i >= 0; i = find(low, w, i + w.length)) places.push([from[i], from[i + w.length]]);
+  // One character can be several in `low` ("ß").
+  const after = (end) => { const last = from[end - 1]; while (from[end] === last) end++; return from[end]; };
+  for (const w of words) for (let i = find(low, w); i >= 0; i = find(low, w, i + w.length)) places.push([from[i], after(i + w.length)]);
   places.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const joined = [];
   for (const [a, b] of places) {

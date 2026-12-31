@@ -1132,7 +1132,7 @@ export async function loadOlderHistory() {
     const known = new Set(recents.map((r) => r && r.sessionId));
     recents = recents.concat(rows.filter((r) => r && r.sessionId && !known.has(r.sessionId)));
     historyNext = answer.next;
-    historyMissing = missing(answer, 'listed') || historyMissing;
+    historyMissing = missing(answer, 'listed');
     changed();
     return null;
   } catch (err) { return errText(err); }

@@ -79,14 +79,16 @@ function fakeBus(source) {
     // Two linked machines, one of them off.
     if (method === 'sessions.search' && p.query === 'cafe') return !p.linked
       ? { query: p.query, results: [hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: false, machines: [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] }
-      : p.cursor ? { query: p.query, results: [hit('long', 'user', 'an older cafe', 1, { item: 9 })], truncated: false, machines: [{ hub: 'studio', state: 'ok' }] }
-        : { query: p.query, results: [hit('away', 'assistant', 'The Café is open', 2, { hub: 'studio', title: 'Away', item: 2, rank: 4 }), hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: true, next: 'more',
-          incomplete: { chats: 4, importing: false }, machines: [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'off', error: 'not connected' }] };
+      : p.cursor ? { query: p.query, results: [hit('long', 'user', 'an older cafe', 1, { item: 9 }), hit('long', 'result', 'cafe.txt', 1, { item: 10 })], truncated: false, machines: [{ hub: 'studio', state: 'partly' }, { hub: 'barn', state: 'off' }] }
+        : { query: p.query, results: [hit('away', 'assistant', 'The Café is open', 2, { hub: 'studio', title: 'Away', item: 2, rank: 4, more: true }), hit('away', 'assistant', 'a cafe, says the subagent', 30, { hub: 'studio', title: 'Away', agent_id: 'kid', item: 31, rank: 3 }), hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: true, next: 'more',
+          incomplete: { chats: 4, damaged: 1, importing: false }, machines: [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'off', error: 'not connected' }] };
+    if (method === 'sessions.subagentConversation' && hub === 'studio' && p.agentId === 'kid') return { seq: 60, first_seq: 1, hash: 'h',
+      items: seqs(times(30, (i) => [U(`Do ${i}`, i + 1), A(`${i === 29 ? 'a cafe, says' : 'Part'} ${i} ${pad}`, i + 1)])) };
     if (method === 'sessions.history' && hub === 'studio') return { sessions: [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', mode: 'stopped' }], next: null };
     if (method === 'sessions.history' && w.__linked && !p.query) return { sessions: [{ sessionId: 'gone', title: 'Gone here', cwd: '/w/a', provider: 'claude' }, ...(p.linked ? [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', hub: 'studio' }] : [])], next: null,
       machines: p.linked ? [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'slow' }] : [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] };
     if (method === 'sessions.search') return { query: p.query, scanned: 3, truncated: false, results:
-      p.query === 'nothing' ? w.__late || [] : p.query === 'proj-77' ? [hit('long', 'reference', 'PROJ-77', 90)] : p.query === 'walrus' ? [hit('long', 'tool', 'grep walrus', 60)]
+      p.query === 'nothing' ? w.__late || [] : p.query === 'proj-77' ? [hit('long', 'reference', 'PROJ-77', 90)] : p.query === 'walrus' ? [hit('long', 'assistant', 'grep walrus', 60)]
         : p.query === 'hello' ? [hit('short', 'user', 'Hello there')]
           : [hit('long', 'assistant', '… The Flaky **Test** is <b>here</b>.', 40), hit('short', 'user', 'a flaky thing in a long log', 1), hit('old', 'user', 'flaky, long ago', 1, { title: 'Old one' })] };
     if (method === 'sessions.history') return { sessions: p.query === 'old' ? [{ sessionId: 'old', title: 'Old one', cwd: '/w/a', provider: 'codex' }] : [], next: null };
@@ -342,13 +344,23 @@ check((await calls('sessions.importChats')).length === 1 && /The chats of 12 ses
 await page.evaluate(() => { location.hash = '#/history?q=cafe'; });
 await page.waitForSelector('[data-more-hits]');
 hits = await found();
-check(hits.length === 2 && /Away · on studio/.test(hits[0]) && !/ on /.test(hits[1]), 'a match on a linked machine says which', JSON.stringify(hits));
+check(hits.length === 3 && /Away · on studio · .*more in this chat$/.test(hits[0]) && !/ on |more in/.test(hits[2]), 'a match on a linked machine says which', JSON.stringify(hits));
 const without = await page.evaluate(() => document.querySelector('[data-missing]').textContent);
-check(/^Not searched: barn \(not connected\)\. Older chats on this machine are still/.test(without), 'and a machine that was not searched is named', without);
+check(/^Not searched: barn \(not connected\)\. Some chats on this machine are damaged .* Some chats on this machine are still/.test(without), 'and a machine that was not searched is named', without);
 await shot('linked');
 await page.click('[data-more-hits]');
-await waits(() => document.querySelectorAll('[data-hit]').length === 3);
+await waits(() => document.querySelectorAll('[data-hit]').length === 4);
 check(await page.evaluate(() => !document.querySelector('[data-more-hits]')), 'further matches join them until there are none');
+check(await page.evaluate(() => document.querySelector('[data-missing]').textContent) === 'Not searched: barn (not connected). Only partly searched: studio (older version).', 'and how that page went is said', await page.evaluate(() => document.querySelector('[data-missing]').textContent));
+await page.click('[data-hit="1"]');
+await lands('a cafe, says 29', 'a match in a subagent’s chat opens there');
+check(await page.evaluate(() => location.hash) === '#/s/away/a/kid?on=studio' && (await calls('sessions.subagentConversation')).length === 0, 'on the machine it is on', await page.evaluate(() => location.hash));
+await shot('subagent');
+await page.click('[data-parent]');
+await waits(() => location.hash === '#/s/away?on=studio' && /Café is open/.test(document.querySelector('[data-tx]').textContent));
+check(true, 'and leads to its parent there');
+await page.evaluate(() => { location.hash = '#/history?q=cafe'; });
+await page.waitForSelector('[data-hit]');
 await page.click('[data-hit="0"]');
 await lands('The Café is open', 'it opens at the match, found without its accent');
 check((await calls('hub:studio/sessions.conversation')).length > 0 && await page.evaluate(() => !window.__calls.some((c) => c.method === 'sessions.conversation' && c.params.sessionId === 'away')), 'read from the machine it is on');

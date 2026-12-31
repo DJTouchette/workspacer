@@ -14,7 +14,7 @@ import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js'
 import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
 import { mountMatch } from './match.js';
-import { chatHash } from '../search.js';
+import { chatHash, childHash } from '../search.js';
 import { unsentHtml, unsentClick, backToDraft } from './unsent.js';
 import { submit as post, leaving, onSent, pendingSends, saidTimes } from '../outbox.js';
 import { simpleChat } from '../simple.js';
@@ -149,7 +149,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       return;
     }
     if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
-    if (t.dataset.childOpen) { ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`); return; }
+    if (t.dataset.childOpen) { ctx.go(childHash(t.dataset.childOpen, t.dataset.agent, on)); return; }
     if (t.dataset.mention) { setDraft((input.value ? input.value + ' ' : '') + `session:${t.dataset.mention} `); return; }
     if (t.dataset.copy !== undefined && t.dataset.copy) { notice((await copyText(t.dataset.copy)) ? 'Copied' : 'Copy failed'); return; }
     if (t.hasAttribute('data-copy-code')) { const code = t.closest('.codeblock').querySelector('code').textContent; notice((await copyText(code)) ? 'Copied' : 'Copy failed'); return; }
