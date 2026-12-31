@@ -44,7 +44,7 @@ when publishing state and cleaning up failed or superseded starts.
 | --- | --- |
 | `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
 | `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
-| `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
+| `codex_rollout.rs` | Finding a thread's rollout, the terminal's tailer, and the Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
@@ -94,10 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `saves_chats`, `chat_file`, `find_transcript` and
+- **Conversation.** `chat_file`, `find_transcript` and
   `child_chat_files` (the saved chat, and what of the provider's file it lacks:
   [saved chats](claudemon-chat-store.md)), `writes_claude_transcript`,
-  `source_transcript`, `replay_transcript` (Codex only), `subagent_conversation`
+  `source_transcript`, `subagent_conversation`
   (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
 
 Controls that depend on a *registered channel* (permission mode, model
@@ -520,8 +520,8 @@ must not be mistaken for the one-time thread-start reply.
 The adapter switches model/settings with `thread/settings/update` and interrupts
 with the structural turn control. Requested context-window configuration is
 passed at spawn; it is not a live context-capacity switch. A resumed native
-thread is found through `codex_rollout::thread_for` and can seed history by
-replaying its rollout. In daemon spawn logic a known resume thread forces stream
+thread is found through `codex_rollout::thread_for`, and its chat is brought up to
+its rollout ([saved chats](claudemon-chat-store.md)). In daemon spawn logic a known resume thread forces stream
 mode; a requested resume with no recorded thread warns and starts fresh.
 
 The desktop’s explicit Windows PTY choice uses `spawnCodexHybrid`; Windows stream

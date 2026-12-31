@@ -117,15 +117,10 @@ of a Claude chat and no client read them. An engine before this one still sends
 Context size, cost and spend are folded from the transcripts by
 `session::usage`, child agents' included.
 
-A stopped Claude chat is served from its transcript, numbered from 1 at the
-start of the file. The last 8 MiB are parsed and cached; the rest is walked once
-to index it (`session/conversation/head.rs`), and a `before` page parses only the
-rows around it. Decisions take part in the numbering on both sides of that seam.
+A stopped chat is served from the saved chat ([saved chats](../modules/claudemon-chat-store.md)),
+first brought up to its provider's file, under the numbers it had while it ran.
 A read without `limit` gets at most the 5,000 items a live log would hold, so
-`window_first_seq`, not `first_seq`, says where it starts. Resuming, forking and
-searching still use the last 2,000 items of that tail, so they never pay for the
-walk; a fork from before an older message streams the file for its seed. A long
-Codex rollout is not indexed: it is its tail, with `older_omitted`.
+`window_first_seq`, not `first_seq`, says where it starts.
 
 `GET /search` parses a stopped session's transcript only when its raw rows could
 match (`daemon/api/search/prefilter.rs`). Text an item adds, joins or rewrites

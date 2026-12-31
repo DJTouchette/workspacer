@@ -228,9 +228,10 @@ seen, including hidden (archived) ones, which are labelled as such.
   that was never saved is read from the copy. Copies are deleted only by an
   explicit delete from History. This is for Claude and Codex, which resume from
   their own files.
-- **Saved chats.** The chats of every provider but Codex are saved as they happen in
+- **Saved chats.** Every chat is saved as it happens in
   `chats.db`, beside claudemon's `state.db`, and read from there once the session
-  has stopped. They too go only with a delete from History. When that file cannot
+  has stopped. What a session said before that, or outside Workspacer, is read from its
+  transcript once. Saved chats too go only with a delete from History. When that file cannot
   be opened, the session goes, the delete says that the text of its chat is left,
   and claudemon removes that at the first start that can.
 - **Delete from History**: `sessions.forget {sessionId}` first counts once more

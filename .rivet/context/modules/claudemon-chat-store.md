@@ -9,11 +9,15 @@ related_paths:
   - "services/claudemon/src/session/conversation/stored.rs"
   - "services/claudemon/src/session/conversation/file.rs"
   - "services/claudemon/src/session/conversation/claude_file.rs"
+  - "services/claudemon/src/session/conversation/codex_file.rs"
+  - "services/claudemon/src/session/conversation/follow.rs"
   - "services/claudemon/src/session/conversation/import.rs"
   - "services/claudemon/src/session/conversation/tail.rs"
   - "services/claudemon/src/daemon/chat_import.rs"
   - "services/claudemon/src/providers/adapter.rs"
   - "services/claudemon/src/providers/acp/driver.rs"
+  - "services/claudemon/src/providers/codex/messages.rs"
+  - "services/claudemon/src/providers/codex_rollout.rs"
 owner: Damien Touchette
 last_reviewed: 2026-12-31
 ---
@@ -31,19 +35,19 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/saving.rs` | who writes when; open, forget, delete, every read |
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
-| `conversation/claude_file.rs` | how Claude's transcript is read |
-| `conversation/import.rs`, `tail.rs` | adding that to a chat nobody runs, or to a running terminal's |
+| `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
+| `conversation/import.rs` | adding that to a chat nobody runs |
+| `conversation/tail.rs`, `follow.rs` | adding it to one that runs: a Claude terminal's, and Codex's |
 | `daemon/chat_import.rs` | when: on demand, and all of History in the background |
 
 ## Which sessions are saved
 
-`ProviderAdapter::saves_chats`: Claude (stream and terminal), Copilot, Antigravity,
-OpenCode, Pi, ACP. Codex is still read from its own file. `open_chat` starts it, on the log and
+Those of every managed provider. `open_chat` starts it, on the log and
 before the driver runs: from `handle_managed` (`load_chat`, off the runtime) through
 `start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
 running. A log nobody opened is never saved.
 
-A driver uses a source (below) before its provider answers `true` there, or every
+A driver that replays or recites anything on a reattach uses a source (below), or every
 reattach saves the replay again.
 
 `open_chat` also adds the decisions `state.db` has and the chat lacks: they are recorded
@@ -102,8 +106,8 @@ rules are at the top of `source.rs`. Easy to get wrong:
 - Records that carry their own time give it with `happened_at`, so a replay does not
   date them to the restart.
 
-Claude keeps a file that says more than the wire, so its driver counts nothing: a kill or a
-missed record is made good from the transcript, by id (next section).
+Claude and Codex keep a file that says more than the wire, so their drivers count nothing: a
+kill or a missed record is made good from the file, by id (next sections).
 
 What is a life, and a record, per provider:
 
@@ -182,8 +186,10 @@ transcript.
 
 `FileReader` turns a provider's file into items; `Joining` decides what of it is new:
 
-1. `FilePlace`: the chat holds the file up to this byte, and the 512 bytes before it are
-   still the same. A file of the same length is not read at all.
+1. `FilePlace`: the chat holds the file up to this byte, and the first 512 bytes and the
+   512 before that place are still the same (the files of a Codex thread that went back
+   twice can be the same but for their first line). A file of the same length is not read
+   at all.
 2. `Place::tip`: the last record a driver heard, or the one a fork was made at. All
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it.
@@ -195,7 +201,7 @@ tree: `claude_file` leaves it out, and a rewind seen while the chat grows
 (`Record::took_back`) takes the messages back from the chat too. A compaction adds its
 summary as before and takes nothing away.
 
-A live agent is heard on the wire; its transcript is read only when it was picked up and on
+A live agent is heard on the wire; its file is read only when it was picked up and on
 a resume. `is_driven` keeps the import off a chat somebody runs. Who opens a chat and an import
 take turns (`All::step`), so neither adds what the other just did. A terminal session is only
 in its transcript, so the tail (400 ms) puts it in the chat.
@@ -204,7 +210,8 @@ in its transcript, so the tail (400 ms) puts it in the chat.
 resumed. `spawn` walks History 10 s after the start, newest first, one session at a time,
 with rests as long as its work, and again every hour or when asked. A part is at most 500
 items or 4 MB and saves how far it got, so a kill costs one part. The source is the recorded
-transcript, else one found by session id under the Claude accounts, else our copy.
+transcript, else one found by session id under the Claude accounts (for Codex, by the thread
+in the session's sidecar, `archived_sessions/` included), else our copy.
 
 `imports` in `chats.db` keeps why a session has no chat: `gone` (no file left) or `failed`
 (tried again when opened or asked). A session that is being deleted is left alone
@@ -218,31 +225,104 @@ one is continued.
 its own with `agent_id`, and goes with its parent when that is deleted. It is brought up
 from its file when it is read, and with its parent.
 
-**What transcripts are still for:** resuming and forking (`claude --resume` reads its own
-file), the import, usage, subagent status, and listing outside conversations. Our copies in
-`transcripts/` stay for the same reason: Claude deletes its files after 30 days, a resume
-needs one in its own format, and one that was never imported is imported from the copy. The
-chat cannot replace them: it does not hold signatures, attachments or whole tool output.
+**What transcripts are still for:** resuming and forking (`claude --resume` and Codex read
+their own files), the import, usage, subagent status, and listing outside conversations. Our
+copies in `transcripts/` stay for the same reason: Claude deletes its files after 30 days, a
+resume needs one in its own format, and one that was never imported is imported from the
+copy. The chat cannot replace them: it does not hold signatures, attachments or whole tool
+output.
 
 An older engine reads the transcripts as before and never opens `chats.db`. What was said
 under it is added when this one next reads the chat.
 
 ### Adding a provider with a file
 
-Implement in its adapter: `saves_chats`; `chat_file(child)`, a `FileReader` whose items have
-ids in `source_of`; `source_transcript` and `find_transcript`; `child_chat_files` if it has
-subagents; `fork_plan` returning `ForkedChat::Of` (copy our chat up to a message) or
-`ForkedChat::File`. Its driver tells `records_held` the id of each record it heard. Then
-`Retained::Replayed`, `replay_transcript` and `idle.rs`' rows lose their last reader. Codex is
-the one that is left.
+Implement in its adapter: `chat_file(child)`, a `FileReader` whose items have ids in
+`source_of`, the same from every way they come; `source_transcript` and `find_transcript`;
+`child_chat_files` if it has subagents; `fork_plan` returning `ForkedChat::Of` (copy our chat
+up to a message) or `ForkedChat::File`. Its driver tells `heard` the id of each record it heard.
+
+## Codex: the wire and the rollout
+
+An item arrives live from the app-server, from the terminal's rollout tailer, from the rollout
+when the engine picks the agent up or resumes it (`follow.rs`), and by the import. The last
+three read the file with the same `CodexFile`.
+
+**The rule: an item is named by the id the wire and the file both have; where the file has
+none, by its turn and its number there (`<turn>/<n>`).** Such a name says nothing to the wire,
+so an unnamed message of the file is matched by its text against what was said since the last
+turn the chat has whole.
+
+| Item | Id | In the file since |
+|---|---|---|
+| user message | ours: the echo's uuid, sent as `clientUserMessageId`, there as `client_id` | 0.142 |
+| user message not from us | Codex's item id | 0.155 |
+| reply, reasoning | `msg_…`, `rs_…` | 0.142 |
+| tool call, its result | `call_id` | all seen |
+| proposed plan, async message | the plan item's id, the call's id | all seen |
+| a review's answer | its `msg_…`; before that `<turn>/review` live, unnamed in the file | 0.155 |
+
+The place (`Place::tip`) is only ever the end of a turn (`turn_end`), so a kill within a turn
+reads that turn again and joins it by id. Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155,
+0.160 and 0.180.
+
+Easy to get wrong:
+
+- The file says most things twice, as `event_msg` and as `response_item`. What the user and
+  the agent said is what an event names: the folder, instructions, summaries and a subagent's
+  end are `response_item`s of role `user` that no event names. Tools are read from the
+  `response_item`, which has the same ids in every version.
+- Going back: before 0.155 a `thread_rolled_back {num_turns}` in the same file. Since then a
+  new file, `rollout-<time>-<thread>_<own id>.jsonl`, whose `session_meta.history_base` names
+  the earlier file and the byte up to which it counts. `thread/reverted` comes for our own
+  going back too, so the same turns are taken back twice: `go_back` leaves a chat alone whose
+  end is already before that point.
+- A fork copies the history (old) or names it (`history_base`, new). `CodexFile` reads both as
+  one file. Our own fork copies our chat (`ForkedChat::Of`).
+- A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
+- A driver that joins a running turn takes only whole messages until one begins before its
+  eyes, and none that the catch-up read from the file (`codex/messages.rs`).
+- A session that fell back to a terminal starts a thread of its own. The sidecar notes the one
+  it left (`left`), so the tailer does not follow that.
+- Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
+  names its parent (`source.subagent.thread_spawn`).
+
+What is not covered:
+
+- Before 0.142, turns heard live and then taken back outside of Workspacer can stay in the
+  chat.
+- `*.jsonl.zst` files are not read. If a file that another builds on is gone, only the later
+  part is there.
+- Web searches are not read from the file; a call Codex refuses as unsupported is only there.
+  The text of a failed turn's error is only heard live.
+- `/new` or `/resume` typed into Codex's own terminal is not followed.
+- A message that Codex acknowledged just before the engine is killed can stand after the
+  replies of its turn. Calls that run side by side stand in the order they ended.
+
+## Antigravity: why old chats are not imported
+
+Its chats are saved from ACP as they happen. Its main file
+(`~/.gemini/antigravity-cli/brain/<session>/.system_generated/logs/transcript.jsonl`) is read for
+subagents only. The rows seen from a real server (1.5.13) are the subagents' own files, and of
+the main file those that start subagents and tasks. For an import it is not known:
+
+- whether the main file has the user's messages as typed (or wrapped, or without images);
+- any id of a message or a call: results follow their calls by order only, and nothing in the
+  file is shared with ACP, so a chat that goes on could not be joined;
+- what a compaction, a `session/load`, a cancelled turn and calls side by side do to the file
+  and to `step_index`.
+
+An old session that is resumed gets its history all the same: the agent recites it after
+`session/load`, and an empty chat takes it. A real file of a session with each of these would
+settle the rest.
 
 ## Reading
 
 `snapshot_window` (a page), `whole_chat` (search, hand-off, reactions) and
 `summary_source` read the log and go on into the store where it ends. They may block;
-`window_in_memory` never does and says what is missing. `Retained` in
-`daemon/api/conversation.rs` is the one place that chooses between this and a provider's
-file.
+`window_in_memory` never does and says what is missing. `retained_conversation` in
+`daemon/api/conversation.rs` brings a chat nobody runs up to its file first. No reader shows
+a provider's file itself, but for a conversation Workspacer never had (`?cwd=`).
 
 A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
 `summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
@@ -317,4 +397,8 @@ does it to the real binary with `kill -9`. The agents there are stand-ins; `test
 speaks as OpenCode 1.19, Pi 1.12 and Copilot 1.0.129 were seen to. OpenCode and Pi run
 without an account against any local OpenAI-compatible endpoint, which is how to check it
 against a new version. Claude Code runs the same way with `ANTHROPIC_BASE_URL` and a made-up
-key: kills, `/compact`, `/clear`, rewinds and forks were checked with 2.1.358.
+key: kills, `/compact`, `/clear`, rewinds and forks were checked with 2.1.358. Codex runs with
+a `model_providers` entry in `config.toml` that points at a local `/responses` endpoint: the
+files in `testdata/codex` were written that way by the version each folder names (`-agents`: a
+subagent, `-turns`: a review, a plan, questions), and random kills, going back, forks, resumes
+and turns outside were compared item by item with 0.132, 0.142, 0.155 and 0.180.

@@ -80,7 +80,7 @@ is spawned directly, as before.
 | `claude`/`stream` | Claude CLI, stream-json | journal replay (below) |
 | `antigravity`/`acp` | `agy acp` | journal replay |
 | `pi`/`rpc`, Copilot turns | the turn process | journal replay |
-| `codex`/`appserver` | `codex app-server` | reconnect its websocket, rejoin the thread, seed history from the rollout |
+| `codex`/`appserver` | `codex app-server` | reconnect its websocket, rejoin the thread, add what the chat lacks from the rollout |
 | `codex`/`fallback` | Codex TUI (rollout tailing) | the PTY plus the rollout |
 | `opencode`/`serve` | `opencode serve` | reconnect over HTTP, seed history from `GET /session/{id}/message` |
 | `codex`/`tui`, `opencode`/`attach` | companion TUIs | wired to their server's session (`is_companion_shim`) |

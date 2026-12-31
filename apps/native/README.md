@@ -1138,7 +1138,7 @@ be expanded, and attachment controls share the composer action row.
   for that provider; the original is never written. Shown only when the hub has
   both methods and this connection may call them, and only for the hub's own
   machine, not its linked ones.
-  The hub saves the chats of earlier Claude sessions from their transcripts by
+  The hub saves the chats of earlier Claude and Codex sessions from their transcripts by
   itself; the page says how far it is (`sessions.chatImport`), names the ones it
   could not read, and has it look again (`sessions.importChats`).
   A message written to a paused session resumes it. For a paused manager or
