@@ -69,6 +69,10 @@ impl App {
             self.no_terminal.insert(session_id.into());
             return;
         }
+        // Nor for a stopped one. Not recorded: once resumed it may have one.
+        if self.is_stopped_session(&session_id) {
+            return;
+        }
         self.terms.insert(session_id.as_str().into(), Term::new());
 
         // Bus mode: attach the lease (which replays the ring buffer) and keep it
@@ -183,6 +187,11 @@ impl App {
                 }
                 if self.no_terminal.contains(sid.as_str()) {
                     self.set_toast("no terminal — external session (transcript only)");
+                    return;
+                }
+                // One warmed while it ran still shows its last screen.
+                if self.is_stopped_session(&sid) && !self.terms.contains_key(sid.as_str()) {
+                    self.set_toast("stopped session — no terminal");
                     return;
                 }
                 self.chat_mode = ChatMode::Terminal;

@@ -187,6 +187,14 @@ impl App {
             .is_some_and(|a| a.is_stream())
     }
 
+    /// A session whose agent has ended: it has no terminal, only its chat.
+    pub fn is_stopped_session(&self, sid: &str) -> bool {
+        self.all_agents
+            .iter()
+            .find(|a| a.session_id == sid)
+            .is_some_and(|a| a.is_stopped())
+    }
+
     /// Pull a full snapshot for a session's fold. Needed on open and after a
     /// delta gap; the delta feed covers everything in between. A remote
     /// session's conversation comes over its federation link

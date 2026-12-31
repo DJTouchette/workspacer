@@ -1710,6 +1710,49 @@ async fn stream_sessions_open_transcript_only_without_warming_a_pty() {
     assert_eq!(app.toast(), Some("headless session — no terminal"));
 }
 
+/// It has no terminal, only its chat, whatever it ran on.
+#[tokio::test]
+async fn a_stopped_session_opens_on_its_chat_and_a_resumed_one_on_its_terminal() {
+    let mut app = test_app();
+    app.show_all_sessions = true;
+    app.set_agents(vec![agent_cwd("s1", "/repo", "stopped")]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    app.toggle_chat_mode();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    assert_eq!(app.toast(), Some("stopped session — no terminal"));
+    assert!(app.terms.is_empty() && app.no_terminal.is_empty());
+
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.close_chat();
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Terminal);
+    assert!(app.terms.contains_key("s1"));
+}
+
+/// Its last screen may say why it ended, which its chat does not.
+#[tokio::test]
+async fn a_session_that_stops_keeps_its_last_screen_until_it_is_opened_again() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "stopped")]);
+    assert_eq!(app.chat_mode, ChatMode::Terminal);
+    // There is nothing left to type into: writing goes to its chat.
+    app.dispatch_action(crate::keys::Action::Attach);
+    assert!(!app.term_attached());
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    assert!(app.insert_mode);
+
+    app.close_chat();
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    app.toggle_chat_mode();
+    assert_eq!(app.chat_mode, ChatMode::Terminal, "the last screen");
+}
+
 #[tokio::test]
 async fn ensure_terminal_never_streams_a_headless_session() {
     let mut app = test_app();
