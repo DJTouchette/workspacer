@@ -181,6 +181,13 @@ impl Engine {
         assert!(ok, "{said}");
     }
 
+    /// Whether a search finds this session by `words`.
+    async fn finds(&self, words: &str) -> bool {
+        let found = self.get(&format!("/search?q={words}")).await;
+        let hits = found["results"].as_array().cloned().unwrap_or_default();
+        hits.iter().any(|hit| hit["session_id"] == SESSION)
+    }
+
     async fn mode(&self) -> String {
         let row = self.get(&format!("/sessions/{SESSION}")).await;
         row["mode"].as_str().unwrap_or_default().to_owned()
@@ -282,6 +289,11 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine
         .until("half a reply", async |e| e.words(1).await >= WORDS / 4)
         .await;
+    engine
+        .until("it is found while it is said", async |e| {
+            e.finds("count%20please").await && e.finds("t1-w20").await
+        })
+        .await;
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     engine
@@ -316,8 +328,10 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     assert_eq!(engine.chat().await, said);
-    let found = engine.get("/search?q=t2-w150").await;
-    assert_eq!(found["results"][0]["session_id"], SESSION, "{found}");
+    for said in ["t1-w199", "t2-w150", "and%20again"] {
+        let until = format!("{said} is found");
+        engine.until(&until, async |e| e.finds(said).await).await;
+    }
     let (ok, brief) = engine
         .post(&format!("/sessions/{SESSION}/handoff"), json!({}))
         .await;
@@ -338,10 +352,94 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine.session("/forget", json!({})).await;
     assert!(engine.chat().await.is_empty());
     assert!(!in_the_files(home, "count, please"));
+    assert!(!engine.finds("count%20please").await);
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     assert!(engine.chat().await.is_empty());
+    assert!(!engine.finds("count%20please").await);
     engine.kill();
+}
+
+/// Chats another build wrote are made searchable after the start. The engine is
+/// killed again and again while it does that, and goes on from where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_from_before_the_index_are_found_whatever_kills_the_engine() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    const CHATS: usize = 400;
+    let tmp = home();
+    let home = tmp.path();
+    Engine::start(home, &shim).await.kill();
+    let db = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
+    let text = |chat: usize, n: usize| {
+        let filler: String = (0..1500).map(|w| format!("w{} ", w * n + chat)).collect();
+        json!({ "text": format!("marker{chat} {filler}") }).to_string()
+    };
+    db.execute_batch("BEGIN").unwrap();
+    for chat in 0..CHATS {
+        db.execute(
+            "INSERT INTO chats (session_id, seq, revision, created_at, updated_at)
+             VALUES (?1, 10, 1, ?2, ?2)",
+            rusqlite::params![format!("old-{chat}"), 1_700_000_000_000 + chat as i64],
+        )
+        .unwrap();
+        let row = db.last_insert_rowid();
+        for id in 1..=10 {
+            db.execute(
+                "INSERT INTO items (chat, id, seq, kind, body)
+                 VALUES (?1, ?2, ?2, 'assistant_text', ?3)",
+                rusqlite::params![row, id as i64, text(chat, id)],
+            )
+            .unwrap();
+        }
+    }
+    db.execute_batch("COMMIT").unwrap();
+    let left = |found: &Value| found["incomplete"]["chats"].as_u64().unwrap_or(0);
+
+    let (mut kills, mut before) = (0, u64::MAX);
+    loop {
+        let engine = Engine::start(home, &shim).await;
+        let now = left(&engine.get("/search?q=marker7").await);
+        assert!(now <= before, "{now} chats left after {before}");
+        if now == 0 {
+            break;
+        }
+        engine
+            .until("it goes on", async |e| {
+                left(&e.get("/search?q=marker7").await) + 40 <= now || now <= 40
+            })
+            .await;
+        before = now;
+        kills += 1;
+        engine.kill();
+        if now <= 40 {
+            break;
+        }
+    }
+    assert!(kills > 1, "too quick to be killed at it");
+    let engine = Engine::start(home, &shim).await;
+    engine
+        .until("everything is searchable", async |e| {
+            let found = e.get("/search?q=marker7").await;
+            found.get("results").is_some() && found.get("incomplete").is_none()
+        })
+        .await;
+    for chat in (0..CHATS).step_by(23) {
+        let found = engine.get(&format!("/search?q=marker{chat}")).await;
+        let of: std::collections::BTreeSet<_> = found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["session_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(of, [format!("old-{chat}")].into(), "{found}");
+    }
+    let sound: String = db
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok");
 }
 
 /// The engine inside the app: an update restart leaves the agent at work, and

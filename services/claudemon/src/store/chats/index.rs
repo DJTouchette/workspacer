@@ -338,13 +338,6 @@ pub struct Part {
     whole: Option<i64>,
 }
 
-impl Part {
-    /// There is more to index in the chat.
-    pub fn is_last(&self) -> bool {
-        self.whole.is_some()
-    }
-}
-
 impl Reader {
     /// Everything `look` reads is of one moment.
     pub fn at_once<T>(&mut self, look: impl FnOnce(&Snapshot<'_>) -> Result<T>) -> Result<T> {
