@@ -52,12 +52,14 @@ by Gatekeeper, so it would gain nothing.
    `v*` tag (a tag push, or a manual run on that tag) and the run is not a
    nightly, with the certificate secrets and one notary set present;
    `adhoc` otherwise. It tests presence only and prints no secret.
-2. Each `native-macos` leg (arm64 and x64) imports the `.p12` into a throwaway
+2. Each `native-macos` leg (arm64 and x64) packages programs that
+   `native-macos-build`, `native-macos-x64-tools` and `build` compiled, on
+   machines without the certificate. It imports the `.p12` into a throwaway
    keychain in `$RUNNER_TEMP` with a random password, finds the Developer ID
    Application identity for `APPLE_TEAM_ID`, and stores the notary credentials
    in that keychain with `xcrun notarytool store-credentials` (which checks
    them with Apple). The decoded `.p12` and `.p8` are deleted at once.
-3. `apps/native/scripts/package-macos.sh` gets the identity hash, keychain path
+3. `apps/native/scripts/package-macos.sh --no-build` gets the identity hash, keychain path
    and notary profile name through `WKS_MACOS_SIGN_IDENTITY`,
    `WKS_MACOS_KEYCHAIN` and `WKS_MACOS_NOTARY_PROFILE`, and:
    - signs `wks-shim`, `workspacer` and `wks-tui` in `Contents/MacOS`, then the app, with `--options runtime

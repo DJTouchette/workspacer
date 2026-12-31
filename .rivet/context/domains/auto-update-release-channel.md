@@ -21,6 +21,7 @@ related_paths:
   - "apps/native/scripts/windows-payload.mjs"
   - "apps/native/scripts/test-windows-installer.ps1"
   - "apps/native/scripts/package-macos.sh"
+  - "scripts/build-input.py"
   - "apps/native/scripts/package-linux.sh"
   - "apps/native/scripts/package-appimage.sh"
   - "apps/native/packaging/linux/AppRun"
@@ -213,8 +214,8 @@ Jobs and what they publish:
 - `native-windows-build` and `native-windows-tools`, then `native-windows-package`:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to
   `apps/native/target/package/`.
-- `native-macos` (arm64 and x64 legs, both on Apple silicon; x64 is
-  cross-compiled and smoked with Rosetta): `Workspacer-<v>-macos-arm64.dmg` and
+- `native-macos-build`, `native-macos-x64-tools`, then `native-macos` (arm64 and
+  x64 legs, all on Apple silicon; x64 is cross-compiled and smoked with Rosetta): `Workspacer-<v>-macos-arm64.dmg` and
   `Workspacer-<v>-macos-x64.dmg`, each with a `.sha256`. Ad-hoc signed and not
   notarized, except on a stable tag when the gate's `macos_signing` output is
   `developer-id` (see "macOS signing" below).
@@ -339,7 +340,7 @@ the receipts, optionally signs, packages and smoke-tests. It does not compile
 Rust.
 
 Windows release builds of the app and its probe compile the hub, claudemon and
-`wks-native` crates with `codegen-units = 4`, and `workspacer-rust` only the hub (`WINDOWS_OWN_CODEGEN_UNITS`, passed with `--config`);
+`wks-native` crates with `codegen-units = 4`, and `workspacer-rust` only the hub (`OWN_CODEGEN_UNITS`, passed with `--config`);
 everything else keeps the profile's 1. Measured on 2026-12-31 on one CPU model
 (EPYC 9V45): app build 21:26 to 15:26, exe +6.3%, no difference in
 `native-harness` benchmarks. LTO off ran up to 9% slower with 1 unit and
@@ -382,6 +383,21 @@ preview installer of any branch on manual dispatch. It publishes nothing and is
 not a `needs` dependency of `release.yml`. `release.yml` itself runs on a pull
 request only when it changes the packaging; the nightly packages everything
 else that merged.
+
+## Native macOS packages
+
+`native-macos-build` compiles `wks-native` per architecture.
+The `.dmg`'s other programs (`workspacer-rust`, `wks-tui`, `wks-shim`) come from
+the `build` job's macOS leg for arm64, the same files the server bundle ships,
+and from `native-macos-x64-tools` for x64. `native-macos` verifies them with
+`scripts/build-input.py` (hash, commit, run, version, exact file list, same
+compiler), then packages, signs and smoke-tests. It compiles nothing.
+
+These builds use `OWN_CODEGEN_UNITS` like Windows. GitHub's Mac machines have 3
+cores and 7 GB: with 1 unit per crate the arm64 app build swapped (0.8 GB) and
+then sat on one core for most of ten minutes. Measured on 2026-12-31 on the
+same machine type: 30:58 with 1 unit, 17:20 with 4, 19:36 with 16. An account
+gets 5 Mac machines at once; a release uses 4, so another run can delay it.
 
 ## Extracted standalone archive smoke
 
