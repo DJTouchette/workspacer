@@ -19,8 +19,8 @@
 //!
 //! Going back: an older Codex writes how many turns were dropped
 //! (`thread_rolled_back`). Since 0.155 the thread goes on in a new file, which
-//! names the part of the earlier one it builds on (`history_base`). A fork
-//! does the same.
+//! names the part of the earlier one it builds on (`history_base`), or nothing
+//! if it went back to its start. A fork does the same.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -114,7 +114,7 @@ enum Says {
     Around(String, bool),
     Tool,
     Compacted,
-    Began(Base),
+    Began(Option<Base>),
 }
 
 /// What a line comes to.
@@ -204,8 +204,10 @@ impl CodexFile {
             // A copied history has its original's too.
             ("session_meta", _) if self.thread.is_empty() => {
                 self.thread = payload.id.as_deref().unwrap_or_default().to_owned();
-                let base = payload.history_base.filter(|_| !self.alone);
-                base.map(Says::Began).map(Step::from).unwrap_or_default()
+                if self.alone {
+                    return Step::default();
+                }
+                Says::Began(payload.history_base).into()
             }
             ("compacted", _) => Says::Compacted.into(),
             ("event_msg", _) => {
@@ -389,6 +391,33 @@ impl CodexFile {
         Some(first.back)
     }
 
+    /// The first message of the thread, if `line` begins another file of it
+    /// that builds on nothing: it went back to before all of it.
+    fn began_again(&self, line: &[u8]) -> Option<TakenBack> {
+        let path = rollout_by_id(&self.thread)?;
+        let mut its_own = false;
+        for_each_line(&path, 0, u64::MAX, |first, _| {
+            its_own = first.trim_ascii_end() == line.trim_ascii_end();
+            false
+        })
+        .ok()?;
+        if its_own {
+            return None;
+        }
+        let (file, base) = look_over(&path).ok()?;
+        let parts = base.map(|base| file.parts(base)).unwrap_or_default();
+        let mut sent = parts
+            .iter()
+            .flat_map(|part| {
+                part.file
+                    .sent
+                    .iter()
+                    .take_while(|sent| sent.from <= part.kept)
+            })
+            .chain(&file.sent);
+        sent.next().map(|sent| sent.back.clone())
+    }
+
     /// The rollouts this one builds on, the oldest first.
     fn parts(&self, base: Base) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
@@ -474,6 +503,10 @@ impl FileReader for CodexFile {
             return record;
         };
         if let Says::Began(base) = says {
+            let Some(base) = base else {
+                record.took_back.extend(self.began_again(line));
+                return record;
+            };
             for mut part in self.parts(base) {
                 record.took_back.extend(part.back());
                 record.items.extend(part.items());

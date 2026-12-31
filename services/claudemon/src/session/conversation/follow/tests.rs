@@ -202,63 +202,105 @@ fn going_back_twice_goes_back_once_though_the_store_is_behind() {
     assert_eq!(said(&conv), shown(&items(&newest, false)));
 }
 
+/// A thread whose rollouts are written here, as 0.180 does.
+struct Thread {
+    sessions: PathBuf,
+    _home: HomeInUse,
+    _dir: Scratch,
+}
+
+impl Thread {
+    const ID: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
+
+    fn new() -> Self {
+        let dir = Scratch::new();
+        let home = HomeInUse::new(&dir.0);
+        let sessions = dir.0.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        Self {
+            sessions,
+            _home: home,
+            _dir: dir,
+        }
+    }
+
+    /// The own id of the file it began at `at`.
+    fn part(at: u32) -> String {
+        format!("01a2cc97-0000-7000-8000-00000000000{at}")
+    }
+
+    /// Its file begun at `at`: the first one, or one for having gone back.
+    fn write(&self, at: u32, later: bool, rows: &str) -> PathBuf {
+        let part = if later {
+            format!("_{}", Self::part(at))
+        } else {
+            String::new()
+        };
+        let name = format!("rollout-2026-12-31T10-00-{at:02}-{}{part}.jsonl", Self::ID);
+        std::fs::write(self.sessions.join(&name), rows).unwrap();
+        self.sessions.join(name)
+    }
+
+    fn row(at: u32, kind: &str, payload: serde_json::Value) -> String {
+        let time = format!("2026-12-31T10:00:{at:02}.000Z");
+        format!("{{\"timestamp\":\"{time}\",\"type\":\"{kind}\",\"payload\":{payload}}}\n")
+    }
+
+    /// How each of its files begins: with the same settings.
+    fn begins(at: u32, base: serde_json::Value) -> String {
+        let settings = json!({ "type": "thread_settings_applied", "settings": "s".repeat(600) });
+        let meta = json!({ "id": Self::ID, "history_base": base });
+        Self::row(at, "session_meta", meta) + &Self::row(at, "event_msg", settings)
+    }
+
+    /// A turn that `text` begins, and names.
+    fn says(at: u32, text: &str) -> String {
+        let said = json!({ "type": "UserMessage", "id": text, "content": [{ "type": "text", "text": text }] });
+        let events = [
+            json!({ "type": "task_started", "turn_id": text }),
+            json!({ "type": "item_completed", "item": said }),
+            json!({ "type": "task_complete", "turn_id": text }),
+        ];
+        events
+            .map(|event| Self::row(at, "event_msg", event))
+            .concat()
+    }
+}
+
+fn catches_up(conv: &ConversationStore, path: &Path) -> Vec<String> {
+    conv.catch_up("s", path, reader()).unwrap();
+    said(conv)
+}
+
+#[test]
+fn going_back_to_the_first_message_empties_the_chat_though_the_new_file_names_none() {
+    let thread = Thread::new();
+    let conv = chat();
+    let nothing = serde_json::Value::Null;
+    let rows =
+        Thread::begins(1, nothing.clone()) + &Thread::says(1, "one") + &Thread::says(2, "two");
+    let first = thread.write(1, false, &rows);
+    assert_eq!(catches_up(&conv, &first), ["> one", "> two"]);
+    let rows = Thread::begins(3, nothing) + &Thread::says(4, "three");
+    let second = thread.write(3, true, &rows);
+    assert_eq!(catches_up(&conv, &second), ["> three"]);
+    assert_eq!(catches_up(&conv, &second), ["> three"]);
+}
+
 /// Each time a thread goes back, its new file begins with the same settings.
 #[test]
 fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {
-    let dir = Scratch::new();
-    let _home = HomeInUse::new(&dir.0);
-    let thread = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
-    let sessions = dir.0.join("sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    let row = |at: u32, kind: &str, payload: serde_json::Value| {
-        let time = format!("2026-12-31T10:00:{at:02}.000Z");
-        format!("{{\"timestamp\":\"{time}\",\"type\":\"{kind}\",\"payload\":{payload}}}\n")
-    };
-    let says = |at: u32, turn: &str| {
-        let said = json!({ "type": "UserMessage", "id": turn, "content": [{ "type": "text", "text": turn }] });
-        row(
-            at,
-            "event_msg",
-            json!({ "type": "task_started", "turn_id": turn }),
-        ) + &row(
-            at,
-            "event_msg",
-            json!({ "type": "item_completed", "item": said }),
-        ) + &row(
-            at,
-            "event_msg",
-            json!({ "type": "task_complete", "turn_id": turn }),
-        )
-    };
-    let begins = |at: u32, base: serde_json::Value| {
-        let settings = json!({ "type": "thread_settings_applied", "settings": "s".repeat(600) });
-        row(
-            at,
-            "session_meta",
-            json!({ "id": thread, "history_base": base }),
-        ) + &row(at, "event_msg", settings)
-    };
-    let write = |at: u32, part: &str, rows: &str| {
-        let name = format!("rollout-2026-12-31T10-00-{at:02}-{thread}{part}.jsonl");
-        std::fs::write(sessions.join(&name), rows).unwrap();
-        sessions.join(name)
-    };
-    let id = |n: u32| format!("01a2cc97-0000-7000-8000-00000000000{n}");
+    let thread = Thread::new();
     let conv = chat();
-    let reads = |path: &Path| {
-        conv.catch_up("s", path, reader()).unwrap();
-        said(&conv)
-    };
-
-    let kept = begins(1, serde_json::Value::Null) + &says(1, "one");
-    let first = write(1, "", &(kept.clone() + &says(2, "two")));
-    assert_eq!(reads(&first), ["> one", "> two"]);
-    let base = json!({ "thread_id": thread, "end_byte_offset": kept.len() });
-    let start = begins(3, base);
-    let second = write(3, &format!("_{}", id(3)), &start);
-    assert_eq!(reads(&second), ["> one"]);
-    let kept = start + &says(4, "three");
-    std::fs::write(&second, kept.clone() + &says(5, "four")).unwrap();
+    let kept = Thread::begins(1, serde_json::Value::Null) + &Thread::says(1, "one");
+    let first = thread.write(1, false, &(kept.clone() + &Thread::says(2, "two")));
+    assert_eq!(catches_up(&conv, &first), ["> one", "> two"]);
+    let base = json!({ "thread_id": Thread::ID, "end_byte_offset": kept.len() });
+    let start = Thread::begins(3, base);
+    let second = thread.write(3, true, &start);
+    assert_eq!(catches_up(&conv, &second), ["> one"]);
+    let kept = start + &Thread::says(4, "three");
+    std::fs::write(&second, kept.clone() + &Thread::says(5, "four")).unwrap();
     // What the driver heard; it reads the file when it comes back.
     let handle = conv.from_source("s", "life");
     for text in ["three", "four"] {
@@ -268,7 +310,7 @@ fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {
         handle.heard(&turn_end(text));
         handle.end();
     }
-    let base = json!({ "thread_id": id(3), "end_byte_offset": kept.len() });
-    let third = write(6, &format!("_{}", id(6)), &begins(6, base));
-    assert_eq!(reads(&third), ["> one", "> three"]);
+    let base = json!({ "thread_id": Thread::part(3), "end_byte_offset": kept.len() });
+    let third = thread.write(6, true, &Thread::begins(6, base));
+    assert_eq!(catches_up(&conv, &third), ["> one", "> three"]);
 }
