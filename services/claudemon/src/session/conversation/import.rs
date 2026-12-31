@@ -333,7 +333,8 @@ impl ConversationStore {
                 runs = true;
                 break;
             }
-            self.take_in(key, std::mem::take(&mut gains), Some(place), history, fresh);
+            let gains = std::mem::take(&mut gains);
+            self.take_in(key, gains, Some((place, done)), history, fresh);
             drop(step);
             if done {
                 break;
@@ -413,10 +414,12 @@ impl ConversationStore {
     pub(super) fn held(&self, key: &str) -> Held {
         let mut held = Held::default();
         let (session_id, agent_id) = owner(key);
+        let looked_for = self.saved_place(key).and_then(|place| place.sent);
+        let looked_for = looked_for.unwrap_or(0);
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
             held.known = known.iter().map(|id| record_id(id)).collect();
-            let sent = saver.db.sent_messages(session_id, agent_id);
+            let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
                     held.sent(&item);
@@ -425,6 +428,7 @@ impl ConversationStore {
         }
         if let Some(log) = self.logs.get(key) {
             let written = log.saved.as_ref().map_or(0, |saved| saved.written());
+            let written = written.max(looked_for);
             let unwritten = log.item_ids.partition_point(|id| *id <= written);
             log.items[unwritten..]
                 .iter()
@@ -442,12 +446,13 @@ impl ConversationStore {
     }
 
     /// Add what was read in a file to the chat, all of it or none, and that it
-    /// holds its files up to `place`. `fresh`: it began with this file.
+    /// holds its files up to `place`, and whether that is all of them. `fresh`:
+    /// it began with this file.
     pub(super) fn take_in(
         &self,
         key: &str,
         gains: Vec<Gain>,
-        place: Option<Place>,
+        place: Option<(Place, bool)>,
         history: &History,
         fresh: bool,
     ) {
@@ -462,7 +467,12 @@ impl ConversationStore {
         }
         self.add(key, new, history, fresh);
         self.set_mid_record(key, false);
-        let Some(mut place) = place else { return };
+        let Some((mut place, all)) = place else {
+            return;
+        };
+        if all {
+            place.all_found(self.seq(key));
+        }
         if !self.is_importing(key) {
             place.at.get_or_insert(self.seq(key));
             // Before the log is locked: its driver locks in this order too.

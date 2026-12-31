@@ -496,7 +496,7 @@ async fn read_on(
     mut tail: Tail,
 ) -> std::io::Result<()> {
     let first = tail.offset == 0;
-    let (tail, batch) = tokio::task::spawn_blocking(move || {
+    let (mut tail, batch) = tokio::task::spawn_blocking(move || {
         let batch = tail.read();
         (tail, batch)
     })
@@ -527,7 +527,11 @@ async fn read_on(
         ..History::default()
     };
     let place = tail.joining.place(&tail.path, tail.seen)?;
-    conv.take_in(session_id, batch.gains, Some(place), &history, tail.fresh);
+    let place = Some((place, !tail.behind));
+    conv.take_in(session_id, batch.gains, place, &history, tail.fresh);
+    if !tail.behind {
+        tail.joining.all_found(conv.seq(session_id));
+    }
     conv.tails.insert(session_id.to_owned(), tail);
     // Surface the plan after the batch's items so it lands just past the
     // TodoWrite tool_use that carried it. `set_plan` both records it on the

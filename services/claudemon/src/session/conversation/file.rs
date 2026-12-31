@@ -89,6 +89,13 @@ pub(super) struct Place {
     /// be in the file under other ids (see [`Record::unnamed`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) at: Option<u64>,
+    /// Messages sent into a running turn were looked for in the files up to
+    /// this item (see [`Held::steered`])...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sent: Option<u64>,
+    /// ...and of those after it, these were found, or came from there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) found: Vec<u64>,
     /// The file it was last read from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) file: Option<FilePlace>,
@@ -97,6 +104,13 @@ pub(super) struct Place {
 impl Place {
     pub(super) fn is_none(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The file was read to its end, and the chat has what it said, up to its
+    /// item `last`: a message the file does not have by now never got there.
+    pub(super) fn all_found(&mut self, last: u64) {
+        self.sent = Some(last);
+        self.found.clear();
     }
 }
 
@@ -159,9 +173,9 @@ pub(super) struct Held {
     /// What its last messages say, by the same ids, as [`hear_words`] keeps it.
     /// One of them may have been cut short, by the agent's end.
     pub(super) last_words: HashMap<u64, String>,
-    /// Messages sent into a running turn (their text's id, and how often): a
-    /// CLI may have written them under a uuid of its own.
-    pub(super) steered: HashMap<u64, usize>,
+    /// Messages sent into a running turn that no file is known to have yet: a
+    /// CLI may write them under a uuid of its own.
+    steered: Vec<Steered>,
     /// What was said since its tip (see [`Place::at`]).
     since: Vec<Said>,
 }
@@ -171,6 +185,12 @@ pub(super) struct Held {
 struct Said {
     item: ConversationItem,
     text: String,
+}
+
+/// The ids of a message sent into a running turn, and of its text.
+struct Steered {
+    source: u64,
+    text: u64,
 }
 
 /// How many of a chat's last items [`Held::last_words`] are taken from.
@@ -257,14 +277,21 @@ impl Held {
         found.map(|ix| self.since.remove(ix)).is_some()
     }
 
-    /// Take in a message sent into a running turn.
+    /// Take in a message, if it was sent into a running turn.
     pub(super) fn sent(&mut self, item: &ConversationItem) {
-        if let ConversationItem::UserMessage {
-            uuid: None, text, ..
+        let ConversationItem::UserMessage {
+            uuid: None,
+            receipt_uuid: Some(receipt),
+            text,
+            ..
         } = item
-        {
-            *self.steered.entry(record_id(text.trim())).or_default() += 1;
-        }
+        else {
+            return;
+        };
+        self.steered.push(Steered {
+            source: record_id(&format!("u:{receipt}")),
+            text: record_id(text.trim()),
+        });
     }
 }
 
@@ -394,6 +421,9 @@ pub(super) struct Joining {
     named: Option<u64>,
     /// [`Place::at`] then.
     at: Option<u64>,
+    /// [`Place::sent`] and [`Place::found`].
+    sent: Option<u64>,
+    found: Vec<u64>,
     /// The start of a file that is not known to be the chat's yet, up to its
     /// first item with an id: whether the chat has that one decides over those
     /// before it. With where they begin.
@@ -423,8 +453,10 @@ impl Joining {
         path: &Path,
         mut reader: Box<dyn FileReader>,
         place: &Place,
-        held: Held,
+        mut held: Held,
     ) -> std::io::Result<Self> {
+        held.steered
+            .retain(|sent| !place.found.contains(&sent.source));
         let mut file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
         let from = place
@@ -456,6 +488,8 @@ impl Joining {
             end: from,
             named: place.tip,
             at: place.at,
+            sent: place.sent,
+            found: place.found.clone(),
             undecided: undecided.then(|| (from, Vec::new())),
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
         })
@@ -521,6 +555,13 @@ impl Joining {
         }
     }
 
+    /// [`Place::all_found`], for the rest of the file as it is written.
+    pub(super) fn all_found(&mut self, last: u64) {
+        self.sent = Some(last);
+        self.found.clear();
+        self.held.steered.clear();
+    }
+
     /// Whether the chat held the line ending at `end` when this began.
     pub(super) fn held_line(&self, end: u64) -> bool {
         end <= self.from || matches!(self.tip, Tip::Before(tip) if end <= tip)
@@ -538,6 +579,8 @@ impl Joining {
         Ok(Place {
             tip: last.or(self.named),
             at: self.at.filter(|_| !self.held.since.is_empty()),
+            sent: self.sent,
+            found: self.found.clone(),
             file: Some(FilePlace::at(path, end, seen.max(end))?),
         })
     }
@@ -556,8 +599,8 @@ impl Joining {
         let hashed = record_id(&id);
         if self.held.known.contains(&hashed) {
             self.with_known = true;
-            if let ConversationItem::UserMessage { text, .. } = &item {
-                self.steered(text);
+            if matches!(item, ConversationItem::UserMessage { .. }) {
+                self.steered(|sent| sent.source == hashed);
                 return None;
             }
             let held = self.held.last_words.get_mut(&hashed)?;
@@ -590,7 +633,9 @@ impl Joining {
                 // The CLI's own words, which a driver tells in another way;
                 // or else somebody else's, in between: the conversation was
                 // open in another program too.
-                !(self.steered(text) || heard && text.starts_with("[Request interrupted by user"))
+                let text_id = record_id(text.trim());
+                !(self.steered(|sent| sent.text == text_id)
+                    || heard && text.starts_with("[Request interrupted by user"))
             }
             // The answer to a call that is there: the agent that was to give
             // it had ended.
@@ -611,19 +656,21 @@ impl Joining {
             // Its answer may stand behind a call that was there.
             self.held.known.insert(hashed);
         }
+        if let (true, ConversationItem::UserMessage { uuid: None, .. }) = (new, &item) {
+            self.found.push(hashed);
+        }
         self.with_known = !new;
         new.then_some(item)
     }
 
-    /// Whether `text` was sent into a running turn, and is told of once now.
-    fn steered(&mut self, text: &str) -> bool {
-        match self.held.steered.get_mut(&record_id(text.trim())) {
-            Some(times) if *times > 0 => {
-                *times -= 1;
-                true
-            }
-            _ => false,
-        }
+    /// Whether a message sent into a running turn is this one. It is told of
+    /// once.
+    fn steered(&mut self, is_it: impl Fn(&Steered) -> bool) -> bool {
+        let Some(at) = self.held.steered.iter().position(is_it) else {
+            return false;
+        };
+        self.found.push(self.held.steered.remove(at).source);
+        true
     }
 }
 

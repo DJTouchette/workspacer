@@ -81,6 +81,20 @@ async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
 }
 
 #[tokio::test]
+async fn words_queued_in_a_terminal_can_be_typed_again_after_an_engine_restart() {
+    let chats = file();
+    let mut transcript = Transcript::conversation();
+    transcript.queued("q", "continue");
+    let queued = tail(&terminal(&chats), &transcript).await;
+    assert_eq!(queued.last().unwrap(), "> continue");
+    let engine = terminal(&chats);
+    tail(&engine, &transcript).await;
+    transcript.says("u3", "continue");
+    let chat = tail(&engine, &transcript).await;
+    assert_eq!(chat[queued.len()..], ["> continue"]);
+}
+
+#[tokio::test]
 async fn a_cleared_terminal_goes_on_in_its_new_transcript() {
     let chats = file();
     let engine = terminal(&chats);

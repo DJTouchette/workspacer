@@ -105,6 +105,15 @@ impl Transcript {
         );
     }
 
+    /// A message that the CLI took into a running turn.
+    pub(in crate::session::conversation) fn queued(&mut self, sent_as: &str, text: &str) {
+        self.row(
+            &format!("q-{sent_as}"),
+            json!({"type": "attachment", "attachment": {"type": "queued_command",
+                "commandMode": "prompt", "prompt": text, "source_uuid": sent_as}}),
+        );
+    }
+
     pub(in crate::session::conversation) fn compacts(&mut self) {
         self.tip = None;
         self.row(
@@ -611,6 +620,45 @@ fn a_launch_preamble_is_taken_off_what_is_read() {
     assert_eq!(said(&conv, "s"), ["> say hi"]);
 }
 
+#[test]
+fn words_that_were_queued_once_are_a_message_again_when_they_are_typed_again() {
+    let mut transcript = Transcript::conversation();
+    transcript.queued("s1", "continue");
+    transcript.replies("a3", "third");
+    let conv = chat();
+    transcript.import(&conv, "s");
+    transcript.says("u4", "continue");
+    transcript.replies("a4", "fourth");
+    transcript.import(&conv, "s");
+    let end = ["> continue", "third", "> continue", "fourth"];
+    assert_eq!(said(&conv, "s")[6..], end);
+    // And one a driver sent is found once: under the id of its receipt, or by
+    // its words alone.
+    for known in [true, false] {
+        let conv = chat();
+        open(&conv, "s");
+        hears_conversation(&conv);
+        let sent = |receipt: &str| ConversationItem::UserMessage {
+            text: "continue".into(),
+            uuid: None,
+            receipt_uuid: Some(receipt.into()),
+            message_id: None,
+            timestamp: None,
+        };
+        conv.push("s", vec![sent("s1")]);
+        conv.end_saved("s");
+        let mut transcript = Transcript::conversation();
+        transcript.queued(if known { "s1" } else { "of its own" }, "continue");
+        transcript.replies("a3", "third");
+        transcript.import(&conv, "s");
+        transcript.says("u4", "continue");
+        transcript.import(&conv, "s");
+        let chat = said(&conv, "s");
+        let times = chat.iter().filter(|said| *said == "> continue").count();
+        assert_eq!(times, 2, "{chat:?}");
+    }
+}
+
 /// A long transcript is read in parts, and what was decided in it stands where
 /// it would were every item at hand.
 #[test]
@@ -673,14 +721,12 @@ fn an_import_in_parts_places_decisions_as_if_it_held_every_item() {
 fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
     let filler = "y".repeat(100 * 1024);
     let mut transcript = Transcript::new();
-    let queued = json!({"type": "attachment", "attachment": {"type": "queued_command",
-        "prompt": "also fix the docs", "source_uuid": "22222222-2222-4222-8222-222222222222"}});
     transcript.says("u1", "run the tests");
-    transcript.row("q1", queued);
+    transcript.queued("sent", "also fix the docs");
     for n in 0..70 {
         transcript.replies(&format!("a{n}"), &format!("{n} {filler}"));
     }
-    transcript.says("22222222-2222-4222-8222-222222222222", "also fix the docs");
+    transcript.says("sent", "also fix the docs");
     let conv = chat();
     transcript.import(&conv, "s");
     let users: Vec<_> = said(&conv, "s")

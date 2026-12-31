@@ -84,7 +84,7 @@ impl ConversationStore {
             decisions: self.known_decisions(session_id),
             ..History::default()
         };
-        let place = Some(news.place);
+        let place = Some((news.place, false));
         self.take_in(session_id, news.gains, place, &history, following.fresh);
     }
 

@@ -379,15 +379,20 @@ impl ChatDb {
     }
 
     /// The bodies of the user's messages that have no id of the provider's own,
-    /// only the one they were sent under.
-    pub fn sent_messages(&self, session_id: &str, agent_id: &str) -> Result<Vec<String>> {
+    /// only the one they were sent under, and came after the item `after`.
+    pub fn sent_messages(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        after: u64,
+    ) -> Result<Vec<String>> {
         let conn = lock(&self.read);
         let mut found = conn.prepare_cached(
             "SELECT i.body FROM items i JOIN chats c ON c.rowid = i.chat
               WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.kind = 'user_message'
-                AND instr(i.body, '\"receipt_uuid\"') > 0",
+                AND i.id > ?3 AND instr(i.body, '\"receipt_uuid\"') > 0 ORDER BY i.id",
         )?;
-        let bodies = found.query_map([session_id, agent_id], |r| r.get(0))?;
+        let bodies = found.query_map((session_id, agent_id, number(after)), |r| r.get(0))?;
         Ok(bodies.collect::<rusqlite::Result<_>>()?)
     }
 
