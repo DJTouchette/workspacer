@@ -401,46 +401,6 @@ struct Transcript {
     known: Option<String>,
 }
 
-/// A chat as the messages of a Claude file, one for each of its items.
-fn chat_as_transcript(mut chat: Value) -> Value {
-    let Value::Array(items) = chat["items"].take() else {
-        return json!({ "messages": [] });
-    };
-    let messages: Vec<Value> = items
-        .into_iter()
-        .filter_map(|mut item| {
-            let kind = item["kind"].as_str()?.to_owned();
-            let timestamp = item["timestamp"].take();
-            let mut take = |key: &str| item[key].take();
-            let (role, block) = match kind.as_str() {
-                "user_message" => ("user", json!({"type": "text", "text": take("text")})),
-                "assistant_text" => ("assistant", json!({"type": "text", "text": take("text")})),
-                "thinking" => (
-                    "assistant",
-                    json!({"type": "thinking", "thinking": take("text")}),
-                ),
-                "tool_use" => (
-                    "assistant",
-                    json!({"type": "tool_use", "id": take("id"), "name": take("name"),
-                        "input": take("input")}),
-                ),
-                "tool_result" => (
-                    "user",
-                    json!({"type": "tool_result", "tool_use_id": take("tool_use_id"),
-                        "content": take("content"), "is_error": take("is_error")}),
-                ),
-                _ => return None,
-            };
-            let mut message = json!({"role": role, "content": [block]});
-            if !timestamp.is_null() {
-                message["raw"] = json!({ "timestamp": timestamp });
-            }
-            Some(message)
-        })
-        .collect();
-    json!({ "messages": messages })
-}
-
 /// How much of a tool call's input the chat view keeps, per string.
 const CHAT_INPUT_CHARS: usize = 200;
 
@@ -1063,7 +1023,7 @@ impl Sessions {
                     .finish(),
             );
         }
-        let transcript = self.transcript_or_chat(path, &params).await?;
+        let transcript = self.request("GET", path, None).await?;
         if params.view.as_deref() != Some("chat") {
             return Ok(transcript);
         }
@@ -1071,21 +1031,6 @@ impl Sessions {
             tokio::task::spawn_blocking(move || chat_view(transcript, params.known.as_deref()))
                 .await?,
         )
-    }
-
-    /// The session's Claude file, or its chat in the same shape: only Claude
-    /// writes such a file.
-    async fn transcript_or_chat(&self, path: String, params: &Transcript) -> Result<Value> {
-        let transcript = self.request("GET", path, None).await;
-        let written = |t: &Value| t["messages"].as_array().is_some_and(|m| !m.is_empty());
-        if transcript.as_ref().is_ok_and(written) {
-            return transcript;
-        }
-        let path = format!("{}/conversation", root(session(&params.session_id)?));
-        match self.request("GET", path, None).await {
-            Ok(chat) if chat["seq"].as_u64().unwrap_or(0) > 0 => Ok(chat_as_transcript(chat)),
-            _ => transcript,
-        }
     }
 
     async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
@@ -1774,32 +1719,6 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_reads_as_the_messages_of_a_claude_file() {
-        let chat = json!({"seq":6,"items":[
-            {"kind":"user_message","text":"fix it","timestamp":"2026-01-01T00:00:00Z"},
-            {"kind":"thinking","text":"hm"},
-            {"kind":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}},
-            {"kind":"tool_result","tool_use_id":"t","content":"text","is_error":false},
-            {"kind":"assistant_text","text":"fixed"},
-            {"kind":"system","text":"not said by anyone"},
-        ]});
-        let read = chat_as_transcript(chat);
-        assert_eq!(
-            read["messages"],
-            json!([
-                {"role":"user","content":[{"type":"text","text":"fix it"}],"raw":{"timestamp":"2026-01-01T00:00:00Z"}},
-                {"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]},
-                {"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}}]},
-                {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"text","is_error":false}]},
-                {"role":"assistant","content":[{"type":"text","text":"fixed"}]},
-            ])
-        );
-        // The chat view leaves out thinking and results, as of a Claude file.
-        let view = chat_view(read, None);
-        assert_eq!(view["messages"].as_array().unwrap().len(), 3);
-    }
-
-    #[test]
     fn chat_view_keeps_what_was_said_and_which_tools_ran() {
         let transcript = json!({"path":"/t.jsonl","messages":[
             {"role":"user","content":"hello","raw":{"big":"copy"}},
@@ -2228,17 +2147,13 @@ mod tests {
             json!({"type":"assistant","uuid":"a1","timestamp":"2026-12-24T10:00:04Z",
                 "message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Yes, all green."}]}}),
         ];
-        std::fs::write(&transcript, "")?;
-        let mut opened = engine.client().subscribe_conversations()?;
+        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat())?;
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
             .json(&json!({"event":"SessionStart","session_id":"lookout-1","cwd":dir.path(),"transcript_path":transcript}))
             .send()
             .await?
             .error_for_status()?;
-        // The tail opens an empty log, then reads what is written.
-        tokio::time::timeout(std::time::Duration::from_secs(5), opened.recv()).await??;
-        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat())?;
         let hub = crate::Hub::start(crate::Options::default())?;
         hub.ready().await?;
         let lookout = Arc::new(FakeLookout {
