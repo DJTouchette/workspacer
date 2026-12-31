@@ -125,6 +125,9 @@ impl SessionStore {
                 st.user_prompts = s.user_prompt_count;
                 st.conversation_on_record = s.conversation_on_record;
                 st.last_turn = s.last_turn.clone();
+                st.subagents = s.subagents.clone();
+                // Of one whose agent still works its driver says so again.
+                st.close_subagents(s.last_event_at.saturating_mul(1000));
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a

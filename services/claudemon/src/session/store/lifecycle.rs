@@ -523,12 +523,7 @@ impl SessionStore {
                 &mut entry.background_task_list,
                 completed_at,
             );
-            for sub in &mut entry.subagents {
-                if sub.status == SubagentStatus::Running {
-                    sub.status = SubagentStatus::Complete;
-                    sub.completed_at.get_or_insert(completed_at);
-                }
-            }
+            entry.close_subagents(completed_at);
             entry.updated_at = OffsetDateTime::now_utc();
             let state = entry.clone();
             drop(entry);

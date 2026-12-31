@@ -937,6 +937,7 @@ mod tests {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (status, body) = request(
@@ -999,6 +1000,7 @@ mod tests {
                 transport: Some("stream".into()),
                 conversation_on_record: false,
                 surfaced_at: None,
+                subagents: Vec::new(),
                 last_turn: None,
             }
         };
@@ -1055,6 +1057,7 @@ mod tests {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
     }
@@ -1310,6 +1313,7 @@ mod tests {
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
@@ -1351,6 +1355,7 @@ mod tests {
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;

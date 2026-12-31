@@ -2233,6 +2233,7 @@ mod tests {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let plan = resolve_fork(&store, &conv, &db, &fork_payload("claude", Some("u2")))

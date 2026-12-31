@@ -557,6 +557,7 @@ mod tests {
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
 
