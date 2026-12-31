@@ -8,7 +8,12 @@ from rig import *
 provider = sys.argv[1]
 transport = sys.argv[2] if len(sys.argv) > 2 else None
 name = provider + ('-' + transport if transport else '')
+fixed = STANDIN and provider in ('copilot', 'opencode', 'pi')  # says the words of agents.py, not ours
+if STANDIN: name += '-standin'
 rig = Rig('matrix-' + name)
+A = lambda n: 't%d-b40' % n if fixed else 'answer-%d-kiwi' % n
+RAN = lambda n: 'out-%d' % n if fixed else '%d-ran' % (1000 + n)
+FOUND = 1 if fixed else 2  # a question of ours holds the answer's words too
 results = []
 
 
@@ -37,9 +42,9 @@ def lacks(value, *words):
 
 def reads(phase, id, turns, live):
     """Every reader that only looks."""
-    last = 'answer-%d-kiwi' % turns
-    all = ['question-%d-mango' % n for n in range(1, turns + 1)] + ['answer-%d-kiwi' % n for n in range(1, turns + 1)]
-    ran = ['%d-ran' % (1000 + n) for n in range(1, turns + 1)]
+    last = A(turns)
+    all = ['question-%d-mango' % n for n in range(1, turns + 1)] + [A(n) for n in range(1, turns + 1)]
+    ran = [RAN(n) for n in range(1, turns + 1)]
     c = lambda what, run: check(phase, what, run)
     c('tool calls and results', lambda: (lambda k: (k.count('tool_use') >= turns and k.count('tool_result') >= turns, k))([i['kind'] for i in rig.items(id)]))
     engine = lambda path: rig.http('GET', '/sessions/%s%s' % (id, path))
@@ -52,7 +57,7 @@ def reads(phase, id, turns, live):
     c('engine conversation', lambda: holds(engine('/conversation'), *all, *ran))
     c('each question once', once)
     def order():
-        text = json.dumps(rig.chat(id)); at = [text.find(w) for n in range(1, turns + 1) for w in ('question-%d-mango' % n, "%d-ran" % (1000 + n))]
+        text = json.dumps(rig.chat(id)); at = [text.find(w) for n in range(1, turns + 1) for w in ('question-%d-mango' % n, RAN(n))]
         return at == sorted(at) and -1 not in at, at
     c('order', order)
     def pages():
@@ -62,17 +67,17 @@ def reads(phase, id, turns, live):
             page = engine('/conversation?limit=2&before=%d' % page['window_first_seq'])[1]; got = page['items'] + got; n += 1
         return got == whole['items'], '%d items in pages, %d whole; first_seq %s, window %s' % (len(got), len(whole['items']), whole.get('first_seq'), page.get('window_first_seq'))
     c('paging older', pages)
-    c('engine find in chat', lambda: (lambda r: (len(r['matches']) >= 2, r))(engine('/find?q=answer-1-kiwi')[1]))
-    c('engine search', lambda: holds(rig.http('GET', '/search?q=answer-1-kiwi')[1], id))
-    c('engine transcript', lambda: holds(engine('/transcript'), 'answer-1-kiwi') if provider == 'claude' else (engine('/transcript')[0] == 200, engine('/transcript')))
+    c('engine find in chat', lambda: (lambda r: (len(r['matches']) >= FOUND, r))(engine('/find?q=' + A(1))[1]))
+    c('engine search', lambda: holds(rig.http('GET', '/search?q=' + A(1))[1], id))
+    c('engine transcript', lambda: holds(engine('/transcript'), A(1)) if provider == 'claude' else (engine('/transcript')[0] == 200, engine('/transcript')))
     c('engine handoff', lambda: holds(rig.http('POST', '/sessions/%s/handoff' % id, {'no_persist': True}), 'question-1-mango', last))
     c('history row', lambda: holds([r for r in rig.http('GET', '/history')[1]['sessions'] if r.get('session_id', r.get('id')) == id], 'question-1-mango'))
     b = lambda method, **p: rig.bus(method, dict({'sessionId': id}, **p))
     c('sessions.conversation', lambda: holds(b('sessions.conversation'), *all))
     c('sessions.transcript', lambda: holds(b('sessions.transcript'), *all, *ran))
     c('sessions.snapshot', lambda: holds(b('sessions.snapshot'), id))
-    c('sessions.search', lambda: holds(rig.bus('sessions.search', {'query': 'answer-1-kiwi'}), id))
-    c('sessions.find', lambda: (lambda r: (len(r['matches']) >= 2, r))(b('sessions.find', query='answer-1-kiwi')))
+    c('sessions.search', lambda: holds(rig.bus('sessions.search', {'query': A(1)}), id))
+    c('sessions.find', lambda: (lambda r: (len(r['matches']) >= FOUND, r))(b('sessions.find', query=A(1))))
     c('sessions.history', lambda: holds(rig.bus('sessions.history', {}), id, 'question-1-mango'))
     c('sessions.history query', lambda: holds(rig.bus('sessions.history', {'query': 'question-1-mango', 'q': 'question-1-mango'}), id))
     c('sessions.forDirectory', lambda: holds(rig.bus('sessions.forDirectory', {'cwd': rig.project}), id))
@@ -124,15 +129,15 @@ def main():
     rig.start()
     more = {'transport': transport} if transport else {}
     id = rig.launch(provider, ask(1), **more)
-    check('running', 'first answer', lambda: (rig.has(id, 'answer-1-kiwi'), rig.chat(id)))
+    check('running', 'first answer', lambda: (rig.has(id, A(1)), rig.chat(id)))
     rig.settled(id); rig.say(id, ask(2))
-    check('running', 'second answer', lambda: (rig.has(id, 'answer-2-kiwi'), rig.chat(id)))
+    check('running', 'second answer', lambda: (rig.has(id, A(2)), rig.chat(id)))
     rig.settled(id); reads('running', id, 2, True)
     rig.kill(); rig.start()
     check('killed+up', 'is there and running', lambda: (rig.settled(id) and rig.row(id).get('mode') != 'stopped', rig.row(id).get('mode')))
     reads('killed+up', id, 2, True)
     rig.say(id, ask(3))
-    check('killed+up', 'goes on', lambda: (rig.has(id, 'answer-3-kiwi'), rig.chat(id)[-4:]))
+    check('killed+up', 'goes on', lambda: (rig.has(id, A(3)), rig.chat(id)[-4:]))
     rig.settled(id); rig.end(id); time.sleep(1)
     reads('stopped', id, 3, False)
     rig.kill(); rig.start()

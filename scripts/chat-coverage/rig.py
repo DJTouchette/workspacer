@@ -9,6 +9,9 @@ the machine.
 COV_BIN   directory with the `workspacer-rust` binary under test
 COV_CLIS  node_modules/.bin with claude, codex, copilot, opencode, pi
 COV_SHIM  wks-shim
+COV_NO_CLAUDE=1  the engine finds no claude at all
+COV_STANDIN=1    copilot, opencode and pi are the repo's own stand-ins
+          (services/claudemon/tests/support/agents.py in COV_TREE), an ACP agent is agy; no claude
 """
 import json, os, shutil, signal, socket, subprocess, time, urllib.error, urllib.request, uuid
 from websockets.sync.client import connect
@@ -19,6 +22,7 @@ TREE = os.environ.get('COV_TREE', '/home/user/ws225')
 BIN = os.environ.get('COV_BIN', '/home/user/covbin/225')
 CLIS = os.environ.get('COV_CLIS', S + '/cli/node_modules/.bin')
 SHIM = os.environ.get('COV_SHIM')
+STANDIN = bool(os.environ.get('COV_STANDIN'))
 ROOTS = os.environ.get('COV_ROOTS', '/home/user/cov')
 # Which providers' chats #225 saves; claude and codex read their files until PR 3.
 PROVIDERS = ['claude', 'codex', 'copilot', 'opencode', 'pi', 'antigravity', 'acp']
@@ -63,12 +67,17 @@ class Rig:
         write(self.home + '/.pi/agent/models.json', json.dumps({'providers': {'fake': {'baseUrl': v1, 'apiKey': 'x', 'api': 'openai-completions', 'models': [{'id': 'fake-model', 'name': 'Fake', 'contextWindow': 200000, 'maxTokens': 8000}]}}}))
         write(self.home + '/.pi/agent/settings.json', json.dumps({'defaultProvider': 'fake', 'defaultModel': 'fake-model'}))
         shutil.copy(HERE + '/agy', self.root + '/bin/agy')
+        if STANDIN:
+            for cli in ('copilot', 'opencode', 'pi'): shutil.copy(TREE + '/services/claudemon/tests/support/agents.py', self.root + '/bin/' + cli); os.chmod(self.root + '/bin/' + cli, 0o755)
         # `opencode acp`: a real ACP agent, as a user's custom agent.
         acp = {'acp': {'agents': [{'id': 'oc', 'name': 'OpenCode over ACP', 'command': CLIS + '/opencode', 'args': ['acp']}]}}
+        if STANDIN: acp['acp']['agents'][0].update(command=HERE + '/agy', args=['acp'])
         write(self.config + '/config.yaml', json.dumps(acp) + '\n' if not config else config)
 
     def env(self):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
+        if STANDIN or os.environ.get('COV_NO_CLAUDE'): clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
+        if STANDIN: clean.update({'WKS_%s_BIN' % c.upper(): self.root + '/bin/' + c for c in ('copilot', 'opencode', 'pi')})
         return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s' % (self.root, CLIS, os.environ['PATH']), SHELL='/bin/bash',
                     WORKSPACER_SHIM_BIN=SHIM or BIN + '/wks-shim', WORKSPACER_USAGE_POLL_ON_BOOT='0', DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
                     ANTHROPIC_BASE_URL=self.model_url, ANTHROPIC_API_KEY='sk-ant-fake', IS_SANDBOX='1',
@@ -178,7 +187,7 @@ class Rig:
         cwd = cwd or self.project
         if engine if engine is not None else provider in ('pi', 'opencode'):
             id = resume or str(uuid.uuid4())
-            body = dict(provider=provider, cwd=cwd, session_id=id, first_message=message, bin='%s/%s' % (CLIS, provider), yolo=True)
+            body = dict(provider=provider, cwd=cwd, session_id=id, first_message=message, bin='%s/%s' % (self.root + '/bin' if STANDIN else CLIS, provider), yolo=True)
             if provider == 'pi': body.update(transport='stream')
             if resume: body['resume'] = resume
             status, said = self.http('POST', '/sessions/spawn-managed', dict(body, **more))
