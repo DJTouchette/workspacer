@@ -220,7 +220,10 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
             "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "off"}]}),
     );
     assert_eq!(ids(&workspace, &visual), ["z9", "hub:studio/t1"]);
-    visual.update(|window, _| window.refresh());
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
     visual.run_until_parked();
     assert!(visual.debug_bounds("history-missing").is_some());
     assert!(visual.debug_bounds("recent-machine-1").is_some());
