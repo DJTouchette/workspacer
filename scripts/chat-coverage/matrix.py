@@ -39,7 +39,9 @@ def reads(phase, id, turns, live):
     """Every reader that only looks."""
     last = 'answer-%d-kiwi' % turns
     all = ['question-%d-mango' % n for n in range(1, turns + 1)] + ['answer-%d-kiwi' % n for n in range(1, turns + 1)]
+    ran = ['%d-ran' % (1000 + n) for n in range(1, turns + 1)]
     c = lambda what, run: check(phase, what, run)
+    c('tool calls and results', lambda: (lambda k: (k.count('tool_use') >= turns and k.count('tool_result') >= turns, k))([i['kind'] for i in rig.items(id)]))
     engine = lambda path: rig.http('GET', '/sessions/%s%s' % (id, path))
     def once():
         chat = rig.chat(id)
@@ -47,10 +49,10 @@ def reads(phase, id, turns, live):
         bad = {w: sum(w in t for t in texts) for w in all if w.startswith('question')}
         return all_once(bad)
     all_once = lambda bad: (set(bad.values()) == {1}, bad)
-    c('engine conversation', lambda: holds(engine('/conversation'), *all, 'tool-ran-1'))
+    c('engine conversation', lambda: holds(engine('/conversation'), *all, *ran))
     c('each question once', once)
     def order():
-        text = json.dumps(rig.chat(id)); at = [text.find(w) for n in range(1, turns + 1) for w in ('question-%d-mango' % n, "tool-ran-%d" % n)]
+        text = json.dumps(rig.chat(id)); at = [text.find(w) for n in range(1, turns + 1) for w in ('question-%d-mango' % n, "%d-ran" % (1000 + n))]
         return at == sorted(at) and -1 not in at, at
     c('order', order)
     def pages():
@@ -60,17 +62,17 @@ def reads(phase, id, turns, live):
             page = engine('/conversation?limit=2&before=%d' % page['window_first_seq'])[1]; got = page['items'] + got; n += 1
         return got == whole['items'], '%d items in pages, %d whole; first_seq %s, window %s' % (len(got), len(whole['items']), whole.get('first_seq'), page.get('window_first_seq'))
     c('paging older', pages)
-    c('engine find in chat', lambda: holds(engine('/find?q=answer-1-kiwi'), 'answer-1-kiwi'))
-    c('engine search', lambda: holds(rig.http('GET', '/search?q=answer-1-kiwi'), id))
+    c('engine find in chat', lambda: (lambda r: (len(r['matches']) >= 2, r))(engine('/find?q=answer-1-kiwi')[1]))
+    c('engine search', lambda: holds(rig.http('GET', '/search?q=answer-1-kiwi')[1], id))
     c('engine transcript', lambda: holds(engine('/transcript'), 'answer-1-kiwi') if provider == 'claude' else (engine('/transcript')[0] == 200, engine('/transcript')))
     c('engine handoff', lambda: holds(rig.http('POST', '/sessions/%s/handoff' % id, {'no_persist': True}), 'question-1-mango', last))
     c('history row', lambda: holds([r for r in rig.http('GET', '/history')[1]['sessions'] if r.get('session_id', r.get('id')) == id], 'question-1-mango'))
     b = lambda method, **p: rig.bus(method, dict({'sessionId': id}, **p))
     c('sessions.conversation', lambda: holds(b('sessions.conversation'), *all))
-    c('sessions.transcript', lambda: holds(b('sessions.transcript'), *all))
+    c('sessions.transcript', lambda: holds(b('sessions.transcript'), *all, *ran))
     c('sessions.snapshot', lambda: holds(b('sessions.snapshot'), id))
     c('sessions.search', lambda: holds(rig.bus('sessions.search', {'query': 'answer-1-kiwi'}), id))
-    c('sessions.find', lambda: holds(b('sessions.find', query='answer-1-kiwi'), 'answer-1-kiwi'))
+    c('sessions.find', lambda: (lambda r: (len(r['matches']) >= 2, r))(b('sessions.find', query='answer-1-kiwi')))
     c('sessions.history', lambda: holds(rig.bus('sessions.history', {}), id, 'question-1-mango'))
     c('sessions.history query', lambda: holds(rig.bus('sessions.history', {'query': 'question-1-mango', 'q': 'question-1-mango'}), id))
     c('sessions.forDirectory', lambda: holds(rig.bus('sessions.forDirectory', {'cwd': rig.project}), id))
@@ -80,11 +82,11 @@ def reads(phase, id, turns, live):
         return holds(text + (open(more).read() if os.path.exists(more) else ' NO TRANSCRIPT FILE'), *all)
     c('launch.handoffBrief', brief)
     m = lambda tool, **a: rig.mcp_call(tool, dict({'sessionId': id}, **a))
-    c('mcp get_conversation', lambda: holds(m('get_conversation'), *all))
+    c('mcp get_conversation', lambda: holds(m('get_conversation'), *all, *ran))
     c('mcp get_conversation lastMessage', lambda: holds(m('get_conversation', lastMessage=True), last))
     c('mcp get_conversation textOnly', lambda: holds(m('get_conversation', textOnly=True), *all))
     c('mcp get_conversation sinceSeq', lambda: holds(m('get_conversation', sinceSeq=engine('/conversation?limit=2')[1]['window_first_seq'] - 1), last))
-    c('mcp get_transcript', lambda: holds(m('get_transcript'), *all))
+    c('mcp get_transcript', lambda: holds(m('get_transcript'), *all, *ran))
     c('mcp get_snapshot', lambda: holds(m('get_snapshot'), id))
     c('mcp list_agents', lambda: holds(rig.mcp_call('list_agents', {'includeEnded': True}), id))
     c('mcp list_resumable_sessions', lambda: holds(rig.mcp_call('list_resumable_sessions', {'cwd': rig.project}), id))
@@ -114,7 +116,8 @@ def outside(tool, args, wait=60):
     finally: p.kill()
 
 
-def ask(n): return 'question-%d-mango\nTOOL echo tool-ran-%d\nSAY answer-%d-kiwi' % (n, n, n)
+# The output (1001-ran) is nowhere in the question, so only a saved result has it.
+def ask(n): return 'question-%d-mango\nTOOL echo $((1000+%d))-ran\nSAY answer-%d-kiwi' % (n, n, n)
 
 
 def main():

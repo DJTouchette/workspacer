@@ -18,7 +18,7 @@ S = '/tmp/claude-0/s/925860408139/scratchpad'
 TREE = os.environ.get('COV_TREE', '/home/user/ws225')
 BIN = os.environ.get('COV_BIN', '/home/user/covbin/225')
 CLIS = os.environ.get('COV_CLIS', S + '/cli/node_modules/.bin')
-SHIM = os.environ.get('COV_SHIM', BIN + '/wks-shim')
+SHIM = os.environ.get('COV_SHIM')
 ROOTS = os.environ.get('COV_ROOTS', '/home/user/cov')
 # Which providers' chats #225 saves; claude and codex read their files until PR 3.
 PROVIDERS = ['claude', 'codex', 'copilot', 'opencode', 'pi', 'antigravity', 'acp']
@@ -56,8 +56,8 @@ class Rig:
         def write(path, text):
             os.makedirs(os.path.dirname(path), exist_ok=True); open(path, 'w').write(text)
         v1 = self.model_url + '/v1'
-        write(self.home + '/.claude.json', json.dumps({'hasCompletedOnboarding': True, 'projects': {self.project: {'hasTrustDialogAccepted': True}}}))
-        write(self.home + '/.claude/settings.json', json.dumps({'env': {'ANTHROPIC_BASE_URL': self.model_url, 'ANTHROPIC_API_KEY': 'sk-ant-fake'}}))
+        write(self.home + '/.claude.json', json.dumps({'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True, 'theme': 'dark', 'customApiKeyResponses': {'approved': ['sk-ant-fake'], 'rejected': []}, 'projects': {self.project: {'hasTrustDialogAccepted': True}}}))
+        write(self.home + '/.claude/settings.json', json.dumps({'skipDangerousModePermissionPrompt': True, 'env': {'ANTHROPIC_BASE_URL': self.model_url, 'ANTHROPIC_API_KEY': 'sk-ant-fake'}}))
         write(self.home + '/.codex/config.toml', 'model = "gpt-5.4"\nmodel_provider = "fake"\ncheck_for_update_on_startup = false\n[model_providers.fake]\nname = "fake"\nbase_url = "%s"\nwire_api = "responses"\nrequires_openai_auth = false\n[projects."%s"]\ntrust_level = "trusted"\n' % (v1, self.project))
         write(self.home + '/.config/opencode/opencode.json', json.dumps({'autoupdate': False, 'share': 'disabled', 'model': 'fake/fake-model', 'small_model': 'fake/fake-model', 'provider': {'fake': {'npm': '@ai-sdk/openai-compatible', 'name': 'Fake', 'options': {'baseURL': v1, 'apiKey': 'x'}, 'models': {'fake-model': {'name': 'Fake', 'tool_call': True, 'limit': {'context': 200000, 'output': 8000}}}}}}))
         write(self.home + '/.pi/agent/models.json', json.dumps({'providers': {'fake': {'baseUrl': v1, 'apiKey': 'x', 'api': 'openai-completions', 'models': [{'id': 'fake-model', 'name': 'Fake', 'contextWindow': 200000, 'maxTokens': 8000}]}}}))
@@ -70,11 +70,13 @@ class Rig:
     def env(self):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
         return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s' % (self.root, CLIS, os.environ['PATH']), SHELL='/bin/bash',
-                    WORKSPACER_SHIM_BIN=SHIM, WORKSPACER_USAGE_POLL_ON_BOOT='0', DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                    WORKSPACER_SHIM_BIN=SHIM or BIN + '/wks-shim', WORKSPACER_USAGE_POLL_ON_BOOT='0', DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
                     ANTHROPIC_BASE_URL=self.model_url, ANTHROPIC_API_KEY='sk-ant-fake', IS_SANDBOX='1',
-                    COPILOT_PROVIDER_BASE_URL=self.model_url + '/v1', COPILOT_PROVIDER_API_KEY='x', COPILOT_MODEL='fake-model', COPILOT_OFFLINE='true',
+                    COPILOT_PROVIDER_BASE_URL=self.model_url + '/v1', COPILOT_PROVIDER_API_KEY='sk-fake-0123456789abcdef', COPILOT_MODEL='fake-model', COPILOT_OFFLINE='true',
                     OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_DISABLE_AUTOUPDATE='1', OPENCODE_DISABLE_LSP_DOWNLOAD='1', PI_OFFLINE='1',
                     NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost')
+
+    # Copilot blanks its key out of all it prints, so that is no short word.
 
     # -- the processes ------------------------------------------------------
     def start(self, args=(), wait=60):
@@ -185,7 +187,7 @@ class Rig:
         body = dict(provider=provider, cwd=cwd, skipPermissions=True)
         if message is not None: body['message'] = message
         if provider == 'acp': body['acpAgent'] = 'oc'
-        if resume: body['resume'] = resume
+        if resume: body['resumeSessionId'] = resume
         return self.bus('launch.spawn', dict(body, **more))['sessionId']
 
     def say(self, id, text): return self.bus('sessions.sendMessage', {'sessionId': id, 'text': text})
