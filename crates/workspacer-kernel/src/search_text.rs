@@ -3,18 +3,21 @@
 //! (which mark the words they show).
 //!
 //! Every word must be in the text, in any order, each as part of a word or
-//! whole. Case, accents, the kind of quotation mark and how much white space
-//! there is do not matter ([`fold`]). Words in quotes stand together as
+//! whole. Case, accents, the kind of quotation mark, how much white space there
+//! is and how Unicode spells a character do not matter ([`fold`]). Words in quotes stand together as
 //! written. A word that starts or ends with a digit matches whole numbers only
 //! on that side, so `proj-7` never finds `proj-71` and `42` never finds `1423`,
 //! and `#12` (how a pull request is written) also finds "PR 12" and `pull/12`.
 
 use std::ops::Range;
 
-use unicode_normalization::char::decompose_canonical;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
+use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
 
 /// `text` as words are looked for in it: lowercase, without accents, with plain
-/// quotation marks and one space for any white space. `m-next/js/search.js` does
+/// quotation marks and one space for any white space. The same whether a
+/// character is one code point or several (Unicode NFC), and for letters of
+/// another width or in a ligature (NFKC). `m-next/js/search.js` does
 /// the same. The engine's search index is made of this: a change here needs a
 /// new `FORMAT` there (`store/chats/index.rs`).
 pub fn fold(text: &str) -> String {
@@ -26,11 +29,11 @@ pub fn fold(text: &str) -> String {
 /// Each character of the folded text, and where in `text` it comes from.
 fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
     let mut in_space = false;
-    for (at, c) in text.char_indices() {
+    let mut fold_one = |at: usize, c: char| {
         // A NUL ends a text for others that read it.
         let space = c.is_whitespace() || c == '\0';
         if space && in_space {
-            continue;
+            return;
         }
         in_space = space;
         if space {
@@ -41,13 +44,39 @@ fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
             match c {
                 '\u{2018}' | '\u{2019}' => push(at, '\''),
                 '\u{201c}' | '\u{201d}' | '\u{201e}' => push(at, '"'),
-                _ => c.to_lowercase().for_each(|c| {
-                    if let Some(c) = without_accents(c) {
-                        push(at, c);
-                    }
+                _ => c.to_lowercase().for_each(|c| match without_accents(c) {
+                    Some('ß') => ['s', 's'].into_iter().for_each(|c| push(at, c)),
+                    Some(c) => push(at, c),
+                    None => {}
                 }),
             }
         }
+    };
+    let mut rest = text.char_indices().peekable();
+    while let Some((at, c)) = rest.next() {
+        let mut end = at + c.len_utf8();
+        while let Some((_, mark)) = rest.next_if(|(_, next)| joins_the_one_before(*next)) {
+            end += mark.len_utf8();
+        }
+        let is_wide = |c| ('\u{fb00}'..='\u{ffef}').contains(&c);
+        let character = &text[at..end];
+        if character.contains(is_wide) {
+            character.nfkc().for_each(|c| fold_one(at, c));
+        } else if is_nfc_quick(character.chars()) == IsNormalized::Yes {
+            character.chars().for_each(|c| fold_one(at, c));
+        } else {
+            character.nfc().for_each(|c| fold_one(at, c));
+        }
+    }
+}
+
+/// Whether `c` is part of the character before it: a mark, the vowel or end of
+/// a Korean syllable, or a half-width Japanese voice mark.
+fn joins_the_one_before(c: char) -> bool {
+    match c {
+        ..='\u{2ff}' => false,
+        '\u{1160}'..='\u{11ff}' | '\u{ff9e}' | '\u{ff9f}' => true,
+        c => is_combining_mark(c),
     }
 }
 
@@ -102,10 +131,12 @@ impl<'a> Folded<'a> {
     }
 
     /// The place in the whole text of one in the folded one. An accent, and
-    /// more white space, go with the character before.
+    /// more white space, go with the character before, and one that is several
+    /// here (`ß`) is in it as a whole.
     fn place(&self, place: Range<usize>) -> Range<usize> {
-        let at = |byte: usize| self.from.get(byte).copied().unwrap_or(self.whole.len());
-        at(place.start)..at(place.end)
+        let last = self.from[place.end - 1];
+        let after = { self.from[place.end..].iter() }.find(|from| **from > last);
+        self.from[place.start]..after.copied().unwrap_or(self.whole.len())
     }
 }
 
@@ -221,6 +252,7 @@ impl Words {
                 places.push(at..from);
             }
         }
+        let mut places: Vec<_> = places.into_iter().map(|at| folded.place(at)).collect();
         places.sort_by_key(|place| (place.start, std::cmp::Reverse(place.end)));
         let mut joined: Vec<Range<usize>> = Vec::new();
         for place in places {
@@ -230,9 +262,6 @@ impl Words {
             }
         }
         joined
-            .into_iter()
-            .map(|place| folded.place(place))
-            .collect()
     }
 
     /// Where a piece of `text` about `reach` bytes long shows the match best:
@@ -240,7 +269,7 @@ impl Words {
     pub fn best_place(&self, text: &str, reach: usize) -> Option<usize> {
         let folded = Folded::new(text);
         let at = self.best_folded_place(&folded.text, reach)?;
-        Some(folded.place(at..at).start)
+        Some(folded.from[at])
     }
 
     fn best_folded_place(&self, folded: &str, reach: usize) -> Option<usize> {
@@ -316,14 +345,17 @@ fn find(folded: &str, word: &str, from: usize) -> Option<usize> {
     let digit_start = word.starts_with(|c: char| c.is_ascii_digit());
     let digit_end = word.ends_with(|c: char| c.is_ascii_digit());
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
-    folded
-        .get(from..)?
-        .match_indices(word)
-        .map(|(at, _)| from + at)
-        .find(|&at| {
-            !(digit_start && digit(folded[..at].chars().next_back()))
-                && !(digit_end && digit(folded[at + word.len()..].chars().next()))
-        })
+    let mut from = from;
+    loop {
+        let at = from + folded.get(from..)?.find(word)?;
+        let inside = digit_start && digit(folded[..at].chars().next_back())
+            || digit_end && digit(folded[at + word.len()..].chars().next());
+        if !inside {
+            return Some(at);
+        }
+        // The next may begin inside this one: "0.0" in "10.0.0.1".
+        from = at + word.chars().next()?.len_utf8();
+    }
 }
 
 #[cfg(test)]
@@ -361,6 +393,31 @@ mod tests {
     }
 
     #[test]
+    fn a_character_is_the_same_however_it_is_spelled() {
+        for text in [
+            "한국어 검색",
+            "データベースが壊れた",
+            "آلمان مسؤول",
+            "क़लम ज़रूर",
+            "Tiếng Việt",
+        ] {
+            let taken_apart: String = text.nfd().collect();
+            let in_one: String = text.nfc().collect();
+            assert_eq!(fold(&in_one), fold(&taken_apart), "{text}");
+            assert_eq!(fold(text), fold(&taken_apart), "{text}");
+        }
+        // Marks in another order.
+        assert_eq!(fold("ba\u{5b4}\u{5bc}"), fold("ba\u{5bc}\u{5b4}"));
+        assert!(found("abc123", "ＡＢＣ１２３") && found("ＡＢＣ１２３", "abc123"));
+        assert!(found("ガード", "ｶﾞｰﾄﾞ") && found("office", "o\u{fb03}ce"));
+        assert!(found("strasse", "Straße") && found("STRASSE", "STRAẞE"));
+        assert!(found("straße", "Strasse"));
+        // What stands for another number is none here.
+        assert!(found("10", "10² m") && !found("102", "10² m"));
+        assert!(!found("か", "か\u{3099}") && !found("가", "\u{1100}\u{1161}\u{11a8}"));
+    }
+
+    #[test]
     fn quoted_words_stand_together() {
         assert!(found("\"retry webhook\"", "please retry webhook calls"));
         assert!(!found("\"retry webhook\"", "webhook retry"));
@@ -381,8 +438,9 @@ mod tests {
         assert!(found("merge #12", "pull/12 to merge"));
         assert!(!found("#12", "#123"));
         assert!(found("#tag", "a #tag") && !found("#tag", "a tag"));
-        // A later whole one counts.
+        // A later whole one counts, also one that begins in the one before.
         assert!(found("12", "123 and 12"));
+        assert!(found("0.0", "10.0.0.1") && !found("0.0", "10.0"));
     }
 
     #[test]
@@ -404,6 +462,19 @@ mod tests {
             Words::new("\"a b\"").places("x a \n b").first(),
             Some(&(2..7))
         );
+        let marked = |query: &str, text: &str| -> Vec<String> {
+            let places = Words::new(query).places(text).into_iter();
+            places.map(|place| text[place].to_owned()).collect()
+        };
+        assert_eq!(marked("stras", "die Straße"), ["Straß"]);
+        assert_eq!(marked("se s", "Straße"), ["S", "ße"]);
+        assert_eq!(marked("s", "ß"), ["ß"]);
+        assert_eq!(
+            marked("각", "x \u{1100}\u{1161}\u{11a8}."),
+            ["\u{1100}\u{1161}\u{11a8}"]
+        );
+        assert_eq!(marked("ガー", "aｶﾞｰﾄﾞ"), ["ｶﾞｰ"]);
+        assert_eq!(marked("fi", "o\u{fb03}ce"), ["\u{fb03}"]);
     }
 
     #[test]
