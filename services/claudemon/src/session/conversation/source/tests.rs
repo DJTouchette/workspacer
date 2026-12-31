@@ -73,7 +73,9 @@ fn plain(items: &[ConversationItem]) -> Vec<serde_json::Value> {
 }
 
 fn chat(conv: &ConversationStore) -> Vec<serde_json::Value> {
-    conv.whole_chat("s").map_or(Vec::new(), |c| plain(&c.items))
+    conv.whole_chat("s")
+        .unwrap()
+        .map_or(Vec::new(), |c| plain(&c.items))
 }
 
 /// What the chat is when nothing ever goes wrong.

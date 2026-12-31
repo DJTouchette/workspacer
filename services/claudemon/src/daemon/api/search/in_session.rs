@@ -116,7 +116,17 @@ pub(in crate::daemon::api) async fn get_find(
         let mut before = None;
         // An earlier part that cannot be read ends the pages early.
         let mut whole = false;
-        while let Some(window) = log.snapshot_window(&id, None, before, Some(PAGE)).await {
+        loop {
+            let window = match log.snapshot_window(&id, None, before, Some(PAGE)).await {
+                Ok(Some(window)) => window,
+                Ok(None) => break,
+                Err(err) if before.is_none() => return unreadable(&err),
+                // What came after it was looked through.
+                Err(_) => {
+                    older_omitted = true;
+                    break;
+                }
+            };
             let (first, oldest) = (window.window_first_seq, window.first_seq);
             let words = words.clone();
             let looked = tokio::task::spawn_blocking(move || {
@@ -138,7 +148,7 @@ pub(in crate::daemon::api) async fn get_find(
             }
             before = first;
         }
-        older_omitted = match &log {
+        older_omitted |= match &log {
             Retained::Live(_) => log.truncated(&id),
             // What it does not hold in memory was read from the file above.
             Retained::Replayed(_) => log.omits_older() || (before.is_some() && !whole),

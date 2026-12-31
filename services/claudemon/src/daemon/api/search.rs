@@ -226,7 +226,7 @@ async fn entries_for(
     prefilter: Option<&Arc<Prefilter>>,
 ) -> Option<Arc<Vec<Entry>>> {
     if conv.has_conversation(&c.id) {
-        let chat = whole_chat(conv, &c.id).await?;
+        let chat = whole_chat(conv, &c.id).await.ok()??;
         return Some(Arc::new(extract(&chat.items)));
     }
     if let Some(name) = conv.saved_name(&c.id) {
@@ -234,7 +234,7 @@ async fn entries_for(
         if let Some(hit) = cached(&c.id, &key) {
             return Some(hit);
         }
-        let chat = whole_chat(conv, &c.id).await?;
+        let chat = whole_chat(conv, &c.id).await.ok()??;
         let entries = Arc::new(extract(&chat.items));
         remember(&c.id, key, entries.clone());
         return Some(entries);

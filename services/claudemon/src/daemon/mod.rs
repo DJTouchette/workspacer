@@ -249,8 +249,7 @@ async fn run_controlled(
         let (conv, db) = (conv.clone(), db.clone());
         let chats = crate::store::chats::beside(&cfg.db_path);
         tokio::task::spawn_blocking(move || {
-            conv.save_chats_in(&chats);
-            delete_noted_chats(&conv, &db);
+            conv.save_chats_in(&chats, &db);
         })
         .await?;
     }
@@ -467,25 +466,6 @@ async fn run_controlled(
     Ok(())
 }
 
-/// Delete the saved chats of every session deleted from History: by the engine
-/// that ran before (an older one leaves them, a crash may come between the two
-/// deletes), or just now. Blocking. What cannot be deleted stays noted.
-pub(crate) fn delete_noted_chats(conv: &ConversationStore, db: &Db) {
-    let result = db.deleted_sessions().and_then(|noted| {
-        if noted.is_empty() {
-            return Ok(());
-        }
-        conv.delete_chats(&noted)?;
-        db.clear_deleted_sessions(&noted)
-    });
-    if let Err(err) = result {
-        tracing::warn!(
-            ?err,
-            "a deleted session's chat could not be deleted yet; the next delete or start tries again"
-        );
-    }
-}
-
 /// How long an engine that stops waits for its chats to be written.
 const CHATS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -503,7 +483,12 @@ const REATTACH_HOOKS: usize = 2000;
 
 /// Open the log of a session whose agent an earlier engine left running,
 /// before its driver replays anything into it.
-async fn open_picked_up(conv: &ConversationStore, session_id: &str, provider: &str) {
+async fn open_picked_up(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    provider: &str,
+) {
     let id = crate::session::state::Provider::from(provider);
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
         return;
@@ -515,7 +500,8 @@ async fn open_picked_up(conv: &ConversationStore, session_id: &str, provider: &s
     let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
         .await
         .unwrap_or_default();
-    conv.open_chat(session_id, provider, chat);
+    let cwd = store.get(session_id).and_then(|state| state.cwd);
+    conv.open_chat(session_id, provider, cwd.as_deref(), chat);
 }
 
 async fn reattach_shims(
@@ -604,7 +590,7 @@ async fn reattach_shims(
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(conv, &session_id, &provider).await;
+        open_picked_up(store, conv, &session_id, &provider).await;
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -622,7 +608,7 @@ async fn reattach_shims(
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(conv, &session_id, &provider).await;
+        open_picked_up(store, conv, &session_id, &provider).await;
         if shim.dead {
             // Its session is over, whatever its driver makes of it: only the
             // chat takes in what the agent said.

@@ -44,7 +44,7 @@ pub use replay::{
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
-pub use saving::{SavedChat, WholeChat};
+pub use saving::{Deleted, SavedChat, WholeChat};
 pub use source::Step;
 /// A replayed file's (path, length, mtime).
 pub type ReplayKeyOf = replay::ReplayKey;

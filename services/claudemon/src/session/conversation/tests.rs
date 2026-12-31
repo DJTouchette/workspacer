@@ -231,7 +231,7 @@ fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
     assert!(!text(&all).contains(preamble), "preambles are taken off");
     assert_eq!(
         serde_json::to_string(&log.summary_source("s1")).unwrap(),
-        serde_json::to_string(&store.summary_source("s1")).unwrap()
+        serde_json::to_string(&store.summary_source("s1").unwrap()).unwrap()
     );
 }
 
@@ -512,7 +512,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
             }],
         );
     }
-    let source = serde_json::to_value(conv.summary_source("stream")).unwrap();
+    let source = serde_json::to_value(conv.summary_source("stream").unwrap()).unwrap();
     assert_eq!(source["headTruncated"], false);
     conv.push(
         "retained",
@@ -526,10 +526,10 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
             })
             .collect(),
     );
-    let source = serde_json::to_value(conv.summary_source("retained")).unwrap();
+    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
     assert_eq!(source["headTruncated"], true);
     conv.logs.get_mut("retained").unwrap().reset_log();
-    let source = serde_json::to_value(conv.summary_source("retained")).unwrap();
+    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
     assert_eq!(source["headTruncated"], false);
 }
 

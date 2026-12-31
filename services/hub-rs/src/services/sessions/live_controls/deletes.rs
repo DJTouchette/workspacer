@@ -171,6 +171,15 @@ impl Controls {
         if receipt.is_none() && !held && before.is_none() {
             bail!("History has no session {id}");
         }
+        // Nothing the hub or the user could do again: only to be known.
+        if let Some(why) = receipt
+            .as_ref()
+            .and_then(|receipt| receipt["chat_left"].as_str())
+        {
+            bail!(
+                "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer deletes it when it starts and can open the file."
+            );
+        }
         Ok(json!({
             "ok": true,
             "sessionId": id,

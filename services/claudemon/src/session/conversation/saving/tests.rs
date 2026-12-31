@@ -15,14 +15,30 @@ pub(in crate::session::conversation) fn file() -> PathBuf {
 /// An engine on the chats in `path`.
 pub(in crate::session::conversation) fn engine(path: &Path) -> ConversationStore {
     let conv = ConversationStore::new();
-    conv.save_chats_in(path);
+    conv.save_chats_in(path, &state(path));
     assert_eq!(conv.chats_problem(), None);
     conv
 }
 
+/// One on a file that is damaged, which it may find out at once.
+fn engine_on_damage(path: &Path) -> ConversationStore {
+    let conv = ConversationStore::new();
+    conv.save_chats_in(path, &state(path));
+    conv
+}
+
+/// The session database beside the chats in `path`.
+fn state(path: &Path) -> Db {
+    Db::open(path.with_extension("state")).unwrap()
+}
+
+fn delete(conv: &ConversationStore, id: &str) -> anyhow::Result<Deleted> {
+    conv.delete_chat(id).finish()
+}
+
 /// What spawning, resuming or reattaching does.
 pub(in crate::session::conversation) fn open(conv: &ConversationStore, id: &str) {
-    conv.open_chat(id, "acp", conv.load_chat(id));
+    conv.open_chat(id, "acp", Some("/work"), conv.load_chat(id));
 }
 
 pub(in crate::session::conversation) fn user(text: &str) -> ConversationItem {
@@ -80,8 +96,12 @@ fn texts(items: &[ConversationItem]) -> Vec<String> {
         .collect()
 }
 
+fn chat(conv: &ConversationStore, id: &str) -> Option<WholeChat> {
+    conv.whole_chat(id).expect("a chat is read")
+}
+
 fn all(conv: &ConversationStore, id: &str) -> Vec<String> {
-    texts(&conv.whole_chat(id).expect("there is a chat").items)
+    texts(&chat(conv, id).expect("there is a chat").items)
 }
 
 /// The writer fails while this is set, as on a full disk.
@@ -136,7 +156,7 @@ fn a_session_that_was_not_opened_is_not_saved() {
     conv.push("claude", vec![user("hello")]);
     assert!(conv.flush_chats(LONG));
     conv.forget("claude");
-    assert!(conv.whole_chat("claude").is_none());
+    assert!(chat(&conv, "claude").is_none());
     assert!(engine(&path).load_chat("claude").is_none());
 }
 
@@ -180,7 +200,7 @@ fn a_session_resumed_before_its_last_words_were_written_keeps_them() {
     let loaded = conv.load_chat("s");
     conv.forget("s");
     eventually("the log goes", || !conv.has_conversation("s"));
-    conv.open_chat("s", "acp", loaded);
+    conv.open_chat("s", "acp", None, loaded);
     assert_eq!(all(&conv, "s"), ["user: one", "agent: late"]);
 
     // And while the disk refuses, only the log has them.
@@ -268,7 +288,7 @@ fn a_long_chat_is_paged_through_memory_and_store_without_gap_or_repeat() {
         let held = conv.snapshot("s").map(|(_, items)| items.len());
         assert!(held.is_none_or(|held| held <= MAX_CONVERSATION_ITEMS));
         assert_eq!(all(conv, "s"), expected);
-        assert!(!conv.whole_chat("s").unwrap().truncated);
+        assert!(!chat(conv, "s").unwrap().truncated);
         // 700 does not divide 5000, so one page crosses the boundary.
         let pages = pages(conv, "s", 700);
         assert!(pages.iter().all(|page| page.first_seq == 1));
@@ -388,7 +408,7 @@ fn a_chat_that_cannot_be_saved_is_held_only_so_far_and_says_what_is_gone() {
     assert!(!conv.history_truncated("s"));
     push(10);
     assert!(conv.history_truncated("s"));
-    let chat = conv.whole_chat("s").unwrap();
+    let chat = chat(&conv, "s").unwrap();
     assert!(chat.truncated);
     assert_eq!(chat.items.len(), MAX_UNSAVED_ITEMS);
     let window = conv.snapshot_window("s", None, None, None).unwrap();
@@ -399,16 +419,16 @@ fn a_chat_that_cannot_be_saved_is_held_only_so_far_and_says_what_is_gone() {
 fn chats_stay_in_memory(path: &Path) {
     let before = std::fs::read(path).unwrap();
     let conv = ConversationStore::new();
-    conv.save_chats_in(path);
-    assert!(conv.chats_problem().is_some());
+    conv.save_chats_in(path, &state(path));
+    let problem = conv.chats_problem().unwrap();
     open(&conv, "s");
     conv.push("s", vec![user("one")]);
     assert_eq!(all(&conv, "s"), ["user: one"]);
     assert!(conv.flush_chats(LONG));
     // Its deletes stay to be done.
-    assert!(conv.delete_chats(&["s".into()]).is_err());
+    assert_eq!(delete(&conv, "s").unwrap(), Deleted::Later(problem));
     conv.forget("s");
-    assert!(conv.whole_chat("s").is_none());
+    assert!(chat(&conv, "s").is_none());
     conv.close_chats(false, LONG);
     assert_eq!(
         std::fs::read(path).unwrap(),
@@ -477,9 +497,9 @@ fn a_deleted_chat_is_not_in_the_file_any_more_and_does_not_come_back() {
     assert!(in_the_files(&path, "the gone secret"));
     // Some of it is only in the log yet, the rest is being written.
     conv.push("gone", vec![user("the gone secret, unwritten")]);
-    conv.delete_chats(&["gone".into()]).unwrap();
+    assert_eq!(delete(&conv, "gone").unwrap(), Deleted::Gone);
     assert!(!in_the_files(&path, "the gone secret"));
-    assert!(conv.whole_chat("gone").is_none());
+    assert!(chat(&conv, "gone").is_none());
     assert!(!conv.has_saved("gone"));
 
     // Its driver is still winding down.
@@ -525,13 +545,13 @@ fn a_chat_deleted_while_it_is_being_written_stays_deleted() {
             },
         ];
         std::thread::sleep(Duration::from_millis(5));
-        conv.delete_chats(&["s".into()]).unwrap();
+        delete(&conv, "s").unwrap();
         std::thread::sleep(Duration::from_millis(5));
         stop.store(true, Ordering::Relaxed);
         for thread in threads {
             thread.join().unwrap();
         }
-        assert!(conv.whole_chat("s").is_none());
+        assert!(chat(&conv, "s").is_none());
         assert!(engine(&path).load_chat("s").is_none());
     }
 }
@@ -625,7 +645,7 @@ fn long_tool_output_is_stored_shortened_and_what_was_said_is_not() {
         "in memory it is whole"
     );
     conv.close_chats(false, LONG);
-    let read = as_json(&engine(&path).whole_chat("s").unwrap().items);
+    let read = as_json(&chat(&engine(&path), "s").unwrap().items);
     assert_eq!(read[0]["text"], long);
     let kept = read[1]["content"].as_str().unwrap();
     assert!(kept.starts_with("startä") && kept.ends_with("äend"));
@@ -656,4 +676,263 @@ fn a_quiet_engine_does_not_wake_up_to_save() {
     std::thread::sleep(WRITE_EVERY * 2);
     assert_eq!(answered(), before);
     assert!(conv.saver().unwrap().bell.lock().waiting.is_empty());
+}
+
+/// Several chats that were saved and are at rest, each of `turns` messages
+/// that name it.
+fn at_rest(path: &Path, ids: &[&str], turns: usize) {
+    let conv = engine(path);
+    for id in ids {
+        open(&conv, id);
+        let secret = |n| format!("the {id} secret {n} {}", "x".repeat(200));
+        conv.push(id, (0..turns).map(|n| user(&secret(n))).collect());
+        assert!(conv.flush_chats(LONG));
+    }
+    conv.close_chats(false, LONG);
+}
+
+#[test]
+fn a_delete_the_disk_refuses_leaves_the_chat_and_can_be_tried_again() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("one")]);
+    assert!(conv.flush_chats(LONG));
+    refuse_writes(&conv, true);
+    conv.push("s", vec![says("not on disk yet")]);
+    let before = all(&conv, "s");
+    let deletion = conv.delete_chat("s");
+    assert!(chat(&conv, "s").is_none(), "gone while it is deleted");
+    assert!(!conv.has_saved("s") && conv.snapshot_window("s", None, None, None).is_none());
+    assert!(deletion.finish().is_err());
+    assert_eq!(all(&conv, "s"), before);
+    refuse_writes(&conv, false);
+    eventually("it is saved as ever", || !conv.has_conversation("s"));
+    assert_eq!(all(&conv, "s"), before);
+    // Called off for another reason.
+    drop(conv.delete_chat("s"));
+    assert_eq!(all(&conv, "s"), before);
+    assert_eq!(delete(&conv, "s").unwrap(), Deleted::Gone);
+    assert!(chat(&conv, "s").is_none() && !in_the_files(&path, "not on disk yet"));
+}
+
+/// Somebody else has the file open, in the middle of a transaction.
+fn meanwhile(path: &Path, sql: &str) -> rusqlite::Connection {
+    let other = rusqlite::Connection::open(path).unwrap();
+    other.execute_batch(sql).unwrap();
+    other
+}
+
+#[test]
+fn a_delete_does_not_wait_for_a_reader_and_the_text_goes_when_that_is_done() {
+    let path = file();
+    at_rest(&path, &["gone", "kept"], 50);
+    let conv = engine(&path);
+    let reader = meanwhile(&path, "BEGIN; SELECT COUNT(*) FROM items");
+    let began = Instant::now();
+    assert_eq!(delete(&conv, "gone").unwrap(), Deleted::Gone);
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert!(chat(&conv, "gone").is_none());
+    assert!(in_the_files(&path, "the gone secret"));
+    open(&conv, "kept");
+    conv.push("kept", vec![user("saved meanwhile")]);
+    assert!(conv.flush_chats(LONG));
+    drop(reader);
+    eventually("the text goes by itself", || {
+        !in_the_files(&path, "the gone secret")
+    });
+}
+
+#[test]
+fn a_noted_delete_is_done_while_the_engine_runs_and_nobody_reads_the_chat_until_then() {
+    let path = file();
+    at_rest(&path, &["gone", "kept"], 50);
+    state(&path).forget_history("gone").unwrap();
+    let writer = meanwhile(&path, "BEGIN IMMEDIATE");
+    let conv = engine(&path);
+    assert!(!conv.has_saved("gone") && chat(&conv, "gone").is_none());
+    assert!(conv.load_chat("gone").is_none());
+    assert!(state(&path).history_row("gone").unwrap().is_none());
+    assert_eq!(all(&conv, "kept").len(), 50);
+    assert_eq!(state(&path).deleted_sessions().unwrap(), ["gone"]);
+    drop(writer);
+    eventually("the writer deletes it", || {
+        state(&path).deleted_sessions().unwrap().is_empty()
+            && !in_the_files(&path, "the gone secret")
+    });
+}
+
+#[test]
+fn an_id_used_again_before_its_deleted_chat_was_gone_starts_a_new_chat() {
+    let path = file();
+    at_rest(&path, &["s"], 50);
+    state(&path).forget_history("s").unwrap();
+    let writer = meanwhile(&path, "BEGIN IMMEDIATE");
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("anew")]);
+    assert_eq!(all(&conv, "s"), ["user: anew"]);
+    drop(writer);
+    eventually("it is written", || conv.flush_chats(LONG));
+    eventually("the old one is gone", || {
+        !in_the_files(&path, "the s secret")
+    });
+    eventually("and forgotten", || {
+        state(&path).deleted_sessions().unwrap().is_empty()
+    });
+    conv.close_chats(false, LONG);
+    assert_eq!(all(&engine(&path), "s"), ["user: anew"]);
+}
+
+#[test]
+fn a_note_left_over_does_not_delete_a_chat_in_use_again() {
+    let path = file();
+    let conv = engine(&path);
+    state(&path).forget_history("s").unwrap();
+    open(&conv, "s");
+    conv.push("s", vec![user("one")]);
+    conv.close_chats(false, LONG);
+    let next = engine(&path);
+    assert_eq!(all(&next, "s"), ["user: one"]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(all(&engine(&path), "s"), ["user: one"]);
+}
+
+/// Have everything of the chats in `path` in the one file.
+fn checkpoint(path: &Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    eventually("the log is emptied", || {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .is_ok_and(|busy| busy == 0)
+    });
+}
+
+/// Overwrite the page `find` says, as a bad sector does.
+fn damage(path: &Path, find: impl Fn(&[u8]) -> bool) {
+    use std::io::{Seek, Write};
+    checkpoint(path);
+    let bytes = std::fs::read(path).unwrap();
+    let page = bytes.chunks(4096).position(find).expect("the page");
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(std::io::SeekFrom::Start(page as u64 * 4096))
+        .unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+}
+
+#[test]
+fn one_damaged_page_costs_one_chat_and_is_said() {
+    // In the middle of the chat, and where it begins.
+    for (ids, item) in [(["a", "b", "c"], 90), (["b", "a", "c"], 0)] {
+        let path = file();
+        at_rest(&path, &ids, 200);
+        let secret = format!("the b secret {item} ");
+        damage(&path, |page| {
+            memchr::memmem::find(page, secret.as_bytes()).is_some()
+        });
+        let conv = engine_on_damage(&path);
+        assert_eq!(all(&conv, "a").len(), 200);
+        assert!(conv.has_saved("b"), "it is there");
+        assert!(conv.whole_chat("b").is_err(), "and not empty");
+        assert!(conv.read_window("b", None, None, None).is_err());
+        assert!(conv.summary_source("b").is_err());
+        let problem = conv.chats_problem().unwrap();
+        assert!(problem.contains("damaged"), "{problem}");
+
+        for id in ["a", "c"] {
+            state(&path).forget_history(id).unwrap();
+        }
+        state(&path).forget_history("b").unwrap();
+        let conv = engine_on_damage(&path);
+        eventually("the others are deleted", || {
+            state(&path).deleted_sessions().unwrap() == ["b"]
+        });
+        for id in ["a", "c"] {
+            assert!(!in_the_files(&path, &format!("the {id} secret")));
+        }
+        eventually("and it is said that one is not", || {
+            conv.chats_problem().is_some()
+        });
+        assert!(chat(&conv, "b").is_none(), "nobody reads it");
+    }
+}
+
+#[test]
+fn a_chat_in_a_damaged_part_is_given_up_and_the_others_are_still_saved() {
+    let path = file();
+    at_rest(&path, &["a", "between", "b"], 2_000);
+    checkpoint(&path);
+    // The page of the index where new items of `a` go.
+    let page = {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut leaves = conn
+            .prepare(
+                "SELECT pageno, ncell FROM dbstat
+                  WHERE name = 'sqlite_autoindex_items_1' AND pagetype = 'leaf' ORDER BY path",
+            )
+            .unwrap();
+        let leaves = leaves
+            .query_map([], |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)))
+            .unwrap();
+        let mut entries = 0;
+        let mut leaves = leaves.map(Result::unwrap);
+        leaves
+            .find(|(_, cells)| {
+                // One more is in the page above.
+                entries += cells + 1;
+                entries > 2_000
+            })
+            .unwrap()
+            .0
+    };
+    let whole = std::fs::read(&path).unwrap();
+    let damaged = whole.chunks(4096).nth(page - 1).unwrap().to_owned();
+    damage(&path, |page| page == damaged);
+    let conv = engine_on_damage(&path);
+    for id in ["a", "b"] {
+        open(&conv, id);
+        conv.push(id, vec![user("more")]);
+    }
+    assert!(conv.flush_chats(LONG), "nothing is waited for");
+    let problem = conv.chats_problem().unwrap();
+    assert!(problem.contains("no longer be saved"), "{problem}");
+    assert_eq!(all(&conv, "a").last().unwrap(), "user: more");
+    conv.close_chats(false, LONG);
+    assert_eq!(all(&engine_on_damage(&path), "b").len(), 2_001);
+}
+
+#[test]
+fn a_chat_another_engine_writes_is_not_written_over() {
+    let path = file();
+    at_rest(&path, &["s"], 1);
+    let (first, second) = (engine(&path), engine(&path));
+    for conv in [&first, &second] {
+        open(conv, "s");
+        open(conv, "own");
+    }
+    first.push("s", vec![user("from the first")]);
+    assert!(first.flush_chats(LONG));
+    second.push("s", vec![user("from the second")]);
+    second.push("own", vec![user("not in question")]);
+    assert!(second.flush_chats(LONG));
+    let problem = second.chats_problem().unwrap();
+    assert!(problem.contains("another Workspacer engine"), "{problem}");
+    assert_eq!(all(&second, "s").last().unwrap(), "user: from the second");
+    first.push("s", vec![says("and on")]);
+    assert!(first.flush_chats(LONG));
+    assert_eq!(first.chats_problem(), None);
+
+    // Its session over, the file's chat is what there is, and goes on.
+    second.forget("s");
+    assert_eq!(second.chats_problem(), None);
+    let saved = all(&second, "s");
+    assert_eq!(saved[1..], ["user: from the first", "agent: and on"]);
+    open(&second, "s");
+    second.push("s", vec![user("resumed")]);
+    assert!(second.flush_chats(LONG));
+    assert_eq!(second.chats_problem(), None);
+    let next = engine(&path);
+    assert_eq!(all(&next, "s").last().unwrap(), "user: resumed");
+    assert_eq!(all(&next, "own"), ["user: not in question"]);
 }

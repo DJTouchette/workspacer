@@ -10,12 +10,13 @@
 //! `session::conversation::saving`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use dashmap::DashMap;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
 /// The version this engine writes. Later ones may only add to it.
 const VERSION: i64 = 1;
@@ -25,8 +26,6 @@ const BUSY: Duration = Duration::from_secs(2);
 const LOG_BYTES: i64 = 8 * 1024 * 1024;
 /// Pages given back to the disk with each delete (16 MB of 4 KB pages).
 const RECLAIM_PAGES: i64 = 4096;
-/// How often a delete tries to empty the write-ahead log.
-const TRUNCATE_TRIES: usize = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS chats (
@@ -35,6 +34,9 @@ CREATE TABLE IF NOT EXISTS chats (
     -- '' is the session's own chat, anything else one of its subagents'.
     agent_id   TEXT NOT NULL DEFAULT '',
     provider   TEXT,
+    -- Where it ran: with the provider, what History needs of a chat whose row
+    -- in state.db is lost.
+    cwd        TEXT,
     -- The highest sequence ever given out: a resumed chat counts on from it.
     seq        INTEGER NOT NULL,
     -- Counts the writes that changed what a read serves.
@@ -75,6 +77,10 @@ pub struct Row {
 pub struct Batch {
     pub session_id: String,
     pub provider: Option<String>,
+    pub cwd: Option<String>,
+    /// It begins a new chat: one of the same id that was deleted and is still
+    /// in the file goes first.
+    pub anew: bool,
     /// The chat's highest sequence.
     pub seq: u64,
     /// Everything from this id on was taken back.
@@ -104,11 +110,60 @@ pub struct Select {
     pub limit: usize,
 }
 
+/// What the chat itself says of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub session_id: String,
+    pub provider: Option<String>,
+    pub cwd: Option<String>,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub prompts: u64,
+    /// The stored body of the first of them.
+    pub first_prompt: Option<String>,
+}
+
+/// What [`Writer::save`] did beside writing.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// Not written: these chats are not as this engine left them, so another
+    /// one writes them.
+    pub refused: Vec<String>,
+    /// These took the place of a deleted chat, which is gone.
+    pub replaced: Vec<String>,
+}
+
 pub struct ChatDb {
     /// Writes and reads have a connection each, so neither waits for the other.
     write: Mutex<Connection>,
     read: Mutex<Connection>,
     heads: DashMap<String, Head>,
+    /// Deleted chats that are still in the file: no reader finds them.
+    /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
+    hidden: DashMap<String, bool>,
+    /// The write-ahead log may still hold text of a deleted chat.
+    log_holds_deleted: AtomicBool,
+}
+
+/// Whether `err` says that the file is damaged, which no later try mends.
+pub fn is_damage(err: &anyhow::Error) -> bool {
+    use rusqlite::Error::{
+        FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
+    };
+    match err.downcast_ref::<rusqlite::Error>() {
+        Some(
+            FromSqlConversionFailure(..)
+            | IntegralValueOutOfRange(..)
+            | InvalidColumnType(..)
+            | Utf8Error(..),
+        ) => true,
+        Some(err) => matches!(
+            err.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        ),
+        None => false,
+    }
 }
 
 fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
@@ -132,6 +187,7 @@ impl ChatDb {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
+        refuse_a_log_without_its_database(path)?;
         only_the_owner_reads(path)?;
         let write = connect(path)?;
         if pragma(&write, "page_count")? == 0 {
@@ -152,17 +208,52 @@ impl ChatDb {
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
+            hidden: DashMap::new(),
+            // A crash may have come between a delete and its end.
+            log_holds_deleted: AtomicBool::new(true),
         })
     }
 
     /// The saved chat of `session_id`, if it has one. Never touches the disk.
     pub fn head(&self, session_id: &str) -> Option<Head> {
+        if self.hidden.contains_key(session_id) {
+            return None;
+        }
         self.heads.get(session_id).map(|head| *head)
+    }
+
+    /// Every session with a saved chat.
+    pub fn sessions(&self) -> Vec<String> {
+        self.heads.iter().map(|head| head.key().clone()).collect()
+    }
+
+    /// The chat of `session_id` is deleted as far as readers can see. `due`:
+    /// [`Self::due`] names it until the file agrees.
+    pub fn hide(&self, session_id: &str, due: bool) {
+        self.hidden.insert(session_id.to_owned(), due);
+    }
+
+    /// The delete was called off.
+    pub fn show(&self, session_id: &str) {
+        self.hidden.remove(session_id);
+    }
+
+    pub fn is_hidden(&self, session_id: &str) -> bool {
+        self.hidden.contains_key(session_id)
+    }
+
+    /// The hidden chats somebody has yet to delete.
+    pub fn due(&self) -> Vec<String> {
+        let due = self.hidden.iter().filter(|hidden| *hidden.value());
+        due.map(|hidden| hidden.key().clone()).collect()
     }
 
     /// The chat as it stands and the selected items, oldest first; `None`
     /// when there is no such chat.
     pub fn read(&self, session_id: &str, select: Select) -> Result<Option<(Head, Vec<Row>)>> {
+        if self.is_hidden(session_id) {
+            return Ok(None);
+        }
         let mut conn = lock(&self.read);
         // One transaction: the head describes exactly what is served.
         let tx = conn.transaction()?;
@@ -224,6 +315,36 @@ impl ChatDb {
             .exists(params![session_id, number(through)])?)
     }
 
+    /// What the chat of `session_id` says of its session; `None` when nothing
+    /// was said in it.
+    pub fn about(&self, session_id: &str) -> Result<Option<About>> {
+        if !self.has_messages(session_id, u64::MAX)? {
+            return Ok(None);
+        }
+        let found = lock(&self.read)
+            .prepare_cached(
+                "SELECT provider, cwd, created_at, updated_at,
+                        (SELECT COUNT(*) FROM items
+                          WHERE chat = c.rowid AND kind = 'user_message'),
+                        (SELECT body FROM items
+                          WHERE chat = c.rowid AND kind = 'user_message' ORDER BY id LIMIT 1)
+                   FROM chats c WHERE session_id = ?1 AND agent_id = ''",
+            )?
+            .query_row([session_id], |r| {
+                Ok(About {
+                    session_id: session_id.to_owned(),
+                    provider: r.get(0)?,
+                    cwd: r.get(1)?,
+                    created_at: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    prompts: r.get::<_, i64>(4)? as u64,
+                    first_prompt: r.get(5)?,
+                })
+            })
+            .optional()?;
+        Ok(found)
+    }
+
     /// The one connection that writes. Held from before the caller gathers
     /// what to write, so a delete waiting for it comes after all of that.
     pub fn writer(&self) -> Writer<'_> {
@@ -240,31 +361,53 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Write every batch, or none.
-    pub fn save(&mut self, batches: &[Batch]) -> Result<()> {
+    /// Write every batch, or none. Left out is one whose chat is not as this
+    /// engine last saw it: writing over it would mix two chats.
+    pub fn save(&mut self, batches: &[Batch]) -> Result<Written> {
         let now = now_ms();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut written = Written::default();
         let mut heads = Vec::with_capacity(batches.len());
         for batch in batches {
+            let session = &batch.session_id;
+            let hidden = self.db.is_hidden(session);
+            if hidden && !batch.anew {
+                // Said before it was deleted.
+                continue;
+            }
+            if hidden {
+                delete_rows(&tx, session)?;
+                written.replaced.push(session.clone());
+            }
+            let there = head_of(&tx, session)?;
+            if there.map(|head| head.state()) != self.db.head(session).map(|head| head.state()) {
+                written.refused.push(session.clone());
+                heads.push((session, there));
+                continue;
+            }
             let changed = !batch.rows.is_empty() || batch.cut.is_some();
             let chat: i64 = tx
                 .prepare_cached(
-                    "INSERT INTO chats (session_id, provider, seq, revision, cursor, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?5)
+                    "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
+                     VALUES (?1, ?2, ?7, ?3, 1, ?4, ?5, ?5)
                      ON CONFLICT (session_id, agent_id) DO UPDATE SET
-                        provider = COALESCE(?2, provider), seq = ?3, revision = revision + ?6,
+                        provider = COALESCE(?2, provider), cwd = COALESCE(?7, cwd),
+                        seq = ?3, revision = revision + ?6,
                         cursor = COALESCE(?4, cursor),
                         updated_at = CASE WHEN ?6 THEN ?5 ELSE updated_at END
                      RETURNING rowid",
                 )?
                 .query_row(
                     params![
-                        batch.session_id,
+                        session,
                         batch.provider,
                         number(batch.seq),
                         batch.cursor,
                         now,
                         i64::from(changed),
+                        batch.cwd,
                     ],
                     |r| r.get(0),
                 )?;
@@ -287,54 +430,97 @@ impl Writer<'_> {
                     row.body
                 ])?;
             }
-            heads.extend(head_of(&tx, &batch.session_id)?);
+            heads.push((session, head_of(&tx, session)?));
         }
         tx.commit()?;
-        for (batch, head) in batches.iter().zip(heads) {
-            self.db.heads.insert(batch.session_id.clone(), head);
+        for (session, head) in heads {
+            self.know(session, head);
+        }
+        for session in &written.replaced {
+            self.db.hidden.remove(session);
+            self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        }
+        Ok(written)
+    }
+
+    fn know(&self, session: &str, head: Option<Head>) {
+        match head {
+            Some(head) => self.db.heads.insert(session.to_owned(), head),
+            None => self.db.heads.remove(session).map(|(_, head)| head),
+        };
+    }
+
+    /// Look at the chat of `session` as it is in the file now, whoever wrote
+    /// it last: this engine is about to go on with it.
+    pub fn refresh(&mut self, session: &str) -> Result<()> {
+        self.know(session, head_of(&self.conn, session)?);
+        Ok(())
+    }
+
+    /// Delete the chat of `session` and its subagents'. Its text is out of the
+    /// file once [`Self::empty_log`] worked as well.
+    pub fn delete(&mut self, session: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let gone = delete_rows(&tx, session)?;
+        tx.commit()?;
+        if gone {
+            self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        }
+        self.db.heads.remove(session);
+        self.db.hidden.remove(session);
+        // It frees a page a step.
+        let freed = (self.conn).pragma(None, "incremental_vacuum", RECLAIM_PAGES, |_| Ok(()));
+        if let Err(err) = freed {
+            tracing::warn!(?err, "the space of a deleted chat was not given back");
         }
         Ok(())
     }
 
-    /// Delete the chats of `sessions` and their subagents', so that their text
-    /// is no longer in the file or its log.
-    pub fn delete(&mut self, sessions: &[String]) -> Result<()> {
-        // Gone for every reader at once, also when the disk refuses.
-        for session in sessions {
-            self.db.heads.remove(session);
+    /// `secure_delete` blanked the pages of what was deleted; the write-ahead
+    /// log still holds how they were. Empty it.
+    /// `false` when somebody is reading: this never waits, ask again later.
+    pub fn empty_log(&mut self) -> bool {
+        if !self.db.log_holds_deleted.load(Ordering::Relaxed) {
+            return true;
         }
-        let tx = self.conn.transaction()?;
-        for session in sessions {
-            tx.prepare_cached(
-                "DELETE FROM items WHERE chat IN (SELECT rowid FROM chats WHERE session_id = ?1)",
-            )?
-            .execute([session])?;
-            tx.prepare_cached("DELETE FROM chats WHERE session_id = ?1")?
-                .execute([session])?;
+        let Ok(_no_reader) = self.db.read.try_lock() else {
+            return false;
+        };
+        let emptied = self.conn.busy_timeout(Duration::ZERO).and_then(|()| {
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+        });
+        if let Err(err) = self.conn.busy_timeout(BUSY) {
+            tracing::warn!(?err, "chats: the busy timeout was not set again");
         }
-        tx.commit()?;
-        // Also when nothing was left to delete: an engine that crashed right
-        // after the rows went left them in the log.
-        // It frees a page a step.
-        self.conn
-            .pragma(None, "incremental_vacuum", RECLAIM_PAGES, |_| Ok(()))?;
-        // `secure_delete` blanked the pages; the log still holds how they were.
-        let _reads_done = lock(&self.db.read);
-        for _ in 0..TRUNCATE_TRIES {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy == 0 {
-                return Ok(());
-            }
+        let emptied = matches!(emptied, Ok(0));
+        if emptied {
+            self.db.log_holds_deleted.store(false, Ordering::Relaxed);
         }
-        bail!("another process is reading the chats, so their log could not be emptied")
+        emptied
     }
 
     #[cfg(test)]
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Whether there was anything.
+fn delete_rows(conn: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let items = conn
+        .prepare_cached(
+            "DELETE FROM items WHERE chat IN (SELECT rowid FROM chats WHERE session_id = ?1)",
+        )?
+        .execute([session])?;
+    let chats = conn
+        .prepare_cached("DELETE FROM chats WHERE session_id = ?1")?
+        .execute([session])?;
+    Ok(items + chats > 0)
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -350,41 +536,83 @@ fn pragma(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
     conn.pragma_query_value(None, name, |r| r.get(0))
 }
 
-const HEAD: &str = "SELECT c.session_id, c.rowid, c.created_at, c.revision, c.seq,
-        (SELECT i.seq FROM items i WHERE i.chat = c.rowid ORDER BY i.id LIMIT 1)
-   FROM chats c WHERE c.agent_id = ''";
+impl Head {
+    /// Which write of which chat this is.
+    fn state(&self) -> (i64, i64, i64) {
+        (self.chat, self.created_at, self.revision)
+    }
+}
 
-fn head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Head)> {
-    let head = Head {
-        chat: r.get(1)?,
-        created_at: r.get(2)?,
-        revision: r.get(3)?,
-        seq: r.get::<_, i64>(4)? as u64,
-        first_seq: r.get::<_, Option<i64>>(5)?.map(|first| first as u64),
-    };
-    Ok((r.get(0)?, head))
+const HEAD: &str = "SELECT c.rowid, c.created_at, c.revision, c.seq,
+        (SELECT i.seq FROM items i WHERE i.chat = c.rowid ORDER BY i.id LIMIT 1)
+   FROM chats c WHERE c.agent_id = '' AND c.session_id = ?1";
+
+fn head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
+    Ok(Head {
+        chat: r.get(0)?,
+        created_at: r.get(1)?,
+        revision: r.get(2)?,
+        seq: r.get::<_, i64>(3)? as u64,
+        first_seq: r.get::<_, Option<i64>>(4)?.map(|first| first as u64),
+    })
 }
 
 fn head_of(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<Head>> {
-    let found = conn
-        .prepare_cached(&format!("{HEAD} AND c.session_id = ?1"))?
+    conn.prepare_cached(HEAD)?
         .query_row([session_id], head_row)
-        .optional()?;
-    Ok(found.map(|(_, head)| head))
+        .optional()
 }
 
-fn heads(conn: &Connection) -> rusqlite::Result<DashMap<String, Head>> {
+fn heads(conn: &Connection) -> Result<DashMap<String, Head>> {
     let all = DashMap::new();
-    let mut stmt = conn.prepare(HEAD)?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (session, head) = head_row(row)?;
+    let mut chats = conn.prepare(
+        "SELECT session_id, rowid, created_at, revision, seq FROM chats WHERE agent_id = ''",
+    )?;
+    let mut chats = chats.query([])?;
+    while let Some(row) = chats.next()? {
+        let session: String = row.get(0)?;
+        let head = match head_of(conn, &session).map_err(anyhow::Error::from) {
+            Ok(Some(head)) => head,
+            Ok(None) => continue,
+            // The others can be read. This one is there, and a read says what
+            // is wrong with it.
+            Err(err) if is_damage(&err) => Head {
+                chat: row.get(1)?,
+                created_at: row.get(2)?,
+                revision: row.get(3)?,
+                seq: row.get::<_, i64>(4)? as u64,
+                first_seq: Some(1),
+            },
+            Err(err) => return Err(err),
+        };
         all.insert(session, head);
     }
     Ok(all)
 }
 
-/// SQLite gives its log and index files the same mode as the database.
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// SQLite throws away a log whose database is missing or empty. It holds the
+/// last chats of a file that was moved or lost, so that is for the user to
+/// decide.
+fn refuse_a_log_without_its_database(path: &Path) -> Result<()> {
+    let empty = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len()) == 0;
+    let log = with_end(path, "-wal");
+    if empty(path) && !empty(&log) {
+        bail!(
+            "the file is missing or empty, but its log {} is there: put the file back, or move the log away",
+            log.display()
+        );
+    }
+    Ok(())
+}
+
+/// SQLite makes its log and index files with the mode of the database; one
+/// that is there already keeps its own.
 #[cfg(unix)]
 fn only_the_owner_reads(path: &Path) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -394,17 +622,18 @@ fn only_the_owner_reads(path: &Path) -> Result<()> {
         .mode(0o600)
         .open(path);
     match made {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let mode = std::fs::metadata(path)?.permissions().mode();
-            if mode & 0o077 != 0 {
-                // One that cannot be changed is still the user's chats.
-                let _ = std::fs::set_permissions(path, PermissionsExt::from_mode(0o600));
-            }
-            Ok(())
-        }
-        Err(err) => Err(err).with_context(|| format!("creating {}", path.display())),
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err).with_context(|| format!("creating {}", path.display())),
     }
+    for file in ["", "-wal", "-shm"].map(|end| with_end(path, end)) {
+        let mode = std::fs::metadata(&file).map(|file| file.permissions().mode());
+        if mode.is_ok_and(|mode| mode & 0o077 != 0) {
+            // One that cannot be changed is still the user's chats.
+            let _ = std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -509,11 +738,13 @@ mod tests {
         let db = ChatDb::open(&path).unwrap();
         let long = "x".repeat(2_000);
         db.writer().save(&[batch("a", 1..=2_000, &long)]).unwrap();
-        db.writer().delete(&[]).unwrap();
+        assert!(db.writer().empty_log());
         let size = || std::fs::metadata(&path).unwrap().len();
         let full = size();
         assert!(full > 4_000_000);
-        db.writer().delete(&["a".into()]).unwrap();
+        let mut writer = db.writer();
+        writer.delete("a").unwrap();
+        assert!(writer.empty_log());
         assert!(size() < full / 10, "{} of {full}", size());
     }
 
@@ -535,6 +766,44 @@ mod tests {
             let file = format!("{}{end}", path.display());
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "{file}");
+            // As something else may have made it.
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
         }
+        let _again = ChatDb::open(&path).unwrap();
+        for end in ["", "-wal", "-shm"] {
+            let file = format!("{}{end}", path.display());
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_log_without_its_database_is_left_for_its_owner() {
+        for empty in [false, true] {
+            let path = crate::testtmp::db_path("chats");
+            let log = with_end(&path, "-wal");
+            std::fs::write(&log, "the last chats").unwrap();
+            if empty {
+                std::fs::write(&path, "").unwrap();
+            }
+            let err = ChatDb::open(&path).err().unwrap().to_string();
+            assert!(err.contains("missing or empty"), "{err}");
+            assert_eq!(std::fs::read(&log).unwrap(), b"the last chats");
+            assert_eq!(path.exists(), empty);
+        }
+    }
+
+    #[test]
+    fn a_new_file_is_not_taken_for_a_lost_one() {
+        let path = crate::testtmp::db_path("chats");
+        let db = ChatDb::open(&path).unwrap();
+        db.writer().save(&[batch("a", 1..=2, "a")]).unwrap();
+        // Killed now: nothing but its beginning has left the log.
+        let copy = crate::testtmp::db_path("chats");
+        for end in ["", "-wal"] {
+            std::fs::copy(with_end(&path, end), with_end(&copy, end)).unwrap();
+        }
+        assert!(std::fs::metadata(with_end(&copy, "-wal")).unwrap().len() > 0);
+        assert!(ChatDb::open(&copy).unwrap().head("a").is_some());
     }
 }
