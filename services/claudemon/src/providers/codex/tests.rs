@@ -1810,6 +1810,37 @@ impl Driver {
     }
 }
 
+/// A subagent's thread is on the same connection, and has a chat of its own.
+#[test]
+fn what_a_subagent_says_is_not_in_its_parents_chat() {
+    let mut d = Driver::new(true);
+    d.started("u1");
+    for (thread, words) in [("child", "the child"), ("th", "the parent")] {
+        let part = |more: Value| {
+            let mut params = json!({"threadId": thread, "turnId": "t", "itemId": thread});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            params
+        };
+        let call = json!({"type": "commandExecution", "id": format!("call-{thread}"),
+            "command": format!("echo {words}"), "status": "completed", "exitCode": 0,
+            "aggregatedOutput": format!("{words} ran")});
+        d.feed(json!({"method": "item/started", "params": part(json!({"item": call}))}));
+        d.feed(json!({"method": "item/completed", "params": part(json!({"item": call}))}));
+        d.feed(
+            json!({"method": "item/agentMessage/delta", "params": part(json!({"delta": words}))}),
+        );
+        let message = json!({"type": "agentMessage", "id": thread, "text": words});
+        d.feed(json!({"method": "item/completed", "params": part(json!({"item": message}))}));
+    }
+    let chat = d.conversation_text();
+    assert!(!chat.contains("the child"), "{chat}");
+    assert!(chat.contains("the parent ran"), "{chat}");
+    assert_eq!(d.cur_mode, SessionMode::Responding);
+}
+
 fn user_input_request(id: u64, turn: &str) -> Value {
     json!({
         "jsonrpc": "2.0", "id": id, "method": "item/tool/requestUserInput",

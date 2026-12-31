@@ -214,6 +214,13 @@ impl Engine {
         end
     }
 
+    /// Where a reader is that has read everything, and what each item is
+    /// known by.
+    async fn place(&self) -> (u64, Value) {
+        let mut chat = self.get(&format!("/sessions/{SESSION}/conversation")).await;
+        (chat["seq"].as_u64().unwrap(), chat["item_ids"].take())
+    }
+
     /// The chat as a client reads it: who said what, and the tool calls by
     /// their number in it.
     async fn chat(&self) -> Vec<(String, String)> {
@@ -684,11 +691,13 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     reads(&engine, &said).await;
 
     // Killed at rest, twice.
+    let place = engine.place().await;
     engine.kill();
     Engine::start(home, shim).await.kill();
     let engine = Engine::start(home, shim).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     reads(&engine, &said).await;
+    assert_eq!(engine.place().await, place);
 
     // Killed with a message waiting behind the turn.
     tells(&engine, agent, "please 3").await;
@@ -701,6 +710,9 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     shows(&engine, &format!("t4-b{HALF}")).await;
     engine.at_its_prompt().await;
     let before = said.len();
+    let since = format!("/sessions/{SESSION}/conversation?since={}", place.0);
+    let since = engine.get(&since).await["items"].take();
+    assert!(since[0]["text"].as_str().unwrap().contains("please 3"));
     said.extend(turn_of(agent, 3));
     said.extend(turn_of(agent, 4));
     let chat = engine.chat().await;
