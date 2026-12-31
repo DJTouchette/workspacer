@@ -1128,3 +1128,89 @@ async fn a_message_to_a_resumed_pi_terminal_comes_after_its_file() {
     goes_on_behind_them(&engine, agent, home).await;
     engine.stop().await;
 }
+
+/// Announces a call without its input, and dies there when asked to; else it
+/// says what it runs and ends the turn once there is a file `go`.
+const CALLER: &str = r#"#!/bin/sh
+up() {
+  printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":%s}}\n' "$1"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      up '{"sessionUpdate":"tool_call","toolCallId":"c","title":"bash"}'
+      up '{"sessionUpdate":"usage_update","used":77,"size":100}'
+      case "$line" in *die*) sleep 0.3; exit 3 ;; esac
+      while [ ! -e go ]; do sleep 0.05; done
+      up '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawInput":{"command":"ls"}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_input_does_not_come_is_in_the_chat_however_it_ends() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    for asked in ["die", "work"] {
+        let tmp = home_with(CALLER);
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.spawn(home, false, Some(asked)).await;
+        if asked == "work" {
+            // What the agent sent after the call has been read.
+            engine
+                .until("it calls", async |e| {
+                    let row = e.get(&format!("/sessions/{SESSION}")).await;
+                    row["status_line"]["context_used_pct"] == 77.0
+                })
+                .await;
+            engine.stop().await;
+        }
+        engine
+            .until("it stops", async |e| e.mode().await == "stopped")
+            .await;
+        let call = of("tool_use", "call_1 bash");
+        assert_eq!(engine.chat().await[1], call, "{asked}");
+        engine.kill();
+        let engine = Engine::start(home, &shim).await;
+        assert_eq!(engine.chat().await[1], call, "{asked}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_shows_while_it_runs_and_gets_its_input_from_the_next_engine() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    let tmp = home_with(CALLER);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, false, Some("work")).await;
+    shows(&engine, "call_1 bash").await;
+    assert_eq!(engine.mode().await, "responding");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    engine.kill();
+    std::fs::write(home.join("go"), "").unwrap();
+    let mut engine = Engine::start(home, &shim).await;
+    engine.at_its_prompt().await;
+    for _ in 0..2 {
+        let path = format!("/sessions/{SESSION}/conversation");
+        let items = engine.get(&path).await["items"].take();
+        let items = items.as_array().unwrap().clone();
+        let kinds: Vec<_> = items.iter().map(|item| item["kind"].clone()).collect();
+        assert_eq!(kinds, ["user_message", "tool_use", "tool_result"]);
+        assert_eq!(items[1]["input"], json!({ "command": "ls" }));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        engine.kill();
+        engine = Engine::start(home, &shim).await;
+    }
+}

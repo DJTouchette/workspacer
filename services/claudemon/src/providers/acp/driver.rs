@@ -194,6 +194,9 @@ pub(crate) fn restore_failed_notice(label: &str, mode_id: Option<&str>, canonica
 
 /// How long the agent gets to act on stop before it is terminated.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How long a call the agent announced waits for its input before the chat
+/// shows it without. Input that comes later sends every client the chat anew.
+const CALL_WAIT: Duration = Duration::from_secs(5);
 /// How long an exit report waits for the agent's last stderr.
 const STDERR_GRACE: Duration = Duration::from_millis(500);
 /// How long `initialize` and `session/new` may take together before the
@@ -639,12 +642,34 @@ struct Driver<P: Preset> {
     given_up: HashSet<u64>,
 }
 
+/// However the driver ends, the chat has the calls that ran last.
+impl<P: Preset> Drop for Driver<P> {
+    fn drop(&mut self) {
+        // The next engine hears of them again.
+        if !crate::agent_shim::detaching() {
+            self.show_held();
+        }
+    }
+}
+
 impl<P: Preset> Driver<P> {
+    fn show_held(&mut self) {
+        let held = self.ts.show_held();
+        self.apply(held);
+    }
+
     fn label(&self) -> String {
         self.preset.label().to_owned()
     }
 
-    fn apply(&mut self, updates: Vec<AgentUpdate>) {
+    fn apply(&mut self, mut updates: Vec<AgentUpdate>) {
+        // A call the chat has got its input only now.
+        updates.retain(|update| match update {
+            AgentUpdate::ToolUse { id, input, .. } => {
+                !self.conv.give_input(&self.session_id, id, input)
+            }
+            _ => true,
+        });
         if !updates.is_empty() {
             apply_updates(
                 &self.store,
@@ -1369,7 +1394,7 @@ impl<P: Preset> Driver<P> {
                 if self.cancel_parked(out).await {
                     self.resolve_card();
                 }
-                let mut updates: Vec<_> = self.ts.show_held().collect();
+                let mut updates = self.ts.show_held();
                 if let Some(err) = err {
                     if is_compact {
                         updates.push(AgentUpdate::Compacting(false));
@@ -2131,6 +2156,7 @@ async fn drive<P: Preset>(
     let mut unanswered: HashSet<u64> = HashSet::new();
     let mut answer_deadline: Option<tokio::time::Instant> = None;
     let mut awaited_user = false;
+    let mut held_until = None;
 
     loop {
         if replay.is_empty() {
@@ -2186,6 +2212,11 @@ async fn drive<P: Preset>(
             d.keep_queue();
         }
         d.dispatch_next_prompt(&mut out).await?;
+        if !live || d.ts.held.is_empty() {
+            held_until = None;
+        } else {
+            held_until.get_or_insert_with(|| tokio::time::Instant::now() + CALL_WAIT);
+        }
 
         tokio::select! {
             incoming = next_incoming(&mut replay, &mut stdout_lines) => {
@@ -2275,6 +2306,10 @@ async fn drive<P: Preset>(
                 }
             }
 
+            _ = tokio::time::sleep_until(held_until.unwrap_or_else(tokio::time::Instant::now)), if held_until.is_some() => {
+                d.show_held();
+            }
+
             _ = tokio::time::sleep_until(handshake_deadline), if handshake_pending && !d.ready => {
                 timed_out = Some(d.loading.is_some());
                 break;
@@ -2306,6 +2341,7 @@ async fn drive<P: Preset>(
     // its own within the grace; one that does not is terminated, then killed.
     drop(out);
     drop(live_stdin);
+    d.show_held();
     if gone {
         d.take_up_queue(true);
         if d.in_flight_prompt {
