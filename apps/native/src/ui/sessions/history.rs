@@ -48,6 +48,8 @@ pub(in crate::ui) struct RecentUi {
     pub confirm_delete: Option<String>,
     /// Conversations started in a terminal, and the one being continued.
     pub outside: super::outside::OutsideUi,
+    /// Looks at how far the chats of earlier sessions are saved.
+    pub chat_import: Option<gpui::Task<()>>,
     _watch: gpui::Subscription,
 }
 
@@ -79,6 +81,7 @@ impl RecentUi {
             search_task: None,
             confirm_delete: None,
             outside: Default::default(),
+            chat_import: None,
             _watch,
         }
     }
@@ -336,6 +339,7 @@ impl Workspace {
         self.extras.recent.scroll.set_offset(gpui::Point::default());
         self.load_projects(cx);
         self.enter_outside(cx);
+        self.watch_chat_import(cx);
         self.extras
             .recent
             .query
@@ -534,6 +538,15 @@ impl Workspace {
             self.render_outside_hint(cx)
                 .map(IntoElement::into_any_element),
         );
+        let import = self
+            .render_chat_import(cx)
+            .map(IntoElement::into_any_element);
+        let (import_first, import_last) = if self.chat_import_first() {
+            (import, None)
+        } else {
+            (None, import)
+        };
+        items.extend(import_first);
         items.push(self.feature_message("recent").into_any_element());
         items.push(self.feature_message("session-forget").into_any_element());
         if page.groups.is_empty() && !loading {
@@ -654,6 +667,7 @@ impl Workspace {
             );
             items.push(self.feature_message("recent-more").into_any_element());
         }
+        items.extend(import_last);
         items.push(
             div()
                 .mt_6()

@@ -1364,6 +1364,27 @@ impl crate::requests::Reply for crate::sessions::servers::Servers {
     }
 }
 
+/// `sessions.chatImport` and `sessions.importChats`.
+impl crate::requests::Reply for crate::sessions::chat_import::ChatImport {
+    fn parse(reply: &Value) -> Option<Self> {
+        let count = |key: &str| reply[key].as_u64().unwrap_or(0);
+        let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+        // Nothing more is saved while the engine cannot save at all.
+        let stuck = !text(&reply["problem"]).is_empty();
+        Some(Self {
+            going: !stuck && (reply["running"] == true || count("waiting") > 0),
+            summary: text(reply.get("summary")?),
+            failed: { reply["failed"].as_array().into_iter().flatten() }
+                .map(|row| crate::sessions::chat_import::Failed {
+                    title: text(&row["title"]),
+                    why: text(&row["why"]),
+                })
+                .collect(),
+            gone: count("gone") > 0,
+        })
+    }
+}
+
 /// `agents.autoTitle` as `crate::sessions::titles::title_settings` reads
 /// it; no answer unless an object.
 impl crate::requests::Reply for crate::sessions::titles::TitleSettings {

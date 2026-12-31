@@ -556,6 +556,7 @@ impl Catalog {
             methods::PROJECT_LINKS_SET => self.set_link(params),
             methods::PROJECT_LINKS_REMOVE => self.remove_link(params),
             methods::SESSIONS_HISTORY => self.history(params, live),
+            methods::SESSIONS_CHAT_IMPORT | methods::SESSIONS_IMPORT_CHATS => Ok(chat_import()),
             methods::SESSIONS_FORGET => self.forget(params, live),
             _ => return None,
         };
@@ -1634,6 +1635,12 @@ fn seed_runs(now: i64) -> Vec<Value> {
     ];
     runs.sort_by_key(|r| std::cmp::Reverse(r["startedAt"].as_i64()));
     runs
+}
+
+/// The chats of all but two earlier sessions are saved.
+fn chat_import() -> Value {
+    json!({"running": false, "saved": 128, "gone": 2, "waiting": 0, "failed": [], "problem": null,
+        "summary": "The chats of 128 sessions are saved. 2 sessions had no transcript left to read."})
 }
 
 #[cfg(test)]

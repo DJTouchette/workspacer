@@ -37,6 +37,7 @@ mod controls;
 mod covered_chat;
 mod create_pr;
 mod decisions;
+mod earlier_chats;
 mod file_mentions;
 mod find;
 mod finished_turns;
