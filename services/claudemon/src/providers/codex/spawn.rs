@@ -478,12 +478,12 @@ pub(super) async fn run_rollout_fallback(
             );
         }
         // Drive the GUI conversation from the rollout transcript.
-        crate::providers::codex_rollout::spawn_tailer_owned(
+        crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
             session_id.to_string(),
             cwd.to_string(),
-            Some(evidence.generation),
+            evidence.generation,
             !is_reattach,
         );
 

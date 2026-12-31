@@ -267,6 +267,9 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         .map(|v| Pending::Approval {
             tool: v.get("toolName").and_then(Value::as_str).map(String::from),
             raw: v.get("toolInput").cloned().unwrap_or(Value::Null),
+            request: { v.get("requestId").or_else(|| row.get("pendingRequestId")) }
+                .and_then(Value::as_str)
+                .map(String::from),
         });
     let pending = match (&questions, approval) {
         (Some(qs), _) => Some(Pending::Question {

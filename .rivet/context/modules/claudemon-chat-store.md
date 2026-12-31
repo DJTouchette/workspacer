@@ -151,6 +151,11 @@ in between, and the messages may have been said again: they are shown with a not
 sent. When the session ends with messages the agent did not take in, the chat says how
 many (`providers::stopped_before`).
 
+A resumed session may have more to say than its chat: OpenCode's server ended a turn that no
+engine saw, or a Pi terminal's file is from before saved chats. Messages taken before that is
+in the chat are held (`Held` in `opencode.rs`, `held` in `pi.rs`; on record all the same) and
+shown behind it. If the session ends first, they are shown with their fate.
+
 OpenCode gets one message at a time, the next once it says `message.updated` for the one
 before: it stores messages that arrive together in any order.
 
@@ -175,6 +180,19 @@ as if the agent ran, against a scratch `SessionStore`; the session itself stays 
 the chat is on disk. Only for providers that leave something to read or to tell
 (`providers::leaves_words`); the others keep the conversation themselves. A shim that
 stopped its agent for want of an engine (30 minutes) leaves no folder, so that is lost.
+
+### Last words
+
+An agent gets a grace period to end, and what it says then belongs in the chat. A driver calls
+`SessionStore::said_last_words` once it has read all of it; the app's close waits for that
+(`wait_for_last_words`, 3 s at most) before `close_chats`. A driver that has ended counts too,
+so one that never calls it holds every close up until its agent is gone. Where the agent's own
+file has what it says while it ends (Claude, Codex), the driver calls it before the grace
+period, and the next read or resume takes the rest from the file.
+
+One that reads on after its session shows as stopped (the terminals of Pi and of Codex, with
+their files) says `is_ending` first, and a resume waits for it (`last_driver_over`): two
+drivers over one source would add the same twice.
 
 ## Claude: the wire, the transcript and the import
 
@@ -298,13 +316,16 @@ What is not covered:
   The text of a failed turn's error is only heard live.
 - `/new` or `/resume` typed into Codex's own terminal is not followed.
 - A message sent into a running turn less than half a second before the engine is killed can
-  stand at the end of that turn, after ones sent later: until then only Codex has it. Calls that run side by side stand in the order they ended.
+  stand at the end of that turn, after ones sent later:
+  until then only Codex has it. Calls that run side by side stand in the order they ended.
 
 ## Antigravity: why old chats are not imported
 
-Its chats are saved from ACP as they happen. Its main file
+Its chats are saved from ACP as they happen, and those of its subagents from their own files
+(`ChildFile`), which nothing else tells of: each step there has a number, and a result
+answers the first call that has none yet. The main file
 (`~/.gemini/antigravity-cli/brain/<session>/.system_generated/logs/transcript.jsonl`) is read for
-subagents only. The rows seen from a real server (1.5.13) are the subagents' own files, and of
+which subagents and tasks there are only. The rows seen from a real server (1.5.13) are the subagents' own files, and of
 the main file those that start subagents and tasks. For an import it is not known:
 
 - whether the main file has the user's messages as typed (or wrapped, or without images);
@@ -322,8 +343,12 @@ settle the rest.
 `snapshot_window` (a page), `whole_chat` (search, hand-off, reactions) and
 `summary_source` read the log and go on into the store where it ends. They may block;
 `window_in_memory` never does and says what is missing. `retained_conversation` in
-`daemon/api/conversation.rs` brings a chat nobody runs up to its file first. No reader shows
-a provider's file itself, but for a conversation Workspacer never had (`?cwd=`).
+`daemon/api/conversation.rs` brings a chat nobody runs up to its file first.
+
+No reader shows what is in a provider's file. Who may look for one at all, and why (resuming,
+importing, usage, what goes on in a running session), is listed in
+`services/claudemon/tests/provider_files.rs`, which fails for a file that is not on the list,
+over the engine, the hub and both apps.
 
 A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
 `summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of

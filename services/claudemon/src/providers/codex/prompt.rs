@@ -1,6 +1,7 @@
 //! The session driver loop (`run_session`) and the prompt plumbing it uses:
 //! role instructions, skill roots and fallback PTY prompt writes.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
@@ -176,6 +177,10 @@ pub(super) async fn run_session(
     }
     // Not the thread's first client.
     let joins_running = reattached.is_some() || !headless;
+    // The chat may lack what the agent said without an engine. That goes
+    // first, so messages that come before it is there are `held_back`.
+    let mut is_behind = reattached.is_some();
+    let mut held_back: VecDeque<ManagedPrompt> = VecDeque::new();
     let started = match reattached {
         Some(reattached) => {
             evidence.pid = Some(reattached.server.pid());
@@ -636,6 +641,7 @@ pub(super) async fn run_session(
                         let joined = joins_running && subscribed && !was_subscribed;
                         if joined || own && method == "thread/reverted" {
                             catch_up(conv, session_id, thread_id.as_deref()).await;
+                            is_behind = false;
                         }
                         if store.with_generation(session_id, evidence.generation, || {
                             aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);
@@ -681,7 +687,11 @@ pub(super) async fn run_session(
                     break DriverExit::TuiExited;
                 }
             },
+            () = std::future::ready(()), if !is_behind && !held_back.is_empty() => {
+                incoming = held_back.pop_front();
+            }
             msg = rx.recv() => match msg {
+                Some(prompt) if is_behind || !held_back.is_empty() => held_back.push_back(prompt),
                 Some(prompt) => incoming = Some(prompt),
                 None => break DriverExit::InputClosed, // managed input dropped → terminated
             },
@@ -930,7 +940,28 @@ pub(super) async fn run_session(
     } else {
         Vec::new()
     };
+    let left_waiting = input.held.len();
     input.discard_images();
+
+    // The last of the chat, whatever comes of the agent now.
+    let _ = store.with_generation(session_id, evidence.generation, || {
+        for prompt in held_back.drain(..) {
+            crate::session::images::discard(&prompt.images);
+            let mut prompt = Prompt::from(prompt.text.as_str());
+            conv.push(session_id, vec![prompt.echo()]);
+            prompt.text = with_instructions(&mut pending_instructions, prompt.text);
+            pending_prompts.push(prompt);
+        }
+        if reason == DriverExit::InputClosed {
+            let unread = pending_prompts.len() + left_waiting;
+            if let Some(notice) = crate::providers::stopped_before("Codex", unread) {
+                crate::providers::say(conv, session_id, notice);
+            }
+        }
+    });
+    if !needs_fallback && store.owns_generation(session_id, evidence.generation) {
+        store.said_last_words(session_id);
+    }
 
     // Tear down the ws attempt (app-server + the `--remote` TUI) before any
     // fallback, so the rollout path starts from a clean slate.

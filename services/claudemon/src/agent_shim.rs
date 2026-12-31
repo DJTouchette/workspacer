@@ -1195,7 +1195,10 @@ pub mod shim {
         }
 
         pub async fn exited(&mut self) {
-            let _ = self.exit.wait_for(Option::is_some).await;
+            if self.exit.wait_for(Option::is_some).await.is_err() {
+                // The runtime goes away; the agent may not.
+                std::future::pending::<()>().await;
+            }
         }
 
         pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
@@ -1922,6 +1925,31 @@ pub mod shim {
         }
     }
 
+    /// The engine's end of the agent's output. A runtime that goes away drops
+    /// its tasks in any order: were this one's end the end of the output, a
+    /// driver that is still there would take the agent for gone, and stop it.
+    /// So the output ends only by [`Self::end`].
+    struct Output(Option<DuplexStream>);
+
+    impl Output {
+        /// A driver that stopped reading has dropped its end.
+        async fn write(&mut self, data: &[u8]) {
+            if let Some(stream) = self.0.as_mut() {
+                let _ = stream.write_all(data).await;
+            }
+        }
+
+        fn end(mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            std::mem::forget(self.0.take());
+        }
+    }
+
     async fn write_loop(
         socket: OwnedWriteHalf,
         mut commands: mpsc::UnboundedReceiver<ToShim>,
@@ -1969,12 +1997,13 @@ pub mod shim {
     async fn read_loop(
         mut lines: Lines,
         carry: Vec<u8>,
-        mut stdout: DuplexStream,
-        mut stderr: DuplexStream,
+        stdout: DuplexStream,
+        stderr: DuplexStream,
         exit: watch::Sender<Option<ShimExit>>,
     ) {
-        if !carry.is_empty() && stdout.write_all(&carry).await.is_err() {
-            return;
+        let (mut stdout, mut stderr) = (Output(Some(stdout)), Output(Some(stderr)));
+        if !carry.is_empty() {
+            stdout.write(&carry).await;
         }
         let outcome = loop {
             match next(&mut lines).await {
@@ -1985,8 +2014,7 @@ pub mod shim {
                         Stream::Stderr => &mut stderr,
                         Stream::Stdin => continue,
                     };
-                    // A driver that stopped reading has dropped its end.
-                    let _ = target.write_all(&data).await;
+                    target.write(&data).await;
                 }
                 Ok(Some(FromShim::Exited { code, signal })) => {
                     break ShimExit {
@@ -2006,8 +2034,8 @@ pub mod shim {
             }
         };
         // EOF on the agent's output before the exit is visible, like a pipe.
-        drop(stdout);
-        drop(stderr);
+        stdout.end();
+        stderr.end();
         let _ = exit.send(Some(outcome));
     }
 

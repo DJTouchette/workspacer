@@ -1121,7 +1121,11 @@ pub(super) async fn drive(
 
     // Closing stdin is the CLI's own wind-down signal: it flushes its
     // transcript (what a later resume reads) and stops its MCP servers. Then
-    // the group goes, so nothing it started outlives the session.
+    // the group goes, so nothing it started outlives the session. What it says
+    // meanwhile is in its transcript.
+    if !by_itself {
+        store.said_last_words(&session_id);
+    }
     drop(out_tx);
     let teardown = group.shutdown(STREAM_EXIT_GRACE).await;
     tracing::info!(session = %session_id, ?teardown, "claude stream provider torn down");

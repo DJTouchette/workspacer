@@ -212,6 +212,15 @@ pub(crate) fn left_in(
     std::iter::from_fn(|| messages.try_recv().ok())
 }
 
+/// Before a connection that broke is taken for an agent that is gone: when the
+/// runtime goes away its tasks end in any order, and an engine that leaves its
+/// agents running must stop none for it. A task that waits then goes too.
+pub(crate) async fn unless_leaving() {
+    if crate::agent_shim::detaching() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// How long an agent may take to start before the chat says that it is slow.
 pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_secs(10);
 

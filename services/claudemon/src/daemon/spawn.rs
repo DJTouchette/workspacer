@@ -280,6 +280,11 @@ pub async fn handle(
     if claude {
         attach_launch_hooks(&mut payload).await;
     }
+    if tails_rollout(&payload) {
+        // Another conversation in the same chat, behind all of the last one.
+        store.last_driver_over(&session_id).await;
+        let _ = super::chat_import::bring_up(&store, &conv, &db, &session_id).await;
+    }
     match store.engines.start_pty(
         &store,
         &conv,
@@ -447,20 +452,13 @@ pub fn start_native_pty(
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
     // view); additionally tail its rollout transcript so the GUI conversation
     // view is populated from the same live session.
-    if payload
-        .rollout_provider
-        .as_deref()
-        .map(Provider::from)
-        .is_some_and(|provider| {
-            crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
-                .tails_pty_rollout()
-        })
-    {
+    if tails_rollout(&payload) {
         crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
             session_id.clone(),
             cwd.clone(),
+            store.spawn_generation(&session_id),
             true,
         );
     }
@@ -560,6 +558,7 @@ fn wire_native_pty(
     // below is gated on still owning both the generation and the PTY handle.
     let generation = store.claim_generation(&session_id);
     let handle_for_reader = pty_handle.clone();
+    let has_tailer = tails_rollout(payload);
     let (registered, wait_registered) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         // Output is recorded once the session is registered below.
@@ -584,6 +583,9 @@ fn wire_native_pty(
         // and make sure we don't leak a pending spawn entry if SessionStart never
         // fired (e.g. claude crashed at startup).
         store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
+        if has_tailer && store_for_reader.owns_generation(&session_for_reader, generation) {
+            store_for_reader.is_ending(&session_for_reader);
+        }
         // The process is gone, so its transcript is as it will stay.
         store_for_reader.prove_unused(&session_for_reader).await;
         // Only a launch of the Claude CLI gets the benefit of the doubt; a
@@ -621,6 +623,15 @@ fn wire_native_pty(
     );
     let _ = registered.send(());
     Ok(())
+}
+
+/// Whether the chat of a terminal is in its agent's rollout.
+fn tails_rollout(payload: &SpawnPayload) -> bool {
+    let provider = payload.rollout_provider.as_deref().map(Provider::from);
+    provider.is_some_and(|provider| {
+        crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
+            .tails_pty_rollout()
+    })
 }
 
 /// Pick up a terminal agent a previous engine left running under an agent
@@ -685,20 +696,13 @@ pub fn reattach_native_pty(
             // The same size again: the agent redraws its screen.
             let _ = pty::resize(&handle, cols, rows).await;
         }
-        if payload
-            .rollout_provider
-            .as_deref()
-            .map(Provider::from)
-            .is_some_and(|provider| {
-                crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
-                    .tails_pty_rollout()
-            })
-        {
+        if tails_rollout(&payload) {
             crate::providers::codex_rollout::spawn_tailer(
                 store.clone(),
                 conv.clone(),
                 session_id.clone(),
                 payload.cwd.clone(),
+                store.spawn_generation(&session_id),
                 false,
             );
         }
@@ -1017,6 +1021,7 @@ pub async fn handle_managed(
         .as_deref()
         .filter(|_| !(payload.fork && payload.outside.is_some()))
     {
+        store.last_driver_over(source).await;
         restore_history_transcript(&db, source).await;
     }
     if payload.fork {

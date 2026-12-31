@@ -783,6 +783,7 @@ fn is_older(conv: &ConversationStore, session_id: &str, launch: i64) -> bool {
 ///
 /// The file is the chat's source, line by line. `launched_at`: when the TUI
 /// was started, in milliseconds.
+#[allow(clippy::too_many_arguments)]
 async fn tail_session_file(
     store: &SessionStore,
     conv: &ConversationStore,
@@ -791,6 +792,8 @@ async fn tail_session_file(
     launched_at: Option<i64>,
     // Messages that are in the chat before Pi writes them down.
     sent: &Mutex<Sent>,
+    // Told once the chat has what the file already held.
+    is_read: Option<&tokio::sync::watch::Sender<bool>>,
     mut over: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<SessionMode> {
     use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
@@ -866,6 +869,9 @@ async fn tail_session_file(
         }
         if history.take().is_some() {
             conv.caught_up();
+            if let Some(is_read) = is_read {
+                is_read.send_replace(true);
+            }
         }
         if last {
             break;
@@ -986,6 +992,14 @@ async fn run_tui_session(
     };
     let mut sent = Sent::default();
     let mut dropped = 0;
+    // The chat may lack some of an earlier conversation. That goes first: a
+    // message is shown and typed only then.
+    let (read_tx, mut reading) =
+        tokio::sync::watch::channel(session_file(session_id, cwd).is_none());
+    let read = reading.clone();
+    // Also when the file cannot be read.
+    let is_read = || *read.borrow() || read.has_changed().is_err();
+    let mut held: Vec<Typed> = Vec::new();
     let tui = match reattached {
         Some(left) => {
             super::wire_attach_pty(store, session_id, left.tui.clone(), None, left.replay)
@@ -1050,7 +1064,16 @@ async fn run_tui_session(
                 return;
             };
             tracing::info!(session = %sid, path = %path.display(), "tailing pi session file");
-            let tailed = tail_session_file(&store, &conv, &sid, &path, launched_at, &sent, is_over);
+            let tailed = tail_session_file(
+                &store,
+                &conv,
+                &sid,
+                &path,
+                launched_at,
+                &sent,
+                Some(&read_tx),
+                is_over,
+            );
             if let Err(err) = tailed.await {
                 tracing::warn!(?err, session = %sid, "pi session tail ended with error");
             }
@@ -1090,13 +1113,17 @@ async fn run_tui_session(
     let mut typing = tokio::time::interval(std::time::Duration::from_millis(50));
     loop {
         tokio::select! {
-            _ = typing.tick(), if is_ready && lock(&sent).is_waiting() => {
+            () = async { drop(reading.wait_for(|read| *read).await) }, if !held.is_empty() => {
+                show_sent(conv, session_id, &std::mem::take(&mut held));
+            }
+            _ = typing.tick(), if is_ready && held.is_empty() && lock(&sent).is_waiting() => {
                 type_next(&tui, &mut config, &sent).await;
             }
             titled = &mut ready, if !is_ready => {
                 is_ready = true;
                 if lock(&sent).is_waiting() {
                     if !titled {
+                        show_sent(conv, session_id, &std::mem::take(&mut held));
                         super::say(conv, session_id, UNREADY.into());
                     }
                     // Whether Pi took it shows in its file, or never: it says
@@ -1109,6 +1136,7 @@ async fn run_tui_session(
             () = &mut slow, if !is_slow && !is_ready => {
                 is_slow = true;
                 if lock(&sent).is_waiting() {
+                    show_sent(conv, session_id, &std::mem::take(&mut held));
                     super::say(conv, session_id, super::still_starting("Pi"));
                 }
             }
@@ -1118,10 +1146,13 @@ async fn run_tui_session(
                     if !is_ready {
                         note_user_send(store, session_id, &mut mode);
                     }
-                    if !(is_ready && type_next(&tui, &mut config, &sent).await) {
+                    held.push(message);
+                    if !(is_ready && is_read() && type_next(&tui, &mut config, &sent).await) {
                         config.keep(&tui, &mut lock(&sent));
                     }
-                    show_sent(conv, session_id, &[message]);
+                    if is_read() {
+                        show_sent(conv, session_id, &std::mem::take(&mut held));
+                    }
                 }
                 None => break, // managed input dropped → terminated
             },
@@ -1138,15 +1169,16 @@ async fn run_tui_session(
         }
     }
 
+    store.is_ending(session_id);
     let _ = crate::wrapper::pty::signal_child(&tui, crate::protocol::Signal::Sigkill);
-    for text in super::left_in(&mut rx) {
-        let message = lock(&sent).add(text).clone();
-        show_sent(conv, session_id, &[message]);
-    }
     // The chat takes the last of the file before the session ends, and a next
     // life of it never has two readers.
     let _ = over.send(true);
     let _ = tokio::time::timeout(RPC_EXIT_GRACE, tail).await;
+    for text in super::left_in(&mut rx) {
+        held.push(lock(&sent).add(text).clone());
+    }
+    show_sent(conv, session_id, &held);
     let unread = lock(&sent).unread();
     if let Some(notice) = super::stopped_before("Pi", unread) {
         super::say(conv, session_id, notice);
@@ -1406,7 +1438,16 @@ async fn last_words(store: &SessionStore, conv: &ConversationStore, cfg: &RpcCon
     let sent = Mutex::new(Sent::of(cfg.sent.clone()));
     if let Some(path) = session_file(session_id, &cfg.cwd) {
         let (_, over) = tokio::sync::watch::channel(true);
-        let tail = tail_session_file(store, conv, session_id, &path, cfg.launched_at, &sent, over);
+        let tail = tail_session_file(
+            store,
+            conv,
+            session_id,
+            &path,
+            cfg.launched_at,
+            &sent,
+            None,
+            over,
+        );
         if matches!(tail.await, Ok(mode) if mode != SessionMode::Input) {
             super::say(conv, session_id, super::CUT_OFF.into());
         }
@@ -1634,6 +1675,7 @@ async fn drive(
     }
     // Before its journal goes.
     super::save_chat(conv, session_id).await;
+    store.said_last_words(session_id);
     let _ = agent.shutdown(RPC_EXIT_GRACE).await;
     Ok(())
 }
@@ -2028,9 +2070,17 @@ mod tests {
             let path = path.clone();
             tokio::spawn(async move {
                 let (_going, over) = tokio::sync::watch::channel(false);
-                let _ =
-                    tail_session_file(&store, &conv, &sid, &path, None, &Mutex::default(), over)
-                        .await;
+                let _ = tail_session_file(
+                    &store,
+                    &conv,
+                    &sid,
+                    &path,
+                    None,
+                    &Mutex::default(),
+                    None,
+                    over,
+                )
+                .await;
             })
         };
 
@@ -2075,7 +2125,7 @@ mod tests {
         store.register_managed("pi-cut", "/tmp", "pi");
         let (going, over) = tokio::sync::watch::channel(false);
         let sent = Mutex::default();
-        let tail = tail_session_file(&store, &conv, "pi-cut", &path, None, &sent, over);
+        let tail = tail_session_file(&store, &conv, "pi-cut", &path, None, &sent, None, over);
         let write = async {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             std::fs::write(&path, &whole).unwrap();
@@ -2139,6 +2189,7 @@ mod tests {
             &path,
             Some(launched_at),
             &Mutex::default(),
+            None,
             over,
         )
         .await

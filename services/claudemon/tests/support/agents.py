@@ -216,7 +216,7 @@ class Claude:
             with open(self.path) as file:
                 rows = [json.loads(row) for row in file]
             if '--resume-session-at' in args:
-                last = next(n for n, row in enumerate(rows) if row['uuid'] == option('--resume-session-at'))
+                last = next(n for n, row in enumerate(rows) if row.get('uuid') == option('--resume-session-at'))
                 rows = rows[:last + 1]
             if '--fork-session' in args:
                 self.begin(option('--session-id'))

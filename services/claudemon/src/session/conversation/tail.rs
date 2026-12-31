@@ -505,6 +505,12 @@ async fn read_on(
     let batch = batch?;
 
     let state = store.get(session_id);
+    // Resumed without its terminal meanwhile: the driver read the transcript.
+    if tail.marking == ApiErrorMarking::Tailer
+        && (state.as_ref()).is_some_and(|state| state.transport == Transport::Stream)
+    {
+        return Ok(());
+    }
     if tail.marking == ApiErrorMarking::Tailer
         && state.as_ref().is_some_and(|s| s.provider.is_claude())
         && (first || !batch.task_rows.is_empty())

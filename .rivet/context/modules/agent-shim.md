@@ -246,6 +246,10 @@ A driver dropping its end of the agent's stdin while the engine detaches must
 not reach the agent as EOF: `write_loop` sends `CloseStdin` only when not
 detaching. Without that check an update restart ended every agent that treats
 stdin EOF as "quit" (most do), and the portable reattach test caught it.
+The same holds the other way: the runtime may drop the reading task before the
+driver, which must not read that as the agent's end and stop it. So the reading
+task holds its pipe in `Output`, which is `forget`ed unless the agent really
+ended, and `ShimProcess::exited` waits forever once nobody watches any more.
 
 ## Gotchas
 

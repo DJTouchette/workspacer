@@ -762,7 +762,9 @@ async fn discover_rollout(
     let mut delay = DISCOVERY_FIRST_DELAY;
     let mut rejected = std::collections::HashSet::new();
     loop {
-        store.get(session_id)?;
+        if !runs(store, session_id) {
+            return None;
+        }
         let full = last_full.elapsed() >= DISCOVERY_FULL_WALK_EVERY;
         if full {
             last_full = tokio::time::Instant::now();
@@ -798,89 +800,94 @@ fn of_another(store: &SessionStore, session_id: &str, path: &Path) -> bool {
     if thread.is_some() && thread == left_thread(session_id) {
         return true;
     }
-    recorded_threads().into_iter().any(|(session, of)| {
-        let runs = |state: crate::session::SessionState| state.mode != SessionMode::Stopped;
-        session != session_id && Some(of) == thread && store.get(&session).is_some_and(runs)
-    })
+    recorded_threads()
+        .into_iter()
+        .any(|(session, of)| session != session_id && Some(of) == thread && runs(store, &session))
 }
 
 /// Follow the rollout of a Codex TUI in a plain PTY, which just started or was
-/// left running by an earlier engine. Returns immediately; the session id is
-/// already registered by the caller. Ends when the session is deregistered or
-/// the daemon shuts down.
-pub fn spawn_tailer(
+/// left running by an earlier engine, for as long as the session has this
+/// `generation`. Returns immediately; the session id is already registered by
+/// the caller.
+pub(crate) fn spawn_tailer(
     store: SessionStore,
     conv: ConversationStore,
     session_id: String,
     cwd: String,
-    is_new: bool,
-) {
-    spawn_tailer_owned(store, conv, session_id, cwd, None, is_new);
-}
-
-pub(crate) fn spawn_tailer_owned(
-    store: SessionStore,
-    conv: ConversationStore,
-    session_id: String,
-    cwd: String,
-    generation: Option<u64>,
+    generation: u64,
     is_new: bool,
 ) {
     tokio::spawn(async move {
-        let since = std::time::SystemTime::now();
-        let (id, owner) = (session_id.clone(), conv.clone());
-        let dir = cwd.clone();
-        let known = tokio::task::spawn_blocking(move || {
-            if !owner.is_driven(&id) {
-                let chat = owner.load_chat(&id);
-                owner.open_chat(&id, "codex", Some(&dir), chat);
+        follow_terminal(&store, &conv, &session_id, &cwd, generation, is_new).await;
+        // Nobody adds to the chat any more; what the rollout still gains is
+        // added when it is read next.
+        store.with_generation(&session_id, generation, || {
+            if !runs(&store, &session_id) {
+                conv.forget(&session_id);
             }
-            if is_new {
-                leave_thread(&id);
-                return None;
-            }
-            rollout_of_terminal(&id)
         });
-        let known = known.await.ok().flatten();
-        let path = match known {
-            Some(path) => Some(path),
-            None => discover_rollout(&store, &session_id, &cwd, since).await,
-        };
-        let Some(path) = path else {
-            tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
-            return;
-        };
-        tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
-        if let Err(err) = tail(&store, &conv, &session_id, path, generation).await {
-            tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
+        if store.owns_generation(&session_id, generation) {
+            store.said_last_words(&session_id);
         }
     });
+}
+
+async fn follow_terminal(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    cwd: &str,
+    generation: u64,
+    is_new: bool,
+) {
+    let since = std::time::SystemTime::now();
+    let (id, owner, dir) = (session_id.to_owned(), conv.clone(), cwd.to_owned());
+    let known = tokio::task::spawn_blocking(move || {
+        if !owner.is_driven(&id) {
+            let chat = owner.load_chat(&id);
+            owner.open_chat(&id, "codex", Some(&dir), chat);
+        }
+        if is_new {
+            leave_thread(&id);
+            return None;
+        }
+        rollout_of_terminal(&id)
+    });
+    let path = match known.await.ok().flatten() {
+        Some(path) => Some(path),
+        None => discover_rollout(store, session_id, cwd, since).await,
+    };
+    let Some(path) = path else {
+        tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
+        return;
+    };
+    tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
+    if let Err(err) = tail(store, conv, session_id, path, generation).await {
+        tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
+    }
+}
+
+fn runs(store: &SessionStore, session_id: &str) -> bool {
+    store
+        .get(session_id)
+        .is_some_and(|state| state.mode != SessionMode::Stopped)
 }
 
 fn apply_for_generation(
     store: &SessionStore,
     session_id: &str,
-    generation: Option<u64>,
+    generation: u64,
     apply: impl FnOnce(),
 ) -> bool {
-    match generation {
-        Some(generation) => store
-            .with_generation(session_id, generation, || {
-                if store
-                    .get(session_id)
-                    .is_none_or(|s| s.mode == SessionMode::Stopped)
-                {
-                    return false;
-                }
+    store
+        .with_generation(session_id, generation, || {
+            let runs = runs(store, session_id);
+            if runs {
                 apply();
-                true
-            })
-            .unwrap_or(false),
-        None => {
-            apply();
-            true
-        }
-    }
+            }
+            runs
+        })
+        .unwrap_or(false)
 }
 
 /// Read the rollout at `path`, and the ones its thread goes on in, into the
@@ -890,7 +897,7 @@ async fn tail(
     conv: &ConversationStore,
     session_id: &str,
     path: PathBuf,
-    generation: Option<u64>,
+    generation: u64,
 ) -> anyhow::Result<()> {
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -918,10 +925,8 @@ async fn tail(
     let mut history = Some(store.reading_back(session_id));
     let mut following: Option<Following> = None;
     loop {
-        // The session vanished (deregistered / exited) — stop.
-        if store.get(session_id).is_none()
-            || !apply_for_generation(store, session_id, generation, || {})
-        {
+        // The session is over, or another life of it began.
+        if !apply_for_generation(store, session_id, generation, || {}) {
             return Ok(());
         }
         let (owner, id) = (conv.clone(), session_id.to_owned());
@@ -1056,34 +1061,22 @@ mod tests {
         let store = SessionStore::new();
         store.register_managed("tail-race", "/", "codex");
         let first = store.claim_generation("tail-race");
-        assert!(apply_for_generation(
-            &store,
-            "tail-race",
-            Some(first),
-            || {}
-        ));
+        assert!(apply_for_generation(&store, "tail-race", first, || {}));
         let second = store.claim_generation("tail-race");
         assert!(!apply_for_generation(
             &store,
             "tail-race",
-            Some(first),
+            first,
             || panic!("stale rollout applied")
         ));
-        assert!(apply_for_generation(
-            &store,
-            "tail-race",
-            Some(second),
-            || {}
-        ));
+        assert!(apply_for_generation(&store, "tail-race", second, || {}));
         assert!(store.deregister_managed("tail-race", second));
         assert!(!apply_for_generation(
             &store,
             "tail-race",
-            Some(second),
+            second,
             || panic!("ended rollout applied")
         ));
-        // Ordinary PTY caller preserves its existing behavior.
-        assert!(apply_for_generation(&store, "tail-race", None, || {}));
     }
 
     #[test]
