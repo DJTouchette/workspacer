@@ -107,7 +107,9 @@ hub), then again with `linked: true` when the hub names linked machines. Enter
 opens the chat at the message: `App::landing` holds the match until the
 transcript reaches back to its `seq` (`read_back_to`), then the next draw looks
 for its words in the lines as they are wrapped. A match in a session that is in
-no list adds a row for it to `App::past`, kept while the app runs.
+no list adds a row for it to `App::past`, kept while the app runs. A subagent's
+chat gets a row of its own there, under the id `session\0agent` (`search::subagent`),
+that is only read.
 
 ## Driving agents and federation
 
