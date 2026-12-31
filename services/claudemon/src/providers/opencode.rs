@@ -407,6 +407,9 @@ fn translate_part(part: &Value, props: &Value, out: &mut Vec<AgentUpdate>) {
             if let Some(u) = usage_from(part) {
                 out.push(u);
             }
+            // What a content filter stopped is an error of the session.
+            let reason = part.get("reason").and_then(Value::as_str);
+            out.extend(reason.and_then(|reason| super::cut_short("OpenCode", reason)));
         }
         _ => {}
     }

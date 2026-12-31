@@ -278,6 +278,22 @@ pub(crate) async fn failed_to_start(
     save_chat(conv, session_id).await;
 }
 
+/// The turn of `label`'s that ended with the stop reason `reason` fell short:
+/// the ones that mean it stopped before an answer, as ACP and the model APIs
+/// spell them. An ordinary end and a stop by the user say nothing.
+pub(crate) fn cut_short(label: &str, reason: &str) -> Option<AgentUpdate> {
+    Some(AgentUpdate::CutShort(match reason {
+        "refusal" => format!("{label} refused to continue this turn."),
+        "max_tokens" | "length" => {
+            format!("{label} stopped: the turn reached its token limit.")
+        }
+        "max_turn_requests" => {
+            format!("{label} stopped: the turn reached its limit of model requests.")
+        }
+        _ => return None,
+    }))
+}
+
 /// Wait until the chat is on disk: the only other copy of what was just taken
 /// in is about to go.
 pub(crate) async fn save_chat(conv: &crate::session::ConversationStore, session_id: &str) {

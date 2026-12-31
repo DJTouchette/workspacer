@@ -626,6 +626,7 @@ impl ServerHandler for Adapter {
         let conversation = request.name == "get_conversation";
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
+        let session = params["sessionId"].clone();
         // `limit` counts what the caller gets back, so for `textOnly` it is
         // applied after the tool calls are gone; one message needs none.
         let newest = (text_only && !last_message)
@@ -872,12 +873,11 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            Ok::<_, anyhow::Error>(Answer::Value(conversation::reduce(
-                value,
-                last_message,
-                text_only,
-                newest,
-            )))
+            let mut value = conversation::reduce(value, last_message, text_only, newest);
+            if last_message && value["seq"].is_u64() {
+                conversation::fell_short(&client, &method, &session, &mut value).await;
+            }
+            Ok::<_, anyhow::Error>(Answer::Value(value))
         }
         .await;
         let result = match result {

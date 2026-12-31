@@ -1389,9 +1389,8 @@ impl<P: Preset> Driver<P> {
                             legacy: false,
                         });
                     }
-                    if let Some(notice) = p::stop_reason_notice(result, &label) {
-                        updates.push(AgentUpdate::Notice(notice));
-                    }
+                    let reason = result["stopReason"].as_str();
+                    updates.extend(reason.and_then(|r| crate::providers::cut_short(&label, r)));
                 }
                 if let Some(sid) = self.acp_session.clone() {
                     let ids = self.ts.subagent_tool_ids.clone();

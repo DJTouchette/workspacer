@@ -1018,7 +1018,10 @@ Behaviour worth knowing before changing the driver:
 - Stopping a turn sends the `session/cancel` notification and answers any
   parked approval with `{outcome:{outcome:"cancelled"}}`; `Delivery::Now`
   during an approval goes through the same `cancel_turn` and resolves the card.
-- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become notices.
+- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
+  a `last_turn` that `failed` with the same words. Pi (`length`, `error`), OpenCode (`length`) and
+  Claude (`stop_reason` of the result) do the same (`providers::cut_short`). Copilot's JSON output
+  (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.
 - `probe_session` is the short-lived handshake behind `/providers/*/models`.

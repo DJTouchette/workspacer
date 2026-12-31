@@ -615,21 +615,6 @@ pub fn extract_prompt_usage(result: &Value, current_model: Option<&str>) -> Opti
     })
 }
 
-/// The notice a turn's `stopReason` earns: the reasons that mean the agent
-/// stopped short of an answer. `end_turn` and `cancelled` say nothing.
-pub fn stop_reason_notice(result: &Value, label: &str) -> Option<String> {
-    match result.get("stopReason").and_then(Value::as_str)? {
-        "refusal" => Some(format!("{label} refused to continue this turn.")),
-        "max_tokens" => Some(format!(
-            "{label} stopped: the turn reached its token limit."
-        )),
-        "max_turn_requests" => Some(format!(
-            "{label} stopped: the turn reached its limit of model requests."
-        )),
-        _ => None,
-    }
-}
-
 /// The prompt blocks for one message. Images go inline when the agent takes
 /// them (`inline_images`); otherwise, and for any image without data, they
 /// become `[Image: <path>]` markers in the text.
@@ -1547,23 +1532,6 @@ mod tests {
                 .as_deref(),
             Some("ask")
         );
-    }
-
-    #[test]
-    fn stop_reasons_that_cut_a_turn_short_earn_a_notice() {
-        for (reason, expect) in [
-            ("refusal", Some("refused")),
-            ("max_tokens", Some("token limit")),
-            ("max_turn_requests", Some("model requests")),
-            ("end_turn", None),
-            ("cancelled", None),
-        ] {
-            let notice = stop_reason_notice(&json!({"stopReason": reason}), "Agent");
-            match expect {
-                Some(word) => assert!(notice.unwrap().contains(word), "{reason}"),
-                None => assert!(notice.is_none(), "{reason}"),
-            }
-        }
     }
 
     #[test]

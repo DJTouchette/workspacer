@@ -723,6 +723,45 @@ fn error_marker_matches_the_cross_language_contract() {
     }
 }
 
+#[test]
+fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
+    use crate::session::state::TurnOutcome;
+    for (reason, words) in [
+        ("refusal", Some("refused")),
+        ("max_tokens", Some("token limit")),
+        ("length", Some("token limit")),
+        ("max_turn_requests", Some("model requests")),
+        ("end_turn", None),
+        ("cancelled", None),
+    ] {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s", "/tmp/proj", "acp");
+        let mut mode = SessionMode::Input;
+        let mut acc = UsageAcc::new();
+        let mut says = |updates| {
+            apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+        };
+        let half = AgentUpdate::AssistantText("Half an answ".into());
+        says(vec![AgentUpdate::Busy, half]);
+        let cut = cut_short("Agent", reason).into_iter();
+        says(cut.chain([AgentUpdate::Idle]).collect());
+        let turn = store.get("s").unwrap().last_turn.unwrap();
+        let items = conv.snapshot("s").unwrap().1;
+        let notice = items.iter().find_map(|item| match item {
+            ConversationItem::AssistantNotice { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(turn.reason.as_deref(), notice, "{reason}");
+        let Some(words) = words else {
+            assert_eq!(turn.outcome, TurnOutcome::Finished);
+            continue;
+        };
+        assert_eq!(turn.outcome, TurnOutcome::Failed);
+        assert!(notice.unwrap().contains(words), "{notice:?}");
+    }
+}
+
 /// DEFECT 2 — "the session state lies". A `Busy` update (the CLI's
 /// `system`/`status:requesting` and `stream_event`/`message_start` frames
 /// both translate to one) arriving while an approval is parked used to

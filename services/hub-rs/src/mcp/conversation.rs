@@ -1,4 +1,20 @@
 use serde_json::{Value, json};
+use workspacer_kernel::{methods, turn::TurnEnd};
+
+use crate::client::Client;
+
+/// Say in `reply`, the last message of `session` that `method` read, when it
+/// is that of a turn whose work is not done, and why.
+pub(super) async fn fell_short(client: &Client, method: &str, session: &Value, reply: &mut Value) {
+    let hub = method.strip_suffix(methods::SESSIONS_CONVERSATION);
+    let read = format!("{}{}", hub.unwrap_or(""), methods::SESSIONS_SNAPSHOT);
+    let Ok(row) = client.call(&read, json!({ "sessionId": session })).await else {
+        return;
+    };
+    if let Some(turn) = TurnEnd::read(&row["lastTurn"]).filter(|turn| turn.outcome.fell_short()) {
+        reply["turnFailed"] = turn.why().into();
+    }
+}
 
 pub(crate) fn reduce(
     value: Value,
