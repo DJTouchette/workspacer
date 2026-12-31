@@ -5,6 +5,7 @@ use claudemon::session::conversation::{ConversationItem, ConversationStore};
 use claudemon::session::{Provider, SessionMode, SessionState};
 use claudemon::store::{Db, chats, history::HistoryFacts};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc, time::Duration};
 use workspacer_hub::{Hub, Options, backend::Backend, client::Client, federation::Peer};
 
@@ -100,35 +101,48 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
         ],
     );
 
-    // A machine of this release, with more than one page of each.
+    // A machine of this release, with more than one page of each. It
+    // does not always answer for its second one.
+    let is_busy = Arc::new(AtomicBool::new(true));
+    let studio_is_busy = is_busy.clone();
     let (studio, studio_url) = machine(
         Options::default()
-            .handler("sessions.search", move |caller, params| async move {
+            .handler("sessions.search", move |caller, params| { let is_busy = studio_is_busy.clone(); async move {
                 anyhow::ensure!(caller.federated, "it is asked as a linked machine");
                 if params["cursor"] == "studio-2" {
-                    return Ok(json!({"results": [{"session_id": "far-2",
-                        "snippet": "a walrus", "rank": 1.0}]}));
+                    anyhow::ensure!(!is_busy.load(Ordering::Relaxed), "it is busy");
+                    return Ok(
+                        json!({"results": [{"session_id": "far-2", "kind": "assistant",
+                        "snippet": "a walrus", "rank": 1.0}], "machines": []}),
+                    );
                 }
-                anyhow::ensure!(params == json!({"query": "walrus", "limit": 5}), "{params}");
+                let limit = &params["limit"];
+                anyhow::ensure!(
+                    params == json!({"query": "walrus", "limit": limit}),
+                    "{params}"
+                );
                 Ok(
-                    json!({"results": [{"session_id": "far-1", "snippet": "walrus", "rank": 99.0,
-                    "hub": "somebody else"}], "next": "studio-2",
+                    json!({"results": [{"session_id": "far-1", "kind": "user", "snippet": "walrus",
+                    "rank": 99.0, "hub": "somebody else"}], "next": "studio-2",
+                    "truncated": true, "machines": [],
                     "incomplete": {"chats": 3, "importing": false}}),
                 )
-            })
+            }})
             .handler("sessions.history", move |_, params| async move {
                 Ok(rows(now, 25, &params))
             }),
     )
     .await;
-    // An older one, which does not say how good a match is.
+    // An older one: it finds what tools answered too, and does not say how good
+    // a match is.
     let (attic, attic_url) = machine(
         Options::default()
             .handler("sessions.search", move |_, _| async move {
-                Ok(
-                    json!({"results": [{"session_id": "attic-1", "snippet": "a walrus of old",
-                    "timestamp": rfc(now - 400 * 86_400)}], "truncated": true}),
-                )
+                Ok(json!({"results": [
+                    {"session_id": "attic-1", "kind": "user", "snippet": "a walrus of old",
+                    "timestamp": rfc(now - 400 * 86_400)},
+                    {"session_id": "attic-2", "kind": "result", "snippet": "walrus.txt",
+                    "timestamp": rfc(now)}], "truncated": true}))
             })
             .handler("sessions.history", move |_, params| async move {
                 Ok(rows(now - 5, 2, &params))
@@ -227,11 +241,35 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
         [of("far-1", "studio"), home, of("attic-1", "attic")]
     );
     let states = ["studio", "attic", "cellar", "snail", "barn"].map(|hub| state(&all, hub));
-    assert_eq!(states, ["ok", "ok", "old", "slow", "off"]);
+    assert_eq!(states, ["ok", "partly", "old", "slow", "off"]);
+    assert_eq!(all["truncated"], true);
     assert_eq!(all["machines"][0]["incomplete"]["chats"], 3, "{all}");
     let mut second = everywhere.clone();
     second["cursor"] = all["next"].clone();
+    // Asked again and again, but not for ever.
+    for misses in 1..=3 {
+        let missed = call("sessions.search", second.clone()).await;
+        assert_eq!(state(&missed, "studio"), "failed");
+        assert_eq!(missed["results"], json!([]));
+        second["cursor"] = missed["next"].clone();
+        assert_eq!(second["cursor"].is_null(), misses == 3);
+    }
+    second["cursor"] = all["next"].clone();
+    let missed = call("sessions.search", second.clone()).await;
+    is_busy.store(false, Ordering::Relaxed);
+    second["cursor"] = missed["next"].clone();
+    let asked = std::time::Instant::now();
     let second = call("sessions.search", second).await;
+    assert_eq!(
+        state(&second, "studio"),
+        "ok",
+        "asked again for what it missed"
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the snail had its time"
+    );
+    assert_eq!(state(&second, "barn"), "off", "said with each page");
     assert_eq!(
         ids(&second, "results", "session_id"),
         [of("far-2", "studio")]
@@ -239,6 +277,22 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
     assert_eq!(
         (&second["truncated"], second.get("next")),
         (&json!(false), None)
+    );
+
+    // One at a time, the best of all machines.
+    let (mut one_by_one, mut cursor) = (Vec::new(), Value::Null);
+    while one_by_one.is_empty() || !cursor.is_null() {
+        let params = json!({"query": "walrus", "limit": 1, "linked": true, "cursor": cursor});
+        let page = call("sessions.search", params).await;
+        assert_eq!(page["results"].as_array().unwrap().len(), 1, "{page}");
+        one_by_one.extend(ids(&page, "results", "session_id"));
+        cursor = page["next"].clone();
+    }
+    let home = ("home-new".to_owned(), None);
+    assert_eq!(
+        one_by_one,
+        [of("far-1", "studio"), home, of("far-2", "studio")],
+        "the older release has no pages"
     );
 
     // Every row once, the newest first, over the pages.

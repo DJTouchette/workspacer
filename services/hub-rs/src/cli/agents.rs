@@ -1072,6 +1072,12 @@ pub(super) async fn search(
         about.extend(day.map(transcript::clean));
         about.push(text(&hit["kind"]));
         about.extend(place.into_iter().filter(|part| !part.is_empty()));
+        if hit["agent_id"].is_string() {
+            about.push(format!("subagent {}", text(&hit["agent_id"])));
+        }
+        if hit["more"] == true {
+            about.push("more in this chat".into());
+        }
         writeln!(out, "{}", about.join("  "))?;
         let said = hit["snippet"].as_str().unwrap_or("");
         writeln!(out, "    {}", transcript::line(said, 400))?;

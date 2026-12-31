@@ -69,13 +69,16 @@ struct Search {
     cursor: Value,
     linked: Value,
 }
-/// `sessions.find { sessionId, query }`.
+/// `sessions.find { sessionId, query, item? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Find {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
     query: Value,
+    /// The item of a search's match, which is named wherever it is.
+    #[serde(deserialize_with = "lenient")]
+    item: Option<u64>,
 }
 /// `sessions.setPermissionMode { sessionId, mode }`.
 #[derive(Deserialize, Default)]
@@ -431,6 +434,10 @@ impl Controls {
             ..params
         };
         history_query(&first)?;
+        let limit = first
+            .limit
+            .as_u64()
+            .map_or(usize::MAX, |limit| limit as usize);
         let mut asked = json!({});
         for (key, value) in [
             ("limit", &first.limit),
@@ -447,7 +454,7 @@ impl Controls {
                 ..first
             })
         };
-        linked::history(routes, asked, from, home).await
+        linked::history(routes, asked, limit, from, home).await
     }
     /// One page of this machine's history store.
     async fn history(&self, params: History) -> Result<Value> {
@@ -489,17 +496,15 @@ impl Controls {
             ..params
         };
         search_query(&first)?;
-        let mut asked = json!({"query": first.query});
-        if !first.limit.is_null() {
-            asked["limit"] = first.limit.clone();
-        }
+        let limit = search_limit(&first);
+        let asked = json!({"query": first.query, "limit": limit});
         let home = |cursor: String| {
             self.search(Search {
                 cursor: cursor.into(),
                 ..first
             })
         };
-        linked::search(routes, asked, from, home).await
+        linked::search(routes, asked, limit, from, home).await
     }
     /// What was said here, with this hub's own session names applied.
     async fn search(&self, params: Search) -> Result<Value> {
@@ -508,6 +513,7 @@ impl Controls {
         if params.cursor.as_str().is_none_or(str::is_empty) {
             self.search_references(&params, &mut reply);
         }
+        linked::cut(&mut reply, search_limit(&params));
         let name = self.namer();
         for hit in reply["results"].as_array_mut().into_iter().flatten() {
             let (Some(id), cwd) = (
@@ -530,7 +536,8 @@ impl Controls {
         segment(id)?;
         let text = query_text(methods::SESSIONS_FIND, &params.query)?;
         let text: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-        let path = format!("/sessions/{id}/find?q={text}");
+        let item = params.item.map(|item| format!("&item={item}"));
+        let path = format!("/sessions/{id}/find?q={text}{}", item.unwrap_or_default());
         self.request("GET", path, None).await
     }
     /// Put the sessions whose attached tickets, pull requests or links match
@@ -552,7 +559,8 @@ impl Controls {
         let rows = self.rows.read().unwrap();
         let mut hits: Vec<Value> = found
             .into_iter()
-            .take(MAX_REFERENCE_HITS)
+            // They leave room for what was said.
+            .take(MAX_REFERENCE_HITS.min(search_limit(params).div_ceil(2)))
             .map(|(id, refs)| {
                 let cwd = rows
                     .get(id.as_str())
@@ -576,6 +584,8 @@ impl Controls {
                     "snippet": snippet,
                     "timestamp": chrono::DateTime::from_timestamp_millis(at)
                         .map(|at| at.to_rfc3339()),
+                    // What was said comes after all of these.
+                    "cursor": reply["from"],
                 })
             })
             .collect();
@@ -1070,6 +1080,12 @@ fn history_query(p: &History) -> Result<String> {
 }
 
 const MAX_SEARCH_LIMIT: u64 = 100;
+/// Matches when nobody says how many, as the engine has it.
+const DEFAULT_SEARCH_LIMIT: u64 = 30;
+
+fn search_limit(p: &Search) -> usize {
+    p.limit.as_u64().unwrap_or(DEFAULT_SEARCH_LIMIT) as usize
+}
 
 /// Sessions a search lists for their attached references.
 const MAX_REFERENCE_HITS: usize = 10;
@@ -1095,7 +1111,7 @@ fn search_query(p: &Search) -> Result<String> {
     match &p.cursor {
         Value::Null => {}
         Value::String(cursor) if cursor.is_empty() => {}
-        Value::String(cursor) if cursor.len() <= 100 => {
+        Value::String(cursor) if cursor.len() <= 200 => {
             query.append_pair("cursor", cursor);
         }
         _ => bail!("sessions.search: invalid cursor"),

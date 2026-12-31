@@ -808,6 +808,14 @@
       "rule": {
         "kind": "object",
         "fields": {
+          "agentId": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "beforeSeq": {
+            "kind": "number",
+            "omit": "zero"
+          },
           "hub": {
             "kind": "string",
             "omit": "zero"

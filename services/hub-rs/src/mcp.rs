@@ -625,6 +625,13 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        // A subagent's chat has a method of its own.
+        let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            workspacer_kernel::methods::SESSIONS_SUBAGENT_CONVERSATION.into()
+        } else {
+            method
+        };
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
         // `limit` counts what the caller gets back, so for `textOnly` it is

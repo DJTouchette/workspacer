@@ -4,8 +4,10 @@
 //! others; where there are any it asks again with `linked: true`. Then every
 //! connected machine is asked the same, at the same time, and what comes within
 //! [`WAIT`] is one list: a match or row of another machine has its name in
-//! `hub`, and `machines` says how each of them went. One that is off, slow or
-//! of an older release is only named there.
+//! `hub`, and `machines` says how each of them went. One that is off or slow is
+//! only named there; if it answered a page before, it is asked again with the
+//! next ones. An older release has a search that only looks at a part of what there is:
+//! what it finds is listed, and it is named as well.
 //!
 //! `next` of such a list has where each machine goes on. A machine only answers
 //! for itself (federation is one hop), so nothing is asked twice.
@@ -41,9 +43,20 @@ pub(super) fn unasked(routes: Option<&Routes>) -> Vec<Value> {
         .collect()
 }
 
-/// Where each machine goes on; this one has no name.
+/// Where each machine goes on; this one has no name. `""` is its beginning. One
+/// that did not answer has a [`MISS`] before that for each time. After the first
+/// page, or [`MISSES`] others, it is [`GONE`], with its state: named with every
+/// page, and not asked again, or who asks for page after page never ends.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Cursors(BTreeMap<String, String>);
+pub(super) struct Cursors {
+    at: BTreeMap<String, String>,
+    /// Whether any of them has more.
+    more: bool,
+}
+
+const MISS: char = '~';
+const MISSES: usize = 3;
+const GONE: char = '!';
 
 impl Cursors {
     /// `None`: from the beginning, everywhere.
@@ -54,14 +67,18 @@ impl Cursors {
             Value::String(text) if text.len() <= 16 * 1024 => text,
             _ => anyhow::bail!("{method}: invalid cursor"),
         };
-        let cursors = serde_json::from_str(text);
-        Ok(Some(Self(cursors.map_err(|_| {
-            anyhow::anyhow!("{method}: invalid cursor")
-        })?)))
+        let at =
+            serde_json::from_str(text).map_err(|_| anyhow::anyhow!("{method}: invalid cursor"))?;
+        Ok(Some(Self { at, more: true }))
+    }
+
+    fn go_on(&mut self, page: &Page, from: String) {
+        self.at.insert(page.hub.clone(), from);
+        self.more = true;
     }
 
     fn text(&self) -> Option<String> {
-        (!self.0.is_empty()).then(|| json!(self.0).to_string())
+        self.more.then(|| json!(self.at).to_string())
     }
 }
 
@@ -72,6 +89,14 @@ struct Page {
     reply: Value,
 }
 
+/// What the machines answered.
+struct Answers {
+    pages: Vec<Page>,
+    machines: Vec<Value>,
+    /// Where those go on that did not answer.
+    next: Cursors,
+}
+
 /// Ask this machine (`home`, with its cursor) and the others.
 async fn ask<F>(
     routes: Option<&Routes>,
@@ -79,13 +104,13 @@ async fn ask<F>(
     params: &Value,
     from: Option<Cursors>,
     home: impl FnOnce(String) -> F,
-) -> Result<(Vec<Page>, Vec<Value>)>
+) -> Result<Answers>
 where
     F: Future<Output = Result<Value>>,
 {
     let on = |hub: &str| match &from {
         None => Some(String::new()),
-        Some(from) => from.0.get(hub).cloned(),
+        Some(from) => from.at.get(hub).cloned(),
     };
     let home = async {
         match on("") {
@@ -96,13 +121,18 @@ where
     let peers = routes.map(Routes::peers).unwrap_or_default();
     let others = join_all(peers.into_iter().filter_map(|peer| {
         let from = on(&peer.name)?;
+        if from.starts_with(GONE) {
+            return None;
+        }
+        let place = from.trim_start_matches(MISS).to_owned();
+        let missed = from.len() - place.len();
         let mut params = params.clone();
-        if !from.is_empty() {
-            params["cursor"] = from.clone().into();
+        if !place.is_empty() {
+            params["cursor"] = place.clone().into();
         }
         Some(async move {
             if !peer.connected {
-                return (peer.name, from, Err(("off", None)));
+                return (peer.name, place, Err((missed, "off", None)));
             }
             let routes = routes.expect("a peer has a route");
             let asked = routes.forward(&peer.name, method, params);
@@ -112,11 +142,12 @@ where
                     let why = error.to_string();
                     // It has no such method.
                     let old = why.contains("no provider for");
-                    Err((if old { "old" } else { "failed" }, Some(why)))
+                    let state = if old { "old" } else { "failed" };
+                    Err((missed, state, Some(why)))
                 }
-                Err(_) => Err(("slow", None)),
+                Err(_) => Err((missed, "slow", None)),
             };
-            (peer.name, from, answer)
+            (peer.name, place, answer)
         })
     }));
     let (home, others) = tokio::join!(home, others);
@@ -128,7 +159,14 @@ where
             reply,
         });
     }
-    let mut machines = Vec::new();
+    let (mut machines, mut next) = (Vec::new(), Cursors::default());
+    let is_first = from.is_none();
+    for (hub, at) in from.iter().flat_map(|from| &from.at) {
+        if let Some(state) = at.strip_prefix(GONE) {
+            machines.push(json!({"hub": hub, "state": state}));
+            next.at.insert(hub.clone(), at.clone());
+        }
+    }
     for (hub, from, answer) in others {
         let mut machine = json!({"hub": hub});
         match answer {
@@ -139,16 +177,28 @@ where
                 }
                 pages.push(Page { hub, from, reply });
             }
-            Err((state, why)) => {
+            Err((missed, state, why)) => {
                 machine["state"] = state.into();
                 if let Some(why) = why {
                     machine["error"] = why.into();
                 }
+                let is_gone = is_first || missed + 1 == MISSES;
+                next.more |= !is_gone;
+                let at = if is_gone {
+                    format!("{GONE}{state}")
+                } else {
+                    format!("{}{from}", MISS.to_string().repeat(missed + 1))
+                };
+                next.at.insert(hub, at);
             }
         }
         machines.push(machine);
     }
-    Ok((pages, machines))
+    Ok(Answers {
+        pages,
+        machines,
+        next,
+    })
 }
 
 /// The objects of `page[list]`, each with its machine's name.
@@ -167,10 +217,34 @@ fn named(page: &mut Page, list: &str) -> Vec<Value> {
     .collect()
 }
 
-/// The best matches of every machine first. Each has as many as was asked for.
+/// Whether somebody said `hit`, or it is what is attached to a session. An older
+/// release also finds what tools were given and answered.
+fn is_said(hit: &Value) -> bool {
+    matches!(
+        hit["kind"].as_str(),
+        Some("user" | "assistant" | "reference")
+    )
+}
+
+/// Leave `limit` matches in the answer of one machine.
+pub(super) fn cut(reply: &mut Value, limit: usize) {
+    let Some(hits) = reply["results"].as_array_mut() else {
+        return;
+    };
+    if hits.len() <= limit {
+        return;
+    }
+    hits.truncate(limit);
+    let next = hits.last().map(|hit| hit["cursor"].clone());
+    reply["truncated"] = true.into();
+    reply["next"] = next.unwrap_or_default();
+}
+
+/// The best matches of every machine first, `limit` of them.
 pub(super) async fn search<F>(
     routes: Option<&Routes>,
     params: Value,
+    limit: usize,
     from: Option<Cursors>,
     home: impl FnOnce(String) -> F,
 ) -> Result<Value>
@@ -178,20 +252,13 @@ where
     F: Future<Output = Result<Value>>,
 {
     let method = workspacer_kernel::methods::SESSIONS_SEARCH;
-    let (mut pages, machines) = ask(routes, method, &params, from, home).await?;
+    let Answers {
+        mut pages,
+        mut machines,
+        mut next,
+    } = ask(routes, method, &params, from, home).await?;
     let words = Words::new(params["query"].as_str().unwrap_or_default());
     let now = chrono::Utc::now();
-    let (mut hits, mut next) = (Vec::new(), Cursors::default());
-    let mut reply = json!({"query": params["query"], "machines": machines});
-    for page in &mut pages {
-        if let Some(more) = page.reply["next"].as_str() {
-            next.0.insert(page.hub.clone(), more.to_owned());
-        }
-        if page.hub.is_empty() && !page.reply["incomplete"].is_null() {
-            reply["incomplete"] = page.reply["incomplete"].take();
-        }
-        hits.extend(named(page, "results"));
-    }
     // What is attached to a session comes first, as on one machine.
     let order = |hit: &Value| {
         if hit["kind"] == "reference" {
@@ -208,23 +275,62 @@ where
             rank(words.quality(&snippet), days)
         })
     };
-    let mut hits: Vec<_> = hits.into_iter().map(|hit| (order(&hit), hit)).collect();
+    let mut hits = Vec::new();
+    for (ix, page) in pages.iter_mut().enumerate() {
+        let found = named(page, "results").into_iter().filter(is_said);
+        hits.extend(found.map(|hit| (order(&hit), ix, hit)));
+    }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
-    reply["results"] = hits.into_iter().map(|(_, hit)| hit).collect();
+    let left = hits.split_off(limit.min(hits.len()));
+    let mut reply = json!({"query": params["query"]});
+    let mut truncated = false;
+    for (ix, page) in pages.iter_mut().enumerate() {
+        // Every release since has it.
+        let is_old = !page.hub.is_empty() && page.reply["machines"].is_null();
+        if page.hub.is_empty() {
+            if !page.reply["incomplete"].is_null() {
+                reply["incomplete"] = page.reply["incomplete"].take();
+            }
+        } else if is_old {
+            let machine = machines.iter_mut().find(|m| m["hub"] == page.hub);
+            machine.expect("it answered")["state"] = "partly".into();
+        }
+        let is_whole = !left.iter().any(|(_, of, _)| *of == ix);
+        truncated |= !is_whole || page.reply["truncated"] == true;
+        if is_whole {
+            if let Some(more) = page.reply["next"].as_str().map(str::to_owned) {
+                next.go_on(page, more);
+            }
+        } else if !is_old {
+            // After the last one shown.
+            let last = hits.iter().rev().find(|(_, of, _)| *of == ix);
+            let from = last.and_then(|(_, _, hit)| hit["cursor"].as_str());
+            next.go_on(page, from.unwrap_or(&page.from).to_owned());
+        }
+    }
+    reply["machines"] = machines.into();
+    let hits = hits.into_iter().map(|(_, _, mut hit)| {
+        if let Some(hit) = hit.as_object_mut() {
+            hit.remove("cursor");
+        }
+        hit
+    });
+    reply["results"] = hits.collect();
     let next = next.text();
-    reply["truncated"] = next.is_some().into();
+    reply["truncated"] = (truncated || next.is_some()).into();
     if let Some(next) = next {
         reply["next"] = next.into();
     }
     Ok(reply)
 }
 
-/// The sessions of every machine, the ones used last first. A machine's rows
-/// that are older than the last one of another with more come with a later page,
-/// so that no page has something newer than the one before.
+/// The sessions of every machine, the ones used last first, `limit` of them. A
+/// machine's rows that are older than the last one of another with more come
+/// with a later page, so that no page has something newer than the one before.
 pub(super) async fn history<F>(
     routes: Option<&Routes>,
     params: Value,
+    limit: usize,
     from: Option<Cursors>,
     home: impl FnOnce(String) -> F,
 ) -> Result<Value>
@@ -232,37 +338,44 @@ where
     F: Future<Output = Result<Value>>,
 {
     let method = workspacer_kernel::methods::SESSIONS_HISTORY;
-    let (mut pages, machines) = ask(routes, method, &params, from, home).await?;
-    let at = |row: &Value| row["updatedAt"].as_i64().unwrap_or(0);
-    let mut lists: Vec<_> = { pages.iter_mut() }
-        .map(|page| named(page, "sessions"))
-        .collect();
-    let more = |page: &Page| page.reply["next"].as_str().map(str::to_owned);
-    let ends = pages
-        .iter()
-        .zip(&lists)
-        .filter(|(page, _)| more(page).is_some());
-    let until = ends.filter_map(|(_, rows)| rows.last().map(at)).max();
-    let until = until.unwrap_or(i64::MIN);
-    let mut next = Cursors::default();
-    for (page, rows) in pages.iter().zip(&mut lists) {
-        let all = rows.len();
-        // In the order the machine has them, which its cursors are places in.
-        let shown = rows.iter().take_while(|row| at(row) >= until).count();
-        rows.truncate(shown);
-        let from = if shown == all {
-            more(page)
+    let Answers {
+        mut pages,
+        machines,
+        mut next,
+    } = ask(routes, method, &params, from, home).await?;
+    // Seconds: within one, a machine has an order of its own, and its cursors
+    // are places in that.
+    let at = |row: &Value| row["updatedAt"].as_i64().unwrap_or(0).div_euclid(1000);
+    let mut rows = Vec::new();
+    let mut until = i64::MIN;
+    let mut counts = Vec::new();
+    for (ix, page) in pages.iter_mut().enumerate() {
+        let of_page = named(page, "sessions");
+        if page.reply["next"].is_string() {
+            until = until.max(of_page.last().map_or(i64::MIN, at));
+        }
+        counts.push(of_page.len());
+        rows.extend(of_page.into_iter().map(|row| (ix, row)));
+    }
+    rows.sort_by_key(|(_, row)| Reverse(at(row)));
+    let shown = rows.iter().take_while(|(_, row)| at(row) >= until);
+    rows.truncate(shown.count().min(limit));
+    for (ix, page) in pages.iter().enumerate() {
+        let of_page = || rows.iter().filter(|(of, _)| *of == ix);
+        let from = if of_page().count() == counts[ix] {
+            page.reply["next"].as_str().map(str::to_owned)
         } else {
-            let last = rows.last().map(|row| {
+            let last = of_page().next_back().map(|(_, row)| {
                 let id = row["sessionId"].as_str().unwrap_or_default();
-                format!("{}:{id}", at(row).div_euclid(1000))
+                format!("{}:{id}", at(row))
             });
             Some(last.unwrap_or_else(|| page.from.clone()))
         };
-        next.0.extend(from.map(|from| (page.hub.clone(), from)));
+        if let Some(from) = from {
+            next.go_on(page, from);
+        }
     }
-    let mut rows: Vec<_> = lists.into_iter().flatten().collect();
-    rows.sort_by_key(|row| Reverse(at(row)));
+    let rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
     let mut reply = json!({"sessions": rows, "machines": machines});
     if let Some(next) = next.text() {
         reply["next"] = next.into();
@@ -287,9 +400,11 @@ mod tests {
     fn a_cursor_names_each_machine_that_has_more() {
         let method = "sessions.search";
         let mut some = Cursors::default();
+        // It was off from the start: that alone is nothing to page to.
+        some.at.insert("barn".into(), "!off".into());
         assert_eq!(some.text(), None);
-        some.0.insert(String::new(), "1.2.30".into());
-        some.0.insert("studio".into(), "9.9.0".into());
+        some.at.insert(String::new(), "1.2.30".into());
+        some.more = true;
         let text = some.text().unwrap();
         assert_eq!(Cursors::parse(method, &json!(text)).unwrap(), Some(some));
         for start in [Value::Null, json!("")] {
