@@ -940,3 +940,26 @@ fn a_chat_another_engine_writes_is_not_written_over() {
     assert_eq!(all(&next, "s").last().unwrap(), "user: resumed");
     assert_eq!(all(&next, "own"), ["user: not in question"]);
 }
+
+/// An engine that was killed right after it had said why an agent is gone.
+#[test]
+fn a_notice_the_chat_ends_in_is_not_said_again() {
+    let path = file();
+    let say = |conv: &ConversationStore, notice: &str| {
+        crate::providers::say(conv, "s", notice.to_owned());
+    };
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("go")]);
+    say(&conv, "cut off");
+    say(&conv, "not sent");
+    conv.close_chats(true, LONG);
+    let conv = engine(&path);
+    open(&conv, "s");
+    say(&conv, "cut off");
+    say(&conv, "not sent");
+    assert_eq!(all(&conv, "s").len(), 3);
+    conv.push("s", vec![user("on")]);
+    say(&conv, "cut off");
+    assert_eq!(all(&conv, "s").len(), 5);
+}

@@ -844,6 +844,17 @@ impl ConversationStore {
         })
     }
 
+    /// Whether `text` is one of the notices that the log ends in.
+    pub fn ends_in_notice(&self, session_id: &str, text: &str) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            let notices = log.items.iter().rev().map_while(|item| match item {
+                ConversationItem::AssistantNotice { text, .. } => Some(text),
+                _ => None,
+            });
+            notices.into_iter().any(|said| said == text)
+        })
+    }
+
     /// Cut a managed session's log just before the user message whose `uuid`
     /// is given — the provider dropped that turn and everything after it
     /// (Codex `thread/revert`). The rebuilt log goes out as a `reset` delta,

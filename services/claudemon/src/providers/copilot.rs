@@ -1990,8 +1990,8 @@ async fn finish_turn(
             if turn.report.result_exit_code.is_none()
                 && turn.agent.as_ref().is_some_and(AgentProcess::is_gone)
             {
-                let cut_off = AgentUpdate::Notice(super::CUT_OFF.into());
-                outcome = vec![cut_off, AgentUpdate::Idle];
+                super::say(conv, session_id, super::CUT_OFF.into());
+                outcome = vec![AgentUpdate::Idle];
             }
             apply_updates(store, conv, session_id, outcome, cur_mode, acc);
             super::save_chat(conv, session_id).await;

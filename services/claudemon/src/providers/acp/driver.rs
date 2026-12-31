@@ -2306,7 +2306,7 @@ async fn drive<P: Preset>(
     if gone {
         d.take_up_queue(true);
         if d.in_flight_prompt {
-            d.apply(vec![AgentUpdate::Notice(crate::providers::CUT_OFF.into())]);
+            crate::providers::say(&d.conv, &session_id, crate::providers::CUT_OFF.into());
         }
     }
     d.leave_unsent();

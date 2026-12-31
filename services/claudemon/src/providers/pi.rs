@@ -1656,15 +1656,7 @@ async fn drive(
 
     drop(stdin);
     if agent.is_gone() && cur_mode != SessionMode::Input {
-        let cut_off = AgentUpdate::Notice(super::CUT_OFF.into());
-        apply_updates(
-            store,
-            conv,
-            session_id,
-            vec![cut_off],
-            &mut cur_mode,
-            &mut acc,
-        );
+        super::say(conv, session_id, super::CUT_OFF.into());
     }
     for text in super::left_in(&mut rx) {
         conv.push(session_id, vec![user_message(&text)]);

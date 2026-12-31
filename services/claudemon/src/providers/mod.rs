@@ -228,8 +228,12 @@ pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
 }
 
-/// Put a notice of the driver's into the chat.
+/// Put a notice of the driver's into the chat, unless it ends in the same: an
+/// engine that was killed right after it had said so left it to the next.
 pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, notice: String) {
+    if conv.ends_in_notice(session_id, &notice) {
+        return;
+    }
     conv.push(
         session_id,
         vec![
