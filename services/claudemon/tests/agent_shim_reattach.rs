@@ -1008,7 +1008,7 @@ fn write_tui_stub(dir: &Path) -> PathBuf {
     std::fs::write(
         &path,
         r#"#!/bin/sh
-printf '\033[?2004hREADY\n'
+printf '\033[?2004h\033]0;stub\007READY\n'
 while IFS= read -r line; do
   printf 'got:%s\n' "$line"
 done

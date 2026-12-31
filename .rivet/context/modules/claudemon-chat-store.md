@@ -121,13 +121,36 @@ OpenCode session (`source_life`), so a resume goes on in it when the server stil
 Pi goes on under `--session-id`. Where the agent's own conversation is gone, the driver
 puts a notice in the chat.
 
+No provider's tool call id is unique in a chat: some models count `call_0` anew every
+turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
+turn becomes `call_0#2` (`TranslateState::calls`).
+
+A message that waits behind a running turn is not in the chat until it is sent. ACP and
+Antigravity write theirs into the sidecar (`Sidecar::record_queue`) with the number of
+messages sent by then, so the next engine sends each once. If the agent ends first they
+are shown as the user's messages, with a notice that it never got them.
+
 Copilot's `history.jsonl` holds what a revive needs besides the chat (messages not sent
-yet, the turn in flight, usage). An engine from before saved chats also writes what was said
+yet, the turn in flight, usage). A turn is written before its process starts
+(`"r": false`) and again once it runs, so an engine that finds neither process nor shim
+knows whether to run it again or to say in the chat that it was lost.
+
+An engine from before saved chats also writes what was said
 there. That is put in the chat once: all of it for a session without a chat, and for one that
 ran under such an engine for a while the turns that began after the chat's end
 (`turns_the_chat_lacks`). A turn this engine began and the older one finished is not
 completed. The other providers' chats have no such copy: what was said while an older engine
 ran stays missing, unless the agent still runs and its journal has it.
+
+### An agent that died with its engine
+
+After a power cut the journal in the dead shim's folder is the only place that has what
+the agent said last. `reattach_shims` lets the driver replay it from the saved counts on,
+as if the agent ran, against a scratch `SessionStore`; the session itself stays over.
+`AgentProcess::Gone` stands for the process, and its `shutdown` removes the folder, after
+the chat is on disk. Only for providers that speak in the journal
+(`providers::speaks_in_journal`); the others keep the conversation themselves. A shim that
+stopped its agent for want of an engine (30 minutes) leaves no folder, so that is lost.
 
 ## Claude: the wire, the transcript and the import
 

@@ -37,7 +37,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(test)]
 use tokio::process::ChildStdin;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use super::updates::{now_rfc3339, rfc3339_of_ms};
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
@@ -572,22 +572,20 @@ fn pi_session_dir(cwd: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Find the session JSONL Pi writes for our pinned id: `<ts>_<session_id>.jsonl`
-/// in the project's session dir. Polls until it appears (Pi creates it lazily on
-/// the first persisted entry) or the session ends; ~3 min backstop like the
-/// codex rollout discovery.
+/// in the project's session dir. Polls until it appears or the session ends: Pi
+/// creates it when the user first says something, whenever that is.
 async fn discover_session_file(
     store: &SessionStore,
     session_id: &str,
     cwd: &str,
 ) -> Option<std::path::PathBuf> {
-    for _ in 0..720 {
+    loop {
         store.get(session_id)?;
         if let Some(path) = session_file(session_id, cwd) {
             return Some(path);
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    None
 }
 
 /// The file in which Pi keeps the conversation of `session_id`, once anything
@@ -798,7 +796,9 @@ async fn tail_session_file(
     let mut acc = UsageAcc::new();
     acc.additive();
     let mut offset: u64 = 0;
-    let mut leftover = String::new();
+    // The beginning of a line whose end is not written yet, which may stop
+    // inside a character.
+    let mut line = Vec::new();
     // What the file already holds is the past.
     let mut history = Some(store.reading_back(session_id));
     loop {
@@ -813,29 +813,14 @@ async fn tail_session_file(
         if len > offset {
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             let mut reader = BufReader::new(file);
-            let mut line = String::new();
             loop {
-                line.clear();
-                let n = reader.read_line(&mut line).await?;
-                if n == 0 {
-                    break;
-                }
+                let n = reader.read_until(b'\n', &mut line).await?;
                 offset += n as u64;
-                if !line.ends_with('\n') {
-                    // Retain the partial in `leftover`; `offset` already counts
-                    // its bytes, so the next poll seeks *past* it and reads only
-                    // the completing suffix. (Rewinding `offset` here would make
-                    // the next poll re-read the partial and concatenate it onto
-                    // itself — corrupt JSON that fails to parse and is dropped.)
-                    leftover = std::mem::take(&mut line);
+                if line.last() != Some(&b'\n') {
                     break;
                 }
-                let full = if leftover.is_empty() {
-                    line.clone()
-                } else {
-                    format!("{}{}", std::mem::take(&mut leftover), line)
-                };
-                let value = serde_json::from_str::<Value>(full.trim()).unwrap_or_default();
+                let value = serde_json::from_slice::<Value>(&line).unwrap_or_default();
+                line.clear();
                 if let Some(past) = history.as_ref().filter(|_| value.is_object()) {
                     past.entry(&value);
                 }
@@ -897,6 +882,30 @@ fn tui_argv(
     argv
 }
 
+/// How Pi begins the title it gives its terminal, once its startup is over.
+const TITLE: &[u8] = b"\x1b]0;";
+
+/// How long a Pi that sets no title is given to start.
+const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait until the TUI whose `output` this is takes what is typed: while it
+/// starts it shows its editor, but a message submitted there stays in it.
+async fn started(mut output: broadcast::Receiver<Vec<u8>>) {
+    let mut shown = Vec::new();
+    loop {
+        match output.recv().await {
+            Ok(chunk) => shown.extend(chunk),
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+        if shown.windows(TITLE.len()).any(|at| at == TITLE) {
+            return;
+        }
+        // A title may come in two chunks.
+        shown.drain(..shown.len().saturating_sub(TITLE.len()));
+    }
+}
+
 /// Hybrid driver: native Pi TUI in a PTY (Term view) pinned to our session id,
 /// GUI driven by tailing the session JSONL it writes. GUI prompts are pasted
 /// into the TUI (bracketed paste, like the codex rollout fallback); the file
@@ -919,6 +928,7 @@ async fn run_tui_session(
     // When it was started, as far as is known.
     launched_at: Option<i64>,
 ) -> anyhow::Result<()> {
+    let output = store.subscribe_bytes(session_id);
     let tui = match reattached {
         Some((tui, replay)) => {
             super::wire_attach_pty(store, session_id, tui.clone(), None, replay)
@@ -997,18 +1007,35 @@ async fn run_tui_session(
     let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
     store.register_managed_decision(session_id, dtx);
     let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
+    // One that an earlier engine left, and whose title is long off the end of
+    // its output, is up.
+    let now = crate::session::prompt_cache::now_ms();
+    let age = launched_at.map_or(START_LIMIT, |at| {
+        std::time::Duration::from_millis(u64::try_from(now - at).unwrap_or(0))
+    });
+    let ready = async {
+        if let Some(output) = output {
+            let _ = tokio::time::timeout(START_LIMIT.saturating_sub(age), started(output)).await;
+        }
+    };
+    tokio::pin!(ready);
+    let mut is_ready = false;
+    let mut waiting: Vec<String> = Vec::new();
 
     loop {
+        // Bracketed paste + Enter so the TUI submits each as one message.
+        let typed = if is_ready { waiting.len() } else { 0 };
+        for text in waiting.drain(..typed) {
+            let body = text.trim_end_matches(['\r', '\n']);
+            let mut bytes = b"\x1b[200~".to_vec();
+            bytes.extend_from_slice(body.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~\r");
+            let _ = crate::wrapper::pty::write_bytes(&tui, &bytes).await;
+        }
         tokio::select! {
+            () = &mut ready, if !is_ready => is_ready = true,
             msg = rx.recv() => match msg {
-                Some(text) => {
-                    // Bracketed paste + Enter so the TUI submits it as one message.
-                    let body = text.trim_end_matches(['\r', '\n']);
-                    let mut bytes = b"\x1b[200~".to_vec();
-                    bytes.extend_from_slice(body.as_bytes());
-                    bytes.extend_from_slice(b"\x1b[201~\r");
-                    let _ = crate::wrapper::pty::write_bytes(&tui, &bytes).await;
-                }
+                Some(text) => waiting.push(text),
                 None => break, // managed input dropped → terminated
             },
             decision = drx.recv() => match decision {
@@ -1394,6 +1421,19 @@ async fn drive(
     }
 
     drop(stdin);
+    if agent.is_gone() && cur_mode != SessionMode::Input {
+        let cut_off = AgentUpdate::Notice(super::CUT_OFF.into());
+        apply_updates(
+            store,
+            conv,
+            session_id,
+            vec![cut_off],
+            &mut cur_mode,
+            &mut acc,
+        );
+    }
+    // Before its journal goes.
+    super::save_chat(conv, session_id).await;
     let _ = agent.shutdown(RPC_EXIT_GRACE).await;
     Ok(())
 }
@@ -1777,6 +1817,64 @@ mod tests {
             )),
             "assistant entry lost — mid-write partial was duplicated and failed to parse; items = {items:?}"
         );
+    }
+
+    /// The writer's page ends inside a character.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_cut_inside_a_character_is_read_once_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let said = |text: &str| {
+            let message = serde_json::json!({ "type": "message", "message": {
+                "role": "assistant", "stopReason": "stop",
+                "content": [{ "type": "text", "text": text }],
+            } });
+            format!("{message}\n").into_bytes()
+        };
+        let mut whole = said("in \u{65e5}\u{672c}. ");
+        let cut = whole.iter().position(|byte| !byte.is_ascii()).unwrap() + 1;
+        whole.extend(said("And on."));
+        std::fs::write(&path, &whole[..cut]).unwrap();
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("pi-cut", "/tmp", "pi");
+        let (going, over) = tokio::sync::watch::channel(false);
+        let tail = tail_session_file(&store, &conv, "pi-cut", &path, None, over);
+        let write = async {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            std::fs::write(&path, &whole).unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            going.send(true).unwrap();
+        };
+        let (tailed, ()) = tokio::join!(tail, write);
+        tailed.unwrap();
+        let chat = serde_json::to_string(&conv.snapshot("pi-cut").unwrap().1).unwrap();
+        assert!(chat.contains("in \u{65e5}\u{672c}. And on."), "{chat}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tui_is_ready_at_its_title_and_not_before() {
+        let (output, _keep) = broadcast::channel(8);
+        let ready = started(output.subscribe());
+        tokio::pin!(ready);
+        let wait = std::time::Duration::from_secs(1);
+        for early in [&b"\x1b[?2004h an editor"[..], b"\x1b]11;?\x07\x1b", b"]"] {
+            output.send(early.to_vec()).unwrap();
+            assert!(tokio::time::timeout(wait, &mut ready).await.is_err());
+        }
+        output.send(b"0;pi - project\x07".to_vec()).unwrap();
+        tokio::time::timeout(wait, ready).await.unwrap();
+    }
+
+    /// Pi makes the file with the first message, however late that comes.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_file_is_waited_for_as_long_as_it_takes() {
+        let store = SessionStore::new();
+        store.register_managed("pi-late", "/tmp", "pi");
+        let find = discover_session_file(&store, "pi-late", "/nowhere/at/all");
+        tokio::pin!(find);
+        let hour = std::time::Duration::from_secs(3600);
+        assert!(tokio::time::timeout(hour, &mut find).await.is_err());
     }
 
     fn save_chats(conv: &ConversationStore, dir: &std::path::Path) {

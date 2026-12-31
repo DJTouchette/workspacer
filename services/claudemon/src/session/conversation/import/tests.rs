@@ -305,24 +305,27 @@ fn a_chat_heard_live_is_not_read_again() {
 
 #[test]
 fn a_reply_cut_short_by_the_engine_is_completed_from_the_transcript() {
-    let conv = chat();
-    open(&conv, "s");
-    let life = conv.from_source("s", "life");
-    life.begin(Step::Said);
-    life.push(
-        "s",
-        vec![ConversationItem::AssistantText {
-            text: "fir".into(),
-            message_id: Some("msg_a1".into()),
-            timestamp: None,
-        }],
-    );
-    life.end();
-    conv.end_saved("s");
-    let mut transcript = Transcript::new();
-    transcript.replies("a1", "first, and the rest");
-    transcript.import(&conv, "s");
-    assert_eq!(said(&conv, "s"), ["first, and the rest"]);
+    // In a word, after one, and between two paragraphs.
+    for heard in ["fir", "first, ", "first,", "first, and\n", "first, and\n\n"] {
+        let conv = chat();
+        open(&conv, "s");
+        let life = conv.from_source("s", "life");
+        life.begin(Step::Said);
+        life.push(
+            "s",
+            vec![ConversationItem::AssistantText {
+                text: heard.into(),
+                message_id: Some("msg_a1".into()),
+                timestamp: None,
+            }],
+        );
+        life.end();
+        conv.end_saved("s");
+        let mut transcript = Transcript::new();
+        transcript.replies("a1", "first, and\n\nthe rest");
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), ["first, and\n\nthe rest"], "{heard:?}");
+    }
 }
 
 #[test]

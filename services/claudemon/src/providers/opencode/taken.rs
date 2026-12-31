@@ -4,8 +4,8 @@
 //! them again whenever they change, and hands over the whole list when asked.
 //! So nothing is counted here: a part is new when the chat has nothing under
 //! its id, and of a text it is what goes beyond what the chat holds. The chat
-//! carries those ids (a text's is its part's, a tool's its call's), so the
-//! next engine learns from it where this one was.
+//! carries those ids (a text's and a tool's are their part's), so the next
+//! engine learns from it where this one was.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -240,7 +240,7 @@ impl Taken {
             updates.retain(|u| !matches!(u, AgentUpdate::ToolUse { .. } | AgentUpdate::Plan(_)));
             return updates;
         }
-        let Some(call) = part["callID"].as_str().or_else(|| part["id"].as_str()) else {
+        let Some(call) = part["id"].as_str() else {
             return updates;
         };
         let is_plan = updates.iter().any(|u| matches!(u, AgentUpdate::Plan(_)));
@@ -350,10 +350,7 @@ impl Taken {
             .is_some_and(|id| self.users.contains(id))
             || part["id"]
                 .as_str()
-                .is_some_and(|id| self.texts.contains_key(id))
-            || part["callID"]
-                .as_str()
-                .is_some_and(|id| self.tools.contains_key(id))
+                .is_some_and(|id| self.texts.contains_key(id) || self.tools.contains_key(id))
     }
 
     fn leave_out_known_plan(&mut self, updates: &mut Vec<AgentUpdate>) {

@@ -127,6 +127,9 @@ The actual registered store channels determine control availability:
 - Codex, OpenCode, Copilot and Pi RPC use their supported model/interrupt paths;
   yes/no decision channels are not equivalent to Claude’s structured question
   protocol.
+- What is typed into a Pi terminal while Pi starts stays in its editor, unsent, though
+  the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
+  takes messages, so the driver holds the first ones until then (60 s at most).
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal

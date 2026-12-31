@@ -144,8 +144,8 @@ impl FilePlace {
 pub(super) struct Held {
     /// The ids of its items ([`source_of`]), as [`record_id`]s.
     pub(super) known: HashSet<u64>,
-    /// What its last messages say, by the same ids, without white space. One
-    /// of them may have been cut short, by the agent's end.
+    /// What its last messages say, by the same ids, as [`hear_words`] keeps it.
+    /// One of them may have been cut short, by the agent's end.
     pub(super) last_words: HashMap<u64, String>,
     /// Messages sent into a running turn (their text's id, and how often): a
     /// CLI may have written them under a uuid of its own.
@@ -169,10 +169,7 @@ impl Held {
                 continue;
             };
             if let Some(text) = words_of(item) {
-                self.last_words
-                    .entry(id)
-                    .or_default()
-                    .extend(text.chars().filter(|c| !c.is_whitespace()));
+                hear_words(self.last_words.entry(id).or_default(), text);
             }
         }
     }
@@ -197,11 +194,18 @@ fn words_of(item: &ConversationItem) -> Option<&str> {
     }
 }
 
-/// `whole` without what `held` (its text without white space) has of it
-/// already, from the white space on that follows it; `held` is left with what it says beyond `whole`. `None` where they
-/// do not say the same: the chat's words stand.
+/// Add `text` to `held`, which has no white space but at its end.
+fn hear_words(held: &mut String, text: &str) {
+    held.truncate(held.trim_end().len());
+    held.extend(text.chars().filter(|c| !c.is_whitespace()));
+    held.push_str(&text[text.trim_end().len()..]);
+}
+
+/// `whole` without what `held` (see [`hear_words`]) has of it already; `held`
+/// is left with what it says beyond `whole`. `None` where they do not say the
+/// same: the chat's words stand.
 pub(super) fn rest_of(held: &mut String, whole: &str) -> Option<String> {
-    let mut had = held.chars();
+    let mut had = held.trim_end().chars();
     let mut after = 0;
     for (at, c) in whole.char_indices() {
         if c.is_whitespace() {
@@ -211,12 +215,20 @@ pub(super) fn rest_of(held: &mut String, whole: &str) -> Option<String> {
             Some(h) if h == c => after = at + c.len_utf8(),
             Some(_) => return None,
             None => {
+                let mut rest = &whole[after..];
+                if after > 0 {
+                    for c in held[held.trim_end().len()..].chars() {
+                        rest = rest.strip_prefix(c).unwrap_or(rest);
+                    }
+                }
+                let rest = rest.to_owned();
                 held.clear();
-                return Some(whole[after..].to_owned());
+                return Some(rest);
             }
         }
     }
-    *held = had.as_str().to_owned();
+    let left = held.trim_end().len() - had.as_str().len();
+    held.drain(..left);
     Some(String::new())
 }
 
@@ -268,11 +280,10 @@ impl ConversationStore {
             } if !text && item_id.split(':').next() == Some(id) => Some(said),
             _ => None,
         });
-        let chars = of_it
-            .flat_map(|said| said.chars())
-            .filter(|c| !c.is_whitespace());
-        let mut held: String = chars.skip(done).collect();
-        let begun = !held.is_empty();
+        let mut held = String::new();
+        of_it.for_each(|said| hear_words(&mut held, said));
+        let mut held: String = held.chars().skip(done).collect();
+        let begun = !held.trim().is_empty();
         (rest_of(&mut held, whole).unwrap_or_default(), begun)
     }
 }

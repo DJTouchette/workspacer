@@ -159,6 +159,38 @@ pub fn reattach_session(
     }
 }
 
+/// Whether the words of such an agent are nowhere but in its shim's journal,
+/// so that they are read there even when both died ([`Found::dead`]).
+///
+/// [`Found::dead`]: crate::agent_shim::Found::dead
+pub fn speaks_in_journal(provider: &str, transport: &str) -> bool {
+    matches!(
+        (provider, transport),
+        ("acp" | "antigravity", "acp") | ("pi", "rpc") | ("copilot", "turn")
+    )
+}
+
+/// What the chat of an agent that died with its shim says after the last of
+/// what it said.
+pub(crate) const CUT_OFF: &str = "The agent was cut off here: it stopped together with Workspacer.";
+
+/// What a session says when its running agent cannot be picked up. (Why is in
+/// the log.)
+pub(crate) const OUT_OF_REACH: &str =
+    "the agent was left running by the previous engine, but could not be reached; start the session again";
+
+/// Wait until the chat is on disk: the only other copy of what was just taken
+/// in is about to go.
+pub(crate) async fn save_chat(conv: &crate::session::ConversationStore, session_id: &str) {
+    if conv.is_saved(session_id) {
+        let conv = conv.clone();
+        let _ = tokio::task::spawn_blocking(move || conv.flush_chats(CHAT_LIMIT)).await;
+    }
+}
+
+/// How long that waits for a disk that does not write.
+const CHAT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Whether a shim runs a companion of a session's main agent process (the
 /// TUI attached to Codex's app-server), reattached with that process.
 pub fn is_companion_shim(provider: &str, transport: &str) -> bool {

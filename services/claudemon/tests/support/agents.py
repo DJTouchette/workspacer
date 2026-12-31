@@ -183,6 +183,10 @@ def pi_terminal():
     if not os.path.exists(path):
         with open(path, 'w') as file:
             file.write(json.dumps({'type': 'session', 'version': 3, 'id': session, 'timestamp': now(), 'cwd': os.getcwd()}) + '\n')
+    # What is submitted while it starts is not taken.
+    time.sleep(0.3)
+    termios.tcflush(0, termios.TCIFLUSH)
+    os.write(1, b'\x1b]0;stand-in\x07')
     typed(inbox)
 
 
@@ -412,7 +416,8 @@ def opencode():
             session, turn = inbox.get()
             request = {'command': 'ls'}
             of = reply(session, turn, 'a')
-            tool = dict(type='tool', tool='bash', callID='call_%d' % turn)
+            # Some models count their calls anew every turn.
+            tool = dict(type='tool', tool='bash', callID='call_0')
             id, start = new_id('prt'), ms()
             part(session, of, id, **tool, state={'status': 'pending', 'input': {}, 'raw': ''})
             part(session, of, id, **tool, state={'status': 'running', 'input': request, 'time': {'start': start}})

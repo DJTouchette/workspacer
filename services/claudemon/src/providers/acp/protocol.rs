@@ -8,7 +8,7 @@
 //! extensions (`configOptions`, `usage_update`, `session_info_update`) are
 //! understood here too, because a generic agent may send the same shapes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -154,8 +154,27 @@ pub struct TranslateState {
     pub reported_cost_usd: f64,
     pub(crate) thought_seq: u64,
     pub(crate) active_thought_id: Option<String>,
-    pub(crate) emitted_tool_uses: HashSet<String>,
-    pub(crate) emitted_tool_results: HashSet<String>,
+    pub(crate) turn: u64,
+    pub(crate) calls: HashMap<String, Call>,
+}
+
+/// The latest tool call under one of the agent's `toolCallId`s. Some agents
+/// use an id again in a later turn.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Call {
+    turn: u64,
+    /// How many calls had this id.
+    uses: u32,
+    done: bool,
+}
+
+/// What the chat calls the `uses`th call under `id`.
+fn chat_call_id(id: &str, uses: u32) -> String {
+    if uses <= 1 {
+        id.to_owned()
+    } else {
+        format!("{id}#{uses}")
+    }
 }
 
 impl TranslateState {
@@ -182,6 +201,22 @@ impl TranslateState {
 
     pub fn close_thought_block(&mut self) {
         self.active_thought_id = None;
+    }
+
+    /// The agent was sent a message.
+    pub fn begin_turn(&mut self) {
+        self.close_thought_block();
+        self.turn += 1;
+    }
+
+    /// The id the chat knows the call by that a permission request names. The
+    /// request may come before the call itself.
+    pub fn call_asking(&self, id: &str) -> String {
+        match self.calls.get(id) {
+            Some(call) if call.done && call.turn < self.turn => chat_call_id(id, call.uses + 1),
+            Some(call) => chat_call_id(id, call.uses),
+            None => id.to_owned(),
+        }
     }
 }
 
@@ -316,6 +351,7 @@ pub fn translate_update(
             // Live user prompts are recorded immediately when sent;
             // `user_message_chunk` only arrives during `session/load` replay.
             if replaying {
+                state.begin_turn();
                 let text = update
                     .get("content")
                     .map(extract_content_text)
@@ -336,7 +372,23 @@ pub fn translate_update(
                 if !replaying {
                     out.push(AgentUpdate::Busy);
                 }
-                if state.emitted_tool_uses.insert(id.clone()) {
+                let status = update.get("status").and_then(Value::as_str).unwrap_or("");
+                let turn = state.turn;
+                let call = state.calls.entry(id.clone()).or_default();
+                let starts = kind == "tool_call"
+                    || (call.done && matches!(status, "pending" | "in_progress"));
+                let is_new = call.uses == 0 || (starts && call.turn < turn);
+                if is_new {
+                    *call = Call {
+                        turn,
+                        uses: call.uses + 1,
+                        done: false,
+                    };
+                }
+                let id = chat_call_id(&id, call.uses);
+                let ends = matches!(status, "completed" | "failed") && !call.done;
+                call.done |= ends;
+                if is_new {
                     let name = update
                         .get("name")
                         .and_then(Value::as_str)
@@ -353,10 +405,7 @@ pub fn translate_update(
                         input: extract_tool_input(update),
                     });
                 }
-                let status = update.get("status").and_then(Value::as_str).unwrap_or("");
-                if matches!(status, "completed" | "failed")
-                    && state.emitted_tool_results.insert(id.clone())
-                {
+                if ends {
                     out.push(AgentUpdate::ToolResult {
                         tool_use_id: id,
                         content: extract_tool_output(update),
@@ -1245,6 +1294,52 @@ mod tests {
             initial: initial.map(str::to_owned),
             current: initial.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_tool_call_id_used_again_in_a_later_turn_is_a_new_call() {
+        let mut st = TranslateState::default();
+        let say = |st: &mut TranslateState, kind: &str, status: &str| {
+            let update = json!({ "sessionUpdate": kind, "toolCallId": "call_0", "status": status });
+            let (updates, _) = translate_update(&update, st, false);
+            let ids = updates.into_iter().filter_map(|update| match update {
+                AgentUpdate::ToolUse { id, .. } => Some(format!("use {id}")),
+                AgentUpdate::ToolResult { tool_use_id, .. } => {
+                    Some(format!("result {tool_use_id}"))
+                }
+                _ => None,
+            });
+            ids.collect::<Vec<_>>()
+        };
+        st.begin_turn();
+        assert_eq!(st.call_asking("call_0"), "call_0");
+        assert_eq!(say(&mut st, "tool_call", "pending"), ["use call_0"]);
+        // The same call, announced again.
+        assert!(say(&mut st, "tool_call", "in_progress").is_empty());
+        // It runs on into the next turn.
+        st.begin_turn();
+        assert!(say(&mut st, "tool_call_update", "in_progress").is_empty());
+        assert_eq!(st.call_asking("call_0"), "call_0");
+        assert_eq!(
+            say(&mut st, "tool_call_update", "completed"),
+            ["result call_0"]
+        );
+        st.begin_turn();
+        // A late word on the one that is done.
+        assert!(say(&mut st, "tool_call_update", "completed").is_empty());
+        assert_eq!(st.call_asking("call_0"), "call_0#2");
+        assert_eq!(say(&mut st, "tool_call", "pending"), ["use call_0#2"]);
+        assert_eq!(st.call_asking("call_0"), "call_0#2");
+        assert_eq!(
+            say(&mut st, "tool_call_update", "failed"),
+            ["result call_0#2"]
+        );
+        // An agent that never announces its calls.
+        st.begin_turn();
+        assert_eq!(
+            say(&mut st, "tool_call_update", "pending"),
+            ["use call_0#3"]
+        );
     }
 
     #[test]

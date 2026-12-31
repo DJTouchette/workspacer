@@ -33,7 +33,7 @@ fn tool(message: &str, id: &str, state: Value) -> Value {
     part(
         message,
         id,
-        json!({ "type": "tool", "tool": "bash", "callID": format!("call_{id}"), "state": state }),
+        json!({ "type": "tool", "tool": "bash", "callID": "call_0", "state": state }),
     )
 }
 
@@ -99,6 +99,12 @@ fn talk() -> Vec<Value> {
         text("msg_5", "prt_9", ""),
         delta("msg_5", "prt_9", "Fine"),
         text("msg_5", "prt_9", "Fine"),
+        // The model names its first call of each turn alike.
+        tool(
+            "msg_5",
+            "prt_a",
+            json!({ "status": "completed", "input": input, "output": "c" }),
+        ),
     ]
 }
 
@@ -207,6 +213,8 @@ fn a_talk_shows_each_thing_once() {
             "agent: Two files.",
             "user: typed in the terminal",
             "agent: Fine",
+            r#"tool: {"command":"ls"}"#,
+            "result: c",
         ]
     );
 }
