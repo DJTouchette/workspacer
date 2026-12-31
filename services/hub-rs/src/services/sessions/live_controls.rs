@@ -1785,6 +1785,8 @@ mod history_tests {
         };
         let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir()?;
+        // Nothing here is of an agent whose chat is saved, but the last one.
+        std::fs::write(dir.path().join("chats.db"), "damaged")?;
         let mut engine = EmbeddedDaemon::start_with_options(
             ServeConfig {
                 host: "127.0.0.1".into(),
@@ -2133,6 +2135,16 @@ mod history_tests {
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("no session"), "{unknown}");
+        rusqlite::Connection::open(dir.path().join("state.db"))?.execute(
+            "INSERT INTO sessions (id, name, project, cwd, worktree_path, state, created_at,
+                                   last_event_at, ended_at, provider)
+             VALUES ('saved', 'w', 'w', '/w', '/w', 'working', 1, 2, 2, 'opencode')",
+            [],
+        )?;
+        let left = forget(&controls, "saved").await.unwrap_err();
+        assert!(left.contains("the text of its chat is still"), "{left}");
+        assert!(!listed(&controls, "saved").await);
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
         assert!(
             controls
                 .forget(parse(json!({"sessionId":"../x"}))?)

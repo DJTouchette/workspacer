@@ -230,7 +230,9 @@ seen, including hidden (archived) ones, which are labelled as such.
   read from their files.
 - **Saved chats.** The chats of every other provider are saved as they happen in
   `chats.db`, beside claudemon's `state.db`, and read from there once the session
-  has stopped. They too go only with a delete from History.
+  has stopped. They too go only with a delete from History. When that file cannot
+  be opened, the session goes, the delete says that the text of its chat is left,
+  and claudemon removes that at the first start that can.
 - **Delete from History**: `sessions.forget {sessionId}` first counts once more
   what the session used (the analytics pass may be a minute behind; when that
   fails, nothing is deleted), notes the delete in `session-deletes.json`, and
