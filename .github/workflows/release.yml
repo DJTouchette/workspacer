@@ -39,6 +39,7 @@ on:
       - 'crates/workspacer-shim/Cargo.toml'
       - 'crates/workspacer-shim/.cargo/**'
       - 'packaging/**'
+      - 'scripts/build-input.py'
       - 'scripts/smoke-server-bundle.py'
       - 'scripts/test-aur-package.sh'
       - 'scripts/test-hub-service.sh'
@@ -73,12 +74,14 @@ env:
   # What ships gets the smallest binary. A pull request only checks that the
   # packages build and start, and 16 units compile in 60% of the time.
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-  # Windows only: our own large crates in 4 units, one per core: hub, engine and
-  # app in the app and its probe, the hub in the standalone backend. As one unit each, the hub compiles on a single core for ten minutes
-  # with everything else waiting for it. Measured: the app builds in about 25%
-  # less time, no slower in native-harness's benchmarks, 6% larger (about 1 MB
-  # compressed). Thin LTO off as well builds faster still, but ran up to 29% slower.
-  WINDOWS_OWN_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '4' }}
+  # Windows and macOS: our own large crates in 4 units: hub, engine and app in
+  # the app (and Windows' probe), the hub in the standalone server. As one unit
+  # each, the hub compiles on a single core for ten minutes with everything else
+  # waiting for it, and a Mac's 7 GB runs out while it does. Measured: the app
+  # builds in 25% (Windows) to 45% (Mac) less time, no slower in
+  # native-harness's benchmarks, 6 to 11% larger. Thin LTO off as well builds
+  # faster still, but ran up to 29% slower.
+  OWN_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '4' }}
 
 jobs:
   # Decides whether this run is a nightly (schedule, or dispatch with the
@@ -175,8 +178,9 @@ jobs:
           echo "signing=$signing" >> "$GITHUB_OUTPUT"
 
   # Shared Rust backend per OS: the headless-server and claudemon-only bundles,
-  # and (Windows) the backend the native installer embeds. The native client
-  # builds in its own jobs below. Windows has a job of its own, with these same
+  # and what the native packages take from them: the Windows installer's backend,
+  # and all but the app in the Apple silicon .dmg. The native client builds in
+  # its own jobs below. Windows has a job of its own, with these same
   # steps, so that its installer does not wait for the Mac.
   build:
     needs: gate
@@ -224,8 +228,8 @@ jobs:
         run: echo "CARGO_HOME=$RUNNER_TEMP\\cargo" >> "$GITHUB_ENV"
 
       # The hub spends much of its build on one core, so the rest build beside it.
-      - name: Build Rust backends (Windows)
-        if: runner.os == 'Windows'
+      - name: Build Rust backends (Windows, macOS)
+        if: runner.os != 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -237,7 +241,7 @@ jobs:
           others=$!
           hub_status=0 others_status=0
           cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust \
-            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" || hub_status=$?
+            --config "profile.release.package.workspacer-hub.codegen-units=$OWN_CODEGEN_UNITS" || hub_status=$?
           wait "$others" || others_status=$?
           cat "$RUNNER_TEMP/other-builds.log"
           if [ "$hub_status" != 0 ] || [ "$others_status" != 0 ]; then
@@ -246,7 +250,7 @@ jobs:
           fi
 
       - name: Build Rust backends
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -375,6 +379,27 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # The Apple silicon .dmg carries the server bundle's programs: the same
+      # source and settings, already built here.
+      - name: Pack the programs for the .dmg
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 scripts/build-input.py pack "$RUNNER_TEMP/macos-tools" \
+            --kind macos-tools --platform darwin-arm64 --version "$(tr -d '[:space:]' < VERSION)" \
+            services/hub-rs/target/release/workspacer-rust \
+            crates/workspacer-shim/target/release/wks-shim \
+            apps/tui/target/release/wks-tui
+
+      - name: Upload the programs for the .dmg
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tools-arm64
+          path: ${{ runner.temp }}/macos-tools/
+          if-no-files-found: error
+          retention-days: 3
+
       # Standalone claudemon-only bundle, for people building their own client
       # against the session API documented on landing/build-client.html — they
       # don't need workspacer/hub/brain at all, just the daemon. Same binary
@@ -447,10 +472,10 @@ jobs:
             echo 'CHANGELOG_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      # Windows and Linux finish at about the same time, and two first calls can
-      # each create a draft. Let another leg go first; give up after 3 minutes.
+      # The legs can finish at about the same time, and two first calls can each
+      # create a draft. Linux goes first; the others give up after 3 minutes.
       - name: Wait for the draft release
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        if: runner.os != 'Linux' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -513,9 +538,9 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release --bin wks-native \
-            --config "profile.release.package.wks-native.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
-            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
-            --config "profile.release.package.claudemon.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS"
+            --config "profile.release.package.wks-native.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.workspacer-hub.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.claudemon.codegen-units=$OWN_CODEGEN_UNITS"
       - name: Capture native binaries and compiler-runner CRT provenance
         shell: pwsh
         run: |
@@ -582,9 +607,9 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release --no-default-features --features rust-hub --bin native-harness \
-            --config "profile.release.package.wks-native.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
-            --config "profile.release.package.workspacer-hub.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS" \
-            --config "profile.release.package.claudemon.codegen-units=$WINDOWS_OWN_CODEGEN_UNITS"
+            --config "profile.release.package.wks-native.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.workspacer-hub.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.claudemon.codegen-units=$OWN_CODEGEN_UNITS"
       - name: Capture the programs and their provenance
         shell: pwsh
         run: |
@@ -797,33 +822,25 @@ jobs:
             apps/native/target/package/Workspacer-Setup-*-x64.exe.sha256
           if-no-files-found: error
 
-  # Native macOS: Workspacer.app in a .dmg, one per architecture.
-  # Ad-hoc signed and not notarized, unless the gate chose Developer ID
-  # (stable tag + Apple secrets): then the shim, app and .dmg are signed with
-  # the hardened runtime, notarized and stapled by package-macos.sh. The
-  # binary embeds the Rust hub and claudemon, so there is no separate backend
-  # input to carry over. The Apple Silicon leg keeps the job's original check
-  # name.
-  native-macos:
+  # The macOS app, one machine per architecture. The Intel one is built on
+  # Apple silicon too, in about half the time; GitHub is retiring its Intel Macs.
+  native-macos-build:
     needs: gate
     if: needs.gate.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: native-macos
-            runner: macos-15
-            arch: arm64
-          - name: native-macos-x64
-            runner: macos-15
-            arch: x64
+          - arch: arm64
+            target: aarch64-apple-darwin
+            release: release
+          - arch: x64
             target: x86_64-apple-darwin
-    name: ${{ matrix.name }}
-    # The Intel package is built on Apple silicon too, in about half the time;
-    # GitHub is retiring its Intel Macs. The smoke below runs it with Rosetta.
-    runs-on: ${{ matrix.runner }}
+            release: x86_64-apple-darwin/release
+    name: native-macos-build (${{ matrix.arch }})
+    runs-on: macos-15
     permissions:
-      contents: write # Attach to the stable-tag draft.
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -831,6 +848,146 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Build native macOS application
+        working-directory: apps/native
+        shell: bash
+        run: |
+          target=()
+          if [ "${{ matrix.arch }}" = x64 ]; then target=(--target ${{ matrix.target }}); fi
+          cargo build --locked --release ${target[@]+"${target[@]}"} --bin wks-native \
+            --config "profile.release.package.wks-native.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.workspacer-hub.codegen-units=$OWN_CODEGEN_UNITS" \
+            --config "profile.release.package.claudemon.codegen-units=$OWN_CODEGEN_UNITS"
+      - name: Pack the application
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
+          python3 scripts/build-input.py pack "$RUNNER_TEMP/macos-app" \
+            --kind macos-app --platform darwin-${{ matrix.arch }} --version "$version" \
+            apps/native/target/${{ matrix.release }}/wks-native
+      - name: Upload the application
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-app/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The Intel .dmg's other programs. The Apple silicon ones are the server
+  # bundle's, from `build`.
+  native-macos-x64-tools:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Build the server, terminal client and agent shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_BUILD_TARGET=x86_64-apple-darwin
+          (
+            cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+            cargo build --locked --release --manifest-path crates/workspacer-shim/Cargo.toml
+          ) > "$RUNNER_TEMP/other-builds.log" 2>&1 &
+          others=$!
+          hub_status=0 others_status=0
+          cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust \
+            --config "profile.release.package.workspacer-hub.codegen-units=$OWN_CODEGEN_UNITS" || hub_status=$?
+          wait "$others" || others_status=$?
+          cat "$RUNNER_TEMP/other-builds.log"
+          if [ "$hub_status" != 0 ] || [ "$others_status" != 0 ]; then
+            echo "::error::Build failed (hub: $hub_status, tui/shim: $others_status)"
+            exit 1
+          fi
+      - name: Pack the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
+          python3 scripts/build-input.py pack "$RUNNER_TEMP/macos-tools" \
+            --kind macos-tools --platform darwin-x64 --version "$version" \
+            services/hub-rs/target/x86_64-apple-darwin/release/workspacer-rust \
+            crates/workspacer-shim/target/x86_64-apple-darwin/release/wks-shim \
+            apps/tui/target/x86_64-apple-darwin/release/wks-tui
+      - name: Upload the programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tools-x64
+          path: ${{ runner.temp }}/macos-tools/
+          if-no-files-found: error
+          retention-days: 3
+
+  # Native macOS: Workspacer.app in a .dmg, one per architecture, from the
+  # programs built above and in `build`. It compiles nothing.
+  # Ad-hoc signed and not notarized, unless the gate chose Developer ID
+  # (stable tag + Apple secrets): then the shim, app and .dmg are signed with
+  # the hardened runtime, notarized and stapled by package-macos.sh. The Apple
+  # Silicon leg keeps the job's original check name.
+  native-macos:
+    needs: [gate, build, native-macos-build, native-macos-x64-tools]
+    if: needs.gate.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: native-macos
+            arch: arm64
+          - name: native-macos-x64
+            arch: x64
+    name: ${{ matrix.name }}
+    # Rosetta runs the Intel package in the smoke below.
+    runs-on: macos-15
+    permissions:
+      contents: write # Attach to the stable-tag draft.
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-app
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-tools-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-tools
+      - name: Verify the programs and put them where they were built
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
+          verify() { # verify <kind> <file>...
+            local kind=$1; shift
+            python3 scripts/build-input.py verify "$RUNNER_TEMP/$kind" --kind "$kind" \
+              --platform darwin-${{ matrix.arch }} --version "$version" "$@"
+          }
+          app_rustc=$(verify macos-app wks-native)
+          tools_rustc=$(verify macos-tools workspacer-rust wks-shim wks-tui)
+          if [ "$app_rustc" != "$tools_rustc" ]; then
+            echo "::error::Compilers differ: $app_rustc and $tools_rustc. Re-run all jobs."
+            exit 1
+          fi
+          # package-macos.sh looks where cargo puts a build for that kind of Mac.
+          release=release
+          if [ "${{ matrix.arch }}" = x64 ]; then release=x86_64-apple-darwin/release; fi
+          place() { mkdir -p "$2/target/$release" && mv "$1" "$2/target/$release/"; }
+          place "$RUNNER_TEMP/macos-app/wks-native" apps/native
+          place "$RUNNER_TEMP/macos-tools/workspacer-rust" services/hub-rs
+          place "$RUNNER_TEMP/macos-tools/wks-shim" crates/workspacer-shim
+          place "$RUNNER_TEMP/macos-tools/wks-tui" apps/tui
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
       # A throwaway keychain holds the certificate and the notarytool
       # profile; package-macos.sh reads them through WKS_MACOS_* (no secret
       # is passed on, only the identity's hash and the keychain path).
@@ -894,10 +1051,7 @@ jobs:
       - name: Package Workspacer.app and .dmg
         shell: bash
         run: |
-          set -euo pipefail
-          version=$(tr -d '[:space:]' < VERSION)
-          if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
-          apps/native/scripts/package-macos.sh --version "$version" --arch ${{ matrix.arch }}
+          apps/native/scripts/package-macos.sh --no-build --version "$PACKAGE_VERSION" --arch ${{ matrix.arch }}
       - name: Smoke the .dmg (mount, signature, stamp, launch)
         shell: bash
         run: |

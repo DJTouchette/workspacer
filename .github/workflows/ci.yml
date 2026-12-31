@@ -111,6 +111,8 @@ jobs:
         run: python3 -B -m unittest discover -s scripts -p 'test_finalize_nightly.py' -v
       - name: Electron nightly feed bridge regressions
         run: python3 -B -m unittest discover -s scripts -p 'test_electron_feed_bridge.py' -v
+      - name: Release build hand-over regressions
+        run: python3 -B -m unittest discover -s scripts -p 'test_build_input.py' -v
       - name: AUR PKGBUILD, .SRCINFO and aur-update.py regressions (no network)
         run: python3 -B -m unittest discover -s scripts -p 'test_aur_update.py' -v
       - name: VERSION is a single release version
