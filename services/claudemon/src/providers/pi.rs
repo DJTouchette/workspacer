@@ -39,8 +39,9 @@ use tokio::process::ChildStdin;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use super::updates::{now_rfc3339, rfc3339_of_ms};
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 
@@ -188,6 +189,16 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
             let input = event.get("args").cloned().unwrap_or(Value::Null);
             out.push(AgentUpdate::ToolUse { id, name, input });
         }
+
+        "tool_execution_end" => out.push(AgentUpdate::ToolResult {
+            tool_use_id: event
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            content: content_text(event.pointer("/result/content")),
+            is_error: event.get("isError").and_then(Value::as_bool) == Some(true),
+        }),
 
         "extension_error" => {
             if let Some(msg) = event.get("error").and_then(Value::as_str) {
@@ -369,6 +380,7 @@ pub fn spawn_session(
     // outlive its own lifetime, and must not tear down a successor.
     let generation = store.claim_generation(&session_id);
     tokio::spawn(async move {
+        let launched_at = crate::session::prompt_cache::now_ms();
         let headless = facade.mcp_url.is_some() || facade.instructions.is_some();
         // Both shapes get the AskUserQuestion tool via a generated `-e`
         // extension (pi has no MCP; see ASK_EXTENSION_TEMPLATE for the why).
@@ -382,6 +394,7 @@ pub fn spawn_session(
                 yolo,
                 facade: facade.clone(),
                 ask_ext: ask_ext.clone(),
+                launched_at: Some(launched_at),
             };
             run_session(&store, &conv, &cfg).await
         } else {
@@ -394,6 +407,7 @@ pub fn spawn_session(
                 &bin,
                 ask_ext.as_deref(),
                 None,
+                Some(launched_at),
             )
             .await
         };
@@ -566,24 +580,30 @@ async fn discover_session_file(
     session_id: &str,
     cwd: &str,
 ) -> Option<std::path::PathBuf> {
-    let dir = pi_session_dir(cwd)?;
-    let suffix = format!("_{session_id}.jsonl");
     for _ in 0..720 {
         store.get(session_id)?;
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|n| n.ends_with(&suffix))
-                {
-                    return Some(entry.path());
-                }
-            }
+        if let Some(path) = session_file(session_id, cwd) {
+            return Some(path);
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     None
+}
+
+/// The file in which Pi keeps the conversation of `session_id`, once anything
+/// was said in it.
+fn session_file(session_id: &str, cwd: &str) -> Option<std::path::PathBuf> {
+    let suffix = format!("_{session_id}.jsonl");
+    std::fs::read_dir(pi_session_dir(cwd)?)
+        .ok()?
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(&suffix))
+        })
+        .map(|entry| entry.path())
 }
 
 /// Collect the plain text out of a Pi message `content` (a string, or an array
@@ -727,17 +747,51 @@ pub fn translate_session_entry(entry: &Value) -> Vec<AgentUpdate> {
     out
 }
 
+/// When Pi began the conversation in the file at `path`, in milliseconds.
+fn began_at(path: &std::path::Path) -> Option<i64> {
+    use std::io::BufRead;
+    let mut header = String::new();
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    file.read_line(&mut header).ok()?;
+    crate::session::prompt_cache::row_timestamp_ms(&serde_json::from_str(&header).ok()?)
+}
+
+/// What the chat says when Pi no longer has the conversation it is of.
+fn lost_memory() -> ConversationItem {
+    ConversationItem::AssistantNotice {
+        text: "This is a new Pi conversation. The agent does not remember what was said above."
+            .into(),
+        notice: true,
+        timestamp: now_rfc3339(),
+    }
+}
+
 /// Tail the Pi session JSONL by byte offset, folding each complete line through
 /// [`translate_session_entry`] + the shared apply path. Replays already-written
 /// history first (a resumed session repopulates the GUI), then polls for
-/// appends. Ends when the session is deregistered or the file vanishes.
+/// appends. Ends when the session is deregistered or the file vanishes, or
+/// having read the rest once its TUI is gone (`over`).
+///
+/// The file is the chat's source, line by line. `launched_at`: when the TUI
+/// was started, in milliseconds.
 async fn tail_session_file(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
     path: &std::path::Path,
+    launched_at: Option<i64>,
+    mut over: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
+    let life = path.to_string_lossy();
+    let read_before = conv.source_life(session_id).as_deref() == Some(&*life);
+    let conv = &conv.from_source(session_id, &life);
+    // The chat was not read from this file so far, but by a headless Pi of
+    // this session: what the file held at the launch is in the chat.
+    let mut in_chat_until = launched_at.filter(|_| !read_before && conv.had_messages());
+    if in_chat_until.is_some_and(|launch| began_at(path) >= Some(launch)) {
+        conv.push(session_id, vec![lost_memory()]);
+    }
     let mut cur_mode = SessionMode::Input;
     // Pi reports usage per assistant message, so fold additively (sum across the
     // session) rather than by max, which would under-report multi-message totals.
@@ -751,6 +805,7 @@ async fn tail_session_file(
         if store.get(session_id).is_none() {
             break;
         }
+        let last = *over.borrow();
         let Ok(mut file) = tokio::fs::File::open(path).await else {
             break;
         };
@@ -780,23 +835,39 @@ async fn tail_session_file(
                 } else {
                     format!("{}{}", std::mem::take(&mut leftover), line)
                 };
-                let trimmed = full.trim();
-                if trimmed.is_empty() {
-                    continue;
+                let value = serde_json::from_str::<Value>(full.trim()).unwrap_or_default();
+                if let Some(past) = history.as_ref().filter(|_| value.is_object()) {
+                    past.entry(&value);
                 }
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(past) = &history {
-                        past.entry(&value);
-                    }
-                    let updates = translate_session_entry(&value);
-                    if !updates.is_empty() {
+                let mut updates = translate_session_entry(&value);
+                let at = value["timestamp"].as_str().map(str::to_owned);
+                if let Some(until) = in_chat_until {
+                    if crate::session::prompt_cache::row_timestamp_ms(&value) < Some(until) {
+                        updates.retain(|update| matches!(update, AgentUpdate::Usage { .. }));
                         apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        conv.skip(1);
+                        continue;
                     }
+                    in_chat_until = None;
                 }
+                conv.begin(Step::Said);
+                conv.happened_at(at);
+                if !updates.is_empty() {
+                    apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                }
+                conv.end();
             }
         }
-        history.take();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if history.take().is_some() {
+            conv.caught_up();
+        }
+        if last {
+            break;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+            changed = over.changed() => if changed.is_err() { break },
+        }
     }
     Ok(())
 }
@@ -845,6 +916,8 @@ async fn run_tui_session(
     ask_ext: Option<&std::path::Path>,
     // The TUI an earlier engine left under a shim, and the end of its output.
     reattached: Option<(std::sync::Arc<crate::wrapper::pty::PtyHandle>, Vec<u8>)>,
+    // When it was started, as far as is known.
+    launched_at: Option<i64>,
 ) -> anyhow::Result<()> {
     let tui = match reattached {
         Some((tui, replay)) => {
@@ -868,6 +941,7 @@ async fn run_tui_session(
                     yolo: false,
                     facade: Facade::default(),
                     ask_ext: ask_ext.map(std::path::Path::to_path_buf),
+                    launched_at,
                 })
                 .unwrap_or_default(),
             };
@@ -893,22 +967,28 @@ async fn run_tui_session(
     );
 
     // Drive the GUI from the session file (background; best-effort).
-    {
+    let (over, mut is_over) = tokio::sync::watch::channel(false);
+    let tail = {
         let store = store.clone();
         let conv = conv.clone();
         let sid = session_id.to_string();
         let cwd = cwd.to_string();
         tokio::spawn(async move {
-            let Some(path) = discover_session_file(&store, &sid, &cwd).await else {
+            let found = tokio::select! {
+                found = discover_session_file(&store, &sid, &cwd) => found,
+                _ = is_over.changed() => session_file(&sid, &cwd),
+            };
+            let Some(path) = found else {
                 tracing::warn!(session = %sid, "pi session file not found; GUI view will stay empty");
                 return;
             };
             tracing::info!(session = %sid, path = %path.display(), "tailing pi session file");
-            if let Err(err) = tail_session_file(&store, &conv, &sid, &path).await {
+            let tailed = tail_session_file(&store, &conv, &sid, &path, launched_at, is_over);
+            if let Err(err) = tailed.await {
                 tracing::warn!(?err, session = %sid, "pi session tail ended with error");
             }
-        });
-    }
+        })
+    };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input(session_id, tx);
@@ -945,6 +1025,10 @@ async fn run_tui_session(
     }
 
     let _ = crate::wrapper::pty::signal_child(&tui, crate::protocol::Signal::Sigkill);
+    // The chat takes the last of the file before the session ends, and a next
+    // life of it never has two readers.
+    let _ = over.send(true);
+    let _ = tokio::time::timeout(RPC_EXIT_GRACE, tail).await;
     Ok(())
 }
 
@@ -959,6 +1043,9 @@ struct RpcConfig {
     yolo: bool,
     facade: Facade,
     ask_ext: Option<std::path::PathBuf>,
+    /// When it was launched, in milliseconds.
+    #[serde(default)]
+    launched_at: Option<i64>,
 }
 
 async fn run_session(
@@ -981,8 +1068,20 @@ async fn run_session(
         );
     }
 
+    // Pi keeps the conversation under our id, as with the TUI, and goes on
+    // with it: it was given its instructions then.
+    let goes_on = session_file(session_id, &cfg.cwd).is_some();
+    let mut cfg = cfg.clone();
+    if goes_on {
+        cfg.facade.instructions = None;
+    }
+    let cfg = &cfg;
+
     let mut cmd = Command::new(bin);
-    cmd.arg("--mode").arg("rpc");
+    cmd.arg("--mode")
+        .arg("rpc")
+        .arg("--session-id")
+        .arg(session_id);
     if let Some(m) = &cfg.model {
         cmd.arg("--model").arg(m);
     }
@@ -1007,7 +1106,7 @@ async fn run_session(
     let agent = AgentProcess::spawn(&mut cmd, Some(&record))
         .await
         .with_context(|| format!("spawning `{bin} --mode rpc`"))?;
-    drive(store, conv, cfg, agent, None).await
+    drive(store, conv, cfg, agent, Start::Launched { goes_on }).await
 }
 
 /// Pick up a headless Pi a previous engine left running under an agent
@@ -1033,7 +1132,8 @@ pub fn reattach_session(
         let generation = store.claim_generation(&session_id);
         let result = match crate::agent_shim::attach(&found).await {
             Ok((agent, records)) => {
-                drive(&store, &conv, &cfg, agent, Some((records, replayed))).await
+                let start = Start::PickedUp { records, replayed };
+                drive(&store, &conv, &cfg, agent, start).await
             }
             Err(error) => Err(error),
         };
@@ -1083,6 +1183,7 @@ pub fn reattach_tui_session(
                     &cfg.bin,
                     cfg.ask_ext.as_deref(),
                     Some(tui),
+                    cfg.launched_at,
                 )
                 .await
             }
@@ -1104,14 +1205,27 @@ pub fn reattach_tui_session(
 /// How long Pi gets to exit once its stdin closes before it is stopped.
 const RPC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How a headless Pi came to be driven.
+enum Start {
+    /// `goes_on`: with a conversation it knows.
+    Launched { goes_on: bool },
+    /// An earlier engine left it: what it said and was told so far, and whom
+    /// to tell once that is taken in.
+    PickedUp {
+        records: Vec<Record>,
+        replayed: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
 async fn drive(
     store: &SessionStore,
     conv: &ConversationStore,
     cfg: &RpcConfig,
     mut agent: AgentProcess,
-    reattach: Option<(Vec<Record>, tokio::sync::oneshot::Sender<()>)>,
+    start: Start,
 ) -> anyhow::Result<()> {
     let session_id = cfg.session_id.as_str();
+    let conv = &conv.from_source(session_id, &agent.life());
     let yolo = cfg.yolo;
     let io = agent.take_io()?;
     let mut stdin: Box<dyn AsyncWrite + Send + Unpin> = io.stdin;
@@ -1164,34 +1278,44 @@ async fn drive(
     // Role instructions to prepend to the first turn only (supervisors).
     let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
 
-    if let Some((records, replayed)) = reattach {
-        replay_journal(
-            records,
-            store,
-            conv,
-            session_id,
-            &mut stdin,
-            &mut cur_mode,
-            &mut acc,
-            &yolo_live,
-            &mut pending_approvals,
-            &mut pending_instructions,
-        )
-        .await?;
-        tracing::info!(session = %session_id, "pi: reattached and replayed the shim journal");
-        let _ = replayed.send(());
+    match start {
+        Start::Launched { goes_on } => {
+            if !goes_on && conv.had_messages() {
+                conv.push(session_id, vec![lost_memory()]);
+            }
+        }
+        Start::PickedUp { records, replayed } => {
+            replay_journal(
+                records,
+                store,
+                conv,
+                session_id,
+                &mut stdin,
+                &mut cur_mode,
+                &mut acc,
+                &yolo_live,
+                &mut pending_approvals,
+                &mut pending_instructions,
+            )
+            .await?;
+            conv.caught_up();
+            tracing::info!(session = %session_id, "pi: reattached and replayed the shim journal");
+            let _ = replayed.send(());
+        }
     }
 
     loop {
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
+                    conv.begin(Step::Said);
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
                             &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
                         ).await;
                     }
+                    conv.end();
                 }
                 Ok(None) => break, // stdout closed → process gone
                 Err(err) => return Err(err.into()),
@@ -1200,13 +1324,15 @@ async fn drive(
                 Some(text) => {
                     // Echo the user's message verbatim, but prepend the role
                     // instructions (once) to what's actually sent to the agent.
-                    conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: None }]);
+                    conv.begin(Step::Sent);
+                    conv.push(session_id, vec![user_message(&text)]);
                     let sent = match pending_instructions.take() {
                         Some(instr) => format!("{instr}\n\n{text}"),
                         None => text,
                     };
                     note_user_send(store, session_id, &mut cur_mode);
-                    let _ = write_msg(&mut stdin, &json!({ "type": "prompt", "message": sent })).await;
+                    let _ = write_msg(&mut stdin, &prompt(&sent)).await;
+                    conv.end();
                 }
                 None => break, // managed input dropped → terminated
             },
@@ -1272,6 +1398,31 @@ async fn drive(
     Ok(())
 }
 
+/// A message for Pi: one sent while it works reaches it after its present
+/// step. (Without a `streamingBehavior` it would be refused then.)
+fn prompt(message: &str) -> Value {
+    json!({ "type": "prompt", "message": message, "streamingBehavior": "steer" })
+}
+
+fn user_message(text: &str) -> ConversationItem {
+    ConversationItem::UserMessage {
+        text: text.to_owned(),
+        uuid: None,
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: now_rfc3339(),
+    }
+}
+
+/// When the message Pi speaks of in `event` was made.
+fn message_time(event: &Value, role: Option<&str>) -> Option<String> {
+    let message = event.get("message")?;
+    if role.is_some_and(|role| message["role"] != role) {
+        return None;
+    }
+    rfc3339_of_ms(message["timestamp"].as_i64()?)
+}
+
 /// Rebuild the loop's state from a reattached shim's journal. What Pi wrote
 /// goes through [`handle_message`] as it did live, but its writes (a yolo
 /// auto-accept) are captured: the agent already has those. What the previous
@@ -1293,13 +1444,19 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
 ) -> anyhow::Result<()> {
     let mut capture = crate::agent_shim::Capture::default();
     let mut answered = std::collections::HashSet::new();
-    for (stream, line) in crate::agent_shim::journal_lines(records) {
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if stream != Stream::Stdin {
+    let lines: Vec<(Stream, Value)> = crate::agent_shim::journal_lines(records)
+        .into_iter()
+        .map(|(stream, line)| (stream, serde_json::from_slice(&line).unwrap_or_default()))
+        .collect();
+    // Pi says when each message was made, and only that.
+    let mut at = None;
+    for (ix, (stream, value)) in lines.iter().enumerate() {
+        if *stream != Stream::Stdin {
+            at = message_time(value, None).or(at);
+            conv.begin(Step::Said);
+            conv.happened_at(at.clone());
             handle_message(
-                &value,
+                value,
                 store,
                 conv,
                 session_id,
@@ -1310,6 +1467,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                 pending_approvals,
             )
             .await;
+            conv.end();
             continue;
         }
         match value.get("type").and_then(Value::as_str) {
@@ -1321,16 +1479,13 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                         .unwrap_or(sent),
                     None => sent,
                 };
-                conv.push(
-                    session_id,
-                    vec![ConversationItem::UserMessage {
-                        text: text.to_owned(),
-                        uuid: None,
-                        receipt_uuid: None,
-                        message_id: None,
-                        timestamp: None,
-                    }],
-                );
+                let taken = lines[ix..].iter().find_map(|(stream, event)| {
+                    (*stream == Stream::Stdout).then(|| message_time(event, Some("user")))?
+                });
+                conv.begin(Step::Sent);
+                conv.happened_at(taken);
+                conv.push(session_id, vec![user_message(text)]);
+                conv.end();
                 note_user_send(store, session_id, cur_mode);
             }
             Some("extension_ui_response") => {
@@ -1599,7 +1754,8 @@ mod tests {
             let sid = sid.to_string();
             let path = path.clone();
             tokio::spawn(async move {
-                let _ = tail_session_file(&store, &conv, &sid, &path).await;
+                let (_going, over) = tokio::sync::watch::channel(false);
+                let _ = tail_session_file(&store, &conv, &sid, &path, None, over).await;
             })
         };
 
@@ -1620,6 +1776,160 @@ mod tests {
                 ConversationItem::AssistantText { text, .. } if text == "Hello world"
             )),
             "assistant entry lost — mid-write partial was duplicated and failed to parse; items = {items:?}"
+        );
+    }
+
+    /// A saved chat of `pi-file` in `dir`, as an engine that starts opens it,
+    /// having read the session file `lines` once.
+    async fn read_file(dir: &std::path::Path, lines: &[Value], launched_at: i64) -> Vec<Value> {
+        let sid = "pi-file";
+        let path = dir.join("session.jsonl");
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        conv.save_chats_in(&dir.join("chats.db"));
+        store.register_managed(sid, "/tmp", "pi");
+        conv.open_chat(sid, "pi", conv.load_chat(sid));
+        // The TUI is gone: one look at all of it.
+        let (_, over) = tokio::sync::watch::channel(true);
+        tail_session_file(&store, &conv, sid, &path, Some(launched_at), over)
+            .await
+            .unwrap();
+        conv.close_chats(false, std::time::Duration::from_secs(20));
+        let items = conv.snapshot(sid).map_or(Vec::new(), |(_, items)| items);
+        items
+            .iter()
+            .map(|item| {
+                let mut item = serde_json::to_value(item).unwrap();
+                item.as_object_mut().unwrap().remove("message_id");
+                item
+            })
+            .collect()
+    }
+
+    /// Two turns as pi 1.12 writes them, and a line of nothing.
+    fn session_file() -> Vec<Value> {
+        let entry = |second: u32, message: Value| json!({ "type": "message", "id": format!("e{second}"), "timestamp": format!("2026-12-31T07:29:{second:02}.500Z"), "message": message });
+        vec![
+            json!({ "type": "session", "version": 3, "id": "pi-file", "timestamp": "2026-12-31T07:29:01.000Z", "cwd": "/tmp" }),
+            entry(
+                2,
+                json!({ "role": "user", "content": [{ "type": "text", "text": "look" }] }),
+            ),
+            entry(
+                3,
+                json!({ "role": "assistant", "stopReason": "toolUse", "content": [
+                    { "type": "thinking", "thinking": "hm" },
+                    { "type": "text", "text": "Looking." },
+                    { "type": "toolCall", "id": "c1", "name": "bash", "arguments": { "command": "ls" } },
+                ] }),
+            ),
+            entry(
+                4,
+                json!({ "role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": false,
+                    "content": [{ "type": "text", "text": "a.txt" }] }),
+            ),
+            Value::Null,
+            entry(
+                5,
+                json!({ "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "One file." }] }),
+            ),
+            entry(6, json!({ "role": "user", "content": "again" })),
+            entry(
+                7,
+                json!({ "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "Still one." }] }),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_session_file_read_again_adds_only_what_the_chat_lacks() {
+        let lines = session_file();
+        let dir = tempfile::tempdir().unwrap();
+        let whole = read_file(dir.path(), &lines, 0).await;
+        let kinds: Vec<&str> = whole.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "user_message",
+                "assistant_text",
+                "tool_use",
+                "tool_result",
+                "assistant_text",
+                "user_message",
+                "assistant_text"
+            ]
+        );
+        assert_eq!(whole[3]["timestamp"], "2026-12-31T07:29:04.500Z");
+        for read in 0..=lines.len() {
+            let dir = tempfile::tempdir().unwrap();
+            read_file(dir.path(), &lines[..read], 0).await;
+            assert_eq!(
+                read_file(dir.path(), &lines, 0).await,
+                whole,
+                "after {read}"
+            );
+            assert_eq!(
+                read_file(dir.path(), &lines, 0).await,
+                whole,
+                "after {read}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_of_a_headless_pi_goes_on_in_a_terminal_without_doubling() {
+        let lines = session_file();
+        let dir = tempfile::tempdir().unwrap();
+        let headless = ConversationStore::new();
+        headless.save_chats_in(&dir.path().join("chats.db"));
+        headless.open_chat("pi-file", "pi", None);
+        let conv = headless.from_source("pi-file", "a process");
+        conv.push("pi-file", vec![user_message("look")]);
+        headless.close_chats(false, std::time::Duration::from_secs(20));
+
+        // The terminal is started after the first turn, and once more.
+        let launched = crate::session::prompt_cache::row_timestamp_ms(&lines[6]).unwrap();
+        for _ in 0..2 {
+            let chat = read_file(dir.path(), &lines, launched).await;
+            let texts: Vec<&str> = chat.iter().map(|i| i["text"].as_str().unwrap()).collect();
+            assert_eq!(texts, ["look", "again", "Still one."]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_whose_conversation_pi_no_longer_has_says_so_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = ConversationStore::new();
+        before.save_chats_in(&dir.path().join("chats.db"));
+        before.open_chat("pi-file", "pi", None);
+        before.push("pi-file", vec![user_message("earlier")]);
+        before.close_chats(false, std::time::Duration::from_secs(20));
+
+        for _ in 0..2 {
+            let chat = read_file(dir.path(), &session_file()[..2], 1).await;
+            let texts: Vec<&str> = chat.iter().map(|i| i["text"].as_str().unwrap()).collect();
+            assert_eq!(texts.len(), 3, "{texts:?}");
+            assert_eq!((texts[0], texts[2]), ("earlier", "look"));
+            assert!(texts[1].contains("does not remember"));
+        }
+    }
+
+    #[test]
+    fn a_finished_tool_brings_its_output() {
+        let event = json!({
+            "type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
+            "result": { "content": [{ "type": "text", "text": "a.txt" }], "details": {} },
+            "isError": true,
+        });
+        assert_eq!(
+            translate(&event),
+            vec![AgentUpdate::ToolResult {
+                tool_use_id: "c1".into(),
+                content: "a.txt".into(),
+                is_error: true,
+            }]
         );
     }
 
@@ -1704,12 +2014,6 @@ mod tests {
                 input: json!({ "command": "ls -la" }),
             }]
         );
-    }
-
-    #[test]
-    fn tool_execution_end_is_ignored() {
-        let ev = json!({ "type": "tool_execution_end", "toolCallId": "call_123", "result": {} });
-        assert!(translate(&ev).is_empty());
     }
 
     #[test]

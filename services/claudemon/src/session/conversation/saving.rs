@@ -600,7 +600,8 @@ impl ConversationStore {
     /// `session_id` starts, resumes or is picked up again: save its log from
     /// here on, continuing `chat` when it has one ([`Self::load_chat`]). The
     /// log then holds the chat's end, sent out as one `reset` delta, before
-    /// its driver says anything. Without a usable `chats.db` this does
+    /// its driver says anything. Its decisions are known by then
+    /// ([`Self::set_decisions`]). Without a usable `chats.db` this does
     /// nothing, and the log starts empty.
     pub fn open_chat(&self, session_id: &str, provider: &str, chat: Option<SavedChat>) {
         self.deleted.remove(session_id);
@@ -676,20 +677,7 @@ impl ConversationStore {
         if let Some(delta) = delta {
             let _ = self.tx.send(delta);
         }
-    }
-
-    /// `session_id` runs with a log that is not saved, though it may have a
-    /// saved chat: that chat is served until the log has something, and is
-    /// left as it is.
-    pub fn open_unsaved(&self, session_id: &str) {
-        if self.saver().is_none() {
-            return;
-        }
-        self.deleted.remove(session_id);
-        let mut log = self.logs.entry(session_id.to_string()).or_default();
-        log.reset_log();
-        log.saved = None;
-        log.opened = true;
+        self.add_missing_decisions(session_id);
     }
 
     /// The log of a saved session ends: it goes once it is written. `false`

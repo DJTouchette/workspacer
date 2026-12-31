@@ -511,10 +511,6 @@ async fn open_picked_up(conv: &ConversationStore, session_id: &str, provider: &s
     if !adapter.saves_chats() {
         return;
     }
-    if !adapter.picks_up_saved_chats() {
-        conv.open_unsaved(session_id);
-        return;
-    }
     let (owner, owned) = (conv.clone(), session_id.to_owned());
     let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
         .await

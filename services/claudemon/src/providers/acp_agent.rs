@@ -459,10 +459,6 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
         true
     }
 
-    fn picks_up_saved_chats(&self) -> bool {
-        true
-    }
-
     fn lists_models(&self) -> bool {
         true
     }

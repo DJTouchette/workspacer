@@ -33,6 +33,8 @@
 //!   same order, also those that mean nothing ([`agent_shim::journal_lines`]
 //!   gives the lines a live driver read). One that pushes nothing is still
 //!   announced.
+//! - A record that is read later than it was made says when that was
+//!   ([`ConversationStore::happened_at`]).
 //! - Messages to the agent have a count of their own: nobody can know between
 //!   which of its records one arrived.
 //! - Once a replay is over, [`ConversationStore::caught_up`].
@@ -106,6 +108,8 @@ struct Place {
     saved: Option<Cursor>,
     step: Option<Step>,
     muted: bool,
+    /// When it says the record being taken in happened.
+    at: Option<String>,
 }
 
 impl Source {
@@ -145,6 +149,7 @@ impl ConversationStore {
             saved: None,
             step: None,
             muted: false,
+            at: None,
         };
         let mut had_messages = false;
         if let Some(mut log) = self.logs.get_mut(session_id) {
@@ -181,6 +186,34 @@ impl ConversationStore {
         }
     }
 
+    /// A handle that adds nothing to the chat of `session_id`: for telling the
+    /// rest of the engine again what the chat holds already.
+    pub fn silent(&self, session_id: &str) -> ConversationStore {
+        let place = Place {
+            now: Cursor::default(),
+            saved: None,
+            step: None,
+            muted: true,
+            at: None,
+        };
+        Self {
+            source: Some(Arc::new(Source {
+                session_id: session_id.to_owned(),
+                had_messages: true,
+                place: Mutex::new(place),
+                logs: self.logs.clone(),
+            })),
+            ..self.clone()
+        }
+    }
+
+    /// The life of an agent the chat last heard ([`Self::from_source`]), for
+    /// a driver that can go on where it was.
+    pub fn source_life(&self, session_id: &str) -> Option<String> {
+        let log = self.logs.get(session_id)?;
+        Some(log.saved.as_ref()?.cursor.as_ref()?.life.clone())
+    }
+
     /// Whether the chat held anything the user or the agent said before this
     /// life of the agent. An agent that recites an earlier conversation
     /// (`session/load`) is only listened to when it did not.
@@ -209,19 +242,30 @@ impl ConversationStore {
         }
     }
 
+    /// The record being taken in says when it happened: what is pushed for it
+    /// from here on carries that time, not the one it is read at.
+    pub fn happened_at(&self, at: Option<String>) {
+        if let Some(source) = &self.source {
+            source.place().at = at;
+        }
+    }
+
     /// It took all of it in.
     pub fn end(&self) {
         let Some(source) = &self.source else { return };
         let mut place = source.place();
+        place.at = None;
         if place.step.take().is_some() && !std::mem::take(&mut place.muted) {
             self.note_place(source, &place);
         }
     }
 
-    /// `records` of the agent's output are left out of what is replayed.
+    /// `records` of the agent's output are left out of what is taken in.
     pub fn skip(&self, records: usize) {
         if let Some(source) = &self.source {
-            source.place().now.said += records as u64;
+            let mut place = source.place();
+            place.now.said += records as u64;
+            self.note_place(source, &place);
         }
     }
 
@@ -256,6 +300,11 @@ impl ConversationStore {
         saved.cursor = Some(now);
         saved.cursor_saved = false;
         self.save_soon(&source.session_id, &mut log, None);
+    }
+
+    /// When the record being taken in on this handle happened, if it says so.
+    pub(super) fn said_at(&self) -> Option<String> {
+        self.source.as_ref()?.place().at.clone()
     }
 
     /// Whether a push on this handle is of a record the chat already holds.

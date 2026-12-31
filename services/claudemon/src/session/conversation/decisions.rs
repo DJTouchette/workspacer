@@ -312,6 +312,35 @@ pub(super) fn time_of(item: &ConversationItem) -> Option<time::OffsetDateTime> {
     }
 }
 
+impl ConversationItem {
+    /// It happened at `at`, not when it was read. An item without a time (an
+    /// error) stays without.
+    pub(super) fn happened_at(&mut self, at: &str) {
+        match self {
+            Self::UserMessage { timestamp, .. }
+            | Self::AssistantText { timestamp, .. }
+            | Self::AssistantQuestions { timestamp, .. }
+            | Self::AssistantNotice { timestamp, .. }
+            | Self::ToolUse { timestamp, .. }
+            | Self::ToolResult { timestamp, .. }
+            | Self::Reasoning { timestamp, .. }
+            | Self::SlashCommand { timestamp, .. }
+            | Self::ModelSwitch { timestamp, .. }
+            | Self::Compaction { timestamp, .. }
+            | Self::CommandOutput { timestamp, .. }
+            | Self::Plan {
+                updated_at: timestamp,
+                ..
+            } => {
+                if let Some(timestamp) = timestamp {
+                    at.clone_into(timestamp);
+                }
+            }
+            Self::Decision(_) => {}
+        }
+    }
+}
+
 /// Put `known` decisions back among replayed `items`: after the tool call each
 /// settled, else before the first item later than it. One the items do not
 /// reach (its call is in a part that was not read) is left out.
@@ -415,6 +444,49 @@ impl ConversationStore {
             }
         }
         None
+    }
+
+    /// Whether the message `item` came after everything the chat holds: it was
+    /// lost with the engine that had just taken it.
+    pub fn stops_before(&self, session_id: &str, item: &ConversationItem) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            let last = log.items.iter().rev().find_map(time_of);
+            let held = |known: &ConversationItem| known.message_id() == item.message_id();
+            time_of(item) >= last && time_of(item).is_some() && !log.items.iter().any(held)
+        })
+    }
+
+    /// Add the decisions the saved chat just opened lacks: they are recorded at
+    /// once, and the chat is written a moment later. What the engine that died
+    /// between the two had shown last is at the chat's end, so they go there;
+    /// one whose call the chat does not hold comes with it
+    /// ([`Self::restore_decisions`]).
+    pub(super) fn add_missing_decisions(&self, session_id: &str) {
+        let Some(known) = self.decisions.get(session_id).map(|known| known.clone()) else {
+            return;
+        };
+        let missing: Vec<ConversationItem> = {
+            let Some(log) = self.logs.get(session_id) else {
+                return;
+            };
+            let last = log.items.iter().rev().find_map(time_of);
+            known
+                .into_iter()
+                .filter(|decision| match &decision.tool_use_id {
+                    Some(call) => log.items.iter().any(
+                        |item| matches!(item, ConversationItem::ToolUse { id, .. } if id == call),
+                    ),
+                    None => last.is_some() && decision.at() >= last,
+                })
+                .filter(|decision| {
+                    !log.items.iter().any(
+                        |item| matches!(item, ConversationItem::Decision(d) if d.same_as(decision)),
+                    )
+                })
+                .map(ConversationItem::Decision)
+                .collect()
+        };
+        self.push(session_id, missing);
     }
 
     /// Put recorded decisions back among items entering `session_id`'s log

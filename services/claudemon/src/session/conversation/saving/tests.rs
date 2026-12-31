@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 
 use super::*;
-use crate::session::conversation::Step;
+use crate::session::conversation::{Decision, Step};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -561,25 +561,55 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
 }
 
 #[test]
-fn a_life_that_is_not_saved_leaves_the_saved_chat_alone() {
+fn a_decision_made_just_before_the_engine_died_is_put_back_once() {
+    let decision = |request: &str, call: Option<&str>, at: &str| -> Decision {
+        serde_json::from_value(serde_json::json!({
+            "subject": "approval", "outcome": "allowed",
+            "request_id": request, "tool_use_id": call, "timestamp": at,
+        }))
+        .unwrap()
+    };
     let path = file();
     let conv = engine(&path);
     open(&conv, "s");
-    conv.push("s", vec![user("one")]);
+    let said = ConversationItem::UserMessage {
+        text: "go".into(),
+        uuid: None,
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: Some("2026-12-31T10:00:00Z".into()),
+    };
+    conv.push("s", vec![said, tool("t1"), tool("t2")]);
+    let saved = conv.record_decision("s", decision("r1", Some("t1"), "2026-12-31T10:00:01Z"));
     conv.close_chats(false, LONG);
 
-    let conv = engine(&path);
-    conv.open_unsaved("s");
-    assert_eq!(all(&conv, "s"), ["user: one"], "until it has a log");
-    conv.push("s", vec![user("one"), says("replayed")]);
-    assert_eq!(all(&conv, "s"), ["user: one", "agent: replayed"]);
-    assert!(conv.flush_chats(LONG));
-    conv.forget("s");
-    assert_eq!(all(&conv, "s"), ["user: one"]);
-    // The next launch that is saved goes on from the saved chat.
-    open(&conv, "s");
-    conv.push("s", vec![user("two")]);
-    assert_eq!(all(&conv, "s"), ["user: one", "user: two"]);
+    // The state database had them all at once.
+    let known = vec![
+        saved.unwrap(),
+        // Its call was read again from a chat that begins later.
+        decision("r0", Some("t0"), "2026-12-31T09:00:00Z"),
+        decision("r2", Some("t2"), "2026-12-31T10:00:02Z"),
+        decision("r3", None, "2026-12-31T10:00:03Z"),
+        // Older than the chat's end: it was let go of, or never in there.
+        decision("r4", None, "2026-12-31T09:30:00Z"),
+    ];
+    for _ in 0..2 {
+        let conv = engine(&path);
+        conv.set_decisions("s", known.clone());
+        open(&conv, "s");
+        let requests: Vec<String> = conv
+            .snapshot("s")
+            .unwrap()
+            .1
+            .iter()
+            .filter_map(|item| match item {
+                ConversationItem::Decision(d) => d.request_id.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requests, ["r1", "r2", "r3"]);
+        conv.close_chats(false, LONG);
+    }
 }
 
 #[test]

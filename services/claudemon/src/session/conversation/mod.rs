@@ -761,6 +761,9 @@ impl ConversationStore {
         if items.is_empty() || self.replays_what_is_saved(session_id) {
             return;
         }
+        if let Some(at) = self.said_at() {
+            items.iter_mut().for_each(|item| item.happened_at(&at));
+        }
         self.strip_launch_preambles(session_id, &mut items);
         let fresh = self.seq(session_id) == 0 && !self.has_saved(session_id);
         self.restore_decisions(session_id, &mut items, fresh);
@@ -817,6 +820,28 @@ impl ConversationStore {
             matches!(
                 log.items.last(),
                 Some(ConversationItem::AssistantText { .. })
+            )
+        })
+    }
+
+    /// Whether the newest plan in the log has these `steps`.
+    pub fn shows_plan(&self, session_id: &str, steps: &[PlanStep]) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            let newest = log.items.iter().rev().find_map(|item| match item {
+                ConversationItem::Plan { steps, .. } => Some(steps),
+                _ => None,
+            });
+            newest.is_some_and(|newest| newest == steps)
+        })
+    }
+
+    /// Whether the log ends in the error `why`, as a driver reports one.
+    pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            matches!(
+                log.items.last(),
+                Some(ConversationItem::AssistantText { text, message_id: None, .. })
+                    if text.ends_with(&format!("{why}\n"))
             )
         })
     }
