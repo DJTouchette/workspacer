@@ -283,6 +283,7 @@ pub async fn handle(
     if tails_rollout(&payload) {
         // Another conversation in the same chat, behind all of the last one.
         store.last_driver_over(&session_id).await;
+        used_again(&conv, &session_id).await;
         let _ = super::chat_import::bring_up(&store, &conv, &db, &session_id).await;
     }
     match store.engines.start_pty(
@@ -1131,11 +1132,7 @@ pub async fn handle_managed(
                 state
             });
             let state = Some(state);
-            if conv.is_deleting(&session_id) {
-                // In use again before the delete was done.
-                let (conv, id) = (conv.clone(), session_id.clone());
-                let _ = tokio::task::spawn_blocking(move || conv.forget_import(&id)).await;
-            }
+            used_again(&conv, &session_id).await;
             if let Err(why) = super::chat_import::bring_up_as(&conv, &db, &session_id, state).await
             {
                 tracing::warn!(%session_id, %why, "a session goes on without all of its history");
@@ -1168,7 +1165,7 @@ pub async fn handle_managed(
                 let (conv, id) = (conv.clone(), session_id.clone());
                 let undone = tokio::task::spawn_blocking(move || {
                     let _ = conv.delete_chat(&id).finish();
-                    conv.forget_import(&id);
+                    conv.used_again(&id);
                 });
                 let _ = undone.await;
             }
@@ -1391,6 +1388,15 @@ fn acp_spawn_problem(payload: &SpawnManagedPayload) -> Option<String> {
     match payload.bin.as_deref() {
         None => Some("an acp spawn needs the agent's command in bin".into()),
         Some(bin) => crate::providers::acp_agent::command_problem(bin),
+    }
+}
+
+/// A session deleted from History starts again under its id: with what its
+/// provider's file has.
+async fn used_again(conv: &ConversationStore, id: &str) {
+    if conv.is_deleting(id) {
+        let (conv, id) = (conv.clone(), id.to_owned());
+        let _ = tokio::task::spawn_blocking(move || conv.used_again(&id)).await;
     }
 }
 

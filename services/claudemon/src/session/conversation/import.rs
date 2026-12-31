@@ -55,13 +55,15 @@ pub(super) struct All {
     asked: tokio::sync::Notify,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
-    /// Sessions being deleted: their files may still be there, and are not to
-    /// bring the chat back. A delete that a crash cut off is finished by
-    /// `Db::finish_deletes`, before anything is imported.
+    /// Sessions deleted since the engine started and not used again: their
+    /// files may still be there, and are not to bring the chat back, for
+    /// whoever looked the session up before that too. A delete that a crash cut
+    /// off is finished by `Db::finish_deletes`, before anything is imported.
     pub(super) deleting: DashMap<String, ()>,
-    /// Held while a chat is opened by who runs its session, and by an import
-    /// for each step it takes only if nobody does. So what an import added is
-    /// there to be seen by who opens the chat, and nothing comes after.
+    /// Held while a chat is opened by who runs its session or begins to be
+    /// deleted, and by an import for each step it takes only if neither was. So
+    /// what an import added is there to be seen by who opens the chat, or to be
+    /// deleted, and nothing comes after.
     pub(super) step: Mutex<()>,
 }
 
@@ -100,6 +102,10 @@ impl ConversationStore {
     /// Keep why `session_id`'s import left no chat, or that it left one
     /// (blocking).
     pub fn note_import(&self, session_id: &str, note: Option<ImportNote>) {
+        let _step = self.all_imports.step();
+        if note.is_some() && self.is_deleting(session_id) {
+            return;
+        }
         let notes = &self.all_imports.notes;
         match notes.entry(session_id.to_owned()) {
             Entry::Occupied(noted) if note.is_none() => drop(noted.remove()),
@@ -109,10 +115,16 @@ impl ConversationStore {
         self.write_note(session_id, note.as_ref());
     }
 
-    /// The session is gone, or in use again: whatever its import came to is of
-    /// no matter (blocking).
+    /// The deleted session's id is used again (blocking).
+    pub fn used_again(&self, session_id: &str) {
+        if self.all_imports.deleting.remove(session_id).is_some() {
+            self.forget_import(session_id);
+        }
+    }
+
+    /// The session is gone: whatever its import came to is of no matter
+    /// (blocking).
     pub fn forget_import(&self, session_id: &str) {
-        self.all_imports.deleting.remove(session_id);
         if self.all_imports.notes.remove(session_id).is_some() {
             self.write_note(session_id, None);
         }
@@ -243,9 +255,6 @@ impl ConversationStore {
         {
             return Ok(Imported::Whole);
         }
-        if self.is_deleting(owner(key).0) {
-            return Ok(Imported::Not);
-        }
         // What a life that just ended has left to write.
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) {
             bail!(self.not_written());
@@ -254,15 +263,10 @@ impl ConversationStore {
         let place = self.saved_place(key).unwrap_or_default();
         let fresh = saver.head(key).is_none_or(|head| head.first_seq.is_none());
         let end = self.load_end(key, super::file::LAST_WORDS);
-        if self.is_driven(key) {
+        if self.is_driven(key) || self.is_deleting(owner(key).0) {
             return Ok(Imported::Not);
         }
         self.open_log(key, provider, history.cwd.as_deref(), end, true);
-        // A delete that began before that did not find the log.
-        if self.is_deleting(owner(key).0) {
-            self.end_saved(key);
-            return Ok(Imported::Not);
-        }
         drop(step);
         let result = Joining::begin(path, reader(), &place, self.held(key))
             .map_err(Into::into)

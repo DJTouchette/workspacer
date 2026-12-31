@@ -1148,7 +1148,7 @@ impl ConversationStore {
             done: false,
             open: false,
         };
-        // First, so an import that has yet to begin finds it.
+        let _step = self.all_imports.step();
         self.all_imports.deleting.insert(session_id.to_owned(), ());
         let Some(saver) = self.saver() else {
             return deletion;

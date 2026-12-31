@@ -520,13 +520,17 @@ fn a_subagents_chat_is_read_beside_its_parents_and_deleted_with_it() {
 }
 
 #[test]
-fn a_chat_whose_session_could_not_be_deleted_with_it_is_not_imported_until_it_is_used() {
+fn a_deleted_chat_is_not_imported_until_its_session_is_used_again() {
     let conv = chat();
     let transcript = Transcript::conversation();
     transcript.import(&conv, "s");
     conv.delete_chat("s").finish().unwrap();
-    // The transcript is there, and so is the session.
+    conv.forget_import("s");
+    // The transcript is there, and who looked the session up before that may
+    // still ask.
     transcript.import(&conv, "s");
+    conv.note_import("s", Some(ImportNote::Gone));
+    assert_eq!(conv.import_note("s"), None);
     conv.clear_import_notes();
     transcript.import(&conv, "s");
     assert!(said(&conv, "s").is_empty());
@@ -534,6 +538,32 @@ fn a_chat_whose_session_could_not_be_deleted_with_it_is_not_imported_until_it_is
     conv.end_saved("s");
     transcript.import(&conv, "s");
     assert_eq!(said(&conv, "s"), CONVERSATION);
+}
+
+/// Deleted while its import is at any point of its work.
+#[test]
+fn a_chat_that_is_deleted_during_its_import_stays_deleted() {
+    let filler = "y".repeat(20 * 1024);
+    let mut transcript = Transcript::new();
+    for n in 0..600 {
+        transcript.says(&format!("u{n}"), &format!("{n} {filler}"));
+    }
+    let conv = chat();
+    for n in 0..20u64 {
+        let id = format!("s{n}");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..2 {
+                    transcript.import(&conv, &id);
+                }
+            });
+            std::thread::sleep(Duration::from_millis(n * 3));
+            conv.delete_chat(&id).finish().unwrap();
+            conv.forget_import(&id);
+        });
+        assert!(conv.flush_chats(WRITE_WAIT));
+        assert!(!conv.has_saved(&id) && !conv.logs.contains_key(&id), "{id}");
+    }
 }
 
 #[test]
