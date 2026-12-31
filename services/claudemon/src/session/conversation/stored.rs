@@ -244,6 +244,9 @@ mod tests {
     fn a_later_versions_fields_are_ignored_and_its_kinds_refused() {
         let item = decode("assistant_text", r#"{"text": "hi", "mood": {"good": 1}}"#).unwrap();
         assert!(matches!(item, ConversationItem::AssistantText { text, .. } if text == "hi"));
+        // Its output cleared in place, with a mark that it was.
+        let cleared = r#"{"tool_use_id": "t", "content": "", "is_error": false, "cleared": true}"#;
+        assert!(decode("tool_result", cleared).is_ok());
         assert!(decode("hologram", r#"{"text": "hi"}"#).is_err());
         assert!(decode("decision", r#"{"subject": "fate", "outcome": "denied"}"#).is_err());
     }

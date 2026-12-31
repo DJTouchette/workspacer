@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS chats (
     -- How much of its source is in here (JSON, `conversation::source`).
     cursor     TEXT,
     created_at INTEGER NOT NULL,
+    -- When something was last said in it: its last activity.
     updated_at INTEGER NOT NULL,
     UNIQUE (session_id, agent_id)
 );
@@ -252,7 +253,8 @@ impl Writer<'_> {
                      VALUES (?1, ?2, ?3, 1, ?4, ?5, ?5)
                      ON CONFLICT (session_id, agent_id) DO UPDATE SET
                         provider = COALESCE(?2, provider), seq = ?3, revision = revision + ?6,
-                        cursor = COALESCE(?4, cursor), updated_at = ?5
+                        cursor = COALESCE(?4, cursor),
+                        updated_at = CASE WHEN ?6 THEN ?5 ELSE updated_at END
                      RETURNING rowid",
                 )?
                 .query_row(
@@ -480,11 +482,24 @@ mod tests {
             cursor: Some("{}".into()),
             ..Batch::default()
         };
+        let last_said = |set: Option<i64>| -> i64 {
+            let writer = db.writer();
+            let conn = writer.connection();
+            if let Some(at) = set {
+                conn.execute("UPDATE chats SET updated_at = ?1", [at])
+                    .unwrap();
+            }
+            conn.query_row("SELECT updated_at FROM chats", [], |r| r.get(0))
+                .unwrap()
+        };
+        last_said(Some(1));
         db.writer().save(&[place]).unwrap();
         assert_eq!(db.head("a"), before);
+        assert_eq!(last_said(None), 1, "an agent picked up again said nothing");
         assert_eq!(db.cursor("a").unwrap().as_deref(), Some("{}"));
         db.writer().save(&[batch("a", 3..=3, "a")]).unwrap();
         assert_ne!(db.head("a"), before);
+        assert!(last_said(None) > 1);
         assert_eq!(db.cursor("a").unwrap().as_deref(), Some("{}"), "kept");
     }
 

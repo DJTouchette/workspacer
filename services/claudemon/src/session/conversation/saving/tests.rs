@@ -365,9 +365,8 @@ fn nothing_is_lost_while_the_disk_refuses_and_it_is_written_once_it_does_not() {
     assert_eq!(all(&conv, "s").len(), 6_003);
     refuse_writes(&conv, false);
     eventually("the writer tries again by itself", || {
-        !conv.has_conversation("s")
+        !conv.has_conversation("s") && conv.chats_problem().is_none()
     });
-    assert_eq!(conv.chats_problem(), None);
     for conv in [conv, engine(&path)] {
         let chat = all(&conv, "s");
         assert_eq!(chat.len(), 6_003);
