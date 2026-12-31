@@ -284,7 +284,8 @@ pub async fn handle(
         // Another conversation in the same chat, behind all of the last one.
         store.last_driver_over(&session_id).await;
         used_again(&conv, &session_id).await;
-        let _ = super::chat_import::bring_up(&store, &conv, &db, &session_id).await;
+        let state = store.get(&session_id);
+        let _ = super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await;
     }
     match store.engines.start_pty(
         &store,
@@ -1133,7 +1134,8 @@ pub async fn handle_managed(
             });
             let state = Some(state);
             used_again(&conv, &session_id).await;
-            if let Err(why) = super::chat_import::bring_up_as(&conv, &db, &session_id, state).await
+            if let Err(why) =
+                super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await
             {
                 tracing::warn!(%session_id, %why, "a session goes on without all of its history");
             }
@@ -1476,7 +1478,7 @@ async fn forked_chat(
     before: Option<&str>,
 ) -> Result<ForkedChat, (StatusCode, String)> {
     let conflict = |why: String| (StatusCode::CONFLICT, why);
-    let brought = super::chat_import::bring_up(store, conv, db, source).await;
+    let brought = super::chat_import::bring_up_whole(conv, db, source, store.get(source)).await;
     brought.map_err(conflict)?;
     if let Some(before) = before {
         let (owner, from, uuid) = (conv.clone(), source.to_owned(), before.to_owned());

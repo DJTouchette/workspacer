@@ -515,7 +515,9 @@ async fn open_picked_up(
     if adapter.chat_file(false).is_some() && !chat.as_ref().is_some_and(|c| c.heard(&life)) {
         // An engine that did not save this chat started or drove the agent:
         // what was said before it did is only in the file.
-        if let Err(why) = chat_import::bring_up(store, conv, db, session_id).await {
+        if let Err(why) =
+            chat_import::bring_up_whole(conv, db, session_id, store.get(session_id)).await
+        {
             tracing::warn!(session = %session_id, %why, "an agent goes on without all of its history");
         }
         missed_from = Some(chat.map_or(0, |chat| chat.last_seq()));

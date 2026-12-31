@@ -105,7 +105,7 @@ fn all(conv: &ConversationStore, id: &str) -> Vec<String> {
 }
 
 /// The writer fails while this is set, as on a full disk.
-fn refuse_writes(conv: &ConversationStore, refuse: bool) {
+pub(in crate::session::conversation) fn refuse_writes(conv: &ConversationStore, refuse: bool) {
     let writer = conv.hold_writer();
     let on = if refuse { "ON" } else { "OFF" };
     writer

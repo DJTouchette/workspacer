@@ -53,7 +53,7 @@ const RETRY_AT_MOST: Duration = Duration::from_secs(30);
 const WRITE_NOW_ITEMS: usize = 1000;
 /// What a log holds at most while nothing can be written: beyond it, the
 /// oldest unsaved items are lost.
-const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
+pub(super) const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);

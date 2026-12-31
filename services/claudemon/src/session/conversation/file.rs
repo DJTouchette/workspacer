@@ -114,7 +114,8 @@ impl Place {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct FilePlace {
     /// Everything up to this byte is in the chat, or was left out of it.
     pub(super) end: u64,
@@ -125,6 +126,9 @@ pub(super) struct FilePlace {
     /// How long the file was then, if it was read to its end: as long as it
     /// is now, nothing is new.
     pub(super) seen: u64,
+    /// An import got as far as this, and has more to read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) part: bool,
 }
 
 /// This much of the beginning, and before a place, says whether the file is
@@ -148,6 +152,7 @@ impl FilePlace {
             end,
             before: before(&mut file, end)?,
             seen,
+            part: false,
         })
     }
 

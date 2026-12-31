@@ -66,6 +66,27 @@ pub(crate) async fn bring_up_as(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
+    bring_up_or_hold(conv, db, id, state, false).await
+}
+
+/// [`bring_up_as`] for somebody who needs all of the chat now, to show it or
+/// to go on with it: what cannot be saved at the moment is held in memory.
+pub(crate) async fn bring_up_whole(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    state: Option<SessionState>,
+) -> Result<(), String> {
+    bring_up_or_hold(conv, db, id, state, true).await
+}
+
+async fn bring_up_or_hold(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    state: Option<SessionState>,
+    hold: bool,
+) -> Result<(), String> {
     if conv.is_driven(id) || conv.is_deleting(id) {
         return Ok(());
     }
@@ -93,7 +114,7 @@ pub(crate) async fn bring_up_as(
     let Some(files) = files_of(id, state, row, everywhere).await else {
         return Ok(());
     };
-    import(conv, db, id, files, false).await
+    import(conv, db, id, files, (false, hold)).await
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
@@ -181,10 +202,10 @@ async fn import(
     db: &Db,
     id: &str,
     files: Files,
-    slowly: bool,
+    (slowly, hold): (bool, bool),
 ) -> Result<(), String> {
     let Some(main) = files.main else {
-        if !conv.has_saved(id) && files.used {
+        if (!conv.has_saved(id) || conv.is_part(id)) && files.used {
             note(conv, id, Some(ImportNote::Gone)).await;
         }
         return Ok(());
@@ -198,6 +219,7 @@ async fn import(
             decisions: db.decisions(&key),
             cwd: cwd.clone(),
             slowly,
+            hold,
         };
         let reader = || adapter.chat_file(false).expect("asked above");
         let done = owner.import_chat(&key, provider.as_str(), &main, reader, &history)?;
@@ -361,7 +383,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             let everywhere = !conv.has_saved(&id) && note.is_none();
             if let Some(files) = files_of(&id, state, Some(row), everywhere).await {
                 looked_at += 1;
-                let _ = import(conv, db, &id, files, true).await;
+                let _ = import(conv, db, &id, files, (true, false)).await;
             }
             tokio::time::sleep(REST).await;
         }

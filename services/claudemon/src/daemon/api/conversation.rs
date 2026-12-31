@@ -426,15 +426,29 @@ pub(super) fn clip_chars(text: &mut String, chars: usize) {
     }
 }
 
+const NOT_READ: &str = "this chat could not be read from its transcript";
+
 /// A session's conversation for a read: the live log, and the saved chat
 /// behind it or without it.
-pub(super) struct Retained(ConversationStore);
+pub(super) struct Retained {
+    conv: ConversationStore,
+    /// Only a part of it is there, and why.
+    part: Option<String>,
+}
 
 impl Retained {
+    fn whole(&self) -> anyhow::Result<()> {
+        match &self.part {
+            Some(why) => Err(anyhow::anyhow!("{NOT_READ}: {why}")),
+            None => Ok(()),
+        }
+    }
+
     /// Every item there is of it here. An error is a saved chat that cannot be
     /// read.
     pub(super) async fn snapshot(&self, id: &str) -> anyhow::Result<Option<Vec<ConversationItem>>> {
-        Ok(whole_chat(&self.0, id).await?.map(|chat| chat.items))
+        self.whole()?;
+        Ok(whole_chat(&self.conv, id).await?.map(|chat| chat.items))
     }
 
     /// Off the async workers when it has to be read from the store. An error is
@@ -447,27 +461,29 @@ impl Retained {
         limit: Option<usize>,
     ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
         use crate::session::conversation::Memory;
-        if let Memory::Whole(window) = self.0.window_in_memory(id, since, before, limit) {
+        self.whole()?;
+        if let Memory::Whole(window) = self.conv.window_in_memory(id, since, before, limit) {
             return Ok(Some(window));
         }
-        let (conv, id) = (self.0.clone(), id.to_owned());
+        let (conv, id) = (self.conv.clone(), id.to_owned());
         tokio::task::spawn_blocking(move || conv.read_window(&id, since, before, limit)).await?
     }
 
     /// Some of the conversation's beginning is known to be missing from
     /// [`Self::snapshot`].
     pub(super) fn truncated(&self, id: &str) -> bool {
-        self.0.history_truncated(id)
+        self.conv.history_truncated(id)
     }
 
     pub(super) async fn summary_source(
         &self,
         id: &str,
     ) -> anyhow::Result<crate::session::summary_source::SummarySource> {
-        if self.0.has_conversation(id) || !self.0.has_saved(id) {
-            return self.0.summary_source(id);
+        self.whole()?;
+        if self.conv.has_conversation(id) || !self.conv.has_saved(id) {
+            return self.conv.summary_source(id);
         }
-        let (saved, owned) = (self.0.clone(), id.to_owned());
+        let (saved, owned) = (self.conv.clone(), id.to_owned());
         tokio::task::spawn_blocking(move || saved.summary_source(&owned)).await?
     }
 }
@@ -520,10 +536,13 @@ pub(super) async fn retained_conversation(
     db: &Db,
     id: &str,
 ) -> Retained {
-    // What went wrong is kept (`ConversationStore::import_note`); the chat is
-    // as far as it was saved.
-    let _ = crate::daemon::chat_import::bring_up(store, conv, db, id).await;
-    Retained(conv.clone())
+    // What went wrong is kept (`ConversationStore::import_note`). A chat that
+    // was whole is shown as it is then.
+    let brought = crate::daemon::chat_import::bring_up_whole(conv, db, id, store.get(id)).await;
+    Retained {
+        conv: conv.clone(),
+        part: brought.err().filter(|_| conv.is_part(id)),
+    }
 }
 
 /// Whether `id` is a stopped Claude session that never wrote a transcript,
@@ -645,7 +664,7 @@ pub(super) async fn get_conversation(
     let Some(mut window) = window else {
         // Not an empty chat: one that is there and could not be read.
         if let Some(ImportNote::Failed(why)) = conv.import_note(&id) {
-            let why = format!("this chat could not be read from its transcript: {why}");
+            let why = format!("{NOT_READ}: {why}");
             return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response();
         }
         if let Some(why) = withheld(&store, &conv, &db, &id) {

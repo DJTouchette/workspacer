@@ -49,6 +49,8 @@ pub struct History {
     pub decisions: Vec<Decision>,
     /// Nobody waits: rest as long as it works.
     pub slowly: bool,
+    /// Somebody needs all of it: what cannot be written stays in memory.
+    pub hold: bool,
 }
 
 /// The import of all earlier sessions (`daemon::chat_import`): what it is at,
@@ -262,6 +264,12 @@ impl ConversationStore {
         Ok(out.len())
     }
 
+    /// Whether an import of the chat `key` had to stop halfway (blocking).
+    pub fn is_part(&self, key: &str) -> bool {
+        let file = self.saved_place(key).and_then(|place| place.file);
+        file.is_some_and(|file| file.part)
+    }
+
     /// How much of its files the chat `key` holds.
     pub(super) fn saved_place(&self, key: &str) -> Option<Place> {
         let held = self.logs.get(key).and_then(|log| {
@@ -294,7 +302,7 @@ impl ConversationStore {
             return Ok(Imported::Whole);
         }
         // What a life that just ended has left to write.
-        if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) {
+        if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
         let there = doubles::in_file(&self.replayed(key, usize::MAX), path, reader())?;
@@ -318,7 +326,7 @@ impl ConversationStore {
         }
         drop(step);
         let result = result?;
-        if !self.flush_chats(WRITE_WAIT) {
+        if !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
         Ok(result)
@@ -347,7 +355,7 @@ impl ConversationStore {
         let (mut from, mut last) = (joining.start(), joining.end);
         let mut gains = Vec::new();
         let mut items = 0;
-        let mut runs = false;
+        let (mut runs, mut writes) = (false, true);
         let mut error = None;
         // Lines are read on while a part is written, never more than one ahead.
         loop {
@@ -367,7 +375,10 @@ impl ConversationStore {
             from = end;
             last = last.max(end);
             items = 0;
-            let place = joining.place(path, if done { len } else { 0 })?;
+            let mut place = joining.place(path, if done { len } else { 0 })?;
+            if let Some(file) = &mut place.file {
+                file.part = !done;
+            }
             let step = self.all_imports.step();
             if !self.is_importing(key) {
                 runs = true;
@@ -379,7 +390,13 @@ impl ConversationStore {
             if done {
                 break;
             }
-            if !self.flush_chats(WRITE_WAIT) {
+            // Asked once: each time waits for the disk.
+            writes = writes && self.flush_chats(WRITE_WAIT);
+            let holds = || {
+                let held = self.logs.get(key).map_or(0, |log| log.items.len());
+                history.hold && held + 2 * PART_ITEMS < super::saving::MAX_UNSAVED_ITEMS
+            };
+            if !writes && !holds() {
                 error = Some(self.not_written());
                 break;
             }
