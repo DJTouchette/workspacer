@@ -6153,6 +6153,7 @@ async fn history_pages_fall_back_append_and_forget() {
     request(SessionsRequest::HistoryPage {
         query: String::new(),
         cursor: Some("800:h2".into()),
+        linked: false,
     });
     let call = hub.frame("call", Some("sessions.history")).await;
     assert_eq!(call.value["params"], json!({"limit":200,"cursor":"800:h2"}));
@@ -6175,6 +6176,7 @@ async fn history_pages_fall_back_append_and_forget() {
     request(SessionsRequest::HistoryPage {
         query: " deploy ".into(),
         cursor: None,
+        linked: false,
     });
     let call = hub.frame("call", Some("sessions.history")).await;
     assert_eq!(call.value["params"], json!({"limit":200,"query":"deploy"}));
@@ -6206,6 +6208,83 @@ async fn history_pages_fall_back_append_and_forget() {
     };
     assert_eq!(ids(v.sessions.recent.ready().unwrap()), ["h1", "h2"]);
     assert!(ids(v.sessions.recent_search.ready().unwrap()).is_empty());
+}
+
+/// With linked machines there are two answers: this one's at once, then the
+/// whole one, in which theirs are keyed to them and deleted there.
+#[tokio::test]
+async fn history_and_search_ask_the_linked_machines_after_this_one() {
+    use wks_native::requests::SessionsRequest;
+
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let request = |r: SessionsRequest| controller.command(Command::Request(r.into())).unwrap();
+    view(&controller, |v| v.shell.connected).await;
+    let unasked = json!([{"hub":"studio","state":"unasked"}]);
+    let asked = json!([{"hub":"studio","state":"ok"},{"hub":"barn","state":"off"}]);
+
+    request(SessionsRequest::Recent);
+    let call = hub.frame("call", Some("sessions.history")).await;
+    call.result(json!({"sessions":[{"sessionId":"h1"}],"machines":unasked}))
+        .await;
+    let call = hub.frame("call", Some("sessions.history")).await;
+    assert_eq!(call.value["params"], json!({"limit":200,"linked":true}));
+    let v = view(&controller, |v| v.sessions.recent.value.is_some()).await;
+    let list = v.sessions.recent.value.as_ref().unwrap();
+    assert_eq!(list.rows.len(), 1, "shown while the others are asked");
+    call.result(
+        json!({"sessions":[{"sessionId":"h1"},{"sessionId":"t1","cwd":"/w","hub":"studio"}],
+        "next":"both","machines":asked}),
+    )
+    .await;
+    let v = view(&controller, |v| {
+        v.sessions.recent.ready().is_some_and(|list| list.linked)
+    })
+    .await;
+    let list = v.sessions.recent.ready().unwrap();
+    assert_eq!(list.rows[1].session.id, "hub:studio/t1");
+    assert_eq!(
+        list.missing.as_deref(),
+        Some("Not listed: barn (not connected).")
+    );
+    request(SessionsRequest::ForgetSession {
+        session: "hub:studio/t1".into(),
+    });
+    let call = hub.frame("call", Some("hub:studio/sessions.forget")).await;
+    assert_eq!(call.value["params"], json!({"sessionId":"t1"}));
+    call.result(json!({"ok":true,"session_id":"t1"})).await;
+    view(&controller, |v| {
+        v.sessions
+            .recent
+            .ready()
+            .is_some_and(|list| list.rows.len() == 1)
+    })
+    .await;
+
+    request(SessionsRequest::Search {
+        query: "zebra".into(),
+        linked: false,
+    });
+    let call = hub.frame("call", Some("sessions.search")).await;
+    call.result(json!({"query":"zebra","results":[],"machines":unasked}))
+        .await;
+    let call = hub.frame("call", Some("sessions.search")).await;
+    assert_eq!(
+        call.value["params"],
+        json!({"query":"zebra","limit":30,"linked":true})
+    );
+    call.result(json!({"query":"zebra","results":[
+        {"session_id":"t1","hub":"studio","snippet":"a zebra","item":3}],"machines":asked}))
+        .await;
+    let v = view(&controller, |v| {
+        v.sessions
+            .search
+            .ready()
+            .is_some_and(|found| !found.hits.is_empty())
+    })
+    .await;
+    let found = v.sessions.search.ready().unwrap();
+    assert_eq!(found.hits[0].session_id, "hub:studio/t1");
 }
 
 /// Conversations from a terminal: older pages join the search they were asked

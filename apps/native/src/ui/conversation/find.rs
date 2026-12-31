@@ -12,7 +12,7 @@ use wks_native::conversation::state::ReadBackEnd;
 use wks_native::conversation::transcript::Row;
 use wks_native::requests::ConversationRequest;
 use wks_native::sessions::search::SearchHit;
-use workspacer_kernel::search_text::Words;
+use workspacer_kernel::search_text::{Words, fold};
 
 /// Typing settles before the conversation is looked through.
 const DELAY: Duration = Duration::from_millis(180);
@@ -59,12 +59,11 @@ impl FoundTool {
 
     /// Where the words are in `text`, if it has them all.
     pub(in crate::ui) fn place(&self, text: &str) -> Option<usize> {
-        let lower = text.to_lowercase();
         let at = self
             .words
-            .all_in(&lower)
-            .then(|| self.words.best_place(&lower, 200));
-        at.flatten().filter(|at| *at <= text.len())
+            .all_in(&fold(text))
+            .then(|| self.words.best_place(text, 200));
+        at.flatten()
     }
 
     /// Goes first and last in the details, to tell their marks by.
@@ -836,9 +835,9 @@ impl Workspace {
                 return None;
             };
             let rows = &self.view.conversation.transcript.rows;
-            let lower = rows.iter().find(|r| r.key == key)?.text.to_lowercase();
-            let at = self.find_words(cx).best_place(&lower, 200)?;
-            Some(bounds.top() + bounds.size.height * (at as f32 / lower.len().max(1) as f32))
+            let text = &rows.iter().find(|r| r.key == key)?.text;
+            let at = self.find_words(cx).best_place(text, 200)?;
+            Some(bounds.top() + bounds.size.height * (at as f32 / text.len().max(1) as f32))
         };
         let target = mark.or_else(guess).unwrap_or(bounds.top());
         if self.bring_to(target, top, bottom) {
@@ -908,6 +907,7 @@ impl Workspace {
             kind: found.kind,
             snippet: found.snippet,
             timestamp: found.timestamp,
+            item: found.item,
             ..Default::default()
         };
         let query = self.find.input.read(cx).value().to_string();

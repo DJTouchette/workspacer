@@ -33,6 +33,10 @@ pub struct HistoryList {
     pub query: String,
     /// Where the next older page starts, when the hub has more.
     pub next: Option<String>,
+    /// The linked machines were asked too, and are for the next page.
+    pub linked: bool,
+    /// Which of them the list goes without, for the reader.
+    pub missing: Option<String>,
     pub rows: Vec<HistoryRow>,
 }
 
@@ -64,6 +68,7 @@ impl HistoryList {
                 .cloned(),
         );
         self.next = page.next.clone();
+        self.missing = page.missing.clone();
     }
 
     /// Drop `id`'s row; returns whether there was one.
@@ -78,7 +83,7 @@ impl HistoryList {
 pub const HISTORY_PAGE: u32 = 200;
 
 /// A `sessions.history` reply as the page holds it:
-/// `{history: true, query, cursor, sessions, next}`. `None` for anything
+/// `{history: true, query, cursor, sessions, next, machines}`. `None` for anything
 /// that is not one (an `{ok:false}` result, a missing `sessions` array).
 pub fn history_page(page: Value, query: &str, cursor: Option<&str>) -> Option<Value> {
     let sessions = page.get("sessions")?.as_array()?.clone();
@@ -92,6 +97,7 @@ pub fn history_page(page: Value, query: &str, cursor: Option<&str>) -> Option<Va
         "cursor": cursor,
         "sessions": sessions,
         "next": next,
+        "machines": page.get("machines"),
     }))
 }
 

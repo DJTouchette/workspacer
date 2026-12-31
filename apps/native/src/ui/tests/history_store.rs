@@ -130,7 +130,7 @@ fn older_sessions_load_from_the_page_cursor(cx: &mut TestAppContext) {
     click(&mut visual, "history-load-more");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: Some(c) })]
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: Some(c), linked: false })]
             if query.is_empty() && c == "700:live"),
         "{sent:?}"
     );
@@ -184,7 +184,7 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     visual.run_until_parked();
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None }),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None, linked: false }),
             ContextRequest::Sessions(SessionsRequest::Outside { query: terminal, cursor: None })]
             if query == "zeta" && terminal == "zeta"),
         "{sent:?}"
@@ -198,11 +198,38 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
         ContextRequest::Sessions(SessionsRequest::HistoryPage {
             query: "zeta".into(),
             cursor: None,
+            linked: false,
         }),
         2,
         json!({"history": true, "query": "zeta", "sessions": [row("z9", "Unrelated", 50, false)]}),
     );
     assert_eq!(ids(&workspace, &visual), ["z9"]);
+    // With the linked machines: one of theirs, and one that was not reached.
+    let mut there = row("t1", "Elsewhere", 40, false);
+    there["hub"] = json!("studio");
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::HistoryPage {
+            query: "zeta".into(),
+            cursor: None,
+            linked: true,
+        }),
+        3,
+        json!({"history": true, "query": "zeta", "sessions": [row("z9", "Unrelated", 50, false), there],
+            "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "off"}]}),
+    );
+    assert_eq!(ids(&workspace, &visual), ["z9", "hub:studio/t1"]);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("history-missing").is_some());
+    assert!(visual.debug_bounds("recent-machine-1").is_some());
+    assert!(visual.debug_bounds("recent-machine-0").is_none());
+    assert!(visual.debug_bounds("recent-hide-0").is_some());
+    assert!(
+        visual.debug_bounds("recent-hide-1").is_none(),
+        "its own machine hides it"
+    );
 }
 
 #[gpui::test]

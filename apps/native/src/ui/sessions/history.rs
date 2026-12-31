@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::history::HistoryRow;
 use wks_native::sessions::history::{self, Entry, Group, GroupKind};
+use wks_native::topology::federation::{host_of, there};
 use wks_native::workspace::projects;
 
 const CLEARED_TOOLTIP: &str = "Cleared from the sidebar · show it under its parent again";
@@ -128,7 +129,8 @@ impl Workspace {
         if self.archived(id) {
             return true;
         }
-        if self.view.sessions.archive().is_some() {
+        // Another machine's session is in that machine's archive.
+        if self.view.sessions.archive().is_some() && host_of(id).is_none() {
             return false;
         }
         let row = row.or_else(|| {
@@ -233,6 +235,17 @@ impl Workspace {
         (entries, matched)
     }
 
+    /// Read the list again: with the linked machines at once when it has them,
+    /// so their rows do not come and go.
+    pub(in crate::ui) fn read_history(&mut self, cx: &mut Context<Self>) {
+        let held = self.view.sessions.recent.value.as_deref();
+        let request = match held.is_some_and(|list| list.linked) {
+            true => SessionsRequest::RecentLinked,
+            false => SessionsRequest::Recent,
+        };
+        self.request(request, cx);
+    }
+
     /// Ask the hub to search too once typing pauses. Only `sessions.history`
     /// can; on an older hub the page's own search is all there is.
     fn schedule_history_search(&mut self, cx: &mut Context<Self>) {
@@ -251,6 +264,7 @@ impl Workspace {
                         SessionsRequest::HistoryPage {
                             query,
                             cursor: None,
+                            linked: false,
                         },
                         cx,
                     );
@@ -272,10 +286,13 @@ impl Workspace {
 
     fn load_older_history(&mut self, cx: &mut Context<Self>) {
         if let Some(cursor) = self.history_next() {
+            let list = self.view.sessions.recent.value.as_deref();
+            let linked = list.is_some_and(|list| list.linked);
             self.request(
                 SessionsRequest::HistoryPage {
                     query: String::new(),
                     cursor: Some(cursor),
+                    linked,
                 },
                 cx,
             );
@@ -534,6 +551,21 @@ impl Workspace {
             return items;
         }
         items.push(self.render_recent_summary(&page, cx).into_any_element());
+        let list = match page.searching {
+            true => &self.view.sessions.recent_search,
+            false => &self.view.sessions.recent,
+        };
+        if let Some(missing) = list.value.as_deref().and_then(|l| l.missing.clone()) {
+            items.push(
+                div()
+                    .debug_selector(|| "history-missing".into())
+                    .mb_2()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(missing)
+                    .into_any_element(),
+            );
+        }
         items.extend(
             self.render_outside_hint(cx)
                 .map(IntoElement::into_any_element),
@@ -874,8 +906,8 @@ impl Workspace {
         };
         let hint = match group.kind {
             GroupKind::NoFolder => String::new(),
-            GroupKind::Worktrees => format!("{} · worktrees", group.path),
-            GroupKind::Project | GroupKind::Folder => group.path.clone(),
+            GroupKind::Worktrees => format!("{} · worktrees", there(&group.path)),
+            GroupKind::Project | GroupKind::Folder => there(&group.path).to_owned(),
         };
         // A search shows every group with a match open; folding waits for it.
         // Its newest row already says how recent the group is.
@@ -965,6 +997,7 @@ impl Workspace {
         // Inside its group the header names the folder; a row says only
         // where it differs: a subfolder, or which worktree.
         let place = recent_place(s.cwd.as_str(), group, self.worktree_root());
+        let machine = host_of(s.id.as_str()).map(|host| format!("on {host}"));
         let age = history::age(entry.updated_at, now);
         let dot = || div().flex_shrink_0().text_color(rgb(p.disabled)).child("·");
         let hidden = self.history_hidden(s.id.as_str(), None);
@@ -1002,19 +1035,21 @@ impl Workspace {
                     }),
             );
         }
-        actions.push(
-            self.row_action(
-                "archive-recent",
-                if hidden { "Unhide" } else { "Hide" },
-                true,
-                false,
-            )
-            .debug_selector(move || format!("recent-hide-{ix}"))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.archive_from_ui(id.as_str(), window, cx)
-            })),
-        );
+        if host_of(s.id.as_str()).is_none() {
+            actions.push(
+                self.row_action(
+                    "archive-recent",
+                    if hidden { "Unhide" } else { "Hide" },
+                    true,
+                    false,
+                )
+                .debug_selector(move || format!("recent-hide-{ix}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.archive_from_ui(id.as_str(), window, cx)
+                })),
+            );
+        }
         if self.history_available() {
             actions.extend(self.render_forget_controls(ix, s, confirming, cx));
         }
@@ -1122,6 +1157,15 @@ impl Workspace {
                             .text_size(px(chrome::scale::CAPTION))
                             .text_color(rgb(p.muted))
                             .child(div().flex_shrink_0().child(chrome::model_badge(s, p, 11.)))
+                            .children(machine.map(|machine| {
+                                div()
+                                    .debug_selector(move || format!("recent-machine-{ix}"))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .gap(px(6.))
+                                    .child(dot())
+                                    .child(machine)
+                            }))
                             .when(!place.is_empty(), |d| {
                                 d.child(dot()).child(
                                     div()
