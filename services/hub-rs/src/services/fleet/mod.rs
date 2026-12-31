@@ -74,6 +74,32 @@ pub(crate) fn open_workflow_runtime(
     Ok(workflow)
 }
 
+/// What Fleet drops when a session is deleted from History.
+fn forgotten_with(services: &Services) {
+    let forgetters = &services.forgetters;
+    if let Some(workflow) = &services.workflow_runtime {
+        forgetters.add_blocking("its tasks", &workflow.tasks, |tasks, id| tasks.forget(id));
+    }
+    if let Some(replacements) = &services.replacements {
+        forgetters.add_blocking("its manager launch", replacements, |state, id| {
+            state.forget(id)
+        });
+    }
+    if let Some(wakes) = &services.wakes {
+        // Saved by the wakes' own loop, which tries again until it can.
+        forgetters.add_blocking(
+            "its unread results",
+            wakes,
+            |wakes, id| Ok(wakes.forget(id)),
+        );
+    }
+    if let Some(lookout) = &services.lookout {
+        forgetters.add_blocking("the assistant's log of it", lookout, |lookout, id| {
+            lookout.delete(id)
+        });
+    }
+}
+
 /// Registers Fleet: briefs, the workflow runtime (`workflows.request`),
 /// progress and context thresholds. Wakes,
 /// workflow artifacts and the runtime itself are built with the shared
@@ -87,6 +113,7 @@ pub(crate) fn install(
 ) {
     registrar.enter(Context::Fleet);
     let host = &services.host;
+    forgotten_with(services);
     if services.configured_dir().is_some() && services.config.is_some() {
         if host.home_dir.is_some() {
             briefs::install(

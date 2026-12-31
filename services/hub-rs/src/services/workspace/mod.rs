@@ -112,11 +112,21 @@ pub(crate) fn install(
             host.engine.is_some(),
         ));
         if let Some(service) = services.pull_requests.clone() {
+            services
+                .forgetters
+                .add_blocking("its pull request", &service.links, |links, id| {
+                    links.forget(id)
+                });
             pull_requests::install(registrar, service);
         }
         if let (Some(service), Some(proposals)) =
             (services.tickets.clone(), services.ticket_proposals.clone())
         {
+            services.forgetters.add_blocking(
+                "its ticket proposals",
+                &proposals,
+                |proposals, id| proposals.forget(id),
+            );
             tickets::install(registrar, service);
             tickets::proposals::install(registrar, proposals);
         }

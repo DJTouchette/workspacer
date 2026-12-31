@@ -569,3 +569,91 @@ async fn a_link_that_cannot_connect_says_why() {
     near.shutdown().unwrap();
     far.shutdown().unwrap();
 }
+
+/// Deleting a linked machine's session is that hub's work; the marks this hub
+/// keeps under the session's qualified id go with it, and only once it is
+/// deleted there.
+#[tokio::test]
+async fn deleting_a_linked_session_clears_this_hubs_marks_for_it() {
+    let mut options = Options::default().handler("sessions.forget", |_, params| async move {
+        anyhow::ensure!(
+            params["sessionId"] == "gone",
+            "This session is still running"
+        );
+        Ok(json!({"ok": true}))
+    });
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "federation-fixture".into();
+    let far = Hub::start(options).unwrap();
+    let address = far.ready().await.unwrap().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.data_dir = Some(data.path().into());
+    options.federation_peers = vec![Peer {
+        name: "studio".into(),
+        url: format!("ws://{address}/bus"),
+        token: "federation-fixture".into(),
+        dispatch: false,
+    }];
+    let near = Hub::start(options).unwrap();
+    near.ready().await.unwrap();
+    let owner = Client::connect(&near.handle()).await.unwrap();
+    for id in ["hub:studio/gone", "hub:studio/live"] {
+        for method in ["sessionRead.mark", "sessionTriage.pin"] {
+            let marked = owner.call(method, json!({"sessionId": id})).await;
+            marked.unwrap_or_else(|error| panic!("{method} {id}: {error}"));
+        }
+    }
+    // Its rows reach this hub's sidebar under their own id.
+    let listed = async |id: &str| {
+        let open = owner.call("sessionOpen.get", json!({})).await.unwrap();
+        let unseen = owner.call("sessionSeen.get", json!({})).await.unwrap();
+        (
+            open["open"].get(id).is_some(),
+            unseen["unseen"].get(id).is_some(),
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while listed("gone").await != (true, true) || listed("live").await != (true, true) {
+            for (id, mode) in [
+                ("gone", "responding"),
+                ("live", "responding"),
+                ("gone", "input"),
+                ("live", "input"),
+            ] {
+                let row = json!({"sessionId": id, "session_id": id, "mode": mode});
+                let event = Event::new("sessions.snapshot", "fixture", row);
+                far.handle().publish_wait(event).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let forget = async |id: &str| {
+        let params = json!({"sessionId": id});
+        owner.call("hub:studio/sessions.forget", params).await
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while forget("gone").await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(forget("live").await.is_err());
+    let pinned = owner.call("sessionTriage.get", json!({})).await.unwrap();
+    let pinned: Vec<&String> = pinned["pinned"].as_object().unwrap().keys().collect();
+    assert_eq!(pinned, ["hub:studio/live"]);
+    let read = async |id: &str| {
+        let mark = owner.call("sessionRead.get", json!({"sessionId": id}));
+        mark.await.unwrap()["at"].clone()
+    };
+    assert!(read("hub:studio/gone").await.is_null());
+    assert!(read("hub:studio/live").await.is_number());
+    assert_eq!(listed("gone").await, (false, false));
+    assert_eq!(listed("live").await, (true, true));
+    owner.close();
+    near.shutdown().unwrap();
+    far.shutdown().unwrap();
+}

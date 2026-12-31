@@ -1,6 +1,7 @@
 //! Transcript, history and conversation reads, including subagent replay,
 //! and the history forget route.
 
+use anyhow::Context;
 use axum::{
     extract::{Path, Query},
     Json,
@@ -223,10 +224,33 @@ pub(super) async fn get_history(
     }
 }
 
-/// `POST /sessions/:id/forget`: delete a stopped session from History for good: its
-/// in-memory row, its SQLite row and events, and its transcript copy. The
-/// provider's own transcript is never touched. 409 for a live session, 404
-/// when nothing is known about the id.
+/// Remove the turn checkpoints of a session that is about to be deleted.
+async fn forget_checkpoints(store: &SessionStore, db: &Db, id: &str, cwd: Option<String>) {
+    let (db, owned) = (db.clone(), id.to_owned());
+    let found = tokio::task::spawn_blocking(move || {
+        let stored = || db.history_row(&owned).ok().flatten().map(|row| row.cwd);
+        let cwd = cwd.or_else(stored).filter(|cwd| !cwd.is_empty())?;
+        // Where other sessions ran: its repository may be one of theirs when
+        // its own folder is gone.
+        let rows = db.history_rows(None, 200).map(|(rows, _)| rows);
+        let others = rows.unwrap_or_default().into_iter();
+        Some((cwd, others.map(|row| row.cwd.into()).collect()))
+    });
+    if let Ok(Some((cwd, others))) = found.await {
+        let checkpoints = store.checkpoints();
+        checkpoints
+            .forget(store, std::path::Path::new(&cwd), id, others)
+            .await;
+    }
+}
+
+/// `POST /sessions/:id/forget`: delete a stopped session from History for good:
+/// its in-memory row and conversation, its SQLite row and everything stored
+/// under its id, its transcript copy, its usage cache and which ACP session it
+/// ran on. The provider's own transcript is never touched, and which Codex
+/// thread it ran on stays: without it that rollout would be offered as a
+/// conversation from outside. 409 for a live session, 404 when nothing is
+/// known about the id.
 pub(super) async fn forget_session(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -236,57 +260,68 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    // The folder its checkpoint refs live in, read before the row goes.
-    let live_cwd = store.get(&id).and_then(|state| state.cwd);
+    let live = || {
+        let why = "session is live; stop it before deleting it from history";
+        (StatusCode::CONFLICT, why).into_response()
+    };
+    let state = store.get(&id);
+    if state
+        .as_ref()
+        .is_some_and(|s| s.mode != SessionMode::Stopped)
+    {
+        return live();
+    }
+    let (live_cwd, live_transcript) = state
+        .map(|state| (state.cwd, state.transcript_path))
+        .unwrap_or_default();
+    // Its turn checkpoints, while something still says which folder they are in.
+    forget_checkpoints(&store, &db, &id, live_cwd).await;
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
-        crate::session::store::Forget::Live => {
-            return (
-                StatusCode::CONFLICT,
-                "session is live; stop it before deleting it from history",
-            )
-                .into_response()
-        }
+        crate::session::store::Forget::Live => return live(),
     };
+    store.checkpoints().close(&id);
+    // A stopped ACP agent's conversation is still in memory. Now, as the id can
+    // be started again while the rest is deleted.
+    conv.forget(&id);
     let owned = id.clone();
-    let checkpoints_db = db.clone();
-    let result =
-        tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
-            let Some(row) = db.forget_history(&owned)? else {
-                return Ok((false, false, None));
-            };
-            let removed = row
-                .copy
-                .as_ref()
-                .is_some_and(|record| crate::store::history::remove_copy(&db, record));
-            Ok((true, removed, Some(row.cwd)))
-        })
-        .await;
-    // Forgetting a session drops its turn checkpoints too.
-    let cwd = live_cwd.or_else(|| match &result {
-        Ok(Ok((_, _, cwd))) => cwd.clone(),
-        _ => None,
-    });
-    if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-        let (store, id, db) = (store.clone(), id.clone(), checkpoints_db);
-        tokio::spawn(async move {
-            // Where other sessions ran: its repository may be one of theirs
-            // when its own folder is gone.
-            let others = tokio::task::spawn_blocking(move || {
-                let rows = db.history_rows(None, 200).map(|(rows, _)| rows);
-                rows.unwrap_or_default()
-                    .into_iter()
-                    .map(|row| row.cwd.into())
-                    .collect()
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool)> {
+        // The files first: with one of them still there the session stays
+        // in History, where the delete can be tried again.
+        let known = db.history_row(&owned)?;
+        let copied = known.as_ref().and_then(|row| row.copy.as_ref());
+        let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
+        for path in [
+            live_transcript.as_ref(),
+            stored,
+            copied.map(|copy| &copy.original),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            crate::session::usage::forget_usage(path).context("its usage cache")?;
+        }
+        if let Some(dir) = crate::session::handoff::handoffs_dir() {
+            crate::session::handoff::forget(&dir, &owned).context("its handoff briefs")?;
+        }
+        crate::providers::acp::Sidecar::forget(&owned).context("its agent's session")?;
+        let remove = |row: &crate::store::history::HistoryRow| {
+            let copy = row.copy.as_ref();
+            copy.map_or(Ok(false), |copy| {
+                crate::store::history::remove_copy(&db, copy)
             })
-            .await
-            .unwrap_or_default();
-            let cwd = std::path::Path::new(&cwd);
-            store.checkpoints().forget(&store, cwd, &id, others).await;
-        });
-    }
-    let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
+            .context("the copy of its transcript")
+        };
+        let mut removed = known.as_ref().map_or(Ok(false), remove)?;
+        let Some(row) = db.forget_history(&owned)? else {
+            return Ok((false, removed));
+        };
+        // One made in between.
+        removed |= remove(&row)?;
+        Ok((true, removed))
+    })
+    .await;
     match result {
         Ok(Ok((had_row, copy_removed))) if had_row || resident => {
             conv.forget_reactions(&id);
@@ -300,7 +335,11 @@ pub(super) async fn forget_session(
         Ok(Ok(_)) => (StatusCode::NOT_FOUND, "session not found").into_response(),
         Ok(Err(err)) => {
             tracing::warn!(?err, session = %id, "deleting session history failed");
-            (StatusCode::INTERNAL_SERVER_ERROR, "history delete failed").into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("history delete failed: {err:#}"),
+            )
+                .into_response()
         }
         Err(err) => {
             tracing::warn!(?err, "history delete task panicked");
@@ -2831,6 +2870,23 @@ mod history_api_tests {
             .store
             .set_managed_mode("done", SessionMode::Stopped, PendingWrite::Keep);
         let copy = state.db.history_row("done").unwrap().unwrap().copy.unwrap();
+        // A stopped ACP agent's conversation stays in memory; its lease and
+        // hooks in the database.
+        state.conv.push(
+            "done",
+            vec![
+                crate::session::conversation::ConversationItem::AssistantText {
+                    text: "a secret".into(),
+                    message_id: None,
+                    timestamp: None,
+                },
+            ],
+        );
+        let engine = crate::execution::EngineRef::default();
+        state
+            .db
+            .claim_execution_lease("done", None, &engine)
+            .unwrap();
         let mut removed = state.store.subscribe();
         let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -2838,6 +2894,8 @@ mod history_api_tests {
         assert!(state.store.get("done").is_none());
         assert!(state.db.history_row("done").unwrap().is_none());
         assert!(!std::path::Path::new(&copy.copy).exists());
+        assert!(!state.conv.has_conversation("done"));
+        assert!(state.db.execution_lease("done").unwrap().is_none());
         assert!(std::path::Path::new(&transcript).exists());
         let update = removed.try_recv().expect("removal is published");
         assert_eq!(update.event, "SessionRemoved");
@@ -2847,6 +2905,30 @@ mod history_api_tests {
         let (status, _) = call(&state, "POST", "/sessions/..%2Fx/forget").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+
+    /// Its row goes last, so the session is still in History to try again on.
+    #[tokio::test]
+    async fn a_copy_that_cannot_be_removed_fails_the_delete_and_can_be_tried_again() {
+        let state = state();
+        let id = uuid::Uuid::new_v4().to_string();
+        let forget = format!("/sessions/{id}/forget");
+        let (_dir, transcript) = transcript_fixture(&two_turn_rows());
+        evicted_claude(&state, &id, &transcript);
+        let copy = state.db.history_row(&id).unwrap().unwrap().copy.unwrap();
+        // A folder in its place cannot be removed as a file, whoever runs this.
+        std::fs::remove_file(&copy.copy).unwrap();
+        std::fs::create_dir(&copy.copy).unwrap();
+        let (status, _) = call(&state, "POST", &forget).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(state.db.history_row(&id).unwrap().is_some());
+        std::fs::remove_dir(&copy.copy).unwrap();
+        std::fs::write(&copy.copy, "copy").unwrap();
+        let (status, body) = call(&state, "POST", &forget).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!std::path::Path::new(&copy.copy).exists());
+        assert!(state.db.history_row(&id).unwrap().is_none());
+    }
+
     /// Its worktree is gone, the repository is not: the checkpoints go too,
     /// found through where another session ran, or a folder above.
     #[tokio::test]
@@ -2877,28 +2959,13 @@ mod history_api_tests {
             history(id, folder);
             fx.git(&["worktree", "remove", "--force", folder.to_str().unwrap()]);
         }
-        let until = |left: &'static [&'static str]| {
-            let fx = &fx;
-            async move {
-                for _ in 0..500 {
-                    if refs_of(fx) == left {
-                        return;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                panic!("expected {left:?}, left {:?}", refs_of(fx));
-            }
-        };
         let (status, _) = call(&state, "POST", "/sessions/inside/forget").await;
         assert_eq!(status, StatusCode::OK);
-        until(&[
-            "refs/workspacer/checkpoints/beside/1/end",
-            "refs/workspacer/checkpoints/beside/1/start",
-        ])
-        .await;
+        let beside = ["end", "start"].map(|p| format!("refs/workspacer/checkpoints/beside/1/{p}"));
+        assert_eq!(refs_of(&fx), beside);
         history("another", &fx.top);
         let (status, _) = call(&state, "POST", "/sessions/beside/forget").await;
         assert_eq!(status, StatusCode::OK);
-        until(&[]).await;
+        assert!(refs_of(&fx).is_empty());
     }
 }

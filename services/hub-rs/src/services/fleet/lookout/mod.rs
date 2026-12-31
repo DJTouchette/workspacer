@@ -1284,6 +1284,18 @@ impl Lookout {
         let _ = self.triage.set(triage);
     }
 
+    /// `id` was deleted from History: no event or summary may name it, nor
+    /// the saved log once this returns. Whether one did.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        LookoutObserver::forget(self, &[id.to_owned()]);
+        let logged = self.state.lock().unwrap().events.remove_session(id);
+        if logged {
+            self.events_dirty.store(true, Ordering::SeqCst);
+        }
+        self.save_events()?;
+        Ok(logged)
+    }
+
     /// The event log changed: save it a moment from now (several changes,
     /// one write), never while the state lock is held. Call without it.
     fn events_changed(&self) {
@@ -1308,21 +1320,24 @@ impl Lookout {
 
     /// Save the event log now if it changed (on close and at shutdown).
     pub fn flush(&self) {
+        if let Err(error) = self.save_events() {
+            eprintln!("lookout: could not save {EVENTS_FILE}: {error}");
+        }
+    }
+
+    fn save_events(&self) -> Result<()> {
         let Some(dir) = &self.dir else {
             self.events_dirty.store(false, Ordering::SeqCst);
-            return;
+            return Ok(());
         };
         let _writing = self.writing.lock().unwrap();
         if !self.events_dirty.swap(false, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
         let value = self.state.lock().unwrap().events.to_value();
-        if let Err(error) =
-            crate::services::platform::atomic_json(&dir.join(EVENTS_FILE), &value, true)
-        {
-            eprintln!("lookout: could not save {EVENTS_FILE}: {error}");
-            self.events_dirty.store(true, Ordering::SeqCst);
-        }
+        crate::services::platform::atomic_json(&dir.join(EVENTS_FILE), &value, true)
+            .inspect_err(|_| self.events_dirty.store(true, Ordering::SeqCst))?;
+        Ok(())
     }
 
     fn save_notes(&self, notes: &Notes) -> Result<()> {

@@ -10,10 +10,44 @@ fn instruction(target: &Path) -> String {
     )
 }
 
+/// How the name of a brief that session `id` wrote itself ends: what it wrote
+/// need not name it.
+fn authored_name(id: &str) -> String {
+    format!("-{id}-agent.md")
+}
+
+/// Remove the briefs written here about session `id`, which was deleted from
+/// History (the engine removes its own). Whether there was any.
+pub(super) fn forget(home: &Path, id: &str) -> Result<bool> {
+    let entries = match std::fs::read_dir(home.join(".workspacer/handoffs")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let authored = authored_name(id);
+    let mut any = false;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(&authored)
+            || name.ends_with(super::summary::NAME) && super::summary::is_about(&entry.path(), id)?
+        {
+            std::fs::remove_file(entry.path())?;
+            any = true;
+        }
+    }
+    Ok(any)
+}
+
 /// `failed` says why the source will not write it any more: its turn ended in
 /// an error, or it stopped.
 pub(super) async fn authored<S, F, E, SF, FF, EF>(
     home: &Path,
+    id: &str,
     wait: Duration,
     poll: Duration,
     submit: S,
@@ -36,9 +70,10 @@ where
     builder.mode(0o700);
     builder.create(&directory).await?;
     let target = directory.join(format!(
-        "{}-{}-agent.md",
+        "{}-{}{}",
         chrono::Utc::now().format("%Y%m%d-%H%M%S"),
-        &uuid::Uuid::new_v4().to_string()[..8]
+        &uuid::Uuid::new_v4().to_string()[..8],
+        authored_name(id),
     ));
     let accepted = submit(instruction(&target)).await.unwrap_or(false);
     let reason = if accepted {
@@ -94,12 +129,66 @@ mod tests {
     async fn going_on() -> Option<String> {
         None
     }
+    /// The one a session wrote itself, and one the summary model wrote of it.
+    #[tokio::test]
+    async fn a_deleted_sessions_briefs_go_and_no_others() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(!forget(dir.path(), "one")?);
+        let mut paths = Vec::new();
+        for id in ["one", "two"] {
+            let wrote = authored(
+                dir.path(),
+                id,
+                Duration::from_secs(5),
+                Duration::from_millis(1),
+                |message| async move {
+                    std::fs::write(target(&message), "My own words.")?;
+                    Ok(true)
+                },
+                going_on,
+                || async { unreachable!() },
+            )
+            .await?;
+            paths.push(PathBuf::from(wrote["path"].as_str().unwrap()));
+            // It quotes the other one's source line.
+            let body = "## Goal\nContinue it.\n\n- Source session: `one`\n".repeat(5);
+            let summary = super::super::summary::summarized(
+                dir.path(),
+                id,
+                "digest",
+                &[],
+                Duration::from_secs(5),
+                |_| async move {
+                    super::super::summary::Attempt {
+                        provider: "claude".into(),
+                        model: None,
+                        text: Ok(body),
+                    }
+                },
+                || async { unreachable!() },
+            )
+            .await?;
+            paths.push(PathBuf::from(summary["path"].as_str().unwrap()));
+        }
+        // Files of an older version, and the user's own.
+        let folder = dir.path().join(".workspacer/handoffs");
+        for name in ["20260101-000000-12345678-agent.md", "notes.md"] {
+            std::fs::write(folder.join(name), "- Source session: `one`\n")?;
+            paths.push(folder.join(name));
+        }
+        assert!(forget(dir.path(), "one")?);
+        let left: Vec<bool> = paths.iter().map(|path| path.exists()).collect();
+        assert_eq!(left, [false, false, true, true, true, true]);
+        assert!(!forget(dir.path(), "one")?);
+        Ok(())
+    }
     #[tokio::test]
     async fn a_source_whose_turn_failed_is_not_waited_for() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let started = std::time::Instant::now();
         let result = authored(
             dir.path(),
+            "sess-1",
             Duration::from_secs(150),
             Duration::from_millis(1),
             |_| async { Ok(true) },
@@ -122,6 +211,7 @@ mod tests {
         let root = dir.path().to_owned();
         let result = authored(
             dir.path(),
+            "sess-1",
             Duration::from_millis(25),
             Duration::from_millis(1),
             move |message| async move {
@@ -175,6 +265,7 @@ mod tests {
             let seen = calls.clone();
             let result = authored(
                 dir.path(),
+                "sess-1",
                 Duration::from_millis(10),
                 Duration::from_millis(1),
                 move |message| async move {
@@ -211,6 +302,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let result = authored(
             dir.path(),
+            "sess-1",
             Duration::ZERO,
             Duration::ZERO,
             |_| async { anyhow::bail!("send failed") },
@@ -230,6 +322,7 @@ mod tests {
         assert!(
             authored(
                 &blocked,
+                "sess-1",
                 Duration::ZERO,
                 Duration::ZERO,
                 |_| async { panic!("must not submit") },
@@ -252,6 +345,7 @@ mod tests {
         let task = tokio::spawn(async move {
             authored(
                 &home,
+                "sess-1",
                 Duration::from_secs(150),
                 Duration::from_secs(1),
                 move |_| async move {
@@ -280,6 +374,7 @@ mod tests {
         std::fs::write(&other, "not authored")?;
         let result = authored(
             dir.path(),
+            "sess-1",
             Duration::from_millis(10),
             Duration::from_millis(1),
             move |message| async move {

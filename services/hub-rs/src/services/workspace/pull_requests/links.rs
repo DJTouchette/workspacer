@@ -478,11 +478,16 @@ impl Links {
     }
 
     /// Drop the entry (a link or an unlink) of a session deleted for good.
-    pub(crate) fn forget(&self, session: &str) -> Result<()> {
+    /// Whether there was one.
+    pub(crate) fn forget(&self, session: &str) -> Result<bool> {
+        if self.get(session).is_none() && !self.state().unread.contains_key(session) {
+            return Ok(false);
+        }
         self.update(false, |state| {
             state.sessions.remove(session);
             state.unread.remove(session);
-        })
+        })?;
+        Ok(true)
     }
 
     /// `to` continues `from`: the link, or the user's unlink, and what its

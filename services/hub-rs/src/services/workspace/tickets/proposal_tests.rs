@@ -670,3 +670,26 @@ fn an_unreadable_store_is_kept_aside() {
     let kept = std::fs::read_to_string(dir.path().join("ticket-proposals.json.unreadable"));
     assert_eq!(kept.unwrap(), "{not json");
 }
+
+#[tokio::test]
+async fn a_deleted_sessions_open_proposal_waits_on_without_its_name() {
+    let mut desk = Desk::new().await;
+    let decided = desk.comment("a", "one").await;
+    let open = desk.comment("a", "two").await;
+    let theirs = desk.comment("b", "three").await;
+    desk.proposals.reject(&decided, "no", COMPUTER).unwrap();
+    assert!(desk.proposals.forget("a").unwrap());
+    assert!(!desk.proposals.forget("a").unwrap());
+    desk.restart();
+    let all = desk.proposals.all();
+    let ids: Vec<&Value> = all["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["id"])
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&&json!(decided)) && ids.contains(&&json!(theirs)));
+    assert_eq!(desk.read(&open)["session"], json!({"id": "a"}));
+    assert_eq!(desk.read(&open)["state"], "pending");
+}

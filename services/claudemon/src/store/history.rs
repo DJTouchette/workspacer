@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use time::OffsetDateTime;
 
-use super::Db;
+use super::{CachedStatements, Db};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -257,14 +257,6 @@ fn parse_cursor(raw: &str) -> Result<(i64, String)> {
     Ok((ts, id.to_owned()))
 }
 
-/// [`Db::trim_archived_events`]'s statement.
-pub(super) const TRIM_ARCHIVED_EVENTS: &str = "DELETE FROM events
-      WHERE event_type <> 'UserPromptSubmit'
-        AND session_id IN (
-          SELECT id FROM sessions
-           WHERE last_event_at < ?1 AND id NOT IN
-             (SELECT id FROM sessions ORDER BY last_event_at DESC, id DESC LIMIT ?2))";
-
 const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title, s.model,
     s.requested_model, s.requested_model_identity, s.requested_context_window,
     s.transcript_path, s.config_root, s.created_at, s.last_event_at, s.ended_at,
@@ -423,7 +415,7 @@ impl Db {
               ORDER BY s.last_event_at DESC, s.id DESC
               LIMIT ?5"
         );
-        let mut stmt = guard.prepare(&sql)?;
+        let mut stmt = guard.prepare_cached(&sql)?;
         let mut rows = stmt
             .query_map(
                 params![
@@ -448,7 +440,7 @@ impl Db {
     /// provider's where its transcript is named otherwise.
     pub fn history_ids(&self) -> Result<std::collections::HashSet<String>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let mut rows = guard.prepare("SELECT id, transcript_path FROM sessions")?;
+        let mut rows = guard.prepare_cached("SELECT id, transcript_path FROM sessions")?;
         let mut ids = std::collections::HashSet::new();
         let mut rows = rows.query([])?;
         while let Some(row) = rows.next()? {
@@ -466,11 +458,11 @@ impl Db {
     pub fn history_row(&self, id: &str) -> Result<Option<HistoryRow>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
-        Ok(guard.query_row(&sql, [id], row).optional()?)
+        Ok(guard.query_row_cached(&sql, [id], row).optional()?)
     }
 
-    /// Delete a session from History: its events and its row, in one
-    /// transaction. Returns the deleted row so the caller can remove the
+    /// Delete a session from History: its row and everything kept about it, in
+    /// one transaction. Returns the deleted row so the caller can remove the
     /// transcript copy. The only way a session row is ever deleted.
     ///
     /// The recorder and the hook writer run behind the live state, so either
@@ -478,15 +470,28 @@ impl Db {
     /// even when there was no row yet.
     pub fn forget_history(&self, id: &str) -> Result<Option<HistoryRow>> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
-        let tx = guard.transaction()?;
+        let deleted = self.delete_session(&mut guard, id);
+        // The log holds older versions of the pages.
+        if let Err(err) = super::compact::truncate_log(&guard) {
+            tracing::warn!(?err, "emptying the database log after a delete failed");
+        }
+        deleted
+    }
+
+    fn delete_session(&self, conn: &mut Connection, id: &str) -> Result<Option<HistoryRow>> {
+        let tx = conn.transaction()?;
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
-        let found = tx.query_row(&sql, [id], row).optional()?;
-        if found.is_some() {
-            tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
-            tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
-            tx.execute("DELETE FROM launch_preambles WHERE session_id = ?1", [id])?;
-            tx.execute("DELETE FROM decisions WHERE session_id = ?1", [id])?;
-            tx.execute("DELETE FROM reactions WHERE session_id = ?1", [id])?;
+        let found = tx.query_row_cached(&sql, [id], row).optional()?;
+        tx.execute_cached("DELETE FROM events WHERE session_id = ?1", [id])?;
+        tx.execute_cached("DELETE FROM sessions WHERE id = ?1", [id])?;
+        // These can be there without a row: they are written before it.
+        for table in [
+            "launch_preambles",
+            "decisions",
+            "reactions",
+            "execution_leases",
+        ] {
+            tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
         tx.commit()?;
         // Still under the connection's lock: no write comes in between.
@@ -504,7 +509,7 @@ impl Db {
     /// binary, which ran and ended the session without knowing the column.
     pub fn forget_stop_reasons(&self) -> Result<usize> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        Ok(guard.execute(
+        Ok(guard.execute_cached(
             "UPDATE sessions SET stop_reason = NULL WHERE stop_reason IS NOT NULL",
             [],
         )?)
@@ -514,7 +519,7 @@ impl Db {
     /// failed or was cut off: its row no longer says so. Whether it did.
     pub fn end_idle_stopped(&self, id: &str) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        Ok(guard.execute(
+        Ok(guard.execute_cached(
             "UPDATE sessions SET stop_reason = NULL,
                 last_turn = CASE WHEN json_extract(last_turn, '$.outcome')
                     IN ('finished', 'stopped') THEN last_turn END
@@ -525,20 +530,21 @@ impl Db {
     }
 
     /// Record (or replace) a session's transcript copy.
-    pub fn set_transcript_copy(&self, id: &str, record: &CopyRecord) -> Result<()> {
+    /// `false` when the session has no row (any more).
+    pub fn set_transcript_copy(&self, id: &str, record: &CopyRecord) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
+        let rows = guard.execute_cached(
             "UPDATE sessions SET transcript_copy = ?2 WHERE id = ?1",
             params![id, serde_json::to_string(record)?],
         )?;
-        Ok(())
+        Ok(rows > 0)
     }
 
     /// Remember a transcript path learned outside hooks (stream sessions
     /// discover theirs), without replacing one a hook already recorded.
     pub fn note_transcript_path(&self, id: &str, path: &str) -> Result<()> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
+        guard.execute_cached(
             "UPDATE sessions SET transcript_path = ?2 WHERE id = ?1 AND transcript_path IS NULL",
             params![id, path],
         )?;
@@ -549,7 +555,7 @@ impl Db {
     /// `config_root` changes (every other write keeps the first).
     pub fn move_account(&self, id: &str, root: &str, transcript: &str) -> Result<()> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
+        guard.execute_cached(
             "UPDATE sessions SET config_root = ?2, transcript_path = ?3 WHERE id = ?1",
             params![
                 id,
@@ -558,26 +564,6 @@ impl Db {
             ],
         )?;
         Ok(())
-    }
-
-    /// Size-bounding for long-retained history. Session rows are never
-    /// deleted. For sessions idle past the archive window and outside the
-    /// newest `keep`, every event except `UserPromptSubmit` is deleted. For
-    /// such a session the event log's only reader is the prompt count
-    /// (hydration's "was this ever used" signal and History's `user_prompts`),
-    /// and prompts are also what a History search matches. Tool events are the
-    /// bulk of the table (their payloads carry tool inputs). The space goes
-    /// back to the disk with `Db::give_back_space`.
-    pub fn trim_archived_events(&self, keep: usize) -> Result<usize> {
-        let cutoff = OffsetDateTime::now_utc().unix_timestamp()
-            - crate::session::state::ARCHIVE_AFTER_SECONDS;
-        self.trim_archived_events_before(keep, cutoff)
-    }
-
-    pub(crate) fn trim_archived_events_before(&self, keep: usize, cutoff: i64) -> Result<usize> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let trimmed = guard.execute(TRIM_ARCHIVED_EVENTS, params![cutoff, keep as i64])?;
-        Ok(trimmed)
     }
 }
 
@@ -616,7 +602,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.surfaced_at,
     ];
     if create {
-        tx.execute(
+        tx.execute_cached(
             &format!(
                 "INSERT INTO sessions (
                     id, name, project, cwd, worktree_path, state, created_at, last_event_at,
@@ -632,7 +618,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
             values,
         )?;
     } else {
-        tx.execute(
+        tx.execute_cached(
             &format!(
                 "UPDATE sessions SET {} WHERE id = ?1 AND (?15 IS NOT NULL OR ?16 IS NOT NULL)",
                 RECORD_SET.replace("sessions.", "")
@@ -749,7 +735,11 @@ pub fn copy_transcript(
         mtime_ms: mtime,
         copied_at: OffsetDateTime::now_utc().unix_timestamp(),
     };
-    db.set_transcript_copy(id, &record)?;
+    if !db.set_transcript_copy(id, &record)? {
+        // Deleted from History while it was copied.
+        remove_copy(db, &record)?;
+        return Ok(None);
+    }
     Ok(Some(record))
 }
 
@@ -855,7 +845,9 @@ pub fn went_on(db: &Db, id: &str) -> bool {
         let guard = db.conn.lock().expect("db mutex poisoned");
         let sql = "SELECT COALESCE(json_extract(last_turn, '$.outcome') = 'finished', 0)
                      FROM sessions WHERE id = ?1";
-        let found = guard.query_row(sql, [id], |row| row.get(0)).optional()?;
+        let found = guard
+            .query_row_cached(sql, [id], |row| row.get(0))
+            .optional()?;
         Ok(found.unwrap_or(false))
     };
     matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
@@ -966,10 +958,27 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
 }
 
-/// Remove a session's transcript copy, if it lives in the copy store.
-pub fn remove_copy(db: &Db, record: &CopyRecord) -> bool {
-    let copy = PathBuf::from(&record.copy);
-    inside_copies(db, &copy) && std::fs::remove_file(copy).is_ok()
+/// Remove a session's transcript copy, if it lives in the copy store. Whether
+/// there was one; an error when it is still there.
+pub fn remove_copy(db: &Db, record: &CopyRecord) -> std::io::Result<bool> {
+    let copy = match std::fs::canonicalize(&record.copy) {
+        Ok(copy) => copy,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if !copy.starts_with(std::fs::canonicalize(db.transcript_copies_dir())?) {
+        return Ok(false);
+    }
+    remove_if_there(&copy)
+}
+
+/// Remove a file. `false` when there is none.
+pub(crate) fn remove_if_there(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -1599,7 +1608,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let row = db.forget_history("gone").unwrap().expect("deleted row");
-        assert!(remove_copy(&db, row.copy.as_ref().unwrap()));
+        assert!(remove_copy(&db, row.copy.as_ref().unwrap()).unwrap());
         assert!(!Path::new(&copied.copy).exists());
         assert!(
             Path::new(&original).exists(),

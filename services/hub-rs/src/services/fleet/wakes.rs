@@ -361,7 +361,9 @@ impl Wakes {
             self.schedule_owed(&mut state, id, now, RETURNED_MS);
         }
     }
-    pub fn forget(&self, id: &str) {
+    /// `id` was closed or deleted. Whether anyone was still owed news of it
+    /// or by it.
+    pub fn forget(&self, id: &str) -> bool {
         let mut state = self.state.lock().unwrap();
         state.previous.remove(id);
         state.worked.remove(id);
@@ -372,6 +374,7 @@ impl Wakes {
         state.running.remove(id);
         state.stops.remove(id);
         state.noting.remove(id);
+        let owed = state.owed.len();
         state
             .owed
             // A replaced manager's children belong to its successor.
@@ -392,6 +395,7 @@ impl Wakes {
         state
             .groups
             .retain(|(_, parent, _), pending| parent != id && !pending.workers.is_empty());
+        state.owed.len() < owed
     }
     /// The rows this run starts from. Nothing in them is news, except what a
     /// parent was still owed when the last run stopped.

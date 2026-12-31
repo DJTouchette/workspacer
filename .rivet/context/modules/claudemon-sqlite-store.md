@@ -126,26 +126,44 @@ recreate state and replay provider history under the appropriate launch path.
 Archive display and retention are separate. Stopped rows older than seven days
 are hidden by the archive predicate and evicted from **memory** by maintenance,
 but **session rows are never deleted**: History is permanent (see
-`docs/session-roster.md` §5). `Db::trim_archived_events` only trims old
-non-`UserPromptSubmit` event rows for sessions past seven days and outside the
-newest 100, because the prompt count is the only reader of such a session's
-events and tool payloads are the bulk of the table. The only way a row leaves SQLite is
-`POST /sessions/:id/forget` (refused for a live session), which also deletes the
-transcript copy.
+`docs/session-roster.md` §5). A day after a session ends, maintenance drops
+its hook events (`store/compact.rs`, `daemon::trim_ended_hooks`): every row but
+`UserPromptSubmit` goes, and those stay with an empty payload, because the
+prompt count is their only reader. `first_prompt` is filled from the oldest one
+first if a row from before that column lacks it. "Ended" is `ended_at` plus an
+execution lease (this engine started it) or a `SessionEnd` hook with no later
+`SessionStart`: `ended_at` alone is also written for a terminal agent only known
+through its hooks, when it is silent for long or the engine restarts. Those go
+by the older rule instead, idle for seven days and outside the newest 100. Never for a
+session that is live in memory or has a record under `agent-shims/`: a
+reattached terminal agent gets its state back from these rows. The check is
+made again, under the connection's lock, in the step that deletes. Steps are
+at most 500 rows with a pause between, as everything else waits for the same
+connection.
 
-A tool's output (`tool_response` of a `PostToolUse` hook) is not stored
-(`store/compact.rs`). Event payloads do have a reader: `hooks_since_start`
-rebuilds the state of a terminal agent found still running under its shim, from
-`tool_name`, `tool_input`, `agent_*`, `transcript_path` and a permission
-request's whole payload. Check it before dropping another field. Each engine
-run removes the output an older engine stored, 100 rows at a time.
+The only way a row leaves SQLite is `POST /sessions/:id/forget` (refused for a
+live session). It also deletes the transcript copy, launch preambles, decisions,
+reactions, the execution lease, the usage fold (`usage-cache/`), the ACP or
+Antigravity session record and the conversation still in memory. The Codex
+thread record (`~/.workspacer/codex-threads`) stays: `outside.rs` uses it to tell
+our rollouts from conversations started elsewhere.
+
+A finished tool's `tool_input` and `tool_response` (`PostToolUse`,
+`PostToolUseFailure`) are not stored (`store/compact.rs`). Event payloads do have
+a reader: `hooks_since_start` rebuilds the state of a terminal agent found still
+running under its shim, from `tool_name`, the `tool_input` of `PreToolUse`,
+`agent_*`, `transcript_path` and a permission request's whole payload. Check it
+before dropping another field. Each engine run removes what an older engine
+stored of them, 100 rows at a time.
 
 SQLite never shrinks the file by itself. New databases are created with
 `auto_vacuum = INCREMENTAL`, and hourly maintenance cuts free pages off 256 at a
 time, keeping 256 for the next rows. An older file gets one full `VACUUM` the
 first time it has more free than that (it holds the connection: 0.4 s for a
 1 GB file that was nearly all output); the pragma alone does nothing to a file
-that has tables. In WAL mode the file and the log shrink only at
+that has tables. A file with over 64 MB free and under 100 MB in use is
+rebuilt at once too: freed session by session, 2 GB took minutes in small steps
+and 0.7 s that way. In WAL mode the file and the log shrink only at
 `wal_checkpoint(TRUNCATE)`. `PRAGMA incremental_vacuum` frees one page a step,
 so its rows must be read to the end.
 
@@ -161,7 +179,16 @@ user_prompt_count, transcript_copy, ended_at, stop_reason`) were added without b
 `"<last_event_at>:<id>"` cursor. `GET /sessions/:id` answers an evicted id from
 its history row. An index on `events(session_id, event_type)` serves the prompt
 count and the trim, neither of which may read event rows: they hold the payloads.
-It is unversioned too, and failing to build it only logs a warning.
+It is unversioned too, and failing to build it only logs a warning. With those
+two there, `events_session_time` and `sessions_last_event` are dropped.
+
+Every connection keeps 64 prepared statements (use `execute_cached` and
+`query_row_cached` for anything that runs often) and a `journal_size_limit` of
+8 MB, so one large write does not leave the log that large. `secure_delete` is
+on all the time: switched on only for a delete, copies left by earlier page
+splits stay in the file. A delete also empties the log. It is not a guarantee:
+a piece of 2 in 300 deleted sessions was still found in unused parts of live
+pages, until the next rebuild.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop

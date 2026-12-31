@@ -198,6 +198,15 @@ impl SessionArchive {
 
     /// `{sessionId, archived}`: archive (true) or restore (false) one session.
     /// Idempotent — a no-op change keeps the version and publishes nothing.
+    /// The session was deleted for good. Whether it was archived.
+    pub fn forget(&self, id: &str) -> Result<bool> {
+        let archived = self.document.lock().unwrap()["archived"].get(id).is_some();
+        if archived {
+            self.set(Set::new(id, false))?;
+        }
+        Ok(archived)
+    }
+
     pub fn set(&self, params: Set) -> Result<Value> {
         let Some(id) = params.session_id.as_ref().map(SessionId::as_str) else {
             bail!("sessionArchive.set requires {{ sessionId, archived }}");

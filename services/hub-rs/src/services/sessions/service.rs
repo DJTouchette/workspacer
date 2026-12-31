@@ -163,6 +163,16 @@ pub(crate) async fn install(
         history: services.fleet_hooks.task_history(),
         enrichers: services.enrichers.clone(),
     });
+    let queue = service.queue.clone();
+    services.forgetters.add("its queued messages", move |gone| {
+        let queue = queue.clone();
+        async move { queue.forget(&gone.id).await }
+    });
+    let sent = service.sent.clone();
+    services.forgetters.add("its sent messages", move |gone| {
+        let sent = sent.clone();
+        async move { sent.forget(&gone.id).await }
+    });
     // Fleet's wakes, watches and progress notes go out through this send.
     let weak = Arc::downgrade(&service);
     service.fleet.attach_send(Arc::new(move |id, text| {

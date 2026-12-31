@@ -11,6 +11,8 @@ mod forgotten;
 pub mod history;
 pub mod schema;
 
+pub(crate) use compact::{HookTrim, HOOKS_KEPT_SECS};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +25,34 @@ use crate::session::{
     windows::{restore_persisted_model_selection, ModelSelection, PersistedModelSelection},
     HookEvent,
 };
+
+/// `execute` and `query_row` through the connection's statement cache: the
+/// same few statements run for every hook and row write, and parsing one cost
+/// more than running it.
+trait CachedStatements {
+    fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize>;
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T>;
+}
+
+impl CachedStatements for Connection {
+    fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.prepare_cached(sql)?.query_row(params, read)
+    }
+}
 
 /// Thread-safe handle to the daemon's SQLite database.
 ///
@@ -79,7 +109,7 @@ impl Db {
         use rusqlite::OptionalExtension;
         let conn = self.conn.lock().unwrap();
         let raw: Option<String> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT metadata FROM execution_leases WHERE session_id = ?1",
                 [id],
                 |r| r.get(0),
@@ -99,7 +129,7 @@ impl Db {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let raw: Option<String> = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT metadata FROM execution_leases WHERE session_id = ?1",
                 [id],
                 |r| r.get(0),
@@ -118,7 +148,7 @@ impl Db {
             generation,
             readiness: "ready".into(),
         };
-        tx.execute(
+        tx.execute_cached(
             "INSERT INTO execution_leases (session_id, metadata) VALUES (?1, ?2)
             ON CONFLICT(session_id) DO UPDATE SET metadata = excluded.metadata",
             params![id, serde_json::to_string(&lease)?],
@@ -139,6 +169,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        compact::configure(&conn)?;
         schema::migrate(&conn).context("running schema migrations")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -214,7 +245,7 @@ impl Db {
     /// live state is rebuilt from.
     pub fn hooks_since_start(&self, session_id: &str, limit: usize) -> Result<Vec<HookEvent>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let mut stmt = guard.prepare(
+        let mut stmt = guard.prepare_cached(
             "SELECT event_type, timestamp, payload_json FROM events
              WHERE session_id = ?1
                AND id >= COALESCE((SELECT MAX(id) FROM events
@@ -254,7 +285,7 @@ impl Db {
     /// stored row with its assigned id.
     pub fn insert_heartbeat(&self, row: &HeartbeatRow) -> Result<HeartbeatRow> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
+        guard.execute_cached(
             "INSERT INTO heartbeats (at, ok, provider, model, resets_at, duration_ms, error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
@@ -276,7 +307,7 @@ impl Db {
     /// The most recent heartbeats, newest first.
     pub fn list_heartbeats(&self, limit: usize) -> Result<Vec<HeartbeatRow>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let mut stmt = guard.prepare(
+        let mut stmt = guard.prepare_cached(
             "SELECT id, at, ok, provider, model, resets_at, duration_ms, error
              FROM heartbeats ORDER BY at DESC, id DESC LIMIT ?1",
         )?;
@@ -308,7 +339,7 @@ impl Db {
         // agents' hooks; `trim_archived_events` always keeps
         // `UserPromptSubmit` rows) and the recorder's column (stream sessions,
         // whose prompts never arrive as hooks).
-        let mut stmt = guard.prepare(RECENT_SESSIONS)?;
+        let mut stmt = guard.prepare_cached(RECENT_SESSIONS)?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             let cwd: String = r.get(1)?;
             let requested_model = r.get::<_, Option<String>>(7)?.filter(|m| !m.is_empty());
@@ -384,7 +415,7 @@ impl Db {
             return;
         };
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        if let Err(err) = guard.execute(
+        if let Err(err) = guard.execute_cached(
             "INSERT OR IGNORE INTO launch_preambles (session_id, kind, value, recorded_at)
              SELECT ?1, kind, value, ?3 FROM launch_preambles WHERE session_id = ?2
              UNION ALL SELECT ?1, 'origin', ?2, ?3",
@@ -398,7 +429,7 @@ impl Db {
         let Ok(guard) = self.conn.lock() else {
             return;
         };
-        if let Err(err) = guard.execute(
+        if let Err(err) = guard.execute_cached(
             "INSERT OR IGNORE INTO launch_preambles (session_id, kind, value, recorded_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![
@@ -424,12 +455,12 @@ impl Db {
         };
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let kept = guard
-            .execute(
+            .execute_cached(
                 "INSERT INTO decisions (session_id, recorded_at, decision) VALUES (?1, ?2, ?3)",
                 params![session_id, now, body],
             )
             .and_then(|_| {
-                guard.execute(
+                guard.execute_cached(
                     "DELETE FROM decisions WHERE session_id = ?1 AND id <= (
                        SELECT id FROM decisions WHERE session_id = ?1
                        ORDER BY id DESC LIMIT 1 OFFSET ?2)",
@@ -507,7 +538,7 @@ impl Db {
             return Vec::new();
         };
         let rows = guard
-            .prepare("SELECT session_id, reaction FROM reactions ORDER BY session_id, id")
+            .prepare_cached("SELECT session_id, reaction FROM reactions ORDER BY session_id, id")
             .and_then(|mut stmt| {
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -583,7 +614,7 @@ impl Db {
         let Ok(guard) = self.conn.lock() else {
             return;
         };
-        if let Err(err) = guard.execute(
+        if let Err(err) = guard.execute_cached(
             "UPDATE sessions
                 SET requested_model = ?2,
                     requested_model_identity = ?3,
@@ -716,7 +747,7 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
         .map(str::trim)
         .filter(|p| !p.is_empty());
 
-    tx.execute(
+    tx.execute_cached(
         "INSERT INTO sessions (
             id, name, project, cwd, worktree_path, branch, base_branch, model,
             state, pid, created_at, last_event_at, tool_call_count,
@@ -768,7 +799,7 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     if event.event == "PreToolUse" {
         // A stream session's driver counts its own calls, and the recorder
         // writes that count: a hook the user has of their own adds nothing.
-        tx.execute(
+        tx.execute_cached(
             "UPDATE sessions SET tool_call_count = tool_call_count + 1
               WHERE id = ?1 AND COALESCE(transport, 'pty') <> 'stream'",
             params![session_id],
@@ -777,23 +808,26 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     // The first thing the user asked, for History titles and search. Only the
     // first one sticks; the transcript stays the authority for the rest.
     if event.event == "UserPromptSubmit" {
-        // What the user typed, never a launch preamble an older Claude
-        // stream session prepended to it.
         if let Some(prompt) = payload
             .get("prompt")
-            .and_then(Value::as_str)
-            .map(|prompt| {
-                crate::session::launch_preamble::strip_guarded(session_id, prompt).unwrap_or(prompt)
-            })
-            .and_then(history::clip_prompt)
+            .and_then(|prompt| prompt_of(session_id, prompt))
         {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE sessions SET first_prompt = ?2 WHERE id = ?1 AND first_prompt IS NULL",
-                params![session_id, prompt],
-            )?;
+            )?
+            .execute(params![session_id, prompt])?;
         }
     }
     Ok(())
+}
+
+/// A prompt hook's text as History keeps it: what the user typed, never a
+/// launch preamble an older Claude stream session prepended to it.
+fn prompt_of(session_id: &str, prompt: &Value) -> Option<String> {
+    let prompt = prompt.as_str()?;
+    history::clip_prompt(
+        crate::session::launch_preamble::strip_guarded(session_id, prompt).unwrap_or(prompt),
+    )
 }
 
 fn insert_event_tx(tx: &Connection, event: &HookEvent) -> Result<i64> {
@@ -803,8 +837,8 @@ fn insert_event_tx(tx: &Connection, event: &HookEvent) -> Result<i64> {
         .get("tool_name")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let payload_json = compact::stored_payload(&event.payload)?;
-    tx.execute(
+    let payload_json = compact::stored_payload(&event.event, &event.payload)?;
+    tx.execute_cached(
         "INSERT INTO events (session_id, timestamp, event_type, tool_name, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![event.session_id, ts, event.event, tool_name, payload_json],
@@ -2283,9 +2317,11 @@ mod tests {
             ),
             "{restore}"
         );
-        let trim = plan(history::TRIM_ARCHIVED_EVENTS, &[&0, &100]);
+        let trim = plan(compact::ENDED_HOOKS, &[&0, &0, &100]);
         assert!(
-            trim.contains("events USING COVERING INDEX events_session_type (session_id=?)"),
+            trim.contains(
+                "e USING COVERING INDEX events_session_type (session_id=? AND event_type=?)"
+            ),
             "{trim}"
         );
     }
@@ -2303,8 +2339,11 @@ mod tests {
 
         // cutoff = 5000, keep the newest 2: every old session is past the
         // window and outside the floor, so its tool and start events go.
-        let trimmed = db.trim_archived_events_before(2, 5000).unwrap();
-        assert_eq!(trimmed, 10, "two non-prompt events from each old session");
+        let trimmed = compact::trim_all(&db, 0, 5000, 2);
+        assert_eq!(
+            trimmed, 15,
+            "two non-prompt events go and the prompt is emptied, for each old session"
+        );
 
         assert_eq!(
             count_where(&db, "SELECT COUNT(*) FROM sessions"),
@@ -2355,7 +2394,7 @@ mod tests {
             seed_with_events(&db, &format!("new{i}"), 9000 + 10 * i);
         }
         // keep = 6: new2..new0 and old4..old2 are protected; old1/old0 trim.
-        assert_eq!(db.trim_archived_events_before(6, 5000).unwrap(), 4);
+        assert_eq!(compact::trim_all(&db, 0, 5000, 6), 6);
         for kept in ["old2", "old3", "old4"] {
             let n = count_where(
                 &db,
@@ -2364,7 +2403,7 @@ mod tests {
             assert_eq!(n, 3, "{kept} is inside the keep floor");
         }
         // A floor larger than the table trims nothing.
-        assert_eq!(db.trim_archived_events_before(1000, 5000).unwrap(), 0);
+        assert_eq!(compact::trim_all(&db, 0, 5000, 1000), 0);
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -2379,7 +2418,7 @@ mod tests {
             e.timestamp = OffsetDateTime::from_unix_timestamp(1000).ok();
             db.record_event(&e).unwrap();
         }
-        assert_eq!(db.trim_archived_events_before(3, 5000).unwrap(), 7);
+        assert_eq!(compact::trim_all(&db, 0, 5000, 3), 7);
         assert_eq!(count_where(&db, "SELECT COUNT(*) FROM sessions"), 10);
         assert_eq!(
             count_where(

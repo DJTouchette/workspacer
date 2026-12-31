@@ -65,6 +65,8 @@ Files live under the host home directory's `.workspacer/handoffs`, named with
 second-resolution timestamp and the first eight session-ID characters.
 Writes truncate (mode 0600), so repeated same-name writes can replace one
 another; do not treat these filenames as immutable request identities.
+Delete from History removes a session's briefs and transcripts here: `forget`
+finds them by that name and the brief's source line.
 
 A persisted brief names `<same stem>-transcript.md` beside it
 (`build_transcript`): every retained message uncut, one line per tool call, no

@@ -72,6 +72,17 @@ impl Sidecar {
         )
     }
 
+    /// Drop the session's record, whichever agent it was: it was deleted from
+    /// History, and nothing resumes it any more.
+    pub fn forget(session_id: &str) -> std::io::Result<()> {
+        for sidecar in [Self::antigravity(), Self::agent("")] {
+            if let Some(path) = sidecar.path(session_id) {
+                crate::store::history::remove_if_there(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Persist which ACP session ID backs a Workspacer session.
     pub fn record(&self, session_id: &str, acp_session_id: &str) {
         if acp_session_id.trim().is_empty() {

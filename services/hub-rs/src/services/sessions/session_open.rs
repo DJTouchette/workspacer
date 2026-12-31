@@ -425,20 +425,25 @@ impl SessionOpen {
     }
 
     /// After `sessions.forget` deleted a session from History: nothing on
-    /// the sidebar or in the archive may keep naming it. One change each.
-    pub fn forget_history(&self, id: &str) -> Result<()> {
+    /// the sidebar may keep naming it. Whether anything did; it still does
+    /// when the change could not be saved.
+    pub fn forget_history(&self, id: &str) -> Result<bool> {
         if !valid_id(id) {
-            bail!("invalid sessionId");
+            return Ok(false);
         }
+        let listed = {
+            let document = self.document.lock().unwrap();
+            ["open", "ended"]
+                .iter()
+                .any(|key| document[*key].get(id).is_some())
+        };
+        self.quiet([id]);
+        self.change(true, |doc| {
+            doc["open"].as_object_mut().unwrap().remove(id);
+            doc["ended"].as_object_mut().unwrap().remove(id);
+        })?;
         self.forget(id);
-        if let Some(archive) = &self.archive
-            && self.archived(id)
-        {
-            archive.set(crate::services::sessions::session_archive::Set::new(
-                id, false,
-            ))?;
-        }
-        Ok(())
+        Ok(listed)
     }
 
     /// Apply `edit` to a copy; if it changed anything, bump, persist, commit,

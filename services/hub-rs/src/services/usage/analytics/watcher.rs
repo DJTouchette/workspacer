@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::launch::agent_lifecycle::Lifecycle;
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use std::time::Duration;
 pub struct Watcher {
@@ -9,6 +10,8 @@ pub struct Watcher {
     cancelled: tokio::sync::watch::Sender<bool>,
     /// Host metadata for each session row (launch, replacement lineage).
     enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
+    /// Which sessions continue a copy of an outside conversation.
+    lifecycle: Option<Arc<Lifecycle>>,
 }
 impl Watcher {
     pub fn new(
@@ -25,6 +28,7 @@ impl Watcher {
             home,
             cancelled,
             enrichers: Default::default(),
+            lifecycle: None,
         })
     }
     pub fn close(&self) {
@@ -128,10 +132,7 @@ impl Watcher {
             .as_array()
             .context("analytics session source returned invalid rows")?
             .iter()
-            .map(|row| {
-                self.enrichers
-                    .apply(crate::services::sessions::snapshots::compat(row.clone()))
-            })
+            .map(|row| self.row(row.clone()))
             .collect::<Vec<_>>();
         sessions.store(rows.len(), std::sync::atomic::Ordering::Relaxed);
         let watcher = self.clone();
@@ -148,6 +149,30 @@ impl Watcher {
             }
         })
         .await?
+    }
+    /// An engine row with what this hub knows of the session.
+    fn row(&self, row: Value) -> Value {
+        let row = crate::services::sessions::snapshots::compat(row);
+        let mut row = self.enrichers.apply(row);
+        let id = crate::services::sessions::row::SessionRow::new(&row).id_str();
+        let from = self.lifecycle.as_ref().and_then(|l| l.copied_from(id));
+        if let Some((source, at)) = from {
+            row["copiedFrom"] = json!({"sessionId": source, "at": at});
+        }
+        row
+    }
+    /// Count what a stopped session used up to its end, before it is deleted
+    /// from History: a pass may be a minute behind. `row` is the engine's.
+    pub(crate) async fn count_last(self: &Arc<Self>, row: Value) -> Result<()> {
+        // No pass reads a session the engine only has in its History any
+        // more: the last one that did counted it.
+        if row["history"] == true {
+            return Ok(());
+        }
+        let (watcher, row) = (self.clone(), self.row(row));
+        let now = chrono::Utc::now().timestamp_millis();
+        tokio::task::spawn_blocking(move || watcher.service.count_last(&row, &watcher.roots(), now))
+            .await?
     }
     /// Own and join this task. Query work is allowed to finish before stop returns;
     /// no detached blocking transcript fold can outlive the backend owner.
@@ -212,10 +237,12 @@ pub(crate) fn install(
     profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
     enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
+    lifecycle: Option<Arc<Lifecycle>>,
 ) -> Arc<Watcher> {
     let mut watcher = Watcher::new(service, engine, profiles, home);
     let inner = Arc::get_mut(&mut watcher).expect("new watcher has one owner");
     inner.enrichers = enrichers;
+    inner.lifecycle = lifecycle;
     for method in ["analytics.summary", "analytics.recent"] {
         let watcher = watcher.clone();
         registrar.handler(method, move |_, params| {

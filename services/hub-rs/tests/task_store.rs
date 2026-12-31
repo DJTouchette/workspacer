@@ -600,3 +600,34 @@ fn observing_sessions_without_a_task_leaves_the_history_alone() {
     let read = store.task("task").unwrap().unwrap();
     assert_eq!(read["attempts"][0]["lifecycle"], "running");
 }
+
+#[test]
+fn a_deleted_managers_tasks_and_requests_go_unless_a_worker_is_on_them() {
+    let (dir, store, service, _) = manager_fixture();
+    let cwd = fixture_cwd(&dir);
+    submitted(&service, "the user's words", "accepted");
+    let attempt =
+        |live: bool| json!([{"dispatchId":"d","sessionId":"worker","live":live,"metrics":{}}]);
+    store
+        .transaction(|h| {
+            for (id, live) in [("done", false), ("running", true), ("others", false)] {
+                let mut row = task(id, &cwd);
+                row["ownerLabel"] = json!("Named manager");
+                row["attempts"] = attempt(live);
+                if id == "others" {
+                    row["ownerSessionId"] = json!("foreign");
+                }
+                h.tasks.push(row);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.forget("manager").unwrap());
+    let left = store.snapshot().unwrap();
+    assert!(left.requests.is_empty());
+    let label = |id: &str| left.task(id).map(|task| task["ownerLabel"].clone());
+    assert!(label("done").is_err());
+    assert_eq!(label("running").unwrap(), "manager");
+    assert_eq!(label("others").unwrap(), "Named manager");
+    assert!(!store.forget("manager").unwrap());
+}

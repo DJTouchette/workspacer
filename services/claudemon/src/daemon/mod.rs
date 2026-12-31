@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 
-use crate::session::{conversation, ConversationStore, HookEvent, SessionStore};
+use crate::session::{conversation, ConversationStore, HookEvent, SessionMode, SessionStore};
 use crate::store::Db;
 
 /// How many recent sessions to restore into the live list on startup. Newest
@@ -279,7 +279,11 @@ async fn run_controlled(
     // thread) so a long-lived DB is still trimmed on a daemon that rarely stays
     // up — WITHOUT the synchronous startup prune that used to run here and could
     // delay the api-server bind past the client's health-check window.
-    spawn_maintenance_task(store.clone(), db.clone());
+    spawn_maintenance_task(
+        store.clone(),
+        db.clone(),
+        cfg.db_path.with_file_name("agent-shims"),
+    );
 
     // Transcript tailer: daemon-owned conversation parsing. Streams structured
     // deltas to clients so they never re-read the JSONL themselves.
@@ -823,18 +827,19 @@ fn confine_to_job() {
 }
 
 /// Periodic durability sweep. Evicts archived (Stopped + stale) sessions from
-/// the in-memory map, trims bulky old event rows and gives their space back to
-/// the disk, on a slow interval.
+/// the in-memory map, drops the hooks of ended sessions and gives their space
+/// back to the disk, on a slow interval.
 /// Session rows are never deleted here: History keeps every session
 /// (`store::history`). See `SessionStore::evict_stale_stopped` and
-/// `Db::trim_archived_events`.
-fn spawn_maintenance_task(store: SessionStore, db: Db) {
+/// `Db::trim_hooks`.
+fn spawn_maintenance_task(store: SessionStore, db: Db, shims: std::path::PathBuf) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(MAINTENANCE_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Tool output is no longer stored; what an earlier engine stored goes
         // once per run (an older engine may have run in between).
         let mut stored_output = Some(0);
+        let mut hooks = crate::store::HookTrim::default();
         // The first tick fires immediately, so the startup GC pass happens here
         // in the background (not synchronously before the servers bind), then
         // every MAINTENANCE_INTERVAL after.
@@ -844,18 +849,10 @@ fn spawn_maintenance_task(store: SessionStore, db: Db) {
             if evicted > 0 {
                 tracing::info!(evicted, "evicted archived sessions from memory");
             }
-            let db_inner = db.clone();
-            match tokio::task::spawn_blocking(move || {
-                db_inner.trim_archived_events(SESSION_HYDRATE_LIMIT)
-            })
-            .await
-            {
-                Ok(Ok(n)) if n > 0 => {
-                    tracing::info!(trimmed = n, "trimmed archived session events from db")
-                }
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) => tracing::warn!(?err, "db retention prune failed"),
-                Err(err) => tracing::warn!(?err, "db retention prune task panicked"),
+            match trim_ended_hooks(&db, &store, &shims, &mut hooks).await {
+                Ok(0) => {}
+                Ok(trimmed) => tracing::info!(trimmed, "trimmed the hooks of ended sessions"),
+                Err(err) => tracing::warn!(?err, "trimming ended sessions' hooks failed"),
             }
             if let Err(err) = compact_db(&db, &mut stored_output).await {
                 tracing::warn!(?err, "making the db file smaller failed; will retry");
@@ -864,17 +861,74 @@ fn spawn_maintenance_task(store: SessionStore, db: Db) {
     });
 }
 
-/// Drop the tool output still stored after the row `stored_output` (`None`:
+/// The pause between two short steps of maintenance: everything else waits for
+/// the same connection meanwhile, and shutting down waits for one step at most.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Drop the stored hooks of sessions that ended about a day ago
+/// ([`Db::find_ended_hooks`]), in short steps. Never of one whose agent may
+/// still run: live in `store`, or with a shim's record under `shims`, which
+/// the store shows as stopped until it is reattached.
+pub(crate) async fn trim_ended_hooks(
+    db: &Db,
+    store: &SessionStore,
+    shims: &std::path::Path,
+    trim: &mut crate::store::HookTrim,
+) -> anyhow::Result<usize> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let shims = shims.to_path_buf();
+    let mut state = std::mem::take(trim);
+    let (finder, mut total) = (db.clone(), 0);
+    let (found, shimmed) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let shimmed = crate::agent_shim::recorded_sessions(&shims)?;
+        finder.find_ended_hooks(
+            &mut state,
+            now - crate::store::HOOKS_KEPT_SECS,
+            now - crate::session::state::ARCHIVE_AFTER_SECONDS,
+            SESSION_HYDRATE_LIMIT,
+        )?;
+        Ok((state, std::sync::Arc::new(shimmed)))
+    })
+    .await??;
+    *trim = found;
+    while trim.pending() {
+        let (db, store, shimmed) = (db.clone(), store.clone(), shimmed.clone());
+        let mut state = std::mem::take(trim);
+        let (state, changed) = tokio::task::spawn_blocking(move || {
+            let running = |id: &str| {
+                shimmed.contains(id)
+                    || crate::agent_shim::is_shimmed(id)
+                    || store
+                        .get(id)
+                        .is_some_and(|s| s.mode != SessionMode::Stopped)
+            };
+            let changed = db.trim_hooks(&mut state, running);
+            (state, changed)
+        })
+        .await?;
+        *trim = state;
+        total += changed?;
+        tokio::time::sleep(PAUSE).await;
+    }
+    Ok(total)
+}
+
+/// Drop the tool payloads still stored after the row `stored_output` (`None`:
 /// all of it is gone), then give free space back to the disk. In short steps
-/// with a pause after each, as everything else waits for the same connection
-/// meanwhile, and so that shutting down waits for one step at most.
+/// with a [`PAUSE`] after each.
 pub(crate) async fn compact_db(db: &Db, stored_output: &mut Option<i64>) -> anyhow::Result<()> {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
     while let Some(after) = *stored_output {
         let db = db.clone();
         *stored_output =
             tokio::task::spawn_blocking(move || db.strip_stored_output(after)).await??;
         tokio::time::sleep(PAUSE).await;
+    }
+    let rebuilt = db.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || rebuilt.rebuild_mostly_free()).await? {
+        tracing::warn!(
+            ?err,
+            "rebuilding the db file failed; giving space back in steps"
+        );
     }
     loop {
         let db = db.clone();
@@ -989,7 +1043,57 @@ async fn settle_within(store: &SessionStore, limit: std::time::Duration) {
 mod settle_tests {
     use super::*;
     use crate::session::state::Transport;
-    use crate::session::{PendingWrite, SessionMode};
+    use crate::session::PendingWrite;
+
+    /// The database says of all four that they ended. Two may still run: one
+    /// is live in memory, one has a shim that was not reattached.
+    #[tokio::test]
+    async fn the_hooks_of_an_agent_that_may_still_run_are_kept() {
+        use crate::store::{Db, HookTrim};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("state.db")).unwrap();
+        let store = SessionStore::new();
+        for id in ["ended", "live", "stopped", "shimmed"] {
+            for event in ["SessionStart", "Stop", "SessionEnd"] {
+                let hook = HookEvent {
+                    event: event.into(),
+                    session_id: id.into(),
+                    cwd: Some("/w".into()),
+                    timestamp: time::OffsetDateTime::from_unix_timestamp(1000).ok(),
+                    payload: Default::default(),
+                };
+                db.record_event(&hook).unwrap();
+            }
+        }
+        rusqlite::Connection::open(dir.path().join("state.db"))
+            .unwrap()
+            .execute("UPDATE sessions SET ended_at = 1000", [])
+            .unwrap();
+        store.register_managed("live", "/w", "claude");
+        store.register_managed("stopped", "/w", "claude");
+        store.set_managed_mode("stopped", SessionMode::Stopped, PendingWrite::Keep);
+        let shims = dir.path().join("agent-shims");
+        let shim = shims.join("one");
+        std::fs::create_dir_all(&shim).unwrap();
+        let record = shim.join(workspacer_shim::ENGINE_FILE);
+        std::fs::write(&record, "{").unwrap();
+
+        // Which session that one drives cannot be told, so nothing goes.
+        let mut trim = HookTrim::default();
+        assert!(trim_ended_hooks(&db, &store, &shims, &mut trim)
+            .await
+            .is_err());
+        std::fs::write(
+            &record,
+            r#"{"session_id":"shimmed","provider":"claude","transport":"pty","config":null}"#,
+        )
+        .unwrap();
+        let trimmed = trim_ended_hooks(&db, &store, &shims, &mut trim).await;
+        assert_eq!(trimmed.unwrap(), 6);
+        let hooks = |id: &str| db.hooks_since_start(id, 10).unwrap().len();
+        assert_eq!([hooks("ended"), hooks("stopped")], [0, 0]);
+        assert_eq!([hooks("live"), hooks("shimmed")], [3, 3]);
+    }
 
     /// Boot does not wait for a look that takes too long, and the row it had
     /// no answer for is listed until there is one.

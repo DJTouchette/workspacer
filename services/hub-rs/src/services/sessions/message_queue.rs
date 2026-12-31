@@ -691,17 +691,27 @@ impl Queues {
         self.write(self.document(None)?).await?;
         Ok(true)
     }
-    /// Drop one session's queue (closed/dismissed).
-    pub async fn forget(&self, id: &str) -> Result<()> {
+    /// Drop one session's queue (closed, dismissed or deleted). Whether there
+    /// was one; there still is when that could not be saved.
+    pub async fn forget(&self, id: &str) -> Result<bool> {
         let _writer = self.writer.lock().await;
-        let existed = self.state.lock().unwrap().remove(id).is_some();
+        let queue = self.state.lock().unwrap().remove(id);
         self.turns.lock().unwrap().remove(id);
         self.delivered.lock().unwrap().remove(id);
         self.drop_lock(id);
-        if existed {
-            self.write(self.document(None)?).await?;
+        let Some(queue) = queue else {
+            return Ok(false);
+        };
+        let written = match self.document(None) {
+            Ok(document) => self.write(document).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            let mut state = self.state.lock().unwrap();
+            state.entry(id.to_owned()).or_insert(queue);
+            return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `to` continues `from` in another provider: the messages wait for its

@@ -48,14 +48,27 @@ pub(crate) fn install(
             directory.join("headless-analytics.sqlite"),
             Arc::new(pricing::Pricing::new(home.clone())),
         )?);
-        watcher = Some(analytics::install(
+        let watching = analytics::install(
             registrar,
-            store,
+            store.clone(),
             host.engine.clone(),
             Arc::new(Profiles::new(directory.clone())),
             home,
             services.enrichers.clone(),
-        ));
+            services.lifecycle.clone(),
+        );
+        let last = watching.clone();
+        services.forgetters.count_with(move |row| {
+            let last = last.clone();
+            async move { last.count_last(row).await }
+        });
+        services.forgetters.add("its usage", move |gone| {
+            let store = store.clone();
+            async move {
+                tokio::task::spawn_blocking(move || store.forget(&gone.id, gone.known)).await?
+            }
+        });
+        watcher = Some(watching);
     }
     registrar.leave();
     Ok(watcher)

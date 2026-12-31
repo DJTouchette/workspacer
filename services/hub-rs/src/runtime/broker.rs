@@ -1097,11 +1097,28 @@ impl Core {
             }))
         } else if let Some((peer, method)) = qualified {
             let routes = self.federation.clone();
-            Some(Arc::new(move |caller: Caller, params| {
+            // A session deleted there leaves this hub's own marks for it.
+            let marks = (method == workspacer_kernel::methods::SESSIONS_FORGET)
+                .then(|| self.services.linked_forgetters.clone());
+            Some(Arc::new(move |caller: Caller, params: Value| {
                 let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
+                let marks = marks.clone();
                 Box::pin(async move {
                     let viewer = caller.connection_id;
-                    routes.forward_for(viewer, &peer, &method, params).await
+                    let id = params["sessionId"].as_str().unwrap_or("").to_owned();
+                    let answer = routes.forward_for(viewer, &peer, &method, params).await?;
+                    if let Some(marks) = marks {
+                        let gone = crate::services::sessions::forget::Gone {
+                            id: format!("hub:{peer}/{id}"),
+                            known: true,
+                        };
+                        let left = marks.run(&gone).await.left;
+                        if !left.is_empty() {
+                            // It is deleted all the same.
+                            tracing::warn!(peer, ?left, "marks of a deleted linked session remain");
+                        }
+                    }
+                    Ok(answer)
                 })
             }))
         } else {

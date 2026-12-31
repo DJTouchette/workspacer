@@ -299,6 +299,21 @@ pub(crate) fn install(
     let (Ok(parts), Ok(driver)) = (parts, driver) else {
         return Ok(None);
     };
+    for forgetters in [&services.forgetters, &services.linked_forgetters] {
+        let (parts, driver) = (parts.clone(), driver.clone());
+        forgetters.add("the record of its move", move |gone| {
+            let (parts, driver) = (parts.clone(), driver.clone());
+            async move {
+                tokio::task::spawn_blocking(
+                    move || match crate::services::sessions::linked_session(&gone.id) {
+                        Some((hub, id)) => driver.forget(hub, id),
+                        None => Ok(parts.forget(&gone.id)? | driver.forget("", &gone.id)?),
+                    },
+                )
+                .await?
+            }
+        });
+    }
     let owner = Owner(parts.clone());
     let expiring = parts.clone();
     journal::lock(&parts.tasks).spawn(async move {

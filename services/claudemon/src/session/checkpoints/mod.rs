@@ -526,7 +526,7 @@ impl Checkpoints {
 
     /// The session is gone from the store: its worker stops (a turn in
     /// flight is dropped uncaptured).
-    fn close(&self, id: &str) {
+    pub(crate) fn close(&self, id: &str) {
         self.note_spell(id, None);
         if let Some((_, slot)) = self.inner.slots.remove(id) {
             slot.tx.lock().unwrap().take();
@@ -1296,9 +1296,13 @@ impl Checkpoints {
     /// it that is.
     pub async fn forget(&self, store: &SessionStore, cwd: &Path, id: &str, others: Vec<PathBuf>) {
         let deadline = Instant::now() + SWEEP_BUDGET;
+        let remove = async |folder: &Path| {
+            if let Err(err) = self.prune_at(store, folder, id, true).await {
+                tracing::warn!(?err, session = %id, "a deleted session's checkpoints are left");
+            }
+        };
         if Repo::discover(cwd, deadline).await.is_ok() {
-            let _ = self.prune_at(store, cwd, id, true).await;
-            return;
+            return remove(cwd).await;
         }
         let live = store.list().into_iter().filter_map(|s| s.cwd);
         // The nearest folder above it that is left: a worktree inside its
@@ -1320,7 +1324,7 @@ impl Checkpoints {
                 continue;
             };
             if repositories.insert(repo.common_dir) {
-                let _ = self.prune_at(store, &folder, id, true).await;
+                remove(&folder).await;
             }
         }
     }

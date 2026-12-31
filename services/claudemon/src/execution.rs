@@ -688,6 +688,10 @@ impl EngineRegistry {
             .get(id)
             .map(|b| Arc::new(BoundEngine(b.clone())) as Arc<dyn ExecutionEngineV1>)
     }
+    /// The session was deleted from History: nothing here outlives it.
+    pub(crate) fn forget(&self, id: &str) {
+        self.bindings.lock().unwrap().remove(id);
+    }
     /// Whether an idle or quiesce stop may end this session. Every session
     /// spawned through the API is bound, so only an engine other than the
     /// compiled one, whose process this daemon does not own, is off limits.

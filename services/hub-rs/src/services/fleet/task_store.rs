@@ -88,6 +88,15 @@ pub fn task_outcome_accepted(task: &Value) -> bool {
         })
     })
 }
+/// A worker runs on it, or is about to.
+fn in_progress(task: &Value) -> bool {
+    task.get("dispatchReservation").is_some()
+        || task["attempts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|attempt| attempt["live"] == true)
+}
 fn source_delivered(task: &Value) -> bool {
     task["sources"].as_array().is_none_or(|s| {
         s.is_empty()
@@ -512,6 +521,33 @@ impl TaskStore {
             }
             Ok(())
         })
+    }
+    /// Manager `session` was deleted from History: drop its tasks and what the
+    /// user asked of it. A task still being worked on stays, without the
+    /// manager's name. Whether there was anything to drop.
+    pub fn forget(&self, session: &str) -> Result<bool> {
+        let named = |task: &Value| {
+            task["ownerSessionId"] == session
+                && !(in_progress(task) && task["ownerLabel"] == session)
+        };
+        let held = self.snapshot()?;
+        let asked = |request: &Value| request["ownerSessionId"] == session;
+        if !held.tasks.iter().any(named) && !held.requests.iter().any(asked) {
+            return Ok(false);
+        }
+        self.transaction(|state| {
+            state
+                .tasks
+                .retain(|task| task["ownerSessionId"] != session || in_progress(task));
+            for task in &mut state.tasks {
+                if task["ownerSessionId"] == session {
+                    task["ownerLabel"] = session.into();
+                }
+            }
+            state.requests.retain(|request| !asked(request));
+            Ok(())
+        })?;
+        Ok(true)
     }
     fn take_over(state: &mut History, old: &str, new: &str) -> Result<()> {
         if state

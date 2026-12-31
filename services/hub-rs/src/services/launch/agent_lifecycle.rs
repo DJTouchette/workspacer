@@ -21,7 +21,9 @@ use std::{
 };
 use workspacer_kernel::ProjectPath;
 
+mod forget;
 mod prewarm;
+pub use forget::Forgotten;
 pub use prewarm::{MAX_CLOSED, MAX_PREWARMS, Owner as PrewarmOwner, PREWARM_TTL};
 
 fn has_label(metadata: &Value) -> bool {
@@ -339,8 +341,8 @@ impl Lifecycle {
                 Some(row) if matches!(row.phase, Phase::Preparing | Phase::Running) => {
                     bail!("the session was started meanwhile")
                 }
-                Some(row) => row.metadata = metadata,
-                None => {}
+                Some(row) if !row.forgotten() => row.metadata = metadata,
+                _ => {}
             }
             Ok(())
         })
@@ -369,6 +371,24 @@ impl Lifecycle {
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         Ok(rows.iter().any(|row| row["session_id"] == session))
     }
+    /// Whether the engine has no session `session`, running or in its history.
+    /// An answer that cannot be had is an error.
+    pub async fn engine_lost(&self, session: &str) -> Result<bool> {
+        match self
+            .phase("engine session", self.engine.session(session))
+            .await
+        {
+            Ok(_) => Ok(false),
+            Err(error)
+                if error
+                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+                    .is_some_and(|rejected| rejected.status == 404) =>
+            {
+                Ok(true)
+            }
+            Err(error) => Err(error),
+        }
+    }
     /// Which folders sessions are in, for [`Worktrees::create_for_job`].
     ///
     /// [`Worktrees::create_for_job`]: crate::services::workspace::worktrees::Worktrees::create_for_job
@@ -395,8 +415,13 @@ impl Lifecycle {
                     && row["transport_assumed"] != true
             })
     }
+    /// The sessions launched here, without those deleted from History.
     pub fn session_ids(&self) -> Vec<String> {
-        self.rows.lock().unwrap().0.keys().cloned().collect()
+        let rows = self.rows.lock().unwrap();
+        rows.iter()
+            .filter(|(_, record)| !record.forgotten())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
     fn update(&self, change: impl FnOnce(&mut Records) -> Result<()>) -> Result<()> {
         self.commit(change, true)
@@ -489,6 +514,7 @@ impl Lifecycle {
             let Some(row) = rows
                 .get_mut(session)
                 .filter(|r| r.generation == generation && r.phase != Phase::Preparing)
+                .filter(|r| !r.forgotten())
             else {
                 return Ok(());
             };
@@ -514,7 +540,7 @@ impl Lifecycle {
         }
         let mut changed = false;
         self.update(|rows| {
-            let Some(row) = rows.get_mut(session) else {
+            let Some(row) = rows.get_mut(session).filter(|r| !r.forgotten()) else {
                 return Ok(());
             };
             if row.metadata["label"].as_str() != Some(label) {

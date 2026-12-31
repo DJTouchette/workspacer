@@ -127,6 +127,11 @@ pub struct Services {
     pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
     pub(crate) roster: sessions::roster::Sources,
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
+    /// What each context drops when a session is deleted from History.
+    pub(crate) forgetters: sessions::forget::Forgetters,
+    /// What each drops of a linked machine's session (`hub:<name>/<id>`) when
+    /// that is deleted there.
+    pub(crate) linked_forgetters: sessions::forget::Forgetters,
 
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
@@ -528,6 +533,8 @@ impl Services {
             terminals,
             roster,
             live_streams,
+            forgetters: Default::default(),
+            linked_forgetters: Default::default(),
             browsers,
             boards,
             work_queue,

@@ -196,6 +196,12 @@ impl SessionSeen {
         Ok(self.get())
     }
 
+    /// The session was deleted for good. Whether it had a mark.
+    pub fn forget(&self, id: &str) -> Result<bool> {
+        self.phases.lock().unwrap().remove(id);
+        self.change(|unseen| unseen.remove(id).is_some())
+    }
+
     /// Apply `edit` to the marks; when it reports a change, bump the version,
     /// persist, then publish.
     fn change(&self, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<bool> {

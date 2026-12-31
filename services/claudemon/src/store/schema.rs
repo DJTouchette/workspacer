@@ -163,6 +163,34 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             "indexing events by type failed; will retry at the next start"
         );
     }
+    drop_spare_indexes(conn)
+}
+
+/// Two indexes every hook write had to keep up that no query needs since
+/// `events_session_type` and `sessions_history` cover theirs. Unversioned like
+/// those: an older binary creates them only in a new database, and finds the
+/// better ones here. After every numbered step, as v6's backfill of a very old
+/// database does use the first.
+fn drop_spare_indexes(conn: &Connection) -> Result<()> {
+    let has = |name: &str| -> rusqlite::Result<bool> {
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1")?
+            .exists([name])
+    };
+    // They hold ids and times only, not worth writing all their pages for.
+    let secure: bool = conn.pragma_query_value(None, "secure_delete", |r| r.get(0))?;
+    conn.pragma_update(None, "secure_delete", false)?;
+    for (spare, instead) in [
+        ("events_session_time", "events_session_type"),
+        ("sessions_last_event", "sessions_history"),
+    ] {
+        // Looked up first: a start with nothing to do takes no write lock.
+        if has(spare)? && has(instead)? {
+            if let Err(err) = conn.execute_batch(&format!("DROP INDEX IF EXISTS {spare}")) {
+                tracing::warn!(?err, spare, "dropping a spare index failed; will retry");
+            }
+        }
+    }
+    conn.pragma_update(None, "secure_delete", secure)?;
     Ok(())
 }
 
@@ -771,15 +799,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rows, 1, "existing data survived the upgrade");
-        let idx: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'index' AND name = 'sessions_last_event'",
-                [],
-                |r| r.get(0),
-            )
+        // The v2 index is replaced by one that also breaks ties, so it goes.
+        assert!(!has_index(&conn, "sessions_last_event"));
+        assert!(has_index(&conn, "sessions_history"));
+    }
+
+    fn has_index(conn: &Connection, name: &str) -> bool {
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)";
+        conn.query_row(sql, [name], |r| r.get(0)).unwrap()
+    }
+
+    /// The version stays, so an older engine opens the file. It does not make
+    /// them again, and needs them for speed only.
+    #[test]
+    fn an_older_databases_spare_indexes_are_dropped_once_replaced() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE INDEX events_session_time ON events (session_id, timestamp);
+             CREATE INDEX sessions_last_event ON sessions (last_event_at);
+             DROP INDEX events_session_type;",
+        )
+        .unwrap();
+        drop_spare_indexes(&conn).unwrap();
+        assert!(has_index(&conn, "events_session_time"), "not replaced yet");
+        assert!(!has_index(&conn, "sessions_last_event"));
+        migrate(&conn).unwrap();
+        assert!(!has_index(&conn, "events_session_time"));
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(idx, 1, "v2 index was created");
+        assert_eq!(version, 8);
     }
 
     #[test]

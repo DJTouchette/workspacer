@@ -1259,11 +1259,19 @@ impl SessionTriage {
     /// The sessions were archived or forgotten: drop every entry for them, so
     /// an invisible pin never counts against the cap.
     pub fn forget(&self, ids: &[String]) {
+        if let Err(error) = self.delete(ids) {
+            eprintln!("session triage: could not drop hidden sessions: {error}");
+        }
+    }
+
+    /// As [`Self::forget`]; whether there was an entry. A change that cannot
+    /// be saved is not made.
+    pub fn delete(&self, ids: &[String]) -> Result<bool> {
         let ids: Vec<&String> = ids.iter().filter(|id| valid_id(id)).collect();
         if ids.is_empty() {
-            return;
+            return Ok(false);
         }
-        if let Err(error) = self.change(None, |doc, _| {
+        let (_, changed) = self.apply(None, |doc, _| {
             let mut changed = false;
             for key in MAPS {
                 for id in &ids {
@@ -1271,9 +1279,8 @@ impl SessionTriage {
                 }
             }
             Ok(changed)
-        }) {
-            eprintln!("session triage: could not drop hidden sessions: {error}");
-        }
+        })?;
+        Ok(changed)
     }
 
     /// Remember a row read at startup without resurfacing anything: its parent,

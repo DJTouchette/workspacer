@@ -337,6 +337,25 @@ impl ReplacementState {
             Ok(())
         })
     }
+    /// `id` was deleted from History: drop how it was launched. Whether that
+    /// was kept. An operation it took part in keeps its own record.
+    pub fn forget(&self, id: &str) -> Result<bool> {
+        let kept = |data: &Journal| {
+            data.launches.contains_key(id)
+                || data.pending_metadata.contains_key(id)
+                || data.pending_signatures.contains_key(id)
+        };
+        if !kept(&self.data.lock().unwrap()) {
+            return Ok(false);
+        }
+        self.edit(|data| {
+            data.launches.remove(id);
+            data.pending_metadata.remove(id);
+            data.pending_signatures.remove(id);
+            Ok(())
+        })?;
+        Ok(true)
+    }
     pub fn metadata(&self, id: &str) -> Option<Value> {
         metadata(&self.data.lock().unwrap(), id)
     }

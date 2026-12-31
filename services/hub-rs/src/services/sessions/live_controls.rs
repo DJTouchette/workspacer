@@ -1,15 +1,17 @@
 //! Live switches and handoff/history adapters over the owned daemon.
 mod confirmation;
+mod deletes;
 mod handoff;
 pub(crate) mod summary;
 use crate::runtime::params::lenient;
-use crate::services::launch::agent_lifecycle::{Lifecycle, Phase};
+use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
+use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 pub(crate) use confirmation::ConfirmedControls;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use workspacer_kernel::{MODEL_NEXT_START as NEXT_START, SessionId, methods, search_text::Words};
@@ -139,6 +141,8 @@ struct Controls {
     confirmed: Arc<ConfirmedControls>,
     lifecycle: Option<Arc<Lifecycle>>,
     rows: crate::services::Rows,
+    /// Sessions that run on a paired machine, which the engine never has.
+    proxies: crate::services::Rows,
     /// The shared sidebar set (and through it the archive), for history rows.
     open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
     hub: Handle,
@@ -148,8 +152,9 @@ struct Controls {
     /// Tickets, pull requests and links attached to sessions, which
     /// `sessions.search` also finds.
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
-    /// The sessions' linked pull requests, dropped with the session.
-    links: Option<Arc<crate::services::workspace::pull_requests::links::Links>>,
+    /// What the hub keeps about a session, dropped with it.
+    forgetters: Forgetters,
+    deletes: deletes::Deletes,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
@@ -205,6 +210,9 @@ impl Controls {
     /// start. `None` for a live session, and for one with no launch here.
     fn stopped_launch(&self, id: &str) -> Option<String> {
         let record = self.lifecycle.as_ref()?.record(id)?;
+        if record.forgotten() {
+            return None;
+        }
         let ended = match self.rows.read().unwrap().get(id) {
             Some(row) => SessionRow::new(row).ended(),
             None => matches!(record.phase, Phase::Stopped),
@@ -499,48 +507,6 @@ impl Controls {
         hits.extend(results);
         reply["results"] = Value::Array(hits);
     }
-    /// `sessions.forget`: delete a stopped session from History for good.
-    async fn forget(&self, params: Target) -> Result<Value> {
-        let id = session(&params.session_id);
-        segment(id)?;
-        let receipt = match self
-            .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
-            .await
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                let status = error
-                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
-                    .map(|rejected| rejected.status);
-                match status {
-                    Some(409) => bail!(
-                        "This session is still running; stop it before deleting it from History"
-                    ),
-                    Some(404) => bail!("History has no session {id}"),
-                    _ => return Err(error),
-                }
-            }
-        };
-        // Deleted for good: no sidebar, archive or reference entry may keep
-        // naming it.
-        if let Some(store) = self.references.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || store.forget(&owned)).await??;
-        }
-        if let Some(links) = self.links.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || links.forget(&owned)).await??;
-        }
-        if let Some(open) = self.open.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
-        }
-        Ok(json!({
-            "ok": true,
-            "sessionId": id,
-            "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
-        }))
-    }
     /// What a live switch acts from: the session's launch generation and
     /// the confirmation stamp of its current row. The id must be one safe
     /// path segment.
@@ -746,6 +712,7 @@ impl Controls {
         let asked = chrono::Utc::now().timestamp_millis();
         handoff::authored(
             &self.home,
+            id,
             Duration::from_secs(150),
             Duration::from_secs(1),
             |instruction| async move {
@@ -1183,21 +1150,23 @@ fn route<P, F, Fut>(
     registrar.typed(method, move |_, params| handler(service.clone(), params));
 }
 /// The live controls over the shared services, on a hub with an engine.
-fn controls(services: &crate::services::Services) -> Option<Arc<Controls>> {
+fn controls(services: &crate::services::Services) -> Option<Controls> {
     let engine = services.host.engine.clone()?;
-    Some(Arc::new(Controls {
+    Some(Controls {
         engine,
         confirmed: services.confirmed_controls.clone(),
         lifecycle: services.lifecycle.clone(),
         rows: services.session_snapshots.clone(),
+        proxies: services.remote_proxy_snapshots.clone(),
         open: services.session_open(),
         hub: services.handle.clone(),
         home: services.host.home_dir.clone().unwrap_or_default(),
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
         references: services.session_references(),
-        links: services.pull_requests.as_ref().map(|s| s.links.clone()),
-    }))
+        forgetters: services.forgetters.clone(),
+        deletes: Default::default(),
+    })
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
 /// calls this inside its context) but composed here from the live session.
@@ -1205,7 +1174,7 @@ pub(crate) fn install_handoff_briefs(
     registrar: &mut crate::Registrar,
     services: &crate::services::Services,
 ) {
-    let Some(service) = controls(services) else {
+    let Some(service) = controls(services).map(Arc::new) else {
         return;
     };
     route(
@@ -1228,9 +1197,26 @@ pub(crate) fn install_handoff_briefs(
     );
 }
 pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
-    let Some(service) = controls(services) else {
+    let Some(mut service) = controls(services) else {
         return;
     };
+    let unfinished = services.host.data_dir.as_ref();
+    service.deletes = deletes::Deletes::open(unfinished.map(|d| d.join("session-deletes.json")));
+    if service.home.is_absolute() {
+        let home = Arc::new(service.home.clone());
+        services
+            .forgetters
+            .add_blocking("its handoff briefs", &home, |home, id| {
+                handoff::forget(home, id)
+            });
+    }
+    let service = Arc::new(service);
+    let (finishing, hub) = (Arc::downgrade(&service), services.handle.clone());
+    tokio::spawn(async move {
+        if let Err(error) = deletes::finish(finishing, hub).await {
+            eprintln!("unfinished deletes are not tried again: {error:#}");
+        }
+    });
     route(
         registrar,
         methods::SESSIONS_SET_MODEL,
@@ -1502,13 +1488,15 @@ mod tests {
             confirmed,
             lifecycle: None,
             rows: rows.clone(),
+            proxies: Default::default(),
             open: None,
             hub: hub.handle(),
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
             references: None,
-            links: None,
+            forgetters: Default::default(),
+            deletes: Default::default(),
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1822,18 +1810,41 @@ mod history_tests {
             Some(archive.clone()),
             None,
         ));
+        let unfinished = dir.path().join("session-deletes.json");
+        let forgetters = Forgetters::default();
+        // What it used is counted first, while the engine still has it.
+        let uncounted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let count = uncounted.clone();
+        forgetters.count_with(move |row| {
+            let fails = count.load(std::sync::atomic::Ordering::SeqCst);
+            async move {
+                anyhow::ensure!(!fails || row["session_id"] != "done", "database is locked");
+                Ok(())
+            }
+        });
+        forgetters.add_blocking("the sidebar", &open, |open, id| open.forget_history(id));
+        forgetters.add_blocking("the archive", &archive, |archive, id| archive.forget(id));
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        forgetters.add_blocking("the usage", &failing, |failing, id| {
+            use std::sync::atomic::Ordering;
+            assert_ne!(id, "live", "nothing is asked about a live session");
+            anyhow::ensure!(!failing.swap(false, Ordering::SeqCst), "disk full");
+            Ok(false)
+        });
         let controls = Controls {
             engine: engine.client(),
             confirmed: Default::default(),
             lifecycle: None,
             rows: rows.clone(),
+            proxies: Default::default(),
             open: Some(open.clone()),
             hub: hub.handle(),
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
             references: None,
-            links: None,
+            forgetters,
+            deletes: deletes::Deletes::open(Some(unfinished.clone())),
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -1966,10 +1977,10 @@ mod history_tests {
                 1,
             )?,
         )?;
-        let controls = Controls {
+        let controls = Arc::new(Controls {
             references: Some(references),
             ..controls
-        };
+        });
         let searched = controls.search(parse(json!({"query":"proj-12"}))?).await?;
         let hit = &searched["results"][0];
         assert_eq!(hit["session_id"], "done");
@@ -1995,10 +2006,9 @@ mod history_tests {
         let links = Arc::new(Links::memory());
         links.set("live", Link::unlinked())?;
         links.set("done", Link::unlinked())?;
-        let controls = Controls {
-            links: Some(links.clone()),
-            ..controls
-        };
+        controls
+            .forgetters
+            .add_blocking("the links", &links, |links, id| links.forget(id));
         let refused = controls
             .forget(parse(json!({"sessionId":"live"}))?)
             .await
@@ -2009,7 +2019,99 @@ mod history_tests {
         assert!(links.get("live").is_some());
         // A stopped one is deleted from History, the sidebar and the archive,
         // and its pull request link goes too.
-        open.set(json!({"sessionId":"done","open":true})).ok();
+        open.set(json!({"sessionId":"done","open":true}))?;
+        let forget = async |controls: &Arc<Controls>, id: &str| {
+            let answer = controls.forget(parse(json!({"sessionId":id})).unwrap());
+            answer.await.map_err(|error| error.to_string())
+        };
+        let listed = async |controls: &Controls, id: &str| {
+            let page = controls.history(parse(json!({})).unwrap()).await.unwrap();
+            let rows = page["sessions"].as_array().unwrap().clone();
+            rows.iter().any(|row| row["sessionId"] == id)
+        };
+        // What it used could not be counted: nothing is deleted.
+        let refused = forget(&controls, "done").await.unwrap_err();
+        assert!(
+            refused.contains("not deleted") && refused.contains("database is locked"),
+            "{refused}"
+        );
+        assert!(listed(&controls, "done").await && open.ids().contains("done"));
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
+        uncounted.store(false, std::sync::atomic::Ordering::SeqCst);
+        // One store cannot be written at first: the others are cleared, and
+        // the hub finishes it by itself, also one that starts later.
+        let left = forget(&controls, "done").await.unwrap_err();
+        assert!(
+            left.contains("the usage (disk full)") && left.contains("by itself"),
+            "{left}"
+        );
+        assert!(!listed(&controls, "done").await);
+        assert!(!open.ids().contains("done") && links.get("done").is_none());
+        let noted = std::fs::read_to_string(&unfinished)?;
+        assert_eq!(noted.trim(), r#"{"done":{"known":true}}"#);
+        links.set("done", Link::unlinked())?;
+        let controls = Arc::try_unwrap(controls).ok().expect("one owner");
+        let restarted = |controls: Controls| {
+            Arc::new(Controls {
+                deletes: deletes::Deletes::open(Some(unfinished.clone())),
+                ..controls
+            })
+        };
+        let controls = restarted(controls);
+        let finishing = tokio::spawn(deletes::finish(Arc::downgrade(&controls), hub.handle()));
+        let finished = async || {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while std::fs::read_to_string(&unfinished).unwrap().trim() != "{}" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the hub finishes it")
+        };
+        finished().await;
+        finishing.abort();
+        assert!(links.get("done").is_none());
+        // One that was noted before the hub died is finished only when the
+        // engine has it no more: the user may have gone on with the others.
+        for (event, id) in [
+            ("SessionStart", "asked"),
+            ("UserPromptSubmit", "asked"),
+            ("SessionEnd", "asked"),
+            ("SessionStart", "again"),
+            ("UserPromptSubmit", "again"),
+            ("SessionEnd", "again"),
+        ] {
+            hook(event, id).await?.error_for_status()?;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(listed(&controls, "asked").await && listed(&controls, "again").await) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let noted = json!({"asked":{"known":true},"live":{"known":true},
+            "again":{"known":true},"nothing":{"known":true}});
+        std::fs::write(&unfinished, noted.to_string())?;
+        for id in ["asked", "again", "nothing"] {
+            links.set(id, Link::unlinked())?;
+        }
+        let _ = finishing.await;
+        let controls = restarted(Arc::try_unwrap(controls).ok().expect("one owner"));
+        let finishing = tokio::spawn(deletes::finish(Arc::downgrade(&controls), hub.handle()));
+        finished().await;
+        finishing.abort();
+        for id in ["asked", "live", "again"] {
+            assert!(listed(&controls, id).await, "{id}");
+        }
+        let kept = ["asked", "nothing", "live", "again"].map(|id| links.get(id).is_some());
+        assert_eq!(kept, [true, false, true, true]);
+        // Asked by somebody, that one is deleted.
+        let receipt = forget(&controls, "again").await.unwrap();
+        assert!(links.get("again").is_none());
+        assert_eq!(receipt["sessionId"], "again");
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
+        // The next one finds something left by hand.
+        links.set("done", Link::unlinked())?;
         let receipt = controls.forget(parse(json!({"sessionId":"done"}))?).await?;
         assert_eq!(receipt["ok"], true);
         assert_eq!(receipt["sessionId"], "done");

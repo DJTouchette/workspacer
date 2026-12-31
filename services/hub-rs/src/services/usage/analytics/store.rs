@@ -69,9 +69,16 @@ pub fn read(db: &Connection, method: &str, input: &Value, now_ms: i64) -> Result
             .as_f64()
             .map(|n| n.floor().clamp(1., 10000.) as i64)
             .unwrap_or(100);
+        // A deleted session only counts in the totals: it has no row to show.
+        let deleted = format!("session_id GLOB '{}*'", forget::ANONYMOUS);
+        let listed = if where_.is_empty() {
+            format!("WHERE NOT {deleted}")
+        } else {
+            format!("{where_} AND NOT {deleted}")
+        };
         let mut params = params;
         params.push(limit.into());
-        return Ok(query(db,&format!("SELECT session_id AS sessionId,cwd,agent_name AS agentName,provider,model,git_branch AS gitBranch,started_at AS startedAt,ended_at AS endedAt,duration_ms AS durationMs,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,{unpriced} AS unpricedTokens,peak_context AS peakContext,tool_calls AS toolCalls,message_count AS messageCount,subagent_count AS subagentCount,workflow_runs AS workflowRuns,workflow_failed AS workflowFailed,status FROM session_history {where_} ORDER BY (CASE WHEN started_at='' THEN updated_at ELSE started_at END) DESC LIMIT ?"),params)?.into());
+        return Ok(query(db,&format!("SELECT session_id AS sessionId,cwd,agent_name AS agentName,provider,model,git_branch AS gitBranch,started_at AS startedAt,ended_at AS endedAt,duration_ms AS durationMs,input_tokens AS inputTokens,output_tokens AS outputTokens,cost_usd AS costUSD,{unpriced} AS unpricedTokens,peak_context AS peakContext,tool_calls AS toolCalls,message_count AS messageCount,subagent_count AS subagentCount,workflow_runs AS workflowRuns,workflow_failed AS workflowFailed,status FROM session_history {listed} ORDER BY (CASE WHEN started_at='' THEN updated_at ELSE started_at END) DESC LIMIT ?"),params)?.into());
     }
     let totals=query(db,&format!("SELECT COUNT(*) AS sessions,COALESCE(SUM(cost_usd),0) AS costUSD,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,COALESCE(SUM({unpriced}),0) AS unpricedTokens,COALESCE(SUM(tool_calls),0) AS toolCalls,COALESCE(SUM(duration_ms),0) AS durationMs,COALESCE(SUM(workflow_runs),0) AS workflowRuns,COALESCE(SUM(CASE WHEN COALESCE(cost_usd,0)=0 AND COALESCE(input_tokens,0)=0 AND COALESCE(output_tokens,0)=0 THEN 1 ELSE 0 END),0) AS unrecordedSessions FROM session_history {where_}"),params.clone())?.remove(0);
     let day_limit = since
@@ -139,15 +146,82 @@ fn unpriced(alias: &str) -> String {
         "COALESCE({alias}unpriced_tokens,CASE WHEN COALESCE({alias}cost_usd,0)=0 THEN {alias}input_tokens+{alias}output_tokens ELSE 0 END)"
     )
 }
+/// Indexes no query was faster for: every read adds up most of the table.
+/// An older version of this hub creates them again.
+const RETIRED_INDEXES: [&str; 4] = [
+    "idx_session_history_cwd",
+    "idx_session_history_model",
+    "idx_session_history_provider",
+    "idx_session_model_usage_model",
+];
+/// Whether the store is as [`prepare`] and [`add_unpriced`] leave it, so that
+/// opening it needs no write lock.
+pub fn settled(db: &Connection) -> Result<bool> {
+    let made = query(db, "SELECT name FROM sqlite_master", vec![])?;
+    let has = |name: &str| made.iter().any(|row| row["name"] == name);
+    let wanted = [
+        "session_history",
+        "idx_session_history_started",
+        "session_model_usage",
+        "analytics_sources",
+        "forgotten_sessions",
+        "counted_sources",
+        "copied_sessions",
+    ];
+    if !wanted.into_iter().all(has) || has_retired(db)? {
+        return Ok(false);
+    }
+    for (table, column) in [
+        ("session_history", "provider"),
+        ("session_history", "unpriced_tokens"),
+        ("session_model_usage", "unpriced_tokens"),
+    ] {
+        if !has_column(db, table, column)? {
+            return Ok(false);
+        }
+    }
+    let uncounted = "SELECT 1 FROM session_model_usage WHERE cost_usd>0 AND unpriced_tokens IS NULL UNION ALL SELECT 1 FROM session_history WHERE cost_usd>0 AND unpriced_tokens IS NULL LIMIT 1";
+    Ok(query(db, uncounted, vec![])?.is_empty())
+}
+/// Whether an older version of this hub used the store last.
+pub fn has_retired(db: &Connection) -> Result<bool> {
+    let indexes = query(
+        db,
+        "SELECT name FROM sqlite_master WHERE type='index'",
+        vec![],
+    )?;
+    Ok(indexes
+        .iter()
+        .any(|row| RETIRED_INDEXES.contains(&text(&row["name"]))))
+}
+/// Rewrite the file without what older versions deleted from it (they left
+/// the text readable), and only then drop their indexes: those say that this
+/// is still to do.
+pub fn clean(db: &Connection) -> Result<()> {
+    db.execute_batch("VACUUM")?;
+    for index in RETIRED_INDEXES {
+        db.execute_batch(&format!("DROP INDEX IF EXISTS {index};"))?;
+    }
+    Ok(())
+}
+/// Create what is missing.
+pub fn prepare(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("schema.sql"))?;
+    if !has_column(db, "session_history", "provider")? {
+        db.execute_batch("ALTER TABLE session_history ADD COLUMN provider TEXT DEFAULT '';")?;
+    }
+    Ok(())
+}
+fn has_column(db: &Connection, table: &str, column: &str) -> Result<bool> {
+    let columns = query(db, &format!("PRAGMA table_info({table})"), vec![])?;
+    Ok(columns.iter().any(|row| row["name"] == column))
+}
 /// Add the count of tokens with no known price where it is missing, and take
 /// back the rate that was once guessed for them. That is for the providers
 /// whose cost is our own estimate; the others report theirs.
 pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()> {
     for table in ["session_history", "session_model_usage"] {
-        if !query(db, &format!("PRAGMA table_info({table})"), vec![])?
-            .iter()
-            .any(|r| r["name"] == "unpriced_tokens")
-        {
+        if !has_column(db, table, "unpriced_tokens")? {
             db.execute_batch(&format!(
                 "ALTER TABLE {table} ADD COLUMN unpriced_tokens INTEGER"
             ))?;
@@ -186,6 +260,19 @@ pub fn add_unpriced(db: &Connection, priced: impl Fn(&str) -> bool) -> Result<()
                 [model],
             )?;
         }
+    }
+    Ok(())
+}
+/// Mark the rows [`add_unpriced`] left as they are: their cost is right. Until
+/// then it looks at them at every start.
+pub fn settle(db: &Connection) -> Result<()> {
+    for table in ["session_history", "session_model_usage"] {
+        db.execute(
+            &format!(
+                "UPDATE {table} SET unpriced_tokens=0 WHERE cost_usd>0 AND unpriced_tokens IS NULL"
+            ),
+            [],
+        )?;
     }
     Ok(())
 }
