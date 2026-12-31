@@ -1417,22 +1417,18 @@ impl Workspace {
             .children((fits > 7).then(|| self.handoff_action(floating, cx)))
     }
 
-    /// "Continue with…": the other provider's successor (see `handoff.rs`).
-    /// Shown for Claude and Codex sessions; a Fleet Manager's page explains
-    /// why ordinary handoff is not offered.
+    /// "Continue with…": another agent's successor (see `handoff.rs`). A Fleet
+    /// Manager's page explains why ordinary handoff is not offered.
     fn handoff_action(&self, floating: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = match self.selected_session().map(|s| &s.provider) {
-            Some(Provider::Codex | Provider::Antigravity) => "Continue with Claude…",
-            Some(Provider::Claude) => "Continue with Codex…",
-            _ => "Continue with another provider…",
-        };
-        let remote = self.selected_remote();
+        let session = self.selected_session();
+        let withheld = session.and_then(|s| self.no_work_there(s));
         let enabled =
-            self.supported_session() && self.view.shell.connected && !self.demo && !remote;
-        let label = if remote {
-            wks_native::topology::federation::REMOTE_ONLY_THERE
-        } else {
-            label
+            session.is_some() && withheld.is_none() && self.view.shell.connected && !self.demo;
+        let label = match session.map(wks_native::launch::handoff::target) {
+            _ if withheld.is_some() => "This hub may not send work to that machine",
+            Some(Ok(Provider::Claude)) => "Continue with Claude…",
+            Some(Ok(_)) => "Continue with Codex…",
+            _ => "Continue with another provider…",
         };
         self.icon_button("open-handoff", label, IconName::ArrowRight, enabled)
             .debug_selector(|| "open-handoff".into())

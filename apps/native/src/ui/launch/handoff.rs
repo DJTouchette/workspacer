@@ -1,17 +1,19 @@
-//! "Continue with Codex…" / "Continue with Claude…" and "Start fresh from a
-//! summary": the successor's provider, launch settings and who writes the
-//! brief, for the open session. The settings reuse the New Agent pickers
+//! "Continue with…" and "Start fresh from a summary": who takes the open
+//! session over, its launch settings and who writes the brief. The settings reuse the New Agent pickers
 //! (catalog models, effort, access); the folder is the source's own and is
 //! not offered as a choice. The controller writes the brief, then starts the
 //! successor; see `wks_native::launch::handoff`.
 use super::*;
+use crate::ui::launch::model_menu::Harness;
 use crate::ui::workspace::projects;
 use gpui::AnyElement;
 use wks_native::workspace::{references::ChoiceKind, session_mentions};
 use wks_native::{
     kernel::Provider,
+    launch::catalog_slot,
     launch::handoff::{self, Brief, Stage},
     requests::LaunchRequest,
+    topology::federation,
 };
 
 impl Workspace {
@@ -29,7 +31,7 @@ impl Workspace {
         let Some(source) = self.selected_session().cloned() else {
             return;
         };
-        self.seed_handoff(&source, false, window, cx);
+        self.seed_handoff(&source, false, None, window, cx);
     }
 
     /// "Start fresh from a summary" for `session`: the handoff page with a
@@ -71,7 +73,12 @@ impl Workspace {
             .as_ref()
             .map_or(0, |receipt| receipt.number);
         self.extras.handoff_sent = false;
-        self.seed_handoff(session, true, window, cx);
+        let own = handoff::own(session).is_some();
+        self.seed_handoff(session, own, None, window, cx);
+        self.extras.handoff_brief = match self.extras.handoff_brief {
+            Brief::Agent => Brief::Summary,
+            brief => brief,
+        };
         cx.notify();
     }
 
@@ -96,15 +103,54 @@ impl Workspace {
         }
     }
 
-    /// The successor `fresh` names for `source`: its own provider afresh, or
-    /// the other one. `None` where the session cannot be handed off.
-    pub(in crate::ui) fn handoff_target(&self, source: &Session) -> Option<Provider> {
-        let [other, same] = handoff::targets(source).ok()?;
-        Some(if self.extras.handoff_fresh {
-            same
-        } else {
-            other
-        })
+    /// The agents that can take `source` over, the usual one first; its own
+    /// is not among them. A linked machine's custom agents are not known here.
+    fn handoff_others(&self, source: &Session) -> Vec<Harness> {
+        let Ok(usual) = handoff::target(source) else {
+            return Vec::new();
+        };
+        let here = federation::host_of(source.id.as_str()).is_none();
+        let launch = &self.view.launch;
+        let own = handoff::own(source).map(|(provider, agent)| catalog_slot(&provider, &agent));
+        let missing = |p: &Provider| here && launch.installed.get(p.as_str()) == Some(&false);
+        std::iter::once(&usual)
+            .chain(HARNESSES.iter().filter(|p| **p != usual && !missing(p)))
+            .map(Harness::builtin)
+            .chain(
+                (launch.acp_agents.iter())
+                    .filter(|agent| here && agent.found && agent.problem.is_none())
+                    .map(Harness::custom),
+            )
+            .filter(|harness| Some(&harness.slot) != own.as_ref())
+            .collect()
+    }
+
+    /// Who takes `source` over as the page stands: its own agent afresh, the
+    /// one picked, or the usual one. `None` where it cannot be handed off.
+    pub(in crate::ui) fn handoff_target(&self, source: &Session) -> Option<Harness> {
+        if self.extras.handoff_fresh {
+            return self.handoff_own(source);
+        }
+        let others = self.handoff_others(source);
+        let picked = self.extras.handoff_to.as_ref();
+        (others.iter().find(|h| Some(*h) == picked))
+            .or(others.first())
+            .cloned()
+    }
+
+    /// `source`'s own agent, where it can be started again.
+    fn handoff_own(&self, source: &Session) -> Option<Harness> {
+        let (provider, agent) = handoff::own(source)?;
+        if provider != Provider::Acp {
+            return Some(Harness::builtin(&provider));
+        }
+        let known = self.view.launch.acp_agents.iter().find(|a| a.id == agent);
+        Some(known.map(Harness::custom).unwrap_or_else(|| Harness {
+            slot: catalog_slot(&provider, &agent),
+            name: agent.clone(),
+            provider,
+            agent,
+        }))
     }
 
     /// Point the shared launch pickers at the chosen successor.
@@ -112,16 +158,28 @@ impl Workspace {
         &mut self,
         source: &Session,
         fresh: bool,
+        to: Option<Harness>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.extras.handoff_fresh = fresh;
+        self.extras.handoff_to = to;
         let Some(target) = self.handoff_target(source) else {
             return;
         };
-        self.choose_provider(target.clone(), window, cx);
-        // Codex lists models for the folder the successor will run in.
-        self.projects.cwd = self.successor_folder(source);
+        if target.provider == Provider::Acp {
+            self.choose_acp_agent(target.agent.clone(), window, cx);
+        } else {
+            self.choose_provider(target.provider.clone(), window, cx);
+        }
+        let target = target.provider;
+        let here = federation::host_of(source.id.as_str()).is_none();
+        // Codex lists models for the folder the successor will run in, which
+        // this machine has not when the session is another's.
+        self.projects.cwd = match here {
+            true => self.successor_folder(source),
+            false => String::new(),
+        };
         self.model_choice.clear();
         self.context_window = None;
         self.effort.clear();
@@ -141,6 +199,11 @@ impl Workspace {
             Brief::Agent
         };
         self.load_models(false, cx);
+        // A custom agent's row says whether it is there, and nothing here says
+        // it of another machine.
+        if !here || target == Provider::Acp {
+            return;
+        }
         // Installed check only: no test request to the provider.
         self.request(
             LaunchRequest::Setup {
@@ -286,7 +349,7 @@ impl Workspace {
     pub(in crate::ui) fn handoff_title(&self) -> String {
         match self.selected_session().and_then(|s| self.handoff_target(s)) {
             Some(_) if self.extras.handoff_fresh => "Start fresh from a summary".into(),
-            Some(target) => format!("Continue with {}", target.label()),
+            Some(target) => format!("Continue with {}", target.name),
             None => "Continue with another provider".into(),
         }
     }
@@ -316,7 +379,8 @@ impl Workspace {
             source: source.id.clone(),
             brief: self.extras.handoff_brief,
             successor: wks_native::controller::NewSession {
-                provider: target,
+                provider: target.provider,
+                acp_agent: target.agent,
                 cwd: self.successor_folder(&source),
                 model,
                 context_window: self.context_window,
@@ -360,7 +424,10 @@ impl Workspace {
 
     /// The installed check for `target`: (in flight, found). `None` found is
     /// unknown (not checked, failed, or an older hub), which never blocks.
-    fn handoff_detection(&self, target: &Provider) -> (bool, Option<bool>) {
+    fn handoff_detection(&self, source: &Session, target: &Provider) -> (bool, Option<bool>) {
+        if federation::host_of(source.id.as_str()).is_some() {
+            return (false, None);
+        }
         let slot = &self.view.launch.setup;
         let setup = slot.status().filter(
             |state| matches!(state.request, LaunchRequest::Setup { provider, .. } if provider == target),
@@ -374,15 +441,17 @@ impl Workspace {
     /// The page's primary action, in its header so it stays on screen at any
     /// window height; `None` where the session cannot be continued.
     pub(in crate::ui) fn handoff_continue(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let target = self.handoff_target(self.selected_session()?)?;
+        let source = self.selected_session()?;
+        let target = self.handoff_target(source)?;
         let enabled = !self.handoff_busy()
             && self.view.shell.connected
             && !self.demo
-            && self.handoff_detection(&target).1 != Some(false);
+            && self.no_work_there(source).is_none()
+            && self.handoff_detection(source, &target.provider).1 != Some(false);
         let label = SharedString::from(if self.extras.handoff_fresh {
             "Start fresh".into()
         } else {
-            format!("Continue with {}", target.label())
+            format!("Continue with {}", target.name)
         });
         Some(
             self.primary_button("handoff-continue", label, enabled)
@@ -403,19 +472,29 @@ impl Workspace {
                 p,
             ));
         };
-        let target = match handoff::targets(&source) {
-            Ok(_) => self.handoff_target(&source).unwrap_or(Provider::Claude),
-            Err(error) => {
-                return div().debug_selector(|| "handoff-unavailable".into()).child(
-                    chrome::notice_line(error.to_string(), chrome::Tone::Warning, p),
-                );
-            }
+        let unavailable = |why: String| {
+            div()
+                .debug_selector(|| "handoff-unavailable".into())
+                .child(chrome::notice_line(why, chrome::Tone::Warning, p))
         };
-        let name = target.label();
+        if let Err(error) = handoff::target(&source) {
+            return unavailable(error.to_string());
+        }
+        if let Some(host) = self.no_work_there(&source) {
+            return unavailable(format!("This hub may not send work to {host}."));
+        }
+        let Some(target) = self.handoff_target(&source) else {
+            return unavailable("No agent here can continue this session.".into());
+        };
+        let Harness {
+            name,
+            provider: target,
+            ..
+        } = target;
         let source_name = source.provider.label();
         let fresh = self.extras.handoff_fresh;
         let busy = self.handoff_busy() || !self.view.shell.connected;
-        let (checking, found) = self.handoff_detection(&target);
+        let (checking, found) = self.handoff_detection(&source, &target);
         let missing = found == Some(false);
 
         let fact = |label: &'static str, value: AnyElement| {
@@ -479,13 +558,18 @@ impl Workspace {
                         )
                     }),
             );
-        let other = handoff::target(&source).unwrap_or(Provider::Codex);
+        let machine = match federation::host_of(source.id.as_str()) {
+            Some(host) => host.to_owned(),
+            None => "the hub’s machine".into(),
+        };
         // Which handoff: a segmented control above everything it changes.
-        let way = |id: &'static str, label: String, value: bool| {
-            let active = fresh == value;
+        let chosen = self.handoff_target(&source);
+        let way = |id: SharedString, label: String, value: bool, to: Option<Harness>| {
+            let active = fresh == value && (value || chosen == to);
+            let selector = id.to_string();
             div()
                 .id(id)
-                .debug_selector(move || id.into())
+                .debug_selector(move || selector.clone())
                 .px_3()
                 .py(px(5.))
                 .rounded(px(p.control_radius))
@@ -504,7 +588,7 @@ impl Workspace {
                         .hover(|s| s.text_color(rgb(p.text)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(source) = this.selected_session().cloned() {
-                                this.seed_handoff(&source, value, window, cx);
+                                this.seed_handoff(&source, value, to.clone(), window, cx);
                             }
                             cx.notify();
                         }))
@@ -519,16 +603,26 @@ impl Workspace {
                 .gap(px(2.))
                 .rounded(px(p.control_radius + 2.))
                 .bg(rgb(p.selected))
-                .child(way(
-                    "handoff-way-other",
-                    format!("Continue with {}", other.label()),
-                    false,
+                .children(self.handoff_others(&source).into_iter().enumerate().map(
+                    |(ix, other)| match ix {
+                        0 => way(
+                            "handoff-way-other".into(),
+                            format!("Continue with {}", other.name),
+                            false,
+                            Some(other),
+                        ),
+                        _ => way(
+                            format!("handoff-way-{}", other.slot).into(),
+                            other.name.clone(),
+                            false,
+                            Some(other),
+                        ),
+                    },
                 ))
-                .child(way(
-                    "handoff-way-fresh",
-                    format!("Start a fresh {source_name}"),
-                    true,
-                )),
+                .children(self.handoff_own(&source).map(|own| {
+                    let label = format!("Start a fresh {}", own.name);
+                    way("handoff-way-fresh".into(), label, true, None)
+                })),
         );
 
         let detection = match (checking, found) {
@@ -538,17 +632,19 @@ impl Workspace {
                 p,
             ),
             (_, Some(true)) => chrome::notice_line(
-                format!("{name} is installed on the hub’s machine."),
+                format!("{name} is installed on {machine}."),
                 chrome::Tone::Success,
                 p,
             ),
             (_, Some(false)) => chrome::notice_line(
-                format!("{name} isn’t installed on the hub’s machine. Set it up to continue."),
+                format!("{name} isn’t installed on {machine}. Set it up to continue."),
                 chrome::Tone::Warning,
                 p,
             ),
             (_, None) => chrome::notice_line(
-                format!("Couldn’t confirm {name} is installed; the hub refuses the launch if not."),
+                format!(
+                    "Couldn’t confirm {name} is installed on {machine}; starting it fails if not."
+                ),
                 chrome::Tone::Info,
                 p,
             ),
@@ -1006,6 +1102,48 @@ mod tests {
             next_effect(&mut commands).is_none(),
             "nothing is sent for the user"
         );
+    }
+
+    /// Any stopped session goes on with any agent this machine can start, a
+    /// custom one too; one that cannot be started again has no fresh start.
+    #[gpui::test]
+    fn a_stopped_pi_session_continues_with_a_custom_agent(cx: &mut TestAppContext) {
+        let (workspace, mut visual, mut commands) = fixture(cx);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                let mut stopped = source("pi");
+                stopped.mode = Some("stopped".into());
+                let mut view = view(vec![stopped]);
+                view.launch.installed = [("antigravity".to_owned(), false)].into();
+                let agent = |id: &str, name: &str, found| wks_native::launch::AcpAgentChoice {
+                    id: id.into(),
+                    name: name.into(),
+                    found,
+                    ..Default::default()
+                };
+                view.launch.acp_agents =
+                    vec![agent("gem", "Gemini", true), agent("gone", "Gone", false)];
+                this.update_view(Arc::new(view), window, cx);
+                this.open_feature(Screen::Handoff, window, cx);
+                assert_eq!(this.handoff_title(), "Continue with Claude");
+                let source = this.selected_session().unwrap();
+                let names = this.handoff_others(source).into_iter().map(|h| h.name);
+                assert_eq!(names.collect::<Vec<_>>(), ["Claude", "Codex", "Gemini"]);
+                assert!(this.handoff_own(source).is_none());
+            })
+        });
+        click(&mut visual, "handoff-way-acp/gem");
+        workspace.read_with(&visual, |this, _| {
+            assert_eq!(this.handoff_title(), "Continue with Gemini")
+        });
+        click(&mut visual, "handoff-continue");
+        let Some(Command::Handoff(request)) = next_effect(&mut commands) else {
+            panic!("Continue must request one handoff");
+        };
+        assert_eq!(request.brief, Brief::Summary);
+        assert_eq!(request.successor.provider, "acp");
+        assert_eq!(request.successor.acp_agent, "gem");
     }
 
     #[gpui::test]

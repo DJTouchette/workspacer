@@ -34,6 +34,8 @@ pub struct OpenSet {
     /// How many ended sessions sit on the sidebar, when the hub suggests
     /// tidying them; `None` for no prompt (or an older hub).
     pub cleanup_suggested: Option<u64>,
+    /// Why the hub's engine cannot save chats; empty while it can.
+    pub chats_problem: String,
 }
 
 impl OpenSet {

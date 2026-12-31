@@ -1154,9 +1154,7 @@ impl Workspace {
         {
             return None;
         }
-        let provider = wks_native::launch::handoff::same(session)
-            .label()
-            .to_owned();
+        let provider = session.provider.label().to_owned();
         let when = resets_at
             .map(|at| {
                 format!(
@@ -1165,13 +1163,12 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
-        let other = if provider == "Codex" {
-            "Continue with Claude"
-        } else {
-            "Continue with Codex"
+        let other = match wks_native::launch::handoff::target(session) {
+            Ok(other) => format!("Continue with {}", other.label()),
+            Err(_) => "Continue with another provider".into(),
         };
         let source = session.clone();
-        let can_hand_off = self.supported_session() && self.view.shell.connected && !self.demo;
+        let can_hand_off = self.view.shell.connected && !self.demo;
         let key = (session.id.clone(), window, resets_at);
         // Only a turn it cut short has something to go on with.
         let cut_short = session

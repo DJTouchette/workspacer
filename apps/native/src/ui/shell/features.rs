@@ -405,6 +405,8 @@ pub(in crate::ui) struct Extras {
     /// The successor is a fresh agent of the source's own provider ("Start
     /// fresh from a summary") rather than the other provider.
     pub handoff_fresh: bool,
+    /// The agent picked to take the session over; `None` is the usual one.
+    pub handoff_to: Option<crate::ui::launch::model_menu::Harness>,
     /// A summary handoff asked for a session not yet selected; the page opens
     /// when the selection lands (see `start_summary_handoff`).
     pub summary_pending: Option<String>,
@@ -674,6 +676,7 @@ impl Extras {
             archive_migrating: Default::default(),
             handoff_brief: Default::default(),
             handoff_fresh: false,
+            handoff_to: None,
             summary_pending: None,
             handoff_sent: false,
             handoff_seen: 0,
@@ -946,7 +949,7 @@ impl Workspace {
         }
         // Handoff and pull requests work on the session's checkout, which for
         // a linked machine's session is on that machine. Review reads it there.
-        if matches!(screen, Screen::Handoff | Screen::PullRequest) && self.refuse_remote(cx) {
+        if screen == Screen::PullRequest && self.refuse_remote(cx) {
             return;
         }
         self.show_screen(screen, window, cx);
@@ -1964,7 +1967,7 @@ impl Workspace {
         // agent. Resuming is the obvious next step for a stopped session, so
         // it alone is the page's primary action.
         let mut carry_on: Vec<AnyElement> = Vec::new();
-        if s.stopped() && self.supported_session() {
+        if s.stopped() && s.provider.resumable() {
             carry_on.push(
                 self.primary_button("resume-session", "Resume session…", !busy)
                     .debug_selector(|| "resume-session".into())
@@ -1980,14 +1983,15 @@ impl Workspace {
             .ok()
             .filter(|_| self.view.shell.connected)
         {
+            let can = !busy && self.no_work_there(s).is_none();
             carry_on.push(
                 self.button(
                     "handoff-session",
                     format!("Continue with {}…", target.label()),
-                    !busy,
+                    can,
                 )
                 .debug_selector(|| "handoff-session".into())
-                .when(!busy, |d| {
+                .when(can, |d| {
                     d.on_click(cx.listener(|this, _, window, cx| {
                         this.open_feature(Screen::Handoff, window, cx)
                     }))
@@ -1997,12 +2001,13 @@ impl Workspace {
         }
         // A same-provider successor from a cheap summary: for a session too
         // long or too cold to resume cheaply.
-        if wks_native::launch::handoff::targets(s).is_ok() && self.view.shell.connected {
+        if wks_native::launch::handoff::own(s).is_some() && self.view.shell.connected {
             let fresh = s.clone();
+            let can = !busy && self.no_work_there(s).is_none();
             carry_on.push(
-                self.button("fresh-session", "Start fresh from a summary…", !busy)
+                self.button("fresh-session", "Start fresh from a summary…", can)
                     .debug_selector(|| "fresh-session".into())
-                    .when(!busy, |d| {
+                    .when(can, |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
                             this.start_summary_handoff(&fresh, window, cx)
                         }))

@@ -55,15 +55,11 @@ pub fn has_hub_tools(session: &Session) -> bool {
     }
 }
 
-/// Whether `get_conversation` can read `session`. Of the stopped ones, only
-/// Claude and Codex leave a transcript the engine reads again.
+/// Whether `get_conversation` can read `session`: any that said something,
+/// stopped ones too.
 fn readable(session: &Session) -> bool {
-    if matches!(session.provider, Provider::Unknown(_)) {
-        return false;
-    }
-    !session.stopped()
-        || matches!(session.provider, Provider::Claude | Provider::Codex)
-            && !session.status.never_written
+    !matches!(session.provider, Provider::Unknown(_))
+        && !(session.stopped() && session.status.never_written)
 }
 
 /// The sessions of `roster` whose title has the words of `query`, for the
@@ -331,7 +327,7 @@ mod tests {
             later,
             session("bad id]", "D", 1),
         ];
-        assert_eq!(ids(&roster, "me", ""), ["later", "claude"]);
+        assert_eq!(ids(&roster, "me", ""), ["later", "claude", "pi", "acp"]);
         for provider in [Provider::Pi, Provider::OpenCode] {
             roster[0].provider = provider;
             assert!(ids(&roster, "me", "").is_empty(), "no hub tools");

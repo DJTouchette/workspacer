@@ -84,6 +84,26 @@ pub(in crate::ui) struct Harness {
     pub(in crate::ui) name: String,
 }
 
+impl Harness {
+    pub(in crate::ui) fn builtin(provider: &Provider) -> Self {
+        Self {
+            slot: catalog_slot(provider, ""),
+            provider: provider.clone(),
+            agent: String::new(),
+            name: provider.label().to_owned(),
+        }
+    }
+
+    pub(in crate::ui) fn custom(agent: &AcpAgentChoice) -> Self {
+        Self {
+            slot: catalog_slot(&Provider::Acp, &agent.id),
+            provider: Provider::Acp,
+            agent: agent.id.clone(),
+            name: agent.name.clone(),
+        }
+    }
+}
+
 /// One model row.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) struct Row {
@@ -211,12 +231,7 @@ impl Workspace {
     /// The harnesses the open menu offers: every built-in and configured ACP
     /// agent on New Agent, the session's own on a session.
     pub(in crate::ui) fn menu_harnesses(&self) -> Vec<Harness> {
-        let builtin = |provider: &Provider| Harness {
-            slot: catalog_slot(provider, ""),
-            provider: provider.clone(),
-            agent: String::new(),
-            name: provider.label().to_owned(),
-        };
+        let builtin = Harness::builtin;
         // A session offers its own harness, and the provider it can switch
         // to inside the same conversation (see `switch_session_provider`).
         if self.model_menu.open == Some(Target::Session) {
@@ -237,12 +252,7 @@ impl Workspace {
         HARNESSES
             .iter()
             .map(builtin)
-            .chain(self.view.launch.acp_agents.iter().map(|agent| Harness {
-                slot: catalog_slot(&Provider::Acp, &agent.id),
-                provider: Provider::Acp,
-                agent: agent.id.clone(),
-                name: agent.name.clone(),
-            }))
+            .chain(self.view.launch.acp_agents.iter().map(Harness::custom))
             .collect()
     }
 
