@@ -471,8 +471,7 @@ impl Db {
     pub fn forget_history(&self, id: &str) -> Result<Option<HistoryRow>> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let deleted = self.delete_session(&mut guard, id);
-        // The log holds older versions of the pages. A reader in another
-        // process can hold this up; hourly maintenance then does it.
+        // The log holds older versions of the pages.
         if let Err(err) = super::compact::truncate_log(&guard) {
             tracing::warn!(?err, "emptying the database log after a delete failed");
         }

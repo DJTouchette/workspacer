@@ -176,6 +176,9 @@ fn drop_spare_indexes(conn: &Connection) -> Result<()> {
         conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1")?
             .exists([name])
     };
+    // They hold ids and times only, not worth writing all their pages for.
+    let secure: bool = conn.pragma_query_value(None, "secure_delete", |r| r.get(0))?;
+    conn.pragma_update(None, "secure_delete", false)?;
     for (spare, instead) in [
         ("events_session_time", "events_session_type"),
         ("sessions_last_event", "sessions_history"),
@@ -187,6 +190,7 @@ fn drop_spare_indexes(conn: &Connection) -> Result<()> {
             }
         }
     }
+    conn.pragma_update(None, "secure_delete", secure)?;
     Ok(())
 }
 

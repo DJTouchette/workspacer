@@ -49,6 +49,8 @@ const REBUILD_FREE: i64 = 16 * 1024;
 /// 100 MB, which is what bounds how long a rebuild holds the connection.
 const REBUILD_USED: i64 = 25 * 1024;
 const INCREMENTAL: i64 = 2;
+/// How long a statement waits for another process's lock.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A hook payload as it is stored: without a finished tool's input and output.
 pub(super) fn stored_payload(
@@ -117,9 +119,14 @@ fn keep_first_prompt(tx: &Connection, id: &str) -> Result<()> {
 }
 
 /// Empty the write-ahead log into the database, which is when the file
-/// shrinks, and cut the log itself back.
+/// shrinks, and cut the log itself back. Not while another process reads the
+/// file: waiting for it would hold up everything that needs the connection.
+/// The log then goes with a later call, or as new writes start it over.
 pub(super) fn truncate_log(conn: &Connection) -> rusqlite::Result<()> {
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    conn.busy_timeout(std::time::Duration::ZERO)?;
+    let done = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    conn.busy_timeout(BUSY)?;
+    done
 }
 
 /// See [`Db::find_ended_hooks`].
@@ -197,13 +204,11 @@ impl Db {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
         let mut changed = 0;
-        for _ in 0..TRIM_SESSIONS {
-            let Some((id, at)) = trim.queue.front().cloned() else {
-                break;
-            };
+        let (mut looked, mut trimmed) = (0, Vec::new());
+        while let Some((id, at)) = trim.queue.get(looked).filter(|_| looked < TRIM_SESSIONS) {
             // Asked under the connection's lock: whoever starts it says so
             // before its first hook can be written.
-            let unused = !running(&id)
+            let unused = !running(id)
                 && tx
                     .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1 AND last_event_at = ?2")?
                     .exists(params![id, at])?;
@@ -218,7 +223,7 @@ impl Db {
                     )?
                     .execute(params![id, left])?;
                 if changed < TRIM_ROWS {
-                    keep_first_prompt(&tx, &id)?;
+                    keep_first_prompt(&tx, id)?;
                     let left = (TRIM_ROWS - changed) as i64;
                     changed += tx
                         .prepare_cached(
@@ -234,11 +239,14 @@ impl Db {
                     // This one may have more.
                     break;
                 }
-                trim.done.insert(id, at);
+                trimmed.push((id.clone(), *at));
             }
-            trim.queue.pop_front();
+            looked += 1;
         }
         tx.commit()?;
+        // Only now: had it failed, they still have their hooks.
+        trim.queue.drain(..looked);
+        trim.done.extend(trimmed);
         Ok(changed)
     }
 
@@ -756,6 +764,20 @@ mod tests {
             let found = bytes.windows(8).filter(|w| *w == b"unwanted").count();
             assert_eq!(found, 0, "state.db{end}");
         }
+    }
+
+    #[test]
+    fn a_delete_does_not_wait_for_another_reader_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        agent(&db, "unwanted", 1000, true);
+        let reader = Connection::open(&db.path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM events;")
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert!(db.forget_history("unwanted").unwrap().is_some());
+        assert!(started.elapsed() < BUSY / 2, "{:?}", started.elapsed());
     }
 
     #[test]
