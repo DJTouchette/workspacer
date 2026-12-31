@@ -917,7 +917,7 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
             MessageOutcome::Sent
         ));
         assert!(
-            settles(|| agent_shim::is_shimmed(sid)).await,
+            settles(|| agent_shim::discover(&settings).len() == 1).await,
             "the turn runs under a shim"
         );
     });

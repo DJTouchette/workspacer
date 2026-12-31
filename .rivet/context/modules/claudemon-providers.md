@@ -129,7 +129,8 @@ The actual registered store channels determine control availability:
   protocol.
 - What is typed into a Pi terminal while Pi starts stays in its editor, unsent, though
   the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
-  takes messages, so the driver holds the first ones until then (60 s at most).
+  takes messages, so the driver holds the first ones until then. Without a title for 60 s
+  it types them all the same, and the chat says so.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal
@@ -185,7 +186,8 @@ approval also as `pendingApproval.requestId`. Clients echo it as `requestId` on
 - The driver then drops it if its queue head has moved on. So an in-flight answer
   can never land on a newer card.
 
-OpenCode, Pi and hook approvals have no card id, and behave as before.
+A hook's approval has no card id and is told apart by what it asks. OpenCode's and Pi's
+have the id of the request.
 
 **Decision channel.** The decision goes to the driver as ONE message,
 `ManagedDecision {approve, always_option, note, request_id}`, on the decision
@@ -768,7 +770,8 @@ codexThreadError?}`. Snapshot camelCase aliases: `threadName`, `windowsSandbox`,
 
 OpenCode’s `/event` feed is server-wide. Driver filtering must use the correct
 session-ID field for each event shape so child sessions do not become the
-parent’s text. The adapter observes plans through todo tools, supports per-message
+parent’s text. A child's permission request is the exception: it is shown, and answered
+in the child's session, or the child waits forever. The adapter observes plans through todo tools, supports per-message
 model selection, and interrupts through the native session abort endpoint.
 
 Copilot starts one process per turn with the stable session ID, retaining the

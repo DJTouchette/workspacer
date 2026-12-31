@@ -32,6 +32,17 @@ pub struct PermissionState {
 }
 
 /// One provider's sidecar directory.
+/// The messages that wait for the agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Queue {
+    /// Whose it is ([`crate::agent_shim::AgentProcess::stint`]).
+    #[serde(default)]
+    pub stint: String,
+    /// How many messages the agent had been sent.
+    pub sent: u64,
+    pub waiting: Vec<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sidecar {
     dir: &'static str,
@@ -128,23 +139,21 @@ impl Sidecar {
         }
     }
 
-    /// Persist the messages that wait to be sent, as of the `sent`th one the
-    /// agent was sent.
-    pub fn record_queue(&self, session_id: &str, sent: u64, waiting: Vec<Value>) {
+    /// Persist the messages that wait to be sent.
+    pub fn record_queue(&self, session_id: &str, queue: &Queue) {
         self.update(session_id, |body| {
-            if waiting.is_empty() {
+            if queue.waiting.is_empty() {
                 body.remove("queue");
             } else {
-                body.insert("queue".into(), json!({ "sent": sent, "waiting": waiting }));
+                body.insert("queue".into(), json!(queue));
             }
         });
     }
 
     /// What [`Self::record_queue`] last wrote.
-    pub fn queue(&self, session_id: &str) -> Option<(u64, Vec<Value>)> {
+    pub fn queue(&self, session_id: &str) -> Option<Queue> {
         let queue = self.read(session_id)?.remove("queue")?;
-        let waiting = queue.get("waiting")?.as_array()?.clone();
-        Some((queue.get("sent")?.as_u64()?, waiting))
+        serde_json::from_value(queue).ok()
     }
 
     fn path(&self, session_id: &str) -> Option<PathBuf> {
@@ -362,9 +371,13 @@ mod tests {
         let car = under(Sidecar::agent("fake"), home.path());
         car.record("s-1", "acp-1");
         assert_eq!(car.queue("s-1"), None);
-        let waiting = vec![serde_json::json!({ "text": "and then" })];
-        car.record_queue("s-1", 3, waiting.clone());
-        assert_eq!(car.queue("s-1"), Some((3, waiting)));
+        let queue = Queue {
+            stint: "s-1.abc#2".into(),
+            sent: 3,
+            waiting: vec![serde_json::json!({ "text": "and then" })],
+        };
+        car.record_queue("s-1", &queue);
+        assert_eq!(car.queue("s-1"), Some(queue));
         assert_eq!(car.lookup("s-1").as_deref(), Some("acp-1"));
     }
 

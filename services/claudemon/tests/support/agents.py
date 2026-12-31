@@ -36,7 +36,20 @@ def whole(turn, part):
 
 
 def work():
+    """Does not end while there is a file `hold`."""
     time.sleep(0.4)
+    while os.path.exists(HOME + '/hold'):
+        time.sleep(0.02)
+
+
+def starts():
+    """Takes as long as the file `starts` says, or fails."""
+    if os.path.exists(HOME + '/starts'):
+        with open(HOME + '/starts') as file:
+            how = file.read()
+        if how == 'not':
+            sys.exit('out of order')
+        time.sleep(float(how))
 
 
 def line(value):
@@ -185,6 +198,7 @@ def pi_terminal():
             file.write(json.dumps({'type': 'session', 'version': 3, 'id': session, 'timestamp': now(), 'cwd': os.getcwd()}) + '\n')
     # What is submitted while it starts is not taken.
     time.sleep(0.3)
+    starts()
     termios.tcflush(0, termios.TCIFLUSH)
     os.write(1, b'\x1b]0;stand-in\x07')
     typed(inbox)
@@ -385,8 +399,8 @@ def opencode():
                 json.dump(chats[session], file)
             os.replace(path + '.new', path)
 
-    def message(session, role, id):
-        info = {'id': id, 'sessionID': session, 'role': role, 'time': {'created': ms()}}
+    def message(session, role, id, **more):
+        info = {'id': id, 'sessionID': session, 'role': role, 'time': {'created': ms()}, **more}
         with lock:
             chat(session).append({'info': info, 'parts': []})
             publish('message.updated', sessionID=session, info=info)
@@ -400,9 +414,9 @@ def opencode():
             keep(session)
             publish('message.part.updated', sessionID=session, part=what, time=ms())
 
-    def reply(session, turn, part_name):
+    def reply(session, turn, part_name, to):
         of, id = new_id('msg'), new_id('prt')
-        message(session, 'assistant', of)
+        message(session, 'assistant', of, parentID=to)
         part(session, of, new_id('prt'), type='step-start')
         # Empty in the list until it is whole.
         part(session, of, id, type='text', text='')
@@ -413,9 +427,10 @@ def opencode():
 
     def run():
         while True:
-            session, turn = inbox.get()
+            session, asked = inbox.get()
+            turn = remembered('opencode')
             request = {'command': 'ls'}
-            of = reply(session, turn, 'a')
+            of = reply(session, turn, 'a', asked)
             # Some models count their calls anew every turn.
             tool = dict(type='tool', tool='bash', callID='call_0')
             id, start = new_id('prt'), ms()
@@ -424,7 +439,7 @@ def opencode():
             work()
             part(session, of, id, **tool, state={'status': 'completed', 'input': request, 'output': 'out-%d' % turn,
                                                  'time': {'start': start, 'end': ms()}})
-            reply(session, turn, 'b')
+            reply(session, turn, 'b', asked)
             if inbox.empty():
                 with lock:
                     busy.discard(session)
@@ -491,11 +506,12 @@ def opencode():
                     for given in body['parts']:
                         part(session, id, new_id('prt'), type='text', text=given['text'])
                     publish('session.status', sessionID=session, status={'type': 'busy'})
-                    inbox.put((session, remembered('opencode')))
+                    inbox.put((session, id))
                 self.answer({})
             else:
                 self.answer(True)
 
+    starts()
     threading.Thread(target=run, daemon=True).start()
     http.server.ThreadingHTTPServer(('127.0.0.1', int(option('--port'))), Server).serve_forever()
 
