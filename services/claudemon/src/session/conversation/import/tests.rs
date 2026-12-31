@@ -670,6 +670,54 @@ fn going_back_twice_or_to_before_a_compaction_takes_all_of_it() {
     }
 }
 
+/// One terminal goes on where another one, or a rewind, seemed to have left
+/// nothing.
+#[test]
+fn two_branches_that_both_go_on_are_both_in_the_chat() {
+    let first_branch = ["> here", "to here", "> more here", "more to here"];
+    for imports in 0..4 {
+        let conv = chat();
+        let mut transcript = Transcript::new();
+        transcript.says("u1", "one");
+        transcript.replies("a1", "first");
+        let fork = transcript.tip.clone();
+        transcript.says("u2", "here");
+        transcript.replies("a2", "to here");
+        let here = transcript.tip.clone();
+        if imports > 0 {
+            transcript.import(&conv, "s");
+        }
+        transcript.tip = fork;
+        transcript.says("u3", "there");
+        transcript.replies("a3", "to there");
+        if imports > 1 {
+            transcript.import(&conv, "s");
+            assert_eq!(said(&conv, "s"), ["> one", "first", "> there", "to there"]);
+        }
+        let there = transcript.tip.take();
+        transcript.tip = here;
+        transcript.says("u4", "more here");
+        if imports > 2 {
+            transcript.import(&conv, "s");
+        }
+        transcript.replies("a4", "more to here");
+        transcript.tip = there;
+        transcript.says("u5", "more there");
+        for _ in 0..2 {
+            transcript.import(&conv, "s");
+            let all = said(&conv, "s");
+            assert_eq!(all.len(), 9, "{all:?}");
+            let here = all
+                .iter()
+                .filter(|one| one.contains("here") && !one.contains("there"));
+            assert_eq!(
+                here.collect::<Vec<_>>(),
+                first_branch.iter().collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
 /// The CLI writes each part of a message as it is done.
 #[test]
 fn a_message_that_was_still_being_written_gets_its_later_parts() {

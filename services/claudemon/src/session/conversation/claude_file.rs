@@ -11,7 +11,7 @@
 //! of its own and names the row it came after.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -98,6 +98,8 @@ pub struct ClaudeFile {
     said: HashMap<u32, Vec<Said>>,
     /// Message `.0` took back `.1`, once the whole file is known.
     went_back: Vec<(u32, u32)>,
+    /// The same, but both went on after that.
+    open_twice: Vec<(u32, u32)>,
     looked_over: bool,
     reader: RowReader,
 }
@@ -111,6 +113,7 @@ impl ClaudeFile {
             index: HashMap::new(),
             said: HashMap::new(),
             went_back: Vec::new(),
+            open_twice: Vec::new(),
             looked_over: false,
             reader: RowReader::default(),
         }
@@ -251,11 +254,33 @@ impl FileReader for ClaudeFile {
                 last[parent as usize] = last[parent as usize].max(last[ix]);
             }
         }
-        self.went_back
-            .retain(|(by, said)| last[*said as usize] < *by);
+        (self.went_back, self.open_twice) = std::mem::take(&mut self.went_back)
+            .into_iter()
+            .partition(|(by, said)| last[*said as usize] < *by);
         for (_, said) in self.went_back.clone() {
             self.take_back(said);
         }
+    }
+
+    fn came_back(&self, from: u64) -> HashSet<u64> {
+        let known = self.rows.partition_point(|row| row.end <= from);
+        let mut back = HashSet::new();
+        for (by, said) in &self.open_twice {
+            if *by as usize >= known {
+                continue;
+            }
+            // What `said` had come to by then.
+            let mut branch = vec![*said];
+            for ix in *said as usize + 1..known {
+                if branch.binary_search(&self.rows[ix].parent).is_ok() {
+                    branch.push(ix as u32);
+                }
+            }
+            if branch.last() < Some(by) {
+                back.extend(branch.into_iter().map(|ix| self.rows[ix as usize].end));
+            }
+        }
+        back
     }
 
     fn read(&mut self, line: &[u8], end: u64) -> Record {
@@ -272,6 +297,7 @@ impl FileReader for ClaudeFile {
                     let by_this = self.went_back.iter().filter(|(by, _)| *by == ix);
                     by_this.map(|(_, said)| *said).collect()
                 } else {
+                    record.brings_back = self.rows[ix as usize].taken_back;
                     // Written just now: nothing can have gone on after it.
                     takes_back.iter().for_each(|said| self.take_back(*said));
                     takes_back

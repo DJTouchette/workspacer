@@ -1,7 +1,7 @@
 use super::super::codex_file::tests::{home, items, records, shown};
 use super::super::saving::tests::{engine, file, open, LONG};
 use super::super::tests::Scratch;
-use super::super::{turn_end, CodexFile, ConversationItem, Step};
+use super::super::{turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Step};
 use super::*;
 use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use serde_json::json;
@@ -103,6 +103,45 @@ fn a_thread_that_goes_on_in_another_file_goes_on_in_the_chat() {
     for _ in 0..2 {
         conv.catch_up("s", &newest, reader()).unwrap();
         assert_eq!(said(&conv), shown(&items(&newest, false)));
+    }
+}
+
+/// Two terminals had the conversation open, and it was read as they went on.
+#[test]
+fn a_branch_that_goes_on_after_it_was_taken_back_is_there_at_the_next_reading() {
+    let row = |kind: &str, uuid: &str, parent: Option<&str>| {
+        let content = json!([{"type": "text", "text": uuid}]);
+        let message = json!({"id": format!("msg_{uuid}"), "role": kind, "content": content});
+        json!({"type": kind, "uuid": uuid, "parentUuid": parent, "message": message}).to_string()
+            + "\n"
+    };
+    let rows = [
+        row("user", "u1", None),
+        row("assistant", "a1", Some("u1")),
+        row("user", "u2", Some("a1")),
+        row("assistant", "a2", Some("u2")),
+        row("user", "u3", Some("a1")),
+        row("assistant", "a3", Some("u3")),
+        row("user", "u4", Some("a2")),
+        row("assistant", "a4", Some("u4")),
+    ];
+    let dir = Scratch::new();
+    let path = dir.0.join("s.jsonl");
+    let reader =
+        || -> Box<dyn FileReader> { Box::new(ClaudeFile::new(false, ApiErrorMarking::Tailer)) };
+    let conv = chat();
+    std::fs::write(&path, &rows[0]).unwrap();
+    let mut following = conv.follow("s", &path, reader()).unwrap();
+    for written in 1..=rows.len() {
+        std::fs::write(&path, rows[..written].concat()).unwrap();
+        let news = following.read(|_, _| ()).unwrap();
+        conv.take_news("s", &following, news);
+    }
+    assert_eq!(said(&conv), ["> u1", "a1", "> u3", "a3", "> u4", "a4"]);
+    for _ in 0..2 {
+        conv.catch_up("s", &path, reader()).unwrap();
+        let all = said(&conv);
+        assert_eq!(all[6..], ["> u2", "a2"], "{all:?}");
     }
 }
 

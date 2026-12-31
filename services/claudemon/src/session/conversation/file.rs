@@ -37,6 +37,11 @@ pub trait FileReader: Send + Sync {
     fn look_over(&mut self, line: &[u8], end: u64) -> Option<u64>;
     /// That was all of it.
     fn looked_over(&mut self) {}
+    /// Where the lines before `from` end that were taken back there, and are
+    /// not any more: that branch went on later.
+    fn came_back(&self, _from: u64) -> HashSet<u64> {
+        HashSet::new()
+    }
     /// What the line says. Lines the chat holds already are not read, unless
     /// [`Self::reads_all`]; lines written since are read without a look.
     fn read(&mut self, line: &[u8], end: u64) -> Record;
@@ -57,6 +62,8 @@ pub struct Record {
     /// What a driver hears of it has other ids: the provider keeps none and the
     /// reader made these up, or it is a message that was not sent under this.
     pub unnamed: bool,
+    /// It follows what was taken back: that is in the chat again too.
+    pub brings_back: bool,
 }
 
 /// A message a rewind took back: everything from it on goes.
@@ -443,6 +450,10 @@ pub(super) struct Joining {
     tip: Tip,
     /// Everything before this byte was read before.
     from: u64,
+    /// But the chat lacks these ([`FileReader::came_back`]).
+    back: HashSet<u64>,
+    /// The next reading is to start here for the sake of others like them.
+    again: Option<u64>,
     /// The last record read, and where it ended.
     last: Option<u64>,
     pub(super) end: u64,
@@ -514,12 +525,15 @@ impl Joining {
             None if from > 0 && place.tip.is_none() => Tip::Before(from),
             None => Tip::Elsewhere,
         };
+        let back = reader.came_back(from);
         let undecided = tip == Tip::Elsewhere && !held.known.is_empty();
         Ok(Self {
             reader,
             held,
             tip,
             from,
+            back,
+            again: None,
             last: None,
             end: from,
             within: within.clone(),
@@ -534,7 +548,7 @@ impl Joining {
     }
 
     pub(super) fn start(&self) -> u64 {
-        if self.reader.reads_all() {
+        if self.reader.reads_all() || !self.back.is_empty() {
             0
         } else {
             self.from
@@ -545,7 +559,17 @@ impl Joining {
     pub(super) fn read(&mut self, line: &[u8], end: u64) -> Gain {
         let record = self.reader.read(line, end);
         if end <= self.from {
-            return Gain::default();
+            let back = self.back.contains(&end).then_some(record.items);
+            let items = back.into_iter().flatten();
+            return Gain {
+                items: items
+                    .filter_map(|item| self.lacking(item, false, record.unnamed))
+                    .collect(),
+                took_back: Vec::new(),
+            };
+        }
+        if record.brings_back {
+            self.again = self.again.or(Some(self.end));
         }
         self.end = end;
         self.last = record.id.or(self.last);
@@ -630,10 +654,14 @@ impl Joining {
         // One further on is still the last the chat holds.
         let ahead = matches!(self.tip, Tip::Before(tip) if end < tip);
         let last = self.last.filter(|_| !ahead && waiting.is_none());
+        let (end, seen) = match self.again {
+            Some(again) => (end.min(again), 0),
+            None => (end, seen),
+        };
         let mut file = FilePlace::at(path, end, seen.max(end))?;
         file.within = match waiting {
-            Some(_) => self.began_within.clone(),
-            None => self.within.clone(),
+            None if self.again.is_none() => self.within.clone(),
+            _ => self.began_within.clone(),
         };
         Ok(Place {
             tip: last.or(self.named),
