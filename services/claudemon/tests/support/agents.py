@@ -426,6 +426,13 @@ def opencode():
         part(session, of, id, type='text', text=whole(turn, part_name))
         return of
 
+    def end(session, of):
+        with lock:
+            info = next(m for m in chat(session) if m['info']['id'] == of)['info']
+            info['time']['completed'] = ms()
+            keep(session)
+            publish('message.updated', sessionID=session, info=info)
+
     def run():
         while True:
             session, asked = inbox.get()
@@ -440,7 +447,8 @@ def opencode():
             work()
             part(session, of, id, **tool, state={'status': 'completed', 'input': request, 'output': 'out-%d' % turn,
                                                  'time': {'start': start, 'end': ms()}})
-            reply(session, turn, 'b', asked)
+            end(session, of)
+            end(session, reply(session, turn, 'b', asked))
             if inbox.empty():
                 with lock:
                     busy.discard(session)
@@ -521,7 +529,7 @@ class Codex:
     """A thread of Codex's: its rollout, and what is written there."""
 
     def __init__(self, thread=None, tell=lambda method, params: None):
-        self.old, self.tell, self.turns = os.path.exists(HOME + '/old'), tell, []
+        self.old, self.tell, self.last = os.path.exists(HOME + '/old'), tell, None
         self.running, self.steered = None, queue.Queue()
         if thread:
             self.thread, self.path = thread, sorted(glob.glob('%s/.codex/sessions/*/*/*/*-%s*.jsonl' % (HOME, thread)))[-1]
@@ -572,7 +580,7 @@ class Codex:
     def fork(self, last):
         rows, size = self.part(last)
         fork = Codex.__new__(Codex)
-        fork.old, fork.tell, fork.turns, fork.running, fork.steered = self.old, self.tell, [], None, queue.Queue()
+        fork.old, fork.tell, fork.last, fork.running, fork.steered = self.old, self.tell, None, None, queue.Queue()
         if self.old:
             fork.begin(str(uuid.uuid4()), rows=rows)
         else:
@@ -632,7 +640,7 @@ class Codex:
 
     def turn(self, prompt, client=None, id=None):
         self.running = id or str(uuid.uuid4())
-        told = {'id': self.running, 'items': [], 'status': 'inProgress'}
+        told = self.last = {'id': self.running, 'items': [], 'status': 'inProgress'}
         self.event('task_started', turn_id=self.running)
         self.tell('turn/started', {'threadId': self.thread, 'turn': told})
         self.answer(prompt, client)
@@ -642,7 +650,8 @@ class Codex:
             except queue.Empty:
                 break
         self.event('task_complete', turn_id=self.running)
-        self.tell('turn/completed', {'threadId': self.thread, 'turn': {**told, 'status': 'completed'}})
+        self.last = {**told, 'status': 'completed', 'completedAt': int(time.time())}
+        self.tell('turn/completed', {'threadId': self.thread, 'turn': self.last})
         self.running = None
 
     def compact(self):
@@ -699,7 +708,7 @@ def codex_server():
     def do(method, params):
         """The answer, and what is done after it."""
         thread = threads.get(params.get('threadId'))
-        named = lambda thread: {'thread': {'id': thread.thread, 'path': thread.path}}
+        named = lambda thread: {'thread': {'id': thread.thread, 'path': thread.path, 'turns': [thread.last] if thread.last else []}}
         if method == 'initialize':
             return {'userAgent': 'codex/0.180.0'}, None
         if method == 'thread/start':

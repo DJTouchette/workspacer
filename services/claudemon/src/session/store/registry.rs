@@ -486,6 +486,16 @@ impl SessionStore {
         }
     }
 
+    /// Whether the end of a turn at `at` is on record, or a later one.
+    pub(crate) fn knows_end(&self, session_id: &str, at: i64) -> bool {
+        self.states.get(session_id).is_some_and(|entry| {
+            let known = entry.last_turn.as_ref();
+            known.is_some_and(|turn| {
+                turn.outcome != TurnOutcome::Interrupted && at <= turn.at + READ_BACK_SLACK_MS
+            })
+        })
+    }
+
     /// Mark which transport drives this session. Set at spawn time (before the
     /// driver task starts) so `ingest`'s hooks guard and every snapshot see it
     /// from the session's first instant. No-op for unknown ids.
@@ -1083,9 +1093,13 @@ pub(crate) struct ReadBack {
 impl ReadBack {
     /// The entry read next, by its own `timestamp`.
     pub(crate) fn entry(&self, value: &Value) {
-        let at = crate::session::prompt_cache::row_timestamp_ms(value);
+        self.happened_at(crate::session::prompt_cache::row_timestamp_ms(value).unwrap_or(0));
+    }
+
+    /// What is read next happened `at` (epoch ms).
+    pub(crate) fn happened_at(&self, at: i64) {
         if let Some(mut entry) = self.store.states.get_mut(&self.session_id) {
-            entry.reading_back = Some(at.unwrap_or(0).max(0));
+            entry.reading_back = Some(at.max(0));
         }
     }
 }

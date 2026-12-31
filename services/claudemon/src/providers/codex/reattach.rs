@@ -2,12 +2,14 @@
 //! shims: the app-server (and the hybrid's TUI attached to it), or the
 //! rollout fallback's TUI.
 
+use serde_json::{json, Value};
 use tokio_tungstenite::connect_async;
 
 use super::*;
 use crate::providers::codex_rollout;
 use crate::session::conversation::ConversationItem;
 use crate::session::state::{Provider, Transport};
+use crate::session::store::ReadBack;
 use crate::session::{ConversationStore, SessionStore};
 
 /// Reattach a shimmed Codex session. `found` is its app-server (or fallback
@@ -133,6 +135,52 @@ pub fn reattach_session(
     done
 }
 
+/// How a thread's last turn stands as a driver joins it: the notifications of
+/// it that came when nobody listened, and when it ended (epoch ms).
+pub(super) struct LastTurn {
+    pub(super) frames: Vec<Value>,
+    pub(super) ended_at: Option<i64>,
+    error: Option<String>,
+}
+
+/// The last turn of `thread`, as `thread/resume` answers with it.
+pub(super) fn last_turn(thread: &Value) -> Option<LastTurn> {
+    let turn = thread["turns"].as_array()?.last()?;
+    let frame = |method: &str| json!({ "method": method, "params": { "threadId": thread["id"], "turn": turn } });
+    let mut frames = vec![frame("turn/started")];
+    let mut ended_at = None;
+    if turn["status"] != "inProgress" {
+        frames.push(frame("turn/completed"));
+        // Neither is there in an old version.
+        let seconds = turn["completedAt"].as_i64();
+        let seconds = seconds.or_else(|| thread["updatedAt"].as_i64());
+        ended_at = Some(seconds.map_or_else(crate::session::prompt_cache::now_ms, |at| at * 1000));
+    }
+    Some(LastTurn {
+        frames,
+        ended_at,
+        error: turn_failure(&json!({ "turn": turn })),
+    })
+}
+
+impl LastTurn {
+    /// Until the answer is dropped, what happens is as old as its end.
+    pub(super) fn past(&self, store: &SessionStore, session_id: &str) -> Option<ReadBack> {
+        let past = self.ended_at.map(|at| (store.reading_back(session_id), at));
+        past.map(|(past, at)| {
+            past.happened_at(at);
+            past
+        })
+    }
+
+    /// Whether the chat has the error it ended in: the engine heard that, and
+    /// was gone before it put the end on record.
+    pub(super) fn is_shown(&self, conv: &ConversationStore, session_id: &str) -> bool {
+        let error = self.error.as_deref();
+        error.is_some_and(|why| conv.ends_in_error(session_id, why))
+    }
+}
+
 /// The shimmed app-server, and a fresh websocket to it.
 async fn reconnect(
     found: &crate::agent_shim::Found,
@@ -147,4 +195,42 @@ async fn reconnect(
         .await
         .map_err(|_| anyhow::anyhow!("codex app-server websocket connect timed out"))??;
     Ok((server, ws))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_threads_last_turn_says_how_it_ended_and_when() {
+        let thread =
+            |turn: Value| json!({ "id": "t", "updatedAt": 90, "turns": [{ "id": "1" }, turn] });
+        let methods = |turn: &LastTurn| {
+            let method = |frame: &Value| frame["method"].as_str().unwrap().to_owned();
+            turn.frames.iter().map(method).collect::<Vec<_>>()
+        };
+        let runs = last_turn(&thread(json!({ "id": "2", "status": "inProgress" }))).unwrap();
+        assert_eq!(methods(&runs), ["turn/started"]);
+        assert_eq!(runs.frames[0]["params"]["turn"]["id"], "2");
+        assert_eq!(runs.ended_at, None);
+
+        let error = json!({ "message": "out of credits" });
+        let failed = json!({ "id": "2", "status": "failed", "error": error, "completedAt": 80 });
+        let failed = last_turn(&thread(failed)).unwrap();
+        assert_eq!(methods(&failed), ["turn/started", "turn/completed"]);
+        assert_eq!(failed.ended_at, Some(80_000));
+        let conv = ConversationStore::new();
+        assert!(!failed.is_shown(&conv, "s"), "it is told in the chat");
+        let shown = ConversationItem::AssistantText {
+            text: "⚠️ Error: out of credits\n".into(),
+            message_id: None,
+            timestamp: None,
+        };
+        conv.push("s", vec![shown]);
+        assert!(failed.is_shown(&conv, "s"));
+
+        let old = last_turn(&thread(json!({ "id": "2", "status": "completed" }))).unwrap();
+        assert_eq!(old.ended_at, Some(90_000));
+        assert!(last_turn(&json!({ "id": "t", "turns": [] })).is_none());
+    }
 }

@@ -201,6 +201,19 @@ impl Engine {
         row["mode"].as_str().unwrap_or_default().to_owned()
     }
 
+    /// The end of its last turn, which finished with a reply.
+    async fn end_of_its_turn(&self) -> Value {
+        let end = async |e: &Engine| {
+            let mut row = e.get(&format!("/sessions/{SESSION}")).await;
+            row["last_turn"].take()
+        };
+        let finished = async |e: &Engine| end(e).await["outcome"] == "finished";
+        self.until("the turn is finished", finished).await;
+        let end = end(self).await;
+        assert!(end["reply"].is_string(), "{end}");
+        end
+    }
+
     /// The chat as a client reads it: who said what, and the tool calls by
     /// their number in it.
     async fn chat(&self) -> Vec<(String, String)> {
@@ -638,16 +651,35 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     let mut said = turn_of(agent, 1);
     comes_to_after_a_kill(&engine, agent, &said).await;
 
-    // Killed in a tool call, and the turn ends while there is no engine.
+    // Killed in a tool call that goes on, and the turn ends while there is no
+    // engine.
+    let holds = agent != ("pi", None); // It writes nothing of its turn yet.
+    if holds {
+        std::fs::write(home.join("hold"), "").unwrap();
+    }
     tells(&engine, agent, "please 2").await;
     shows(&engine, "call_2 ").await;
     engine.kill();
+    if holds {
+        let engine = Engine::start(home, shim).await;
+        engine
+            .until("it works", async |e| e.mode().await == "responding")
+            .await;
+        engine.kill();
+        std::fs::remove_file(home.join("hold")).unwrap();
+    }
     tokio::time::sleep(Duration::from_millis(2000)).await;
+    let started = std::time::SystemTime::now();
     let engine = Engine::start(home, shim).await;
     said.extend(turn_of(agent, 2));
     // Nobody took the terminal's hook.
     if agent != TERMINAL {
         engine.at_its_prompt().await;
+        let end = engine.end_of_its_turn().await;
+        let started = started.duration_since(std::time::UNIX_EPOCH).unwrap();
+        if matches!(agent.0.split(' ').next(), Some("codex" | "opencode")) {
+            assert!(end["at"].as_u64().unwrap() < started.as_millis() as u64);
+        }
     }
     reads(&engine, &said).await;
 
@@ -924,8 +956,13 @@ async fn a_codex_that_is_only_a_terminal_has_its_chat_saved_from_its_rollout() {
     reads(&engine, &said).await;
     engine.at_its_prompt().await;
     sends(&engine, "please 2").await;
+    shows(&engine, "t2-a1 ").await;
+    engine.kill();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let engine = Engine::start(home, &shim).await;
     said.extend(turn_of(CODEX, 2));
     comes_to(&engine, &said).await;
+    engine.end_of_its_turn().await;
     engine.stop().await;
     engine.kill();
     let engine = Engine::start(home, &shim).await;

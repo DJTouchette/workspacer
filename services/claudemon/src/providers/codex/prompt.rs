@@ -179,7 +179,8 @@ pub(super) async fn run_session(
     let joins_running = reattached.is_some() || !headless;
     // The chat may lack what the agent said without an engine. That goes
     // first, so messages that come before it is there are `held_back`.
-    let mut is_behind = reattached.is_some();
+    let picked_up = reattached.is_some();
+    let mut is_behind = picked_up;
     let mut held_back: VecDeque<ManagedPrompt> = VecDeque::new();
     let started = match reattached {
         Some(reattached) => {
@@ -238,10 +239,11 @@ pub(super) async fn run_session(
             .await;
         }
     };
-    // Another agent process each time: what the chat has of this one is told
-    // by the ids of what it says, never by counting.
+    // An app-server says nothing twice: what the chat has of its thread is
+    // told by the ids, never by counting.
     let shown = conv;
-    let conv = &conv.from_source(session_id, &uuid::Uuid::new_v4().to_string());
+    let conv = &conv.from_source(session_id, &child.life());
+    conv.caught_up();
     let (ws_write, mut ws_read) = ws_stream.split();
 
     // Serialize all outgoing JSON-RPC through one task that owns the ws sink, so
@@ -518,6 +520,7 @@ pub(super) async fn run_session(
     // The thread may be in the middle of a turn when we join it, and what it
     // said before is only in its rollout.
     let mut missed = joins_running;
+    let mut asks_of_turn = joins_running;
     // What codex refused without asking, at a sandboxed access level.
     let mut refusals = super::refusals::Refusals::default();
     // The skills its composer offers on `/` (asked again, reloading, once
@@ -642,6 +645,29 @@ pub(super) async fn run_session(
                         if joined || own && method == "thread/reverted" {
                             catch_up(conv, session_id, thread_id.as_deref()).await;
                             is_behind = false;
+                        }
+                        let answer = value["result"].is_object() && value["id"] == 2;
+                        if answer && std::mem::take(&mut asks_of_turn) {
+                            let turn = super::reattach::last_turn(&value["result"]["thread"]);
+                            let told = turn.filter(|turn| match turn.ended_at {
+                                Some(at) => picked_up && !store.knows_end(session_id, at),
+                                None => true,
+                            });
+                            if let Some(turn) = told {
+                                let applied = store.with_generation(session_id, evidence.generation, || {
+                                    let _past = turn.past(store, session_id);
+                                    let silent = turn.is_shown(conv, session_id).then(|| conv.silent(session_id));
+                                    for frame in &turn.frames {
+                                        handle_message(
+                                            frame, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
+                                            &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
+                                            &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
+                                            &mut pending_switch, headless,
+                                        );
+                                    }
+                                });
+                                if applied.is_none() { break 'driver DriverExit::Superseded; }
+                            }
                         }
                         if store.with_generation(session_id, evidence.generation, || {
                             aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);

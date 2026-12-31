@@ -65,6 +65,7 @@ use pending::{
 };
 use pty::PtyHub;
 pub use pty::{OutputBuffer, WrapperHandle};
+pub(crate) use registry::ReadBack;
 
 const BROADCAST_CAPACITY: usize = 256;
 const HOOK_BROADCAST_CAPACITY: usize = 256;

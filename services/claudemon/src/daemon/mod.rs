@@ -510,16 +510,22 @@ async fn open_picked_up(
     };
     let mut chat = load().await;
     let life = dir.file_name().unwrap_or_default().to_string_lossy();
+    // What the chat gets from the file here is of the agent that still runs.
+    let mut missed_from = None;
     if adapter.chat_file(false).is_some() && !chat.as_ref().is_some_and(|c| c.heard(&life)) {
         // An engine that did not save this chat started or drove the agent:
         // what was said before it did is only in the file.
         if let Err(why) = chat_import::bring_up(store, conv, db, session_id).await {
             tracing::warn!(session = %session_id, %why, "an agent goes on without all of its history");
         }
+        missed_from = Some(chat.map_or(0, |chat| chat.last_seq()));
         chat = load().await;
     }
     let cwd = store.get(session_id).and_then(|state| state.cwd);
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);
+    if let Some(from) = missed_from {
+        conv.life_goes_on(session_id, from);
+    }
 }
 
 async fn reattach_shims(

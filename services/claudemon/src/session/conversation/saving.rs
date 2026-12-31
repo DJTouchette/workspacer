@@ -749,6 +749,10 @@ impl SavedChat {
             .as_ref()
             .is_some_and(|cursor| cursor.life == life)
     }
+
+    pub fn last_seq(&self) -> u64 {
+        self.head.seq
+    }
 }
 
 /// Everything there is of a chat; see [`ConversationStore::whole_chat`].
@@ -945,6 +949,14 @@ impl ConversationStore {
         self.all_imports.deleting.remove(session_id);
         self.open_log(session_id, provider, cwd, chat, false);
         self.add_missing_decisions(session_id);
+    }
+
+    /// All after `from` in the chat just opened is of the agent's present life.
+    pub fn life_goes_on(&self, session_id: &str, from: u64) {
+        let mut log = self.logs.get_mut(session_id);
+        if let Some(saved) = log.as_mut().and_then(|log| log.saved.as_mut()) {
+            saved.life_from = from;
+        }
     }
 
     /// `importing`: nobody runs it, and nobody is told.
