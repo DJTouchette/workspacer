@@ -115,10 +115,11 @@ impl Transcript {
     }
 
     pub(in crate::session::conversation) fn compacts(&mut self) {
-        self.tip = None;
+        let after = self.tip.take();
         self.row(
             "boundary",
             json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+                "logicalParentUuid": after,
                 "compactMetadata": {"trigger": "manual", "preTokens": 9000}}),
         );
         self.row(
@@ -593,6 +594,80 @@ fn a_deleted_chat_is_not_imported_until_its_session_is_used_again() {
     conv.end_saved("s");
     transcript.import(&conv, "s");
     assert_eq!(said(&conv, "s"), CONVERSATION);
+}
+
+/// What the CLI puts in as a message shows nothing itself, and a user can send
+/// a picture alone, or begin with a tag.
+#[test]
+fn going_back_takes_the_reply_along_whatever_was_sent() {
+    let reminder = "<system-reminder>\nToday is Monday.\n</system-reminder>";
+    let picture = json!([{"type": "image", "source": {"type": "base64", "data": "AAAA"}}]);
+    let sent = [
+        (vec![json!(reminder), json!("two")], "> two"),
+        (vec![picture], "> [Image]"),
+        (
+            vec![json!("<system-reminder> is a tag. Why?")],
+            "> <system-reminder> is a tag. Why?",
+        ),
+        (
+            vec![json!("What is <task-notification>?")],
+            "> What is <task-notification>?",
+        ),
+    ];
+    for (rows, shown) in sent {
+        for at_once in [false, true] {
+            let conv = chat();
+            let mut transcript = Transcript::new();
+            transcript.says("u1", "one");
+            transcript.replies("a1", "first");
+            let there = transcript.tip.clone();
+            for (n, content) in rows.iter().enumerate() {
+                let message = json!({"role": "user", "content": content});
+                transcript.row(
+                    &format!("u2-{n}"),
+                    json!({"type": "user", "message": message}),
+                );
+            }
+            transcript.replies("a2", "second");
+            if !at_once {
+                transcript.import(&conv, "s");
+                assert_eq!(said(&conv, "s"), ["> one", "first", shown, "second"]);
+            }
+            transcript.tip = there;
+            transcript.says("u3", "instead");
+            transcript.import(&conv, "s");
+            assert_eq!(said(&conv, "s"), ["> one", "first", "> instead"], "{shown}");
+        }
+    }
+}
+
+#[test]
+fn going_back_twice_or_to_before_a_compaction_takes_all_of_it() {
+    let conv = chat();
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "one");
+    transcript.replies("a1", "first");
+    let there = transcript.tip.clone();
+    transcript.says("u2", "two");
+    transcript.import(&conv, "s");
+    transcript.tip = there.clone();
+    transcript.says("u3", "three");
+    transcript.import(&conv, "s");
+    transcript.tip = there.clone();
+    transcript.says("u4", "four");
+    transcript.replies("a4", "fourth");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), ["> one", "first", "> four", "fourth"]);
+    transcript.compacts();
+    transcript.says("u5", "five");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[4..], ["compacted", "> five"]);
+    transcript.tip = there;
+    transcript.says("u6", "six");
+    for conv in [conv, chat()] {
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), ["> one", "first", "> six"]);
+    }
 }
 
 /// The CLI writes each part of a message as it is done.

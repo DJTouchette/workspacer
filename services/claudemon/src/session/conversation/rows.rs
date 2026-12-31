@@ -35,8 +35,10 @@ fn is_injected_meta(text: &str) -> bool {
         "<command-name",
         "<command-message",
     ];
-    let t = text.trim_start();
-    TAGS.iter().any(|tag| t.starts_with(tag))
+    let t = text.trim();
+    // One the user typed goes on after it.
+    let closed = |tag: &str| t.ends_with('>') && t.contains(&format!("</{}", &tag[1..]));
+    TAGS.iter().any(|tag| t.starts_with(tag) && closed(tag))
 }
 
 /// Extract the inner text of the first `<tag>…</tag>` pair, if present.
@@ -86,6 +88,10 @@ fn strip_ansi(s: &str) -> String {
 /// Returns an empty vec when the text has no command markers.
 fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationItem> {
     let mut out = Vec::new();
+    let begins = |tag: &str| text.trim_start().starts_with(tag);
+    if !begins("<command-") && !begins("<local-command-") {
+        return out;
+    }
     if let Some(name) = tag_content(text, "command-name") {
         // A failed MCP prompt is echoed under its display name
         // (`/srv:prompt (MCP)`, CLI 2.1.332), a successful one under the
@@ -240,7 +246,13 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                         texts.push(*text);
                     }
                 }
-                let text = texts.join("\n");
+                let mut text = texts.join("\n");
+                let image = |b: &Value| b["type"] == "image";
+                let images = content.as_array().is_some_and(|b| b.iter().any(image));
+                if text.trim().is_empty() && out.is_empty() && images {
+                    // Only pictures were sent.
+                    text = "[Image]".into();
+                }
                 if !text.trim().is_empty() {
                     out.push(ConversationItem::UserMessage {
                         text,

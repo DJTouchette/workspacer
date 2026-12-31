@@ -51,15 +51,15 @@ pub trait FileReader: Send + Sync {
 pub struct Record {
     pub id: Option<u64>,
     pub items: Vec<ConversationItem>,
-    /// With this record the user went back to before these earlier messages, as
-    /// far as they are in the chat.
+    /// With this record the user went back to before the first of these earlier
+    /// messages that is in the chat.
     pub took_back: Vec<TakenBack>,
     /// What a driver hears of it has other ids: the provider keeps none and the
     /// reader made these up, or it is a message that was not sent under this.
     pub unnamed: bool,
 }
 
-/// The first message a rewind took back: everything from it on goes.
+/// A message a rewind took back: everything from it on goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenBack {
     pub uuid: String,

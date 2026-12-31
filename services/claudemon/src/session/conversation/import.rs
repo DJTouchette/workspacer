@@ -519,10 +519,11 @@ impl ConversationStore {
         self.set_mid_record(key, true);
         let mut new = Vec::new();
         for gain in gains {
-            for back in &gain.took_back {
+            if !gain.took_back.is_empty() {
                 self.add(key, std::mem::take(&mut new), history, fresh);
-                self.go_back(key, back);
             }
+            // One that shows nothing itself is not in the chat.
+            gain.took_back.iter().any(|back| self.go_back(key, back));
             new.extend(gain.items);
         }
         self.add(key, new, history, fresh);
@@ -604,8 +605,9 @@ impl ConversationStore {
         }
     }
 
-    /// The user went back to before the message `back`.
-    fn go_back(&self, key: &str, back: &super::TakenBack) {
+    /// The user went back to before the message `back`. Whether the chat
+    /// had it.
+    fn go_back(&self, key: &str, back: &super::TakenBack) -> bool {
         let is_it = |item: &ConversationItem| match item {
             ConversationItem::UserMessage {
                 uuid, receipt_uuid, ..
@@ -617,7 +619,7 @@ impl ConversationStore {
         };
         let delta = {
             let Some(mut log) = self.logs.get_mut(key) else {
-                return;
+                return false;
             };
             let mut kept = log.items.iter().position(is_it);
             if kept.is_none() {
@@ -630,11 +632,11 @@ impl ConversationStore {
                 });
                 let first = log.item_ids.first().copied();
                 let (Some(id), Some(saved)) = (id, &mut log.saved) else {
-                    return;
+                    return false;
                 };
                 // One the log would have is gone from it, and soon from the store.
                 if first.map_or(saved.older.is_none(), |first| id >= first) {
-                    return;
+                    return false;
                 }
                 saved.cut_from(id);
                 saved.older = saved.older.filter(|older| *older < id);
@@ -643,6 +645,7 @@ impl ConversationStore {
             self.keep_first(key, &mut log, kept.unwrap_or(0))
         };
         self.broadcast(delta);
+        true
     }
 
     /// Put `known` decisions back among `items`, which are about to enter the
