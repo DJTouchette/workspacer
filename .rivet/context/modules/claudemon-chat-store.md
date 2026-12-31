@@ -1,0 +1,133 @@
+---
+title: claudemon Saved Chats (chats.db)
+tags: [claudemon, rust, sqlite, conversation, persistence, reattach]
+related_paths:
+  - "services/claudemon/src/store/chats.rs"
+  - "services/claudemon/src/session/conversation/mod.rs"
+  - "services/claudemon/src/session/conversation/saving.rs"
+  - "services/claudemon/src/session/conversation/source.rs"
+  - "services/claudemon/src/session/conversation/stored.rs"
+  - "services/claudemon/src/providers/adapter.rs"
+  - "services/claudemon/src/providers/acp/driver.rs"
+owner: Damien Touchette
+last_reviewed: 2026-12-31
+---
+
+# Saved chats
+
+Most agents keep no transcript the engine can read, so their chats are saved in
+`chats.db`, beside `state.db` (a database of another name, `x.db`, has
+`x-chats.db`). It is the user's data, not a cache: no code deletes, renames or
+recreates the file, and only a delete from History removes a chat.
+
+| File | Knows |
+|---|---|
+| `store/chats.rs` | rows: schema, one writing and one reading connection, delete |
+| `conversation/stored.rs` | how an item is a row: kind, body, size cap |
+| `conversation/saving.rs` | who writes when; open, forget, delete, every read |
+| `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
+
+## Which sessions are saved
+
+`ProviderAdapter::saves_chats`: Copilot, Antigravity, OpenCode, Pi, ACP. Claude and
+Codex are still read from their own files. `open_chat` starts it, on the log and
+before the driver runs: from `handle_managed` (`load_chat`, off the runtime) through
+`start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
+running. A log nobody opened is never saved.
+
+`picks_up_saved_chats` is false for a provider whose reattach still replays without a
+source (below). That life runs on a log of its own (`open_unsaved`): shown, not
+saved, and the saved chat is served again afterwards. Convert the driver before
+turning it on, or every replay is saved again.
+
+## Writing
+
+`push` never waits for the disk. The live log is the queue: a saved log knows up to
+which sequence it is on disk (`Saved::seq`), and the `chat-writer` thread writes what
+all logs gained, in one transaction, 400 ms after the first change (at once from 1000
+unwritten items). A streamed reply is one row, rewritten as it grows. A failed write
+moves no mark, so the next one takes it along, with pauses doubling to 30 s.
+
+- A log drops its oldest items (over 5000) only once they are on disk, up to 20,000
+  unsaved ones; beyond that they are lost, logged, and `history_truncated` is set.
+- `forget` means free memory. The log goes once it is written; while the disk refuses
+  it stays and is read from memory.
+- `flush_chats` waits until everything pushed is on disk. `close_chats` does it once
+  more at shutdown, after the drivers wound down, and stops the writer.
+- A push after the log is gone goes on the saved chat (`log_to_append_to`), without
+  a `reset`, so clients keep what they show.
+
+Tool results, command output and every string in a tool's input are stored up to
+128 KiB (start and end). What was said is never cut. In memory everything is whole.
+
+## Numbers and epochs
+
+An item's id is the sequence it was first pushed at, and names it for good: a resumed
+chat counts on, and a taken-back message (`truncate_before_user`) leaves a hole. The
+epoch is still new for every log, so clients reload on the `reset` delta that opening
+sends (the newest 5000 items). With no log, a chat is named by `idle_epoch`: a hash of
+its row and revision, kept in memory, so `ready` and a read agree without the disk.
+
+`first_seq` is the oldest item there is, saved ones included: page back until it.
+
+## A driver and its source
+
+An agent outlives the engine under a shim, and the next engine replays its journal. A
+driver takes a handle with `from_source(session, life)` and wraps each record in
+`begin(Step::Said)` / `end()` and each message it sends in `begin(Step::Sent)` / `end()`.
+The counts are saved in the transaction of the items they stand for, and never in the
+middle of a record; what the same life already gave the chat is dropped on replay. The
+rules are at the top of `source.rs`. Easy to get wrong:
+
+- Count every record, also those that mean nothing, exactly as
+  `agent_shim::journal_lines` cuts them. A line the replay cut short arrives live and is
+  the next one.
+- The two counts are separate because the engine and the shim can order an agent's line
+  and a message sent at that moment differently.
+- Call `caught_up` when the replay ends. A message saved but never journaled would
+  otherwise swallow the next one.
+- End a `Sent` step after the write, so a message the agent never got is not saved.
+- Whether to listen to an agent that recites its history (`session/load`) is
+  `had_messages`, never `has_conversation`: the log may hold only an error.
+- `tool_running`, `has_reasoning` and `last_reply` look at the agent's present life only.
+
+## Reading
+
+`snapshot_window` (a page), `whole_chat` (search, hand-off, reactions) and
+`summary_source` read the log and go on into the store where it ends. They may block;
+`window_in_memory` never does and says what is missing. `Retained` in
+`daemon/api/conversation.rs` is the one place that chooses between this and a provider's
+file.
+
+## Deleting
+
+`POST /sessions/:id/forget` deletes the row in `state.db`, then the chat. A trigger
+notes every deleted row in `deleted_sessions` (also when an older engine deletes it),
+and `delete_noted_chats` works that list off, right away and at each start, clearing an
+entry only when the chat is gone. So a crash in between, a rollback and a file that
+could not be opened are all the same case. An empty or new `state.db` deletes nothing.
+
+`secure_delete` blanks the rows and `wal_checkpoint(TRUNCATE)` empties the log, so the
+text is not in either file afterwards. A mark in memory (`deleted`) keeps a driver that
+is still winding down from starting the chat again; `open_chat` lifts it.
+
+## When it does not work
+
+A file that is damaged, or written by a later version (`user_version`), is left as it is:
+chats stay in memory as before, `chats_problem()` says why, and `GET /health` carries it in
+`x-workspacer-chats` (the body stays `ok`). The same header is there while writes fail.
+`state.db` keeps its version, and an older engine never opens `chats.db`.
+
+The stored format is only ever added to. `stored.rs` pins every kind as version 1 wrote it.
+A kind this version does not know stays in the file and is not shown.
+
+## Verification
+
+```bash
+cd crates/workspacer-shim && cargo build --bins --examples
+cd services/claudemon && cargo test --lib -- conversation::sav conversation::source conversation::stored store::chats saved_chats
+cargo test --test saved_chats
+```
+
+`source/tests.rs` kills a fake engine at every point of a stream; `tests/saved_chats.rs`
+does it to the real binary with `kill -9`.
