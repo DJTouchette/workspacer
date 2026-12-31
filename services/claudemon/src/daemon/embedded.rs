@@ -273,6 +273,16 @@ impl EmbeddedClient {
             .map(|store| store.subscribe())
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// Why chats are not being saved right now, for people; `None` when they
+    /// are.
+    pub fn chats_problem(&self) -> Result<Option<String>> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.chats_problem())
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// Where `session`'s live conversation log stands: the sequence of its
     /// last item, 0 with no live log. A subscriber that asks after
     /// [`Self::subscribe_conversations`] is sent every item past it.

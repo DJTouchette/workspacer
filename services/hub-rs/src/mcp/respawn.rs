@@ -112,6 +112,25 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
     super::spawn::prepare(&mut params, session)?;
     Ok(params)
 }
+/// Items read from a chat's start to find the task it was given.
+const START: u64 = 50;
+/// The first items of `source`'s chat: a read without a place in it answers
+/// with the newest, which in a long one no longer hold the task.
+async fn start_of_chat(client: &Client, method: &str, source: &str) -> Result<Value> {
+    let empty = client
+        .call(method, json!({"sessionId":source,"beforeSeq":1,"limit":1}))
+        .await?;
+    // A hub that cannot page back answers with the newest, as it always did.
+    if empty.get("before").is_some() {
+        let first = empty["first_seq"].as_u64().unwrap_or(0);
+        let window = json!({"sessionId":source,"beforeSeq":first + START,"limit":START});
+        let start = client.call(method, window).await?;
+        if original(&start).is_some() {
+            return Ok(start);
+        }
+    }
+    client.call(method, json!({"sessionId":source})).await
+}
 /// What became of the worker's access, from what the launch answered rather
 /// than what was asked: the host may start it with less.
 fn access_note(params: &Value, receipt: &Value) -> String {
@@ -154,8 +173,7 @@ pub(super) async fn call(client: &Client, input: Value, session: &str) -> Result
         .call(&route("sessions.snapshot"), json!({"sessionId":source}))
         .await
         .with_context(|| format!("respawn_with: could not read session {source}"))?;
-    let conversation = client
-        .call(&route("sessions.conversation"), json!({"sessionId":source}))
+    let conversation = start_of_chat(client, &route("sessions.conversation"), source)
         .await
         .with_context(|| format!("respawn_with: could not read {source}'s conversation"))?;
     let mut params = compose(&input, &snapshot, &conversation, session)?;

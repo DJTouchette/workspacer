@@ -112,6 +112,7 @@ mod snapshots;
 mod spawn_cwd;
 mod spawn_key_boundary;
 mod spawn_plan;
+mod stopped_chats;
 mod stores;
 mod supervisor_shutdown;
 mod sweepguard;

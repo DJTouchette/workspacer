@@ -35,6 +35,9 @@
 //! `threshold` is hub config `sessions.cleanupThreshold` (default 20, 0 off).
 //! `snoozedAt` is persisted; it clears once `ended` drops under the threshold.
 //!
+//! `chatsProblem` is derived the same way and there only while the engine
+//! cannot save chats: why, for clients to say once.
+//!
 //! Upgrade: with no persisted document, the set is seeded once from native's
 //! `kept_open` ids (unmarked), every live row, and every row stopped within the
 //! retired 24h window (marked ended unless kept), so nothing a user currently
@@ -49,7 +52,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -71,6 +74,8 @@ const MAX_SEEN: usize = 20_000;
 /// activity since: the snapshot events already on their way when it was
 /// closed or hidden arrive within this, and nothing reopens it from them.
 const FORGET_QUIET_MS: i64 = 10_000;
+/// Why chats are not being saved right now, for people; `None` when they are.
+pub(crate) type ChatsProblem = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// `sessions.cleanupThreshold` when hub config does not set it.
 pub const DEFAULT_CLEANUP_THRESHOLD: u64 = 20;
 /// A snoozed prompt returns after this many more sessions end.
@@ -208,6 +213,8 @@ pub struct SessionOpen {
     forgotten: Mutex<BTreeMap<String, i64>>,
     /// Hub config, for `sessions.cleanupThreshold` (absent before config).
     config: Mutex<Option<Arc<crate::services::shell::config::Config>>>,
+    /// Asks the engine why chats are not being saved (absent with no engine).
+    chats: OnceLock<ChatsProblem>,
     /// Finished-turn marks, fed every row this set observes.
     unseen: Mutex<Option<Arc<crate::services::sessions::session_seen::SessionSeen>>>,
     /// Triage, resurfaced from every row this set observes.
@@ -278,6 +285,7 @@ impl SessionOpen {
             live_now: Mutex::new(BTreeSet::new()),
             forgotten: Mutex::new(BTreeMap::new()),
             config: Mutex::new(None),
+            chats: OnceLock::new(),
             unseen: Mutex::new(None),
             triage: Mutex::new(None),
             lookout: Mutex::new(None),
@@ -358,8 +366,19 @@ impl SessionOpen {
             .collect()
     }
 
-    /// Recompute the derived `cleanup` block (keeping a persisted snooze).
+    /// Ask `problem` why chats are not being saved, from now on.
+    pub(crate) fn set_chats(&self, problem: ChatsProblem) {
+        let _ = self.chats.set(problem);
+    }
+
+    /// Recompute the derived `cleanup` block (keeping a persisted snooze) and
+    /// `chatsProblem`, there only while chats are not being saved.
     fn derive(&self, document: &mut Value) {
+        if let Some(why) = self.chats.get().and_then(|problem| problem()) {
+            document["chatsProblem"] = why.into();
+        } else if let Some(document) = document.as_object_mut() {
+            document.remove("chatsProblem");
+        }
         let ended = self.counted(document).len() as u64;
         let threshold = self.threshold();
         let mut snoozed = document["cleanup"]["snoozedAt"].as_u64();
@@ -459,6 +478,7 @@ impl SessionOpen {
         if next["open"] == document["open"]
             && next["ended"] == document["ended"]
             && next["cleanup"] == document["cleanup"]
+            && next.get("chatsProblem") == document.get("chatsProblem")
         {
             return Ok((document.clone(), false));
         }
@@ -1349,6 +1369,24 @@ mod tests {
         assert_eq!(doc["cleanup"]["ended"], 12);
         assert_eq!(doc["cleanup"]["snoozedAt"], Value::Null);
         assert_eq!(doc["cleanup"]["suggested"], false);
+    }
+
+    #[test]
+    fn a_chat_that_cannot_be_saved_is_told_while_it_lasts() {
+        let open = SessionOpen::open(None, None, None, None);
+        assert!(open.get().get("chatsProblem").is_none());
+        let why = Arc::new(Mutex::new(None));
+        let engine = why.clone();
+        open.set_chats(Arc::new(move || engine.lock().unwrap().clone()));
+        let row = json!({"sessionId": "a", "mode": "input"});
+        assert!(open.observe(&row, &BTreeSet::new()));
+        assert!(!open.observe(&row, &BTreeSet::new()));
+        *why.lock().unwrap() = Some("disk full".to_owned());
+        assert!(open.observe(&row, &BTreeSet::new()), "clients are told");
+        assert_eq!(open.get()["chatsProblem"], "disk full");
+        *why.lock().unwrap() = None;
+        assert!(open.observe(&row, &BTreeSet::new()));
+        assert!(open.get().get("chatsProblem").is_none());
     }
 
     #[test]

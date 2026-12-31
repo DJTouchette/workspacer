@@ -269,6 +269,8 @@ the sidebar needs a cleanup. Each client renders the same prompt.
   `suggested = threshold > 0 && ended >= max(threshold, snoozedAt + 10)`.
   `threshold` comes from hub config (`sessions.cleanupThreshold`, default
   **20**, 0 disables).
+- `chatsProblem: string` is derived the same way: why the engine cannot save
+  chats, there only while that lasts. Clients say it once.
 - `sessionOpen.snoozeCleanup {}` → document. It sets `snoozedAt = ended`, so
   the prompt returns only after 10 more sessions have ended. A cleanup or a
   manual hide that brings `ended` back under the threshold clears `snoozedAt`.

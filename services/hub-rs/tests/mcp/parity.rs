@@ -326,6 +326,46 @@ async fn project_status_keeps_sorted_partial_rows_and_proves_concurrent_fanout()
     }
     facade.close();
 }
+/// The newest items of a long chat no longer hold what the worker was told.
+#[tokio::test]
+async fn respawn_finds_the_task_at_the_start_of_a_long_chat() {
+    let facade = Facade::start(Options::default()).await;
+    let spawned = Arc::new(Mutex::new(Value::Null));
+    let seen = spawned.clone();
+    let worker = provider(
+        &facade,
+        &["sessions.snapshot", "sessions.conversation", "launch.spawn"],
+        move |method, params| {
+            let said = |text: &str| json!([{"kind": "user_message", "text": text}]);
+            Ok(match method {
+                "sessions.snapshot" => json!({"cwd": "/repo", "provider": "acp", "mode": "stopped",
+                    "settings": {"acpAgent": "gem"}}),
+                "sessions.conversation" => match params["beforeSeq"].as_u64() {
+                    None => json!({"seq": 9000, "first_seq": 3, "items": said("yes, go on")}),
+                    Some(1) => json!({"seq": 9000, "first_seq": 3, "before": 1, "items": []}),
+                    Some(before) => {
+                        assert!(before > 3);
+                        json!({"seq": 9000, "first_seq": 3, "before": before,
+                            "items": said("write the parser")})
+                    }
+                },
+                _ => {
+                    *seen.lock().unwrap() = params;
+                    json!({"sessionId": "successor", "messageQueued": true})
+                }
+            })
+        },
+    )
+    .await;
+    let args = json!({"sessionId": "gone", "amendment": "in Rust"});
+    success(&facade.call("parity-owner", "respawn_with", args).await);
+    let spawned = spawned.lock().unwrap().clone();
+    let task = spawned["message"].as_str().unwrap();
+    assert!(task.starts_with("write the parser") && task.ends_with("in Rust"));
+    assert_eq!(spawned["acpAgent"], "gem");
+    drop(worker);
+    facade.close();
+}
 #[tokio::test]
 async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_delivery() {
     let snapshot = Arc::new(Mutex::new(

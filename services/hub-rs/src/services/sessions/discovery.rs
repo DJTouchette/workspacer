@@ -1,5 +1,10 @@
-//! Resume-picker metadata from the same 8KiB transcript heads as Go/desktop.
-use claudemon::session::transcript::project_dir_name as directory_name;
+//! The sessions of one folder, for a resume picker: Claude's files, by their
+//! 8KiB heads (Claude run outside Workspacer writes them too), and the engine's
+//! history for every other session.
+use claudemon::{
+    daemon::embedded::{Command, EmbeddedClient},
+    session::transcript::project_dir_name as directory_name,
+};
 use serde_json::{Value, json};
 use std::{io::Read, path::Path};
 use workspacer_kernel::methods;
@@ -40,12 +45,17 @@ fn summary(session: &str, bytes: &[u8]) -> String {
     }
     first
 }
-pub fn list(home: &Path, cwd: &str) -> Value {
+/// How many sessions a folder's list holds.
+const LISTED: usize = 20;
+fn time_of(time: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+fn claude_files(home: &Path, cwd: &str) -> Vec<Value> {
     let Some(name) = directory_name(cwd) else {
-        return json!([]);
+        return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(home.join(".claude/projects").join(name)) else {
-        return json!([]);
+        return Vec::new();
     };
     let mut candidates = Vec::new();
     for entry in entries.flatten() {
@@ -71,22 +81,61 @@ pub fn list(home: &Path, cwd: &str) -> Value {
     // ordering. Sub-millisecond differences must not reorder equal wire dates.
     let millis = |time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis();
     candidates.sort_by(|a, b| millis(b.0).cmp(&millis(a.0)).then_with(|| a.1.cmp(&b.1)));
-    candidates.truncate(20);
-    let rows:Vec<_>=candidates.into_iter().map(|(modified,id,path)|{
+    candidates.truncate(LISTED);
+    candidates.into_iter().map(|(modified,id,path)|{
         let read=||->std::io::Result<Vec<u8>>{
             let mut options=std::fs::OpenOptions::new();options.read(true);
             #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NONBLOCK);}
             let file=options.open(path)?;if !file.metadata()?.is_file(){return Ok(Vec::new());}
             let mut bytes=Vec::new();file.take(8192).read_to_end(&mut bytes)?;Ok(bytes)
         };
-        let text=summary(&id,&read().unwrap_or_default());let timestamp:chrono::DateTime<chrono::Utc>=modified.into();
-        json!({"sessionId":id,"timestamp":timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"summary":if text.is_empty(){id}else{text}})
-    }).collect();
-    json!(rows)
+        let text=summary(&id,&read().unwrap_or_default());
+        json!({"sessionId":id,"provider":"claude","timestamp":time_of(modified),"summary":if text.is_empty(){id}else{text}})
+    }).collect()
 }
-pub(crate) fn install(registrar: &mut crate::Registrar, home: std::path::PathBuf) {
+/// `history`'s sessions (rows of the engine's `/history`) that `rows` has not,
+/// put among them by age.
+fn with_history(mut rows: Vec<Value>, history: &Value) -> Vec<Value> {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
+    for past in history["sessions"].as_array().into_iter().flatten() {
+        let id = text(past, "session_id");
+        if id.is_empty() || rows.iter().any(|row| row["sessionId"] == id.as_str()) {
+            continue;
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&text(past, "updated_at"));
+        let Ok(at) = at else { continue };
+        let summary = ["title", "first_prompt"]
+            .map(|key| text(past, key).replace('\n', " "))
+            .into_iter()
+            .find(|words| !words.trim().is_empty())
+            .map_or(id.clone(), |words| words.chars().take(100).collect());
+        rows.push(json!({"sessionId": id, "provider": past["provider"],
+            "timestamp": time_of(at.into()), "summary": summary}));
+    }
+    // One spelling of time, so text order is its order.
+    rows.sort_by_key(|row| std::cmp::Reverse(text(row, "timestamp")));
+    rows.truncate(LISTED);
+    rows
+}
+async fn history(engine: &EmbeddedClient, cwd: &str) -> Value {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("cwd", cwd)
+        .append_pair("limit", &LISTED.to_string())
+        .finish();
+    let asked = engine.request(Command::Request {
+        method: "GET".into(),
+        path: format!("/history?{query}"),
+        payload: None,
+    });
+    asked.await.unwrap_or_default()
+}
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    home: std::path::PathBuf,
+    engine: Option<EmbeddedClient>,
+) {
     registrar.handler(methods::SESSIONS_FOR_DIRECTORY, move |_, params| {
-        let home = home.clone();
+        let (home, engine) = (home.clone(), engine.clone());
         async move {
             let cwd = match params.get("cwd") {
                 None | Some(Value::Null) => "",
@@ -95,7 +144,12 @@ pub(crate) fn install(registrar: &mut crate::Registrar, home: std::path::PathBuf
                     .ok_or_else(|| anyhow::anyhow!("cwd must be text"))?,
             }
             .to_owned();
-            tokio::task::spawn_blocking(move || Ok(list(&home, &cwd))).await?
+            let history = match &engine {
+                Some(engine) if !cwd.is_empty() => history(engine, &cwd).await,
+                _ => Value::Null,
+            };
+            let rows = tokio::task::spawn_blocking(move || claude_files(&home, &cwd)).await?;
+            Ok(json!(with_history(rows, &history)))
         }
     });
 }
@@ -251,11 +305,11 @@ mod tests {
         std::fs::create_dir(dir.join("directory.jsonl")).unwrap();
         std::fs::write(dir.join("agent-hidden.jsonl"), "{}").unwrap();
         std::fs::write(dir.join("ignored.txt"), "{}").unwrap();
-        let rows = list(home.path(), "/repo");
-        assert_eq!(rows.as_array().unwrap().len(), 2);
+        let rows = claude_files(home.path(), "/repo");
+        assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0],
-            json!({"sessionId":"a","timestamp":"1970-01-01T00:01:40.000Z","summary":"first line"})
+            json!({"sessionId":"a","provider":"claude","timestamp":"1970-01-01T00:01:40.000Z","summary":"first line"})
         );
         assert_eq!(rows[1]["sessionId"], "z");
         assert_eq!(rows[1]["summary"], "z");
@@ -286,11 +340,41 @@ mod tests {
             "{\"type\":\"summary\",\"summary\":\"outside\"}",
         )
         .unwrap();
-        let rows = list(home.path(), "/repo");
-        assert_eq!(rows.as_array().unwrap().len(), 20);
+        let rows = claude_files(home.path(), "/repo");
+        assert_eq!(rows.len(), 20);
         assert_eq!(rows[0]["sessionId"], "session-24");
         assert_eq!(rows[19]["summary"], "task 5");
-        assert_eq!(list(home.path(), ".."), json!([]));
-        assert_eq!(list(home.path(), ""), json!([]));
+        assert!(claude_files(home.path(), "..").is_empty());
+        assert!(claude_files(home.path(), "").is_empty());
+    }
+    #[test]
+    fn a_folder_lists_the_sessions_of_every_provider_by_age() {
+        let file = |id: &str, at: &str| json!({"sessionId": id, "provider": "claude", "timestamp": at, "summary": id});
+        let past = |id: &str, provider: &str, at: &str| {
+            json!({"session_id": id, "provider": provider, "updated_at": at,
+                "title": "", "first_prompt": "fix\nit"})
+        };
+        let rows = with_history(
+            vec![
+                file("both", "2026-12-03T00:00:00.000Z"),
+                file("old", "2026-12-01T00:00:00.000Z"),
+            ],
+            &json!({"sessions": [
+                past("both", "claude", "2026-12-09T00:00:00Z"),
+                past("wrapped", "acp", "2026-12-02T01:00:00.5+01:00"),
+                past("cloud", "copilot", "2026-12-04T00:00:00Z"),
+            ]}),
+        );
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|r| r["sessionId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["cloud", "both", "wrapped", "old"]);
+        assert_eq!(
+            rows[2],
+            json!({"sessionId": "wrapped", "provider": "acp",
+                "timestamp": "2026-12-02T00:00:00.500Z", "summary": "fix it"})
+        );
+        assert_eq!(with_history(Vec::new(), &Value::Null), Vec::<Value>::new());
     }
 }
