@@ -523,8 +523,7 @@ async fn reattach_shims(
     // One that died with its shim has nothing left, unless its last words are
     // only there.
     let (found, over): (Vec<_>, Vec<_>) = found.into_iter().partition(|shim| {
-        !shim.dead
-            || crate::providers::speaks_in_journal(&shim.record.provider, &shim.record.transport)
+        !shim.dead || crate::providers::leaves_words(&shim.record.provider, &shim.record.transport)
     });
     over.iter().for_each(crate::agent_shim::Found::discard);
     let dormant = crate::agent_shim::discover_dormant(settings);

@@ -114,10 +114,30 @@ No provider's tool call id is unique in a chat: some models count `call_0` anew 
 turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
 turn becomes `call_0#2` (`TranslateState::calls`).
 
-A message that waits behind a running turn is not in the chat until it is sent. ACP and
-Antigravity write theirs into the sidecar (`Sidecar::record_queue`) with the number of
-messages sent by then, so the next engine sends each once. If the agent ends first they
-are shown as the user's messages, with a notice that it never got them.
+A message is in the chat as soon as the driver has it, also while the agent still starts
+or works. ACP and Antigravity are the exception: theirs shows when it is sent, or when it
+never will be. What the agent does not have yet is on record for the next engine:
+
+| Provider | Where | Left the record |
+|----------|-------|-----------------|
+| ACP, Antigravity | the sidecar (`Sidecar::record_queue`), with the number of messages sent by then | once sent |
+| OpenCode | `unsent` in the server's engine record (`opencode/outbox.rs`) | before it is sent |
+| Pi terminal | `sent` in the TUI's engine record (`pi/typed.rs`), marked before it is typed | once Pi wrote it into its file |
+| Copilot | `history.jsonl` | see below |
+
+After a power cut the chat tells what is on record as not got. What OpenCode had been sent
+and not begun to answer (`unread` there) it "may not have got": it can have come to that
+without an engine.
+
+An engine sends what is on record only when the engine right before it wrote that
+(`AgentProcess::stint_before`: how many engines have been with this agent, by the shim's
+count). Else another one, maybe an older release that knows no such record, drove the agent
+in between, and the messages may have been said again: they are shown with a notice, never
+sent. When the session ends with messages the agent did not take in, the chat says how
+many (`providers::stopped_before`).
+
+OpenCode gets one message at a time, the next once it says `message.updated` for the one
+before: it stores messages that arrive together in any order.
 
 Copilot's `history.jsonl` holds what a revive needs besides the chat (messages not sent
 yet, the turn in flight, usage). A turn is written before its process starts
@@ -137,8 +157,8 @@ After a power cut the journal in the dead shim's folder is the only place that h
 the agent said last. `reattach_shims` lets the driver replay it from the saved counts on,
 as if the agent ran, against a scratch `SessionStore`; the session itself stays over.
 `AgentProcess::Gone` stands for the process, and its `shutdown` removes the folder, after
-the chat is on disk. Only for providers that speak in the journal
-(`providers::speaks_in_journal`); the others keep the conversation themselves. A shim that
+the chat is on disk. Only for providers that leave something to read or to tell
+(`providers::leaves_words`); the others keep the conversation themselves. A shim that
 stopped its agent for want of an engine (30 minutes) leaves no folder, so that is lost.
 
 ## Reading

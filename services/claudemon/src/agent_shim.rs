@@ -84,7 +84,7 @@ pub struct Settings {
 
 static SETTINGS: RwLock<Option<Arc<Settings>>> = RwLock::new(None);
 static DETACH: AtomicBool = AtomicBool::new(false);
-/// Sessions currently driven through a shim in this engine.
+/// Sessions currently driven through a shim in this engine, or [`Dormant`].
 static LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The active settings, or `None` when shims are off.
@@ -108,7 +108,8 @@ pub(crate) fn orphan_limit() -> Duration {
     settings().map_or(DEFAULT_ORPHAN, |settings| settings.orphan)
 }
 
-/// Whether this session's agent is running under a shim in this engine.
+/// Whether an orderly shutdown that detaches leaves this session to the next
+/// engine: its agent runs under a shim, or it is a [`Dormant`] one.
 pub fn is_shimmed(session_id: &str) -> bool {
     LIVE.lock().unwrap().iter().any(|id| id == session_id)
 }
@@ -379,6 +380,25 @@ impl AgentProcess {
         }
     }
 
+    /// This engine's time with the agent, by name: what it leaves for the next
+    /// engine carries it.
+    pub fn stint(&self) -> String {
+        match self {
+            AgentProcess::Shim(shim) => shim.stint(),
+            _ => self.life(),
+        }
+    }
+
+    /// The [`Self::stint`] just before this one. Something left in any other
+    /// is out of date: another engine drove the agent since (an older version,
+    /// which does not know of it). `None` when that cannot be told.
+    pub fn stint_before(&self) -> Option<String> {
+        match self {
+            AgentProcess::Shim(shim) => shim.stint_before(),
+            _ => None,
+        }
+    }
+
     /// Whether the shim this agent was reattached through reported a write
     /// to the agent's stdin that its journal does not hold. Then a journal
     /// with no stdin records does not prove nothing was sent: a driver must
@@ -632,6 +652,7 @@ const DORMANT_PREFIX: &str = "dormant.";
 /// same rule as a shim's agent: an orderly shutdown removes it unless the
 /// engine is detaching, a crash leaves it for the next engine.
 pub struct Dormant {
+    session_id: String,
     dir: PathBuf,
     released: bool,
 }
@@ -659,10 +680,7 @@ impl Dormant {
             )
         });
         match created {
-            Ok(()) => Some(Dormant {
-                dir,
-                released: false,
-            }),
+            Ok(()) => Some(Dormant::at(dir, record)),
             Err(error) => {
                 tracing::warn!(session = %record.session_id, %error, "could not record a dormant session");
                 let _ = std::fs::remove_dir_all(&dir);
@@ -673,8 +691,15 @@ impl Dormant {
 
     /// Take over a dormant session a previous engine left.
     pub fn adopt(found: &FoundDormant) -> Dormant {
+        Dormant::at(found.dir.clone(), &found.record)
+    }
+
+    /// Its session goes on in the next engine as one with a shim does.
+    fn at(dir: PathBuf, record: &EngineRecord) -> Dormant {
+        note_live(&record.session_id, true);
         Dormant {
-            dir: found.dir.clone(),
+            session_id: record.session_id.clone(),
+            dir,
             released: false,
         }
     }
@@ -699,6 +724,7 @@ impl Dormant {
 
 impl Drop for Dormant {
     fn drop(&mut self) {
+        note_live(&self.session_id, false);
         if !self.released && !detaching() {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -821,6 +847,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// See [`AgentProcess::life`].
+    pub fn life(&self) -> String {
+        shim::life_of(&self.dir)
+    }
+
     /// Remove the state of a dead shim.
     pub fn discard(&self) {
         tracing::info!(dir = %self.dir.display(), "removing a dead agent shim's state");
@@ -1021,6 +1052,9 @@ pub mod shim {
         stdout_incomplete: bool,
         /// See [`super::AgentProcess::stdout_unjournaled`].
         stdout_unjournaled: bool,
+        /// How many engines have connected to the shim, this one included;
+        /// 0 from a shim that does not say.
+        engines: u64,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -1043,6 +1077,17 @@ pub mod shim {
         /// The name of the shim's directory: a new one for every launch.
         pub fn life(&self) -> String {
             life_of(&self.dir)
+        }
+
+        /// See [`super::AgentProcess::stint`].
+        pub fn stint(&self) -> String {
+            format!("{}#{}", self.life(), self.engines)
+        }
+
+        /// See [`super::AgentProcess::stint_before`].
+        pub fn stint_before(&self) -> Option<String> {
+            let before = self.engines.checked_sub(1).filter(|nth| *nth > 0)?;
+            Some(format!("{}#{before}", self.life()))
         }
 
         /// A terminal agent's window size as of connecting.
@@ -1600,6 +1645,7 @@ pub mod shim {
         size: Option<(u16, u16)>,
         stdin_unjournaled: bool,
         stdout_unjournaled: bool,
+        engines: u64,
         replay: Vec<Record>,
         stream: SyncStream,
         /// Bytes read past the end of the replay: the first live frames.
@@ -1667,23 +1713,26 @@ pub mod shim {
             }
             Ok(Some(serde_json::from_str(line.trim())?))
         };
-        let (child_pid, size, mut stdin_unjournaled, mut stdout_unjournaled) = match next()? {
-            Some(FromShim::Welcome {
-                proto,
-                child_pid,
-                size,
-                stdin_unjournaled,
-                stdout_unjournaled,
-                ..
-            }) if proto == PROTOCOL => (
-                child_pid,
-                size.map(|[cols, rows]| (cols, rows)),
-                stdin_unjournaled,
-                stdout_unjournaled,
-            ),
-            Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
-            other => bail!("unexpected first message from the agent shim: {other:?}"),
-        };
+        let (child_pid, size, mut stdin_unjournaled, mut stdout_unjournaled, engines) =
+            match next()? {
+                Some(FromShim::Welcome {
+                    proto,
+                    child_pid,
+                    size,
+                    stdin_unjournaled,
+                    stdout_unjournaled,
+                    engines,
+                    ..
+                }) if proto == PROTOCOL => (
+                    child_pid,
+                    size.map(|[cols, rows]| (cols, rows)),
+                    stdin_unjournaled,
+                    stdout_unjournaled,
+                    engines,
+                ),
+                Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
+                other => bail!("unexpected first message from the agent shim: {other:?}"),
+            };
         let mut expected = from;
         let in_step = |at: u64, expected: u64| {
             anyhow::ensure!(
@@ -1723,6 +1772,7 @@ pub mod shim {
             size,
             stdin_unjournaled,
             stdout_unjournaled,
+            engines,
             replay: Vec::new(),
             stream,
             leftover,
@@ -1761,6 +1811,7 @@ pub mod shim {
             size,
             stdin_unjournaled,
             stdout_unjournaled,
+            engines,
             mut replay,
             stream,
             leftover,
@@ -1805,6 +1856,7 @@ pub mod shim {
                 stdin_unjournaled,
                 stdout_incomplete,
                 stdout_unjournaled,
+                engines,
                 commands,
                 exit,
                 io: Some(AgentIo {
@@ -2072,6 +2124,7 @@ pub mod shim {
                 size: None,
                 stdin_unjournaled: false,
                 stdout_unjournaled,
+                engines: 2,
             }
         }
 

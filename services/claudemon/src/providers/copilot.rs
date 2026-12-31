@@ -1877,6 +1877,11 @@ async fn run_session(
         if !already_echoed {
             conv.push(session_id, vec![history.user(&text)]);
         }
+        // The session was ended: nothing starts any more.
+        if rx.is_closed() {
+            queued.push_front((text, true));
+            break;
+        }
         let yolo = yolo_live.load(Ordering::Relaxed);
         // From this turn on the role brief has gone out (or there is none).
         history.start(&text, &model, &effort, yolo, true);
@@ -1928,6 +1933,14 @@ async fn run_session(
         .await;
     }
 
+    for text in super::left_in(&mut rx) {
+        conv.push(session_id, vec![history.user(&text)]);
+        queued.push_back((text, true));
+    }
+    if let Some(notice) = super::stopped_before("Copilot", queued.len()) {
+        super::say(conv, session_id, notice);
+        super::save_chat(conv, session_id).await;
+    }
     history.release();
     if let Some(path) = &mcp_path {
         let _ = std::fs::remove_file(path);
