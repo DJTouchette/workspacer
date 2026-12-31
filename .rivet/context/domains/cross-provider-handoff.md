@@ -70,8 +70,8 @@ finds them by that name and the brief's source line.
 
 A persisted brief names `<same stem>-transcript.md` beside it
 (`build_transcript`): every retained message uncut, one line per tool call, no
-tool output or reasoning. It is bounded only by what the daemon retains (5,000
-live items; 2,000 items / 8 MiB for a Claude transcript replayed from disk). `no_persist` briefs
+tool output or reasoning, the whole saved chat (for Codex, 5,000 live items or
+what its rollout replays). `no_persist` briefs
 name none, so the summary and agent tiers' files do not either, except through
 their mechanical fallback.
 
@@ -173,8 +173,8 @@ capability fixtures, like `fs.compareWrite`.
 
 claudemon's `POST /sessions/:id/handoff` now reads the conversation through
 the same `retained_conversation` helper as `GET /conversation`, so a stopped
-Claude session whose live log was released hands off from its transcript
-(previously a 404), and a Codex rollout is replayed.
+session whose live log was released hands off from its saved chat, and a Codex
+rollout is replayed.
 
 `launch.handoffBrief` and `launch.handoffAgentBrief` are bus methods; desktop
 preload exposes the corresponding `claudeHandoff*` methods. The headless rich

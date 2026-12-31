@@ -224,11 +224,11 @@ seen, including hidden (archived) ones, which are labelled as such.
   and at least every few minutes while it is live (only if the file changed;
   a transcript that only grew has the new part appended to its copy), and
   records the original path. Before a resume, if the provider's original
-  file is missing, claudemon restores the copy to the original path. History
-  conversation reads fall back to the copy. Copies are deleted only by an
-  explicit delete from History. This is for Claude and Codex, whose chats are
-  read from their files.
-- **Saved chats.** The chats of every other provider are saved as they happen in
+  file is missing, claudemon restores the copy to the original path. A chat
+  that was never saved is read from the copy. Copies are deleted only by an
+  explicit delete from History. This is for Claude and Codex, which resume from
+  their own files.
+- **Saved chats.** The chats of every provider but Codex are saved as they happen in
   `chats.db`, beside claudemon's `state.db`, and read from there once the session
   has stopped. They too go only with a delete from History. When that file cannot
   be opened, the session goes, the delete says that the text of its chat is left,

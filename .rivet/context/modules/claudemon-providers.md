@@ -94,8 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `writes_claude_transcript`, `source_transcript` and
-  `replay_transcript` (history copy and replay), `subagent_conversation`
+- **Conversation.** `saves_chats`, `chat_file`, `find_transcript` and
+  `child_chat_files` (the saved chat, and what of the provider's file it lacks:
+  [saved chats](claudemon-chat-store.md)), `writes_claude_transcript`,
+  `source_transcript`, `replay_transcript` (Codex only), `subagent_conversation`
   (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
 
 Controls that depend on a *registered channel* (permission mode, model
@@ -490,14 +492,13 @@ are fenced against newer hooks and changed session generations. Parent Input is
 not completion evidence for a detached child.
 
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
-Codex. Claude replay rejects redirected paths and files over 4 MiB, retains
-normalized tool/result blocks and preserves sequence offsets when its 2,000-event
-window clips older events. With `sinceSeq` (the engine's `?since=`) the reply is
+Codex. A Claude child's conversation is a saved chat of its own, brought up to its
+file first when it can still be read. With `sinceSeq` (the engine's `?since=`) the reply is
 only the items after it and echoes `since`; without the echo (an older hub or
 engine, or a transcript that no longer continues from there) it is whole. The
 native app polls a running child that way, and reads it whole on entering it, on
 a new connection and on Refresh. Child replays number items one by one, which is
-what makes that a plain slice: a replay that folds items must not echo `since`.
+what makes that a plain slice: a reply that folds items must not echo `since`.
 Native previews are bounded, read-only snapshots with
 explicit refresh; they do not create independent Workspacer sessions for native
 provider children.

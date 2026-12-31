@@ -390,8 +390,8 @@ parent row as a dead parent.
 **History is permanent and separate from the sidebar.** claudemon never deletes
 session rows. It only trims bulky old events. It persists every provider's
 sessions through the update recorder. Claude's and Codex's transcripts are copied,
-and restored before a resume if the provider deleted the original; every other
-provider's chat is saved in `chats.db`
+and restored before a resume if the provider deleted the original; every
+provider's chat but Codex's is saved in `chats.db`
 ([saved chats](../modules/claudemon-chat-store.md)). `GET /history` pages
 SQLite, and `sessions.history` exposes it with `hidden`/`onSidebar`
 enrichment. `sessions.forget` is the only removal. Desktop ended rows still
