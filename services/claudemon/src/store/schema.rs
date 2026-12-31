@@ -817,7 +817,7 @@ mod tests {
              DROP INDEX events_session_type;",
         )
         .unwrap();
-        drop_spare_indexes(&conn);
+        drop_spare_indexes(&conn).unwrap();
         assert!(has_index(&conn, "events_session_time"), "not replaced yet");
         assert!(!has_index(&conn, "sessions_last_event"));
         migrate(&conn).unwrap();
