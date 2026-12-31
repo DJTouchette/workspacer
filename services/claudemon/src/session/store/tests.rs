@@ -1764,6 +1764,18 @@ fn a_pty_first_message_waits_for_the_input_transition() {
     );
 }
 
+// A fast start: its `SessionStart` was here before the message was queued.
+#[test]
+fn a_pty_already_at_its_prompt_gets_its_first_message() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_spawn("p1", "/tmp", h);
+    store.ingest(hook("SessionStart", "p1", "/tmp"));
+    assert!(store.queue_first_message("p1", "do the thing", None));
+    assert!(rx.try_recv().is_ok(), "nothing else would type it");
+    assert!(store.take_pending_messages("p1").is_empty());
+}
+
 #[test]
 fn accepted_pty_model_control_survives_later_chat_at_queue_capacity() {
     let store = SessionStore::new();

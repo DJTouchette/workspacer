@@ -428,6 +428,12 @@ impl SessionStore {
         if queued {
             self.first_messages
                 .insert(session_id.to_string(), text.to_string());
+            // A terminal that was at its prompt before this has no transition
+            // to come that would type it.
+            let at_prompt = |state: SessionState| state.mode == SessionMode::Input;
+            if self.wrapper(session_id).is_some() && self.get(session_id).is_some_and(at_prompt) {
+                self.schedule_pending_flush(session_id);
+            }
         }
         queued
     }
