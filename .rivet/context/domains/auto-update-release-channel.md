@@ -204,12 +204,13 @@ release, usually text only, has a run to check.
 
 Jobs and what they publish:
 
-- `build` (Windows x64, macOS arm64, Linux x64): the web client, the Rust
+- `build` (macOS arm64, Linux x64) and `build-windows` (the same steps, as a job
+  of its own so that the Windows installer does not wait for the Mac): the web client, the Rust
   backend and claudemon; `workspacer-server-<os>-<arch>` and
   `workspacer-claudemon-<os>-<arch>` bundles. The server bundle holds
   `workspacer-rust` (and a `workspacer` copy), `claudemon`, `wks-tui`, `wks-shim`,
   `examples/`, a README and a build stamp. No Electron installer is built.
-- `native-windows-build` then `native-windows-package`:
+- `native-windows-build` and `native-windows-tools`, then `native-windows-package`:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to
   `apps/native/target/package/`.
 - `native-macos` (arm64 and x64 legs, both on Apple silicon; x64 is
@@ -329,12 +330,22 @@ language than its executable sequence supports.
 
 ## Native Windows installer
 
-`native-windows-build` compiles `wks-native` and `native-harness` in release
-mode and uploads them with the x64 CRT DLLs from that runner, with file
-SHA-256s and provenance. `native-windows-package` downloads those and the
-Windows backend executable from the `build` leg, verifies every hash against
+`native-windows-build` compiles `wks-native` in release mode and uploads it
+with the x64 CRT DLLs from that runner, with file SHA-256s and provenance.
+`native-windows-tools` does the same for `wks-shim`, `wks-tui` and the unshipped
+`native-harness`. `native-windows-package` downloads those and the
+Windows backend executable from `build-windows`, verifies every hash against
 the receipts, optionally signs, packages and smoke-tests. It does not compile
 Rust.
+
+Windows release builds of the app and its probe compile the hub, claudemon and
+`wks-native` crates with `codegen-units = 4`, and `workspacer-rust` only the hub (`WINDOWS_OWN_CODEGEN_UNITS`, passed with `--config`);
+everything else keeps the profile's 1. Measured on 2026-12-31 on one CPU model
+(EPYC 9V45): app build 21:26 to 15:26, exe +6.3%, no difference in
+`native-harness` benchmarks. LTO off ran up to 9% slower with 1 unit and
+up to 29% slower with 16. Defender is
+already off on GitHub's Windows images. The same job varies by 60% with the
+CPU GitHub hands out: compare runs only after checking the model.
 
 `apps/native/scripts/resolve-nsis.mjs` finds `makensis`: `MAKENSIS`, then
 `PATH`, then the standard Program Files folders. The release job uses the
