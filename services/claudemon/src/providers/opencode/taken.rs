@@ -92,6 +92,10 @@ impl Taken {
         self.users.insert(id.to_owned());
     }
 
+    pub(super) fn has_message(&self, id: &str) -> bool {
+        self.users.contains(id)
+    }
+
     /// What `event` brings that the chat lacks.
     pub(super) fn event(&mut self, event: &Value) -> Vec<AgentUpdate> {
         let Some(mut open) = self.open.take() else {

@@ -40,6 +40,7 @@ while IFS= read -r line; do
       while [ $n -le $WORDS ]; do
         say agent_message_chunk "t$turn-w$n "
         [ $((n % 10)) -eq 0 ] && sleep 0.05
+        while [ -e hold ]; do sleep 0.05; done
         n=$((n + 1))
       done
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
@@ -393,6 +394,24 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     assert!(saved.len() < all.len(), "it was stopped in the middle");
     assert_eq!(chat[4], of("user_message", "once more"));
     assert!(chat[5].1.contains("before it got the last message"));
+
+    // A Copilot between two turns has no process that could go on.
+    let (ok, said) = engine
+        .post(&format!("/sessions/{SESSION}/forget"), json!({}))
+        .await;
+    assert!(ok, "{said}");
+    std::fs::write(home.join("agent"), AGENTS).unwrap();
+    let agent = ("copilot", None);
+    engine.launch(agent, home, false, "please 1").await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    claudemon::agent_shim::set_detach_on_shutdown(true);
+    daemon.shutdown().await.unwrap();
+    let (daemon, engine) = start().await;
+    engine.at_its_prompt().await;
+    sends(&engine, "please 2").await;
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
     daemon.shutdown().await.unwrap();
 }
 
@@ -580,10 +599,11 @@ async fn an_opencode_that_forgot_says_so_in_the_chat() {
 
     engine.launch(agent, home, true, "please 2").await;
     shows(&engine, "t2-a1 ").await;
-    let notice = engine.chat().await[said.len()].clone();
+    let notice = engine.chat().await[said.len() + 1].clone();
     assert!(notice.1.contains("does not remember"), "{notice:?}");
-    said.push(notice);
-    said.extend(turn_of(agent, 2));
+    let mut turn = turn_of(agent, 2);
+    turn.insert(1, notice);
+    said.extend(turn);
     comes_to(&engine, &said).await;
     engine.stop().await;
 }
@@ -624,12 +644,14 @@ async fn a_power_cut(agent: Agent) {
     engine.launch(agent, home, false, "please 1").await;
     let mut said = turn_of(agent, 1);
     comes_to(&engine, &said).await;
+    // It gets no further than its tool call.
+    std::fs::write(home.join("hold"), "").unwrap();
     sends(&engine, "please 2").await;
     shows(&engine, "t2-a1 ").await;
     engine.kill();
-    // Into the second half of the turn, at most.
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     all_die(home);
+    std::fs::remove_file(home.join("hold")).unwrap();
 
     let engine = Engine::start(home, &shim).await;
     shows(&engine, CUT_OFF).await;
@@ -755,10 +777,12 @@ async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() 
     // The agent dies with one waiting: it is shown as not sent.
     sends(&engine, "a fourth").await;
     shows(&engine, "t4-w10 ").await;
+    std::fs::write(home.join("hold"), "").unwrap();
     sends(&engine, "a fifth").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.kill();
     all_die(home);
+    std::fs::remove_file(home.join("hold")).unwrap();
     let engine = Engine::start(home, &shim).await;
     shows(&engine, "stopped before it got the last message").await;
     let chat = engine.chat().await;
@@ -767,4 +791,168 @@ async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() 
         .map(|item| item.1.as_str())
         .collect();
     assert_eq!(tail[..2], [CUT_OFF, "a fifth"]);
+}
+
+/// The sidecar still has the queue of an engine that is long gone: another one
+/// drove the agent since, and what it said to it nobody knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_of_an_earlier_engine_is_shown_and_never_sent() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    let tmp = home();
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, false, Some("count, please")).await;
+    shows(&engine, "t1-w10 ").await;
+    std::fs::write(home.join("hold"), "").unwrap();
+    sends(&engine, "a second").await;
+    let sidecar = home.join(format!(".workspacer/acp-sessions/{SESSION}.json"));
+    let read = || std::fs::read_to_string(&sidecar).unwrap_or_default();
+    engine
+        .until("it is recorded", async |_| read().contains("a second"))
+        .await;
+    engine.kill();
+    let mut record: Value = serde_json::from_str(&read()).unwrap();
+    record["queue"]["stint"] = json!("");
+    std::fs::write(&sidecar, record.to_string()).unwrap();
+    std::fs::remove_file(home.join("hold")).unwrap();
+
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "did not get the last message").await;
+    engine.at_its_prompt().await;
+    let chat = engine.chat().await;
+    let (heard, asked) = sorted_out(&chat);
+    let notice = "stub did not get the last message. Send again what you still need.";
+    assert_eq!(heard.replace(notice, ""), turn(1));
+    assert_eq!(asked, ["count, please", "a second"]);
+    assert!(!read().contains("a second"));
+    sends(&engine, "a third").await;
+    engine
+        .until("the next turn", async |e| e.words(2).await == WORDS)
+        .await;
+    engine.stop().await;
+}
+
+/// How the stand-ins start from here on: after so many seconds, or "not".
+fn starts(home: &Path, how: &str) {
+    std::fs::write(home.join("starts"), how).unwrap();
+}
+
+/// How many messages the agent was given.
+fn turns_run(home: &Path) -> u64 {
+    let files = std::fs::read_dir(home.join("conversations"));
+    let files = files.into_iter().flatten().flatten();
+    files.map(|file| file.metadata().unwrap().len()).sum()
+}
+
+async fn asked(engine: &Engine) -> Vec<String> {
+    sorted_out(&engine.chat().await).1
+}
+
+/// Messages for an agent that is still starting are in the chat at once. The
+/// next engine sends them, or the chat says that the agent never got them.
+async fn messages_while_it_starts(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    starts(home, "3");
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    sends(&engine, "please 2").await;
+    engine
+        .until("both are shown", async |e| asked(e).await.len() == 2)
+        .await;
+    assert_ne!(engine.mode().await, "input");
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+    assert_eq!(turns_run(home), 0);
+    shows(&engine, "t2-b40 ").await;
+    engine.at_its_prompt().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+    assert_eq!(turns_run(home), 2);
+    engine.stop().await;
+
+    engine.launch(agent, home, true, "please 3").await;
+    engine
+        .until("it is shown", async |e| asked(e).await.len() == 3)
+        .await;
+    engine.stop().await;
+    shows(&engine, "stopped before it got the last message").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(turns_run(home), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_for_an_opencode_that_starts_are_not_lost() {
+    messages_while_it_starts(("opencode", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_for_a_pi_terminal_that_starts_are_not_lost() {
+    messages_while_it_starts(("pi", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_that_does_not_start_says_so_in_the_chat() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    starts(home, "not");
+    let engine = Engine::start(home, &shim).await;
+    let agent = ("opencode", None);
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "OpenCode did not start").await;
+    shows(&engine, "stopped before it got the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1"]);
+    engine
+        .until("it stops", async |e| e.mode().await == "stopped")
+        .await;
+}
+
+/// Two messages wait behind a turn when the user stops the session.
+async fn waiting_at_a_stop(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    engine
+        .until("it is at work", async |_| turns_run(home) == 1)
+        .await;
+    sends(&engine, "please 2").await;
+    sends(&engine, "please 3").await;
+    engine
+        .until("all are shown", async |e| asked(e).await.len() == 3)
+        .await;
+    engine.stop().await;
+    shows(&engine, "stopped before it got the last 2 messages").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2", "please 3"]);
+    let chat = engine.chat().await;
+    let told = chat.iter().filter(|item| item.1.contains("before it got"));
+    assert_eq!(told.count(), 1);
+    assert_eq!(turns_run(home), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_opencode_is_told() {
+    waiting_at_a_stop(("opencode", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_pi_is_told() {
+    waiting_at_a_stop(("pi", Some("Be brief."))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_pi_terminal_is_told() {
+    waiting_at_a_stop(("pi", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_copilot_is_told() {
+    waiting_at_a_stop(("copilot", None)).await;
 }

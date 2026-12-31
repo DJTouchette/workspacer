@@ -159,14 +159,18 @@ pub fn reattach_session(
     }
 }
 
-/// Whether the words of such an agent are nowhere but in its shim's journal,
-/// so that they are read there even when both died ([`Found::dead`]).
+/// Whether the state of such an agent's shim holds something the chat still
+/// lacks when both died ([`Found::dead`]): what the agent said, or messages it
+/// never got.
 ///
 /// [`Found::dead`]: crate::agent_shim::Found::dead
-pub fn speaks_in_journal(provider: &str, transport: &str) -> bool {
+pub fn leaves_words(provider: &str, transport: &str) -> bool {
     matches!(
         (provider, transport),
-        ("acp" | "antigravity", "acp") | ("pi", "rpc") | ("copilot", "turn")
+        ("acp" | "antigravity", "acp")
+            | ("pi", "rpc" | "tui")
+            | ("copilot", "turn")
+            | ("opencode", "serve")
     )
 }
 
@@ -178,6 +182,82 @@ pub(crate) const CUT_OFF: &str = "The agent was cut off here: it stopped togethe
 /// the log.)
 pub(crate) const OUT_OF_REACH: &str =
     "the agent was left running by the previous engine, but could not be reached; start the session again";
+
+/// `count` messages of the user's, in what a chat says became of them.
+pub(crate) fn last_messages(count: usize) -> String {
+    match count {
+        1 => "the last message".to_owned(),
+        n => format!("the last {n} messages"),
+    }
+}
+
+/// What the chat says when the agent stopped before it got its last `unread`
+/// messages.
+pub(crate) fn stopped_before(label: &str, unread: usize) -> Option<String> {
+    let what = last_messages(unread);
+    (unread > 0).then(|| format!("{label} stopped before it got {what}."))
+}
+
+/// What the chat says when an agent that still runs will not get its last
+/// `unread` messages.
+pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
+    let what = last_messages(unread);
+    (unread > 0).then(|| format!("{label} did not get {what}. Send again what you still need."))
+}
+
+/// How long an agent may take to start before the chat says that it is slow.
+pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) fn still_starting(label: &str) -> String {
+    format!("{label} is still starting. It gets the message when it is ready.")
+}
+
+/// Put a notice of the driver's into the chat.
+pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, notice: String) {
+    conv.push(
+        session_id,
+        vec![
+            crate::session::conversation::ConversationItem::AssistantNotice {
+                text: notice,
+                notice: true,
+                timestamp: updates::now_rfc3339(),
+            },
+        ],
+    );
+}
+
+/// An agent could not even be started: the chat gets the `messages` for it,
+/// and why it has none of them.
+pub(crate) async fn failed_to_start(
+    store: &crate::session::SessionStore,
+    conv: &crate::session::ConversationStore,
+    session_id: &str,
+    label: &str,
+    error: &anyhow::Error,
+    mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    messages.close();
+    let mut updates = Vec::new();
+    while let Ok(text) = messages.try_recv() {
+        updates.push(AgentUpdate::UserText(text));
+    }
+    let unread = updates.len();
+    updates.push(AgentUpdate::Error(format!(
+        "{label} did not start: {error:#}"
+    )));
+    updates.extend(stopped_before(label, unread).map(AgentUpdate::Notice));
+    updates.push(AgentUpdate::Idle);
+    let mut mode = crate::session::state::SessionMode::Responding;
+    apply_updates(
+        store,
+        conv,
+        session_id,
+        updates,
+        &mut mode,
+        &mut UsageAcc::new(),
+    );
+    save_chat(conv, session_id).await;
+}
 
 /// Wait until the chat is on disk: the only other copy of what was just taken
 /// in is about to go.

@@ -23,7 +23,7 @@ use super::protocol::{
     self as p, AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel, ParkedPermission,
     TranslateState, UpdateMeta,
 };
-use super::sidecar::{PermissionState, Sidecar};
+use super::sidecar::{PermissionState, Queue, Sidecar};
 use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
@@ -600,9 +600,13 @@ struct Driver<P: Preset> {
     pending_prompts: VecDeque<QueuedPrompt>,
     /// How many messages the agent was sent.
     prompts_sent: u64,
+    /// Those among them that earlier engines sent.
+    replayed_prompts: Vec<String>,
     /// The queue as recorded for a later engine: its length, and
     /// `prompts_sent` then.
     queue_kept: (usize, u64),
+    /// Whose queue that is.
+    stint: String,
     parked: VecDeque<ParkedPermission>,
     caps: AgentCaps,
     channels: Channels,
@@ -1087,24 +1091,54 @@ impl<P: Preset> Driver<P> {
         if now == self.queue_kept || (now.0 == 0 && self.queue_kept.0 == 0) {
             return;
         }
-        let waiting = self.pending_prompts.iter().map(QueuedPrompt::to_json);
-        self.preset
-            .sidecar()
-            .record_queue(&self.session_id, self.prompts_sent, waiting.collect());
+        let queue = Queue {
+            stint: self.stint.clone(),
+            sent: self.prompts_sent,
+            waiting: self
+                .pending_prompts
+                .iter()
+                .map(QueuedPrompt::to_json)
+                .collect(),
+        };
+        let sidecar = self.preset.sidecar();
+        sidecar.record_queue(&self.session_id, &queue);
         self.queue_kept = now;
     }
 
+    /// The queue left by the engine of the stint `before` this one is ours
+    /// from here on.
+    fn adopt_queue(&self, before: Option<String>) {
+        let sidecar = self.preset.sidecar();
+        if let Some(mut queue) = sidecar.queue(&self.session_id) {
+            if Some(&queue.stint) == before.as_ref() {
+                queue.stint = self.stint.clone();
+                sidecar.record_queue(&self.session_id, &queue);
+            }
+        }
+    }
+
     /// Take up the queue the previous engine left, but for what it sent after
-    /// it last recorded it.
-    fn take_up_queue(&mut self) {
-        let Some((sent, waiting)) = self.preset.sidecar().queue(&self.session_id) else {
+    /// it last recorded it. One of an earlier engine is only told of: what
+    /// was said to the agent since, it does not know. `is_over`: so is all of
+    /// it, as the agent gets nothing more.
+    fn take_up_queue(&mut self, is_over: bool) {
+        let Some(queue) = self.preset.sidecar().queue(&self.session_id) else {
             return;
         };
-        self.queue_kept = (waiting.len(), sent);
-        let gone = self.prompts_sent.saturating_sub(sent) as usize;
-        let left = waiting.iter().skip(gone);
-        self.pending_prompts
-            .extend(left.filter_map(QueuedPrompt::from_json));
+        self.queue_kept = (queue.waiting.len(), queue.sent);
+        let gone = self.prompts_sent.saturating_sub(queue.sent) as usize;
+        let mut left = queue.waiting.iter().filter_map(QueuedPrompt::from_json);
+        if is_over || queue.stint == self.stint {
+            self.pending_prompts.extend(left.skip(gone));
+            return;
+        }
+        let since = self.replayed_prompts.iter().skip(queue.sent as usize);
+        let since: HashSet<&String> = since.collect();
+        let left: Vec<_> = left
+            .by_ref()
+            .filter(|q| !since.contains(&q.prompt.text))
+            .collect();
+        self.show_unsent(left, crate::providers::never_got);
     }
 
     /// The agent stopped before it got what is still queued: the chat keeps
@@ -1112,19 +1146,20 @@ impl<P: Preset> Driver<P> {
     fn leave_unsent(&mut self) {
         let left = std::mem::take(&mut self.pending_prompts);
         self.keep_queue();
+        self.show_unsent(left.into(), crate::providers::stopped_before);
+    }
+
+    fn show_unsent(
+        &mut self,
+        left: Vec<QueuedPrompt>,
+        why: impl Fn(&str, usize) -> Option<String>,
+    ) {
         let texts = left.iter().filter(|queued| !queued.is_compact);
         let mut updates: Vec<_> = texts
             .map(|queued| AgentUpdate::UserText(queued.display()))
             .collect();
-        let what = match updates.len() {
-            0 => return,
-            1 => "the last message".to_owned(),
-            n => format!("the last {n} messages"),
-        };
-        updates.push(AgentUpdate::Notice(format!(
-            "{} stopped before it got {what}.",
-            self.label()
-        )));
+        let notice = why(&self.label(), updates.len());
+        updates.extend(notice.map(AgentUpdate::Notice));
         self.apply(updates);
     }
 
@@ -1776,6 +1811,7 @@ impl<P: Preset> Driver<P> {
                     None => text,
                 };
                 let is_compact = text == "/compact" || text.starts_with("/compact ");
+                self.replayed_prompts.push(text.clone());
                 note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
                 let update = if is_compact {
                     AgentUpdate::Compacting(true)
@@ -1995,7 +2031,9 @@ async fn drive<P: Preset>(
         terminated_by_us: false,
         pending_prompts: VecDeque::new(),
         prompts_sent: 0,
+        replayed_prompts: Vec::new(),
         queue_kept: (0, 0),
+        stint: agent.stint(),
         parked: VecDeque::new(),
         caps: AgentCaps::default(),
         channels: Channels::default(),
@@ -2030,9 +2068,10 @@ async fn drive<P: Preset>(
     let mut output_unsure = false;
     let mut out: Out;
     let picked_up = reattach.is_some() || untold.is_some();
+    d.adopt_queue(agent.stint_before());
     if !picked_up {
         // Of an earlier life of the session, whose end no engine saw.
-        d.take_up_queue();
+        d.take_up_queue(true);
         d.leave_unsent();
     }
     if let Some(Reattach {
@@ -2057,7 +2096,7 @@ async fn drive<P: Preset>(
         )
         .await?;
         if let Some(waiter) = untold.take() {
-            d.take_up_queue();
+            d.take_up_queue(false);
             let _ = waiter.send(());
         }
     }
@@ -2101,7 +2140,7 @@ async fn drive<P: Preset>(
                 out = real;
                 d.conv.caught_up();
                 d.finish_replay(&mut out).await;
-                d.take_up_queue();
+                d.take_up_queue(false);
                 if output_unsure {
                     unanswered = d
                         .inflight
@@ -2259,7 +2298,7 @@ async fn drive<P: Preset>(
     drop(out);
     drop(live_stdin);
     if gone {
-        d.take_up_queue();
+        d.take_up_queue(true);
         if d.in_flight_prompt {
             d.apply(vec![AgentUpdate::Notice(crate::providers::CUT_OFF.into())]);
         }

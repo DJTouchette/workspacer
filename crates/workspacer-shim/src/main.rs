@@ -932,6 +932,7 @@ mod shim {
                 size: size.map(|(cols, rows)| [cols, rows]),
                 stdin_unjournaled,
                 stdout_unjournaled,
+                engines: id,
             },
         )?;
         if from > end {

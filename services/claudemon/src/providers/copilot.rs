@@ -1846,6 +1846,11 @@ async fn run_session(
             continue;
         }
 
+        // The session ended while a turn ran.
+        if rx.is_closed() && rx.is_empty() {
+            break;
+        }
+
         // Between turns: drain anything queued mid-turn first, else park on the
         // control channels.
         let (text, already_echoed) = match queued.pop_front() {
@@ -1928,6 +1933,10 @@ async fn run_session(
         .await;
     }
 
+    if let Some(notice) = super::stopped_before("Copilot", queued.len()) {
+        super::say(conv, session_id, notice);
+        super::save_chat(conv, session_id).await;
+    }
     history.release();
     if let Some(path) = &mcp_path {
         let _ = std::fs::remove_file(path);

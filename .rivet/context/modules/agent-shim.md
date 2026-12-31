@@ -258,9 +258,10 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
 - A stream agent's shim keeps the whole journal on disk for the agent's life,
   so its replay time grows with session length. A terminal's is trimmed (see
   above), and the engine replays the last 512 KiB of its output.
-- Codex app-server and OpenCode approvals that were pending when the engine
-  went away are lost (the server's request went to the old connection).
-  OpenCode events emitted during the gap are not replayed; history is re-read.
+- Codex app-server approvals that were pending when the engine went away are
+  lost (the server's request went to the old connection). OpenCode is asked
+  for its open ones (`GET /permission`). Its events emitted during the gap are
+  not replayed; history is re-read.
 - A Codex fallback (TUI) session assumes its instructions were already sent.
 - A Windows engine in a job that forbids breakaway still starts shims, but
   closing that job kills them.
