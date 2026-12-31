@@ -847,6 +847,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// See [`AgentProcess::life`].
+    pub fn life(&self) -> String {
+        shim::life_of(&self.dir)
+    }
+
     /// Remove the state of a dead shim.
     pub fn discard(&self) {
         tracing::info!(dir = %self.dir.display(), "removing a dead agent shim's state");

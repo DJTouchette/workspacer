@@ -1078,6 +1078,7 @@ async fn run_session(
         port: reattached.as_ref().map_or(0, |r| r.port),
         oc_id: reattached.as_ref().and_then(|r| r.oc_id.clone()),
         unsent: Vec::new(),
+        unread: 0,
         stint: String::new(),
     };
     // Before the server is up, which takes seconds: what is sent meanwhile is
@@ -1285,12 +1286,7 @@ async fn run_session(
             let waits = |id: &str| outbox.waiting().iter().any(|m| m.id == id);
             let lost = lost_messages(conv, session_id, |id| has(id) || waits(id));
             if lost > 0 {
-                let what = super::last_messages(lost);
-                super::say(
-                    conv,
-                    session_id,
-                    format!("OpenCode may not have got {what}."),
-                );
+                super::say(conv, session_id, may_not_have_got(lost));
             }
         }
         outbox.heard_all(&now.messages, running);
@@ -1479,6 +1475,11 @@ async fn run_session(
     Ok(())
 }
 
+fn may_not_have_got(count: usize) -> String {
+    let what = super::last_messages(count);
+    format!("OpenCode may not have got {what}.")
+}
+
 /// The server goes with messages the agent has not begun to answer.
 fn leave_unread(conv: &ConversationStore, session_id: &str, outbox: &Outbox) {
     if let Some(notice) = super::stopped_before("OpenCode", outbox.unread()) {
@@ -1523,6 +1524,9 @@ struct ServeRecord {
     /// ([`crate::agent_shim::AgentProcess::stint`]).
     #[serde(default)]
     unsent: Vec<Message>,
+    /// How many the agent had not begun to answer, with those.
+    #[serde(default)]
+    unread: usize,
     #[serde(default)]
     stint: String,
 }
@@ -1539,7 +1543,8 @@ impl ServeRecord {
 
     /// Record what waits to be sent, if that has changed.
     fn keep(&mut self, session_id: &str, server: &Serve, outbox: &Outbox) {
-        if !outbox.waiting().iter().eq(&self.unsent) {
+        if self.unread != outbox.unread() || !outbox.waiting().iter().eq(&self.unsent) {
+            self.unread = outbox.unread();
             self.unsent = outbox.waiting().iter().cloned().collect();
             server.update_record(session_id, self);
         }
@@ -1734,8 +1739,19 @@ pub fn reattach_session(
     if found.dead {
         // OpenCode keeps what was said; what was not sent is only here.
         tokio::spawn(async move {
+            // The chat may not know yet which session of OpenCode's it is of.
+            let conv = match &record.oc_id {
+                Some(oc_id) => conv.from_source(&session_id, &life_of(oc_id, &found.life())),
+                None => conv,
+            };
             show_left(&conv, &session_id, &record.unsent);
-            if let Some(notice) = super::stopped_before("OpenCode", record.unsent.len()) {
+            let notice = if record.unread > record.unsent.len() {
+                // It may have come to them without an engine.
+                Some(may_not_have_got(record.unread))
+            } else {
+                super::stopped_before("OpenCode", record.unsent.len())
+            };
+            if let Some(notice) = notice {
                 super::say(&conv, &session_id, notice);
             }
             super::save_chat(&conv, &session_id).await;

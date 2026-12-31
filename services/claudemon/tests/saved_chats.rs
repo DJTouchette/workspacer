@@ -911,6 +911,36 @@ async fn an_opencode_that_does_not_start_says_so_in_the_chat() {
         .await;
 }
 
+/// Everything stops while a message waits behind a turn. Whether OpenCode came
+/// to it nobody knows, but it still has the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_opencode_may_not_have_got_before_a_power_cut_is_told() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let agent = ("opencode", None);
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "t1-a1 ").await;
+    sends(&engine, "please 2").await;
+    engine
+        .until("it is shown", async |e| asked(e).await.len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    engine.kill();
+    all_die(home);
+    std::fs::remove_file(home.join("hold")).unwrap();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "OpenCode may not have got the last message.").await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+
+    engine.launch(agent, home, true, "please 3").await;
+    shows(&engine, "-b40 ").await;
+    let (heard, _) = sorted_out(&engine.chat().await);
+    assert!(!heard.contains("does not remember"), "{heard}");
+    engine.stop().await;
+}
+
 /// Two messages wait behind a turn when the user stops the session.
 async fn waiting_at_a_stop(agent: Agent) {
     let Some((shim, tmp)) = agents() else { return };

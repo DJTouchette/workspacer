@@ -276,7 +276,12 @@ impl Taken {
         let empty = self.users.is_empty() && self.texts.is_empty() && self.tools.is_empty();
         let mut before = !empty && messages.iter().any(|m| self.knows(m));
         let mut missed = Vec::new();
-        for message in messages {
+        // One before it that has no end never gets one: its server died.
+        let at_work = messages
+            .iter()
+            .rposition(|message| message["info"]["role"] == "assistant")
+            .filter(|_| busy);
+        for (nth, message) in messages.iter().enumerate() {
             let info = &message["info"];
             self.note_role(info);
             let parts = message["parts"].as_array().map_or(&[][..], Vec::as_slice);
@@ -310,7 +315,7 @@ impl Taken {
                     .and_then(|id| Some((id, self.texts.get_mut(id)?)))
                 {
                     text.heard = None;
-                    if busy && !is_written(part) {
+                    if at_work == Some(nth) && !is_written(part) {
                         self.open = Some(Open {
                             message: part["messageID"].as_str().unwrap_or_default().to_owned(),
                             part: id.to_owned(),

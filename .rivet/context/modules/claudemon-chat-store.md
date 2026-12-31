@@ -125,6 +125,10 @@ never will be. What the agent does not have yet is on record for the next engine
 | Pi terminal | `sent` in the TUI's engine record (`pi/typed.rs`), marked before it is typed | once Pi wrote it into its file |
 | Copilot | `history.jsonl` | see below |
 
+After a power cut the chat tells what is on record as not got. What OpenCode had been sent
+and not begun to answer (`unread` there) it "may not have got": it can have come to that
+without an engine.
+
 An engine sends what is on record only when the engine right before it wrote that
 (`AgentProcess::stint_before`: how many engines have been with this agent, by the shim's
 count). Else another one, maybe an older release that knows no such record, drove the agent
