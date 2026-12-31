@@ -361,9 +361,13 @@ impl SpawnCoordinator {
             Some(Value::String(label)) => Some(label.clone()),
             Some(_) => bail!("label must be a string"),
         };
-        let source = self.lifecycle.record(&session).ok_or_else(|| {
-            anyhow!("launch.fork: this hub has no launch record for that session")
-        })?;
+        let source = self
+            .lifecycle
+            .record(&session)
+            .filter(|source| !source.forgotten())
+            .ok_or_else(|| {
+                anyhow!("launch.fork: this hub has no launch record for that session")
+            })?;
         if !matches!(source.provider.as_str(), "claude" | "codex") {
             bail!("launch.fork supports Claude and Codex sessions");
         }
@@ -763,6 +767,7 @@ impl SpawnCoordinator {
         if let Some(record) = (!session.is_empty())
             .then(|| self.lifecycle.record(session))
             .flatten()
+            .filter(|record| !record.forgotten())
         {
             return self
                 .profiles
@@ -1003,7 +1008,11 @@ impl SpawnCoordinator {
                     "mcpItemIds",
                     previous.metadata["settings"]["mcpItemIds"].clone(),
                 ),
-                ("cwd", json!(previous.cwd)),
+                // Blank once the session was deleted from History.
+                (
+                    "cwd",
+                    json!((!previous.forgotten()).then_some(&previous.cwd)),
+                ),
                 ("transport", previous.metadata["transport"].clone()),
                 ("label", previous.metadata["label"].clone()),
                 ("jobId", previous.metadata["jobId"].clone()),

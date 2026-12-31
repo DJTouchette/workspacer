@@ -20,6 +20,7 @@
 pub mod agent_ops;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
+pub(crate) mod forget;
 pub(crate) mod full_access;
 pub mod image_preview;
 pub mod kept_sessions;
@@ -118,6 +119,29 @@ impl ViewSets {
             references,
         }
     }
+
+    /// What these sets hold about a session that is deleted for good, one of
+    /// a linked machine (`hub:<name>/<id>`) included.
+    pub(crate) fn forgotten_with(&self, forgetters: &forget::Forgetters) {
+        forgetters.add_blocking("its tickets and links", &self.references, |store, id| {
+            store.forget(id)
+        });
+        forgetters.add_blocking("its triage", &self.triage, |triage, id| {
+            triage.delete(&[id.to_owned()])
+        });
+        forgetters.add_blocking("its place on the sidebar", &self.open, |open, id| {
+            open.forget_history(id)
+        });
+        forgetters.add_blocking("its place in the archive", &self.archive, |archive, id| {
+            archive.forget(id)
+        });
+        forgetters.add_blocking("its unread mark", &self.unseen, |unseen, id| {
+            unseen.forget(id)
+        });
+        forgetters.add_blocking("its reading position", &self.read, |read, id| {
+            read.forget(id)
+        });
+    }
 }
 
 /// Registers Sessions: uploads, the shared open/seen/archive sets (with a data
@@ -132,6 +156,7 @@ pub(crate) async fn install(
     let handle = &services.handle;
     uploads::install_front(registrar, host.uploads_to_worker, handle.clone());
     if let Some(sets) = &services.view_sets {
+        sets.forgotten_with(&services.forgetters);
         install_view_sets(registrar, sets, services);
         sidebar::install(registrar, sets, services);
     }

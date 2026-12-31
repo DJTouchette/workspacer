@@ -176,6 +176,24 @@ impl Originals {
     }
 }
 
+/// The files under `folder` that contain `text`, in their name or bytes.
+fn naming(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(naming(&path, text));
+        } else if std::fs::read(&path).is_ok_and(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        }) {
+            found.push(path);
+        }
+    }
+    found
+}
+
 struct Fixture {
     root: PathBuf,
     client: Client,
@@ -562,6 +580,43 @@ async fn run(root: PathBuf) {
     })
     .await;
     originals.unchanged("deleting the copy");
+    // Its launch says nothing now but that there was one.
+    let launches = std::fs::read(root.join("data/agent-launches.json")).unwrap();
+    let launches: Value = serde_json::from_slice(&launches).unwrap();
+    assert_eq!(launches[&copy]["metadata"], json!({"forgotten": true}));
+    // Two files remember its id, so that neither starts over with it.
+    until("only its id is remembered", async || {
+        let mut left = naming(&root.join("data"), &copy);
+        left.extend(naming(&root.join("config"), &copy));
+        left.iter().all(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name == "agent-launches.json" || name.starts_with("headless-analytics.sqlite")
+        })
+    })
+    .await;
+    let again = fixture
+        .client
+        .call("sessions.forget", json!({"sessionId": copy}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(again.contains("History has no session"), "{again}");
+    // Its id is taken for good, and there is nothing to fork.
+    for (method, params, why) in [
+        (
+            "launch.spawn",
+            json!({"sessionId": copy, "cwd": project, "provider": "claude"}),
+            "already in use",
+        ),
+        (
+            "launch.fork",
+            json!({"sessionId": copy}),
+            "no launch record",
+        ),
+    ] {
+        let refused = fixture.client.call(method, params).await.unwrap_err();
+        assert!(refused.to_string().contains(why), "{method}: {refused}");
+    }
     assert_eq!(fixture.listed().await, [GONE, CLAUDE]);
 
     // A Claude too old to copy: the session says so, and the original is

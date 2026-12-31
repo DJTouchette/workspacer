@@ -1286,6 +1286,17 @@ impl Lookout {
 
     /// The event log changed: save it a moment from now (several changes,
     /// one write), never while the state lock is held. Call without it.
+    /// `id` was deleted from History: no event or summary may name it. Whether
+    /// one did.
+    pub fn delete(&self, id: &str) -> bool {
+        LookoutObserver::forget(self, &[id.to_owned()]);
+        let logged = self.state.lock().unwrap().events.remove_session(id);
+        if logged {
+            self.events_changed();
+        }
+        logged
+    }
+
     fn events_changed(&self) {
         self.events_dirty.store(true, Ordering::SeqCst);
         if self.dir.is_none() || self.save_scheduled.swap(true, Ordering::SeqCst) {

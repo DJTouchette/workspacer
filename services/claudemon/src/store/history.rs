@@ -470,7 +470,17 @@ impl Db {
     /// even when there was no row yet.
     pub fn forget_history(&self, id: &str) -> Result<Option<HistoryRow>> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
-        let tx = guard.transaction()?;
+        let deleted = self.delete_session(&mut guard, id);
+        // The log holds older versions of the pages. A reader in another
+        // process can hold this up; hourly maintenance then does it.
+        if let Err(err) = super::compact::truncate_log(&guard) {
+            tracing::warn!(?err, "emptying the database log after a delete failed");
+        }
+        deleted
+    }
+
+    fn delete_session(&self, conn: &mut Connection, id: &str) -> Result<Option<HistoryRow>> {
+        let tx = conn.transaction()?;
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
         let found = tx.query_row_cached(&sql, [id], row).optional()?;
         tx.execute_cached("DELETE FROM events WHERE session_id = ?1", [id])?;

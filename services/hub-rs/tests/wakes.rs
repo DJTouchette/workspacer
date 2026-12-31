@@ -677,7 +677,9 @@ async fn stale_or_forgotten_blocks_are_reverified_at_both_delivery_boundaries() 
                 "missing" => {
                     f.rows.lock().unwrap().remove("one");
                 }
-                _ => f.wakes.forget("one"),
+                _ => {
+                    f.wakes.forget("one");
+                }
             }
             f.wakes.tick(20100).await?;
             f.wakes.tick(21600).await?;

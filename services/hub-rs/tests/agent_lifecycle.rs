@@ -5,7 +5,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use workspacer_hub::services::{
-    launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation, Phase},
+    launch::agent_lifecycle::{
+        Forgotten, LaunchEngine, LaunchPreparation, Lifecycle, Operation, Phase,
+    },
     launch::spawn_plan,
 };
 
@@ -850,4 +852,120 @@ async fn the_journal_file_is_every_current_record_after_each_change() {
     let reopened = Lifecycle::open(journal.clone(), fake.clone(), fake).unwrap();
     assert_eq!(reopened.records()["a"].phase, Phase::Stopped);
     assert_eq!(reopened.records()["b"].metadata["parentSessionId"], "next");
+}
+
+/// A launch record as hubs before "forgotten" read it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct OlderRecord {
+    generation: String,
+    provider: String,
+    cwd: workspacer_kernel::ProjectPath,
+    metadata: Value,
+    phase: Phase,
+    revocation_pending: bool,
+    receipt: Option<Value>,
+    #[serde(default)]
+    engine_attempted: bool,
+    #[serde(default)]
+    definitive_rejection: bool,
+}
+
+#[tokio::test]
+async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("data");
+    std::fs::create_dir(&folder).unwrap();
+    let journal = folder.join("launch.json");
+    let fake = Arc::new(Fake::default());
+    let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+    let mut requested = plan(dir.path());
+    requested.metadata["lookout"] = json!(true);
+    requested.metadata["settings"]["toolsAsk"] = json!(true);
+    requested.metadata["autoTitle"] = json!({"state":"pending","prompt":"hello"});
+    requested.metadata["forkedFrom"] =
+        json!({"sessionId":"original","outside":{"transcript":"/t.jsonl","at":7}});
+    service.launch(requested).await.unwrap();
+    assert_eq!(service.copied_from("child"), Some(("original".into(), 7)));
+
+    // It runs: nothing is touched.
+    let live = json!({"session_id":"child","mode":"input"});
+    fake.live_rows.lock().unwrap().push(live.clone());
+    let before = on_disk(&journal, "child").unwrap();
+    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Live);
+    assert_eq!(on_disk(&journal, "child").unwrap(), before);
+    fake.live_rows.lock().unwrap().clear();
+
+    // It cannot be saved: it is all still there for the next try.
+    std::fs::rename(&folder, dir.path().join("away")).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    assert!(service.forget("child").await.is_err());
+    assert_eq!(service.record("child").unwrap().metadata["label"], "worker");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(dir.path().join("away"), &folder).unwrap();
+    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Cleared);
+    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Nothing);
+    assert_eq!(service.forget("unknown").await.unwrap(), Forgotten::Nothing);
+
+    let bytes = std::fs::read(&journal).unwrap();
+    let older: std::collections::BTreeMap<String, OlderRecord> =
+        serde_json::from_slice(&bytes).unwrap();
+    let record = &older["child"];
+    assert_eq!(
+        record.metadata,
+        json!({"forgotten":true,"lookout":true,"settings":{"toolsAsk":true}})
+    );
+    assert_eq!((record.cwd.as_str(), &record.receipt), ("", &None));
+    assert_eq!(record.phase, Phase::Stopped);
+    assert!(!record.revocation_pending);
+
+    let service = Lifecycle::open(journal, fake.clone(), fake.clone()).unwrap();
+    assert!(service.contains("child") && service.session_ids().is_empty());
+    assert_eq!(service.copied_from("child"), None);
+    // Nothing late writes into it again.
+    let generation = service.generation("child").unwrap();
+    let patch = json!({"settings":{"model":"m"}});
+    assert!(!service.note_label("child", "worker").await.unwrap());
+    assert!(
+        !service
+            .note_next_start("child", &generation, &patch)
+            .await
+            .unwrap()
+    );
+    service
+        .restore_launch("child", json!({"label":"worker"}))
+        .await
+        .unwrap();
+    assert!(service.record("child").unwrap().forgotten());
+    // The id started again is a session like any other.
+    service.launch(plan(dir.path())).await.unwrap();
+    assert!(!service.record("child").unwrap().forgotten());
+    assert_eq!(service.session_ids(), ["child"]);
+}
+
+#[tokio::test]
+async fn a_deleted_sessions_workflow_reservation_can_still_be_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service =
+        Lifecycle::open(dir.path().join("launch.json"), fake.clone(), fake.clone()).unwrap();
+    let mut requested = plan(dir.path());
+    requested.metadata["dispatchAdmission"] = json!({"title":"secret"});
+    requested.metadata["launchOperationId"] = json!("operation");
+    requested.metadata["workflowReservationToken"] = json!("token");
+    requested.metadata["taskId"] = json!("task");
+    service.launch(requested).await.unwrap();
+    service.forget("child").await.unwrap();
+    let record = service.record("child").unwrap();
+    assert!(!record.engine_attempted && record.receipt.is_none());
+    assert_eq!(
+        record.metadata,
+        json!({"forgotten":true,"dispatchAdmission":{},"launchOperationId":"operation",
+            "workflowReservationToken":"token","taskId":"task"})
+    );
+    // What recovery ends with.
+    service.finish_dispatch("child", "operation").await.unwrap();
+    let metadata = service.record("child").unwrap().metadata;
+    assert!(metadata.get("dispatchAdmission").is_none());
 }

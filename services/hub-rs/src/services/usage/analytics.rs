@@ -1,6 +1,7 @@
 //! Persistent headless history, separate from claudemon's owned state database.
 //! Daemon reads use its embedded API; failed reads never become an empty fleet.
 mod fold;
+mod forget;
 mod path;
 mod store;
 use crate::services::usage::pricing::Pricing;
@@ -18,6 +19,8 @@ use std::{
 const REFOLD_EVERY: Duration = Duration::from_secs(30);
 /// A background pass re-checks a recorded, ended session's files this often.
 const ENDED_CHECK_EVERY: Duration = Duration::from_secs(300);
+/// How much of the write-ahead log stays on disk once it is written back.
+const WAL_KEPT: i64 = 8 * 1024 * 1024;
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -46,6 +49,13 @@ fn iso(value: &Value) -> String {
     date.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_default()
 }
+/// The record keys of a session's usage, and the columns they are kept in.
+const USAGE: [(&str, &str); 4] = [
+    ("inputTokens", "input_tokens"),
+    ("outputTokens", "output_tokens"),
+    ("costUSD", "cost_usd"),
+    ("unpricedTokens", "unpriced_tokens"),
+];
 pub struct Analytics {
     db: Mutex<Connection>,
     pricing: Arc<Pricing>,
@@ -65,20 +75,19 @@ impl Analytics {
         // NORMAL is durable across crashes of this process under WAL; only a
         // power loss can drop the last commits, which the next pass rewrites.
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch(include_str!("analytics/schema.sql"))?;
-        if !store::query(&tx, "PRAGMA table_info(session_history)", vec![])?
-            .iter()
-            .any(|r| r["name"] == "provider")
-        {
-            tx.execute_batch("ALTER TABLE session_history ADD COLUMN provider TEXT DEFAULT '';")?;
+        // After a pass over many transcripts the log is far larger than it is
+        // between passes; give that space back.
+        db.pragma_update(None, "journal_size_limit", WAL_KEPT)?;
+        // What a deleted session was called must not stay readable in the
+        // pages it was removed from.
+        db.pragma_update(None, "secure_delete", true)?;
+        if !store::settled(&db)? {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            store::prepare(&tx)?;
+            let rates = pricing.overrides();
+            store::add_unpriced(&tx, |model| Pricing::prices(&rates, model))?;
+            tx.commit()?;
         }
-        tx.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_session_history_provider ON session_history(provider);",
-        )?;
-        let rates = pricing.overrides();
-        store::add_unpriced(&tx, |model| Pricing::prices(&rates, model))?;
-        tx.commit()?;
         Ok(Self {
             db: Mutex::new(db),
             pricing,
@@ -161,6 +170,11 @@ impl Analytics {
             {
                 continue;
             }
+            // Asked under the write lock: a pass that read the session's row
+            // before it was deleted must not bring it back.
+            if forget::is_forgotten(&tx, id)? {
+                continue;
+            }
             let prior = store::query(
                 &tx,
                 "SELECT * FROM session_history WHERE session_id=?",
@@ -172,6 +186,12 @@ impl Analytics {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("claude");
+            let counted_until = forget::counted_until(&tx, id, &row["copiedFrom"], &prior)?;
+            if counted_until > 0 && provider != "claude" {
+                // Only its running totals are known, and they hold what the
+                // deleted copy used too.
+                continue;
+            }
             let sl = row
                 .get("statusLine")
                 .or_else(|| row.get("status_line"))
@@ -247,6 +267,12 @@ impl Analytics {
     "costUSD":if provider=="claude"{n(&[&prior["cost_usd"],&usage["costUSD"],&usage["cost_usd"],&sl["costUSD"],&sl["cost_usd"]])}else{n(&[&sl["costUSD"],&sl["cost_usd"],&prior["cost_usd"]])},
     "peakContext":n(&[&row["peakContext"],&usage["contextTokens"],&usage["context_tokens"]]).max(n(&[&prior["peak_context"]])),"toolCalls":n(&[&row["totalToolCalls"],&row["tool_calls"],&prior["tool_calls"]]),"messageCount":n(&[&row["messageCount"],&prior["message_count"]]),"subagentCount":subagents,"workflowRuns":if workflows.is_empty(){n(&[&prior["workflow_runs"]])}else{workflows.len() as f64},"workflowFailed":workflows.iter().filter(|w|w["status"]=="failed").count(),"status":if stopped{"ended"}else{"active"},"updatedAt":iso(&now_ms.into())});
             record["unpricedTokens"] = unpriced(&prior, &record, sl).into();
+            if counted_until > 0 {
+                // Only its transcript says which usage is its own.
+                for (to, from) in USAGE {
+                    record[to] = n(&[&prior[from]]).into();
+                }
+            }
             let mut models = None;
             let mut fingerprint = None;
             let mut stamp_changed = false;
@@ -273,14 +299,8 @@ impl Analytics {
                         .pop()
                         .unwrap_or(Value::Null);
                         let carry = |record: &mut Value| {
-                            for (to, from) in [
-                                ("inputTokens", "input_tokens"),
-                                ("outputTokens", "output_tokens"),
-                                ("costUSD", "cost_usd"),
-                                ("unpricedTokens", "unpriced_tokens"),
-                                ("model", "model"),
-                                ("peakContext", "peak_context"),
-                            ] {
+                            let others = [("model", "model"), ("peakContext", "peak_context")];
+                            for (to, from) in USAGE.into_iter().chain(others) {
                                 record[to] = prior[from].clone();
                             }
                         };
@@ -305,7 +325,7 @@ impl Analytics {
                                     .any(|model| Pricing::prices(&rates, model));
                         if stale {
                             stamp_changed = true;
-                            if let Some(fold) = fold::recompute(&files, &rates)? {
+                            if let Some(fold) = fold::recompute(&files, &rates, counted_until)? {
                                 record["model"] = fold.model.into();
                                 record["inputTokens"] = fold.input.into();
                                 record["outputTokens"] = fold.output.into();
@@ -336,12 +356,7 @@ impl Analytics {
                             self.note_unread(id, &error);
                         }
                         if prior.is_object() {
-                            for (to, from) in [
-                                ("inputTokens", "input_tokens"),
-                                ("outputTokens", "output_tokens"),
-                                ("costUSD", "cost_usd"),
-                                ("unpricedTokens", "unpriced_tokens"),
-                            ] {
+                            for (to, from) in USAGE {
                                 record[to] = prior[from].clone();
                             }
                         } else if !deleted {
@@ -358,7 +373,10 @@ impl Analytics {
                 // What it charged a model without a known price cannot be
                 // told apart, so it says nothing of a session that used one.
                 let own = n(&[&sl["costUSD"], &sl["cost_usd"]]);
-                if n(&[&record["unpricedTokens"]]) == 0. && own > n(&[&record["costUSD"]]) {
+                if counted_until == 0
+                    && n(&[&record["unpricedTokens"]]) == 0.
+                    && own > n(&[&record["costUSD"]])
+                {
                     record["costUSD"] = own.into();
                 }
             } else if !model.is_empty() {
@@ -462,3 +480,5 @@ fn index(roots: &[PathBuf]) -> std::collections::BTreeMap<String, PathBuf> {
 pub mod watcher;
 pub use watcher::Watcher;
 pub(crate) use watcher::install;
+#[cfg(test)]
+mod tests;

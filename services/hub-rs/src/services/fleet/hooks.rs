@@ -119,7 +119,7 @@ impl WakeObserver for Wakes {
         Wakes::observe(self, row, now_ms)
     }
     fn forget(&self, id: &str) {
-        Wakes::forget(self, id)
+        Wakes::forget(self, id);
     }
     fn stopping(&self, id: &str, by_user: bool) {
         Wakes::stopping(self, id, by_user)

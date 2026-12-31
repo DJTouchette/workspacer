@@ -373,3 +373,26 @@ fn settlement_is_durable_and_leaves_finished_handoffs_alone() {
         "a second start changes nothing"
     );
 }
+
+#[test]
+fn a_deleted_managers_launch_is_dropped_but_not_the_handoff_it_took_part_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.json");
+    let state = ReplacementState::open(path.clone()).unwrap();
+    let launch = |label: &str| json!({"options":{"manager":true,"cwd":"/project","label":label}});
+    state.remember_launch("deleted", launch("Secret")).unwrap();
+    state.remember_launch("kept", launch("Kept")).unwrap();
+    state
+        .edit(|d| {
+            d.operations.push(operation());
+            Ok(())
+        })
+        .unwrap();
+    assert!(state.forget("deleted").unwrap());
+    assert!(!state.forget("deleted").unwrap());
+    assert!(!state.forget("old").unwrap());
+    let state = ReplacementState::open(path).unwrap();
+    assert!(state.metadata("deleted").is_none());
+    assert_eq!(state.metadata("kept").unwrap()["label"], "Kept");
+    assert_eq!(state.records().len(), 1);
+}

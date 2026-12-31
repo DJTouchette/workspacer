@@ -83,7 +83,18 @@ pub fn fingerprint(files: &[PathBuf]) -> Result<String> {
     }
     Ok(serde_json::to_string(&result)?)
 }
-pub fn recompute(files: &[PathBuf], rates: &Value) -> Result<Option<Fold>> {
+/// Whether `line` was written before `until` (Unix milliseconds). A line that
+/// does not say when counts as before.
+fn before(line: &Value, until: i64) -> bool {
+    until > 0
+        && line["timestamp"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_none_or(|at| at.timestamp_millis() < until)
+}
+/// Add up what `files` say was used from `since` (Unix milliseconds) on;
+/// 0 is all of it.
+pub fn recompute(files: &[PathBuf], rates: &Value, since: i64) -> Result<Option<Fold>> {
     let mut out = Fold::default();
     let mut seen = HashSet::new();
     let mut any = false;
@@ -119,6 +130,9 @@ pub fn recompute(files: &[PathBuf], rates: &Value) -> Result<Option<Fold>> {
                 if let Some(model) = model.filter(|m| !m.is_empty()) {
                     out.model = Some(model.into());
                 }
+            }
+            if before(&row, since) {
+                continue;
             }
             let id = msg["id"]
                 .as_str()

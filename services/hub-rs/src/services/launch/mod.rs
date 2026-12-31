@@ -77,7 +77,7 @@ pub(crate) fn open_lifecycle(
             .transpose()?,
         expected_hub: "in-process".into(),
         tokens: tokens.clone(),
-        directory: config.join("session-mcp"),
+        directory: facade_configs(config),
         home: home.clone(),
         instructions: String::new(),
         memory,
@@ -89,6 +89,21 @@ pub(crate) fn open_lifecycle(
         preparation.clone(),
     )?;
     Ok((Some(lifecycle), Some(preparation)))
+}
+
+/// Where each session's MCP server list is written for its CLI.
+fn facade_configs(config: &std::path::Path) -> std::path::PathBuf {
+    config.join("session-mcp")
+}
+
+/// Drop the MCP server list session `id` was started with. Whether there was
+/// one.
+fn forget_facade_config(directory: &std::path::Path, id: &str) -> anyhow::Result<bool> {
+    match std::fs::remove_file(directory.join(format!("{id}.json"))) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Remote dispatch's execution on a hub with an engine and no host-supplied
@@ -117,10 +132,16 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     // The handoff briefs read the live session, so the session live controls
     // compose them; they register here, in Launch.
     crate::services::sessions::live_controls::install_handoff_briefs(registrar, services);
-    let (Some(_), Some(config)) = (services.configured_dir(), services.config.clone()) else {
+    let (Some(directory), Some(config)) = (services.configured_dir(), services.config.clone())
+    else {
         registrar.leave();
         return;
     };
+    services.forgetters.add_blocking(
+        "its MCP servers",
+        &Arc::new(facade_configs(&directory)),
+        |directory, id| forget_facade_config(directory, id),
+    );
     if let Some(coordinator) = services.spawn_coordinator.clone() {
         let forks = coordinator.clone();
         let prewarms = coordinator.clone();

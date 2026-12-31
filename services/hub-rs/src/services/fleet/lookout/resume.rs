@@ -124,6 +124,7 @@ impl Reviver for HubReviver {
         self.coordinator
             .lifecycle
             .record(session)
+            .filter(|record| !record.forgotten())
             .map(|record| Launched {
                 provider: record.provider.clone(),
                 lookout: record.metadata["lookout"] == true,

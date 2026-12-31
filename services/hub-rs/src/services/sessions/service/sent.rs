@@ -156,6 +156,35 @@ impl Sent {
         Ok(Admission::Send(claim))
     }
 
+    /// The session was deleted for good: what was sent to it. Whether there
+    /// was anything. One under way stays, as its outcome is written down.
+    pub(super) async fn forget(&self, id: &str) -> Result<bool> {
+        let of_session = format!("{id} ");
+        let removed: Vec<(String, Record)> = {
+            let mut state = self.state.lock().unwrap();
+            let keys: Vec<String> = state
+                .iter()
+                .filter(|(key, record)| key.starts_with(&of_session) && record.running().is_none())
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| state.remove(&key).map(|record| (key, record)))
+                .collect()
+        };
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        if let Err(error) = self.write().await {
+            // Still in the file: the next try has to find it.
+            let mut state = self.state.lock().unwrap();
+            for (key, record) in removed {
+                state.entry(key).or_insert(record);
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     async fn write(&self) -> Result<()> {
         let Some(path) = self.path.clone() else {
             return Ok(());
@@ -297,6 +326,33 @@ mod tests {
         assert!(refusal(&next).await.contains("outcome is unknown"));
         drop(first);
         assert!(refusal(&sent).await.contains("outcome is unknown"));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_sessions_messages_are_forgotten_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("data");
+        std::fs::create_dir(&folder).unwrap();
+        let path = Some(folder.join("sent.json"));
+        let sent = Arc::new(Sent::open(path.clone()));
+        for id in ["s1", "s10"] {
+            let deadline = Instant::now() + Duration::from_millis(200);
+            let Admission::Send(mut claim) = sent.admit(id, UUID, deadline).await.unwrap() else {
+                panic!("sent before");
+            };
+            claim.sending();
+            claim.settle(Some(json!({"ok": true}))).await;
+        }
+        std::fs::rename(&folder, dir.path().join("away")).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        assert!(sent.forget("s1").await.is_err());
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(dir.path().join("away"), &folder).unwrap();
+        assert!(sent.forget("s1").await.unwrap());
+        assert!(!sent.forget("s1").await.unwrap());
+        let kept = Sent::open(path).state.lock().unwrap().clone();
+        let kept: Vec<&str> = kept.keys().map(String::as_str).collect();
+        assert_eq!(kept, [format!("s10 {UUID}")]);
     }
 
     #[tokio::test]

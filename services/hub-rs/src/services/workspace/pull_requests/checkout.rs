@@ -119,6 +119,6 @@ impl ReviewSource for Service {
     }
 
     fn unlink(&self, session: &str) -> Result<()> {
-        self.links.forget(session)
+        self.links.forget(session).map(drop)
     }
 }

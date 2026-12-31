@@ -48,6 +48,9 @@ pub(crate) fn install(
             directory.join("headless-analytics.sqlite"),
             Arc::new(pricing::Pricing::new(home.clone())),
         )?);
+        services
+            .forgetters
+            .add_blocking("its usage", &store, |store, id| store.forget(id));
         watcher = Some(analytics::install(
             registrar,
             store,
@@ -55,6 +58,7 @@ pub(crate) fn install(
             Arc::new(Profiles::new(directory.clone())),
             home,
             services.enrichers.clone(),
+            services.lifecycle.clone(),
         ));
     }
     registrar.leave();

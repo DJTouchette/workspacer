@@ -754,6 +754,29 @@ impl Proposals {
         }
     }
 
+    /// Session `id` was deleted from History: drop what was decided for it.
+    /// What still waits for the user stays, without the session's name.
+    /// Whether there was anything to drop.
+    pub(crate) fn forget(&self, id: &str) -> Result<bool> {
+        let about = |p: &Proposal| {
+            let named = !p.session.name.is_empty() || !p.session.project.is_empty();
+            p.session.id == id && (named || !p.state.open())
+        };
+        if !self.list().iter().any(about) {
+            return Ok(false);
+        }
+        self.change(|list| {
+            list.retain(|p| p.session.id != id || p.state.open());
+            for proposal in list.iter_mut().filter(|p| p.session.id == id) {
+                proposal.session.name.clear();
+                proposal.session.project.clear();
+            }
+            Ok(())
+        })?;
+        self.changed();
+        Ok(true)
+    }
+
     /// Tells clients to read the list again. Says only how many are waiting:
     /// every session may hear it, and what others propose is not theirs.
     fn changed(&self) {

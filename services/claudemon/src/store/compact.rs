@@ -71,6 +71,9 @@ pub(super) fn prepare(conn: &Connection) -> rusqlite::Result<()> {
 /// Settings of every connection to the database.
 pub(super) fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_size_limit", LOG_BYTES)?;
+    // What is deleted is overwritten. On all the time, as a page that is only
+    // rearranged leaves copies of its rows behind too.
+    conn.pragma_update(None, "secure_delete", true)?;
     // One for each statement this module's callers run again and again.
     conn.set_prepared_statement_cache_capacity(64);
     Ok(())
@@ -109,7 +112,7 @@ fn keep_first_prompt(tx: &Connection, id: &str) -> Result<()> {
 
 /// Empty the write-ahead log into the database, which is when the file
 /// shrinks, and cut the log itself back.
-fn truncate_log(conn: &Connection) -> rusqlite::Result<()> {
+pub(super) fn truncate_log(conn: &Connection) -> rusqlite::Result<()> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
@@ -709,6 +712,22 @@ mod tests {
         assert_eq!(hooks_of(&db, "old").len(), 1);
         let row = db.history_row("old").unwrap().unwrap();
         assert_eq!(row.first_prompt.as_deref(), Some("task for old"));
+    }
+
+    #[test]
+    fn a_deleted_session_is_gone_from_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        for i in 0..200 {
+            agent(&db, &format!("other-{i}"), 1000, true);
+            agent(&db, "unwanted", 1000, true);
+        }
+        db.forget_history("unwanted").unwrap().unwrap();
+        for end in ["", "-wal"] {
+            let bytes = std::fs::read(format!("{}{end}", db.path.display())).unwrap();
+            let found = bytes.windows(8).filter(|w| *w == b"unwanted").count();
+            assert_eq!(found, 0, "state.db{end}");
+        }
     }
 
     #[test]

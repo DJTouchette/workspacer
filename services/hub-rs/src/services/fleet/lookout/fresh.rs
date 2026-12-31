@@ -139,7 +139,8 @@ impl Launcher for HubLauncher {
     fn has_record(&self, session: &str) -> bool {
         self.coordinator
             .as_ref()
-            .is_some_and(|c| c.lifecycle.record(session).is_some())
+            .and_then(|c| c.lifecycle.record(session))
+            .is_some_and(|record| !record.forgotten())
     }
 
     fn spawn(&self, params: Value) -> BoxFuture<'_, Result<Value>> {

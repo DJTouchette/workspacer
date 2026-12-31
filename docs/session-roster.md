@@ -228,10 +228,18 @@ seen, including hidden (archived) ones, which are labelled as such.
   conversation reads fall back to the copy. Copies are deleted only by an
   explicit delete from History.
 - **Delete from History**: `sessions.forget {sessionId}` → claudemon
-  `POST /sessions/{id}/forget` (409 for a live session). It removes the row,
-  events and transcript copy, then drops the id from `sessionOpen` and
-  `sessionArchive`. It is the only way anything leaves History. Clients ask
-  for confirmation first.
+  `POST /sessions/{id}/forget` (409 for a live session, and then nothing is
+  touched). It removes the row, events and transcript copy, then what the hub
+  keeps: the sidebar, archive, triage and reading marks, queued and sent
+  messages, attached tickets and links. In the analytics its rows move to a
+  random id without name, folder or branch, so past totals keep the cost; the
+  session's own id is remembered there and never counted again. Its launch
+  record is stripped to a mark that the id was used. Each context registers
+  its part (`sessions/forget.rs`). Every part runs even when one fails; the
+  call then says so, and deleting again finishes it though claudemon no longer
+  knows the session. Deleting a linked machine's session also clears this
+  hub's own marks for it. It is the only way anything leaves History. Clients
+  ask for confirmation first.
 
 ### 6. "Too many sessions": hub-owned cleanup prompt
 

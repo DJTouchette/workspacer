@@ -245,6 +245,17 @@ fn forgetting_a_root_drops_its_lineage() {
 }
 
 #[test]
+fn a_deleted_session_is_in_no_event() {
+    let lookout = recorded();
+    finish(&lookout, "child", "root", "Secret worker");
+    finish(&lookout, "other", "root", "Other worker");
+    assert!(lookout.delete("child"));
+    assert!(!lookout.delete("child"));
+    let events = lookout.state.lock().unwrap().events.to_value().to_string();
+    assert!(events.contains("Other worker") && !events.contains("Secret worker"));
+}
+
+#[test]
 fn the_digest_groups_by_root_in_a_labelled_data_block() {
     let lookout = recorded();
     lookout.observe(&row("root-a", "working", "Alpha"), "root-a");

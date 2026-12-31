@@ -638,12 +638,17 @@ impl SessionReferences {
         })
     }
 
-    /// Drop everything attached to a session deleted for good.
-    pub fn forget(&self, session: &str) -> Result<()> {
+    /// Drop everything attached to a session deleted for good. Whether there
+    /// was anything.
+    pub fn forget(&self, session: &str) -> Result<bool> {
+        if self.get(session).is_empty() {
+            return Ok(false);
+        }
         self.update(|sessions| {
             sessions.remove(session);
             Ok(())
-        })
+        })?;
+        Ok(true)
     }
 
     /// Every session with a reference matching `words`, each with its

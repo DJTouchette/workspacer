@@ -107,9 +107,7 @@ impl SessionRead {
         let mut next = marks.clone();
         next.insert(id.to_owned(), at);
         bound(&mut next);
-        if let Some(path) = &self.path {
-            crate::services::platform::atomic_json(path, &json!({"read": next}), false)?;
-        }
+        self.save(&next)?;
         *marks = next;
         let mark = json!({"sessionId": id, "at": at});
         if let Some(hub) = &self.hub
@@ -120,6 +118,25 @@ impl SessionRead {
             );
         }
         Ok(mark)
+    }
+
+    /// The session was deleted for good. Whether it had a mark.
+    pub fn forget(&self, id: &str) -> Result<bool> {
+        let mut marks = self.marks.lock().unwrap();
+        let mut next = marks.clone();
+        if next.remove(id).is_none() {
+            return Ok(false);
+        }
+        self.save(&next)?;
+        *marks = next;
+        Ok(true)
+    }
+
+    fn save(&self, marks: &BTreeMap<String, i64>) -> Result<()> {
+        if let Some(path) = &self.path {
+            crate::services::platform::atomic_json(path, &json!({"read": marks}), false)?;
+        }
+        Ok(())
     }
 }
 
@@ -162,6 +179,27 @@ mod tests {
         );
         assert!(marks.get(&read(json!({}))).is_err());
         assert!(marks.mark(&read(json!({"sessionId": ""}))).is_err());
+    }
+
+    #[test]
+    fn a_deleted_session_loses_its_mark_once_that_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("data");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("session-read.json");
+        let linked = read(json!({"sessionId": "hub:studio/a"}));
+        let marks = SessionRead::open(Some(path.clone()), None);
+        marks.mark_at(&linked, 7).unwrap();
+        // A folder that cannot be written keeps the mark for the next try.
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        assert!(marks.forget("hub:studio/a").is_err());
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(marks.forget("hub:studio/a").unwrap());
+        assert!(!marks.forget("hub:studio/a").unwrap());
+        let reopened = SessionRead::open(Some(path), None);
+        assert_eq!(reopened.get(&linked).unwrap()["at"], Value::Null);
     }
 
     #[test]

@@ -3,7 +3,8 @@ mod confirmation;
 mod handoff;
 pub(crate) mod summary;
 use crate::runtime::params::lenient;
-use crate::services::launch::agent_lifecycle::{Lifecycle, Phase};
+use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
+use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -134,11 +135,42 @@ fn acknowledged(mut receipt: Value, bookkeeping: Result<()>) -> Value {
     }
     receipt
 }
+/// Drop what this hub keeps about session `id`, which the engine no longer
+/// has. Whether there was anything.
+async fn forget_here(
+    lifecycle: Option<&Lifecycle>,
+    forgetters: &Forgetters,
+    id: &str,
+) -> Result<bool> {
+    let launch = match lifecycle {
+        Some(lifecycle) => lifecycle.forget(id).await,
+        None => Ok(Forgotten::Nothing),
+    };
+    // Started again since the engine deleted it: what is here is that one's.
+    if matches!(launch, Ok(Forgotten::Live)) {
+        bail!("This session was started again; stop it before deleting it from History");
+    }
+    let rest = forgetters.run(id).await;
+    match launch {
+        Ok(launch) => Ok(rest? || launch == Forgotten::Cleared),
+        Err(error) => {
+            let rest = rest
+                .err()
+                .map(|rest| format!(" {rest}"))
+                .unwrap_or_default();
+            bail!(
+                "What this session was started with could not be deleted ({error:#}). Delete it again to finish.{rest}"
+            )
+        }
+    }
+}
 struct Controls {
     engine: EmbeddedClient,
     confirmed: Arc<ConfirmedControls>,
     lifecycle: Option<Arc<Lifecycle>>,
     rows: crate::services::Rows,
+    /// Sessions that run on a paired machine, which the engine never has.
+    proxies: crate::services::Rows,
     /// The shared sidebar set (and through it the archive), for history rows.
     open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
     hub: Handle,
@@ -148,8 +180,8 @@ struct Controls {
     /// Tickets, pull requests and links attached to sessions, which
     /// `sessions.search` also finds.
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
-    /// The sessions' linked pull requests, dropped with the session.
-    links: Option<Arc<crate::services::workspace::pull_requests::links::Links>>,
+    /// What the hub keeps about a session, dropped with it.
+    forgetters: Forgetters,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
@@ -205,6 +237,9 @@ impl Controls {
     /// start. `None` for a live session, and for one with no launch here.
     fn stopped_launch(&self, id: &str) -> Option<String> {
         let record = self.lifecycle.as_ref()?.record(id)?;
+        if record.forgotten() {
+            return None;
+        }
         let ended = match self.rows.read().unwrap().get(id) {
             Some(row) => SessionRow::new(row).ended(),
             None => matches!(record.phase, Phase::Stopped),
@@ -500,6 +535,10 @@ impl Controls {
         reply["results"] = Value::Array(hits);
     }
     /// `sessions.forget`: delete a stopped session from History for good.
+    ///
+    /// The engine goes first: it refuses a session that runs, and then
+    /// nothing here is touched. One it no longer knows may still have
+    /// something here, from a delete that failed halfway.
     async fn forget(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         segment(id)?;
@@ -507,7 +546,7 @@ impl Controls {
             .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
             .await
         {
-            Ok(receipt) => receipt,
+            Ok(receipt) => Some(receipt),
             Err(error) => {
                 let status = error
                     .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
@@ -516,29 +555,31 @@ impl Controls {
                     Some(409) => bail!(
                         "This session is still running; stop it before deleting it from History"
                     ),
-                    Some(404) => bail!("History has no session {id}"),
+                    Some(404) if self.proxies.read().unwrap().contains_key(id) => {
+                        bail!("History has no session {id}")
+                    }
+                    Some(404) => None,
                     _ => return Err(error),
                 }
             }
         };
-        // Deleted for good: no sidebar, archive or reference entry may keep
-        // naming it.
-        if let Some(store) = self.references.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || store.forget(&owned)).await??;
-        }
-        if let Some(links) = self.links.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || links.forget(&owned)).await??;
-        }
-        if let Some(open) = self.open.clone() {
-            let owned = id.to_owned();
-            tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
+        // In a task of its own: a client that hangs up must not leave the
+        // session half deleted.
+        let (lifecycle, forgetters) = (self.lifecycle.clone(), self.forgetters.clone());
+        let owned = id.to_owned();
+        let here =
+            tokio::spawn(
+                async move { forget_here(lifecycle.as_deref(), &forgetters, &owned).await },
+            )
+            .await??;
+        if receipt.is_none() && !here {
+            bail!("History has no session {id}");
         }
         Ok(json!({
             "ok": true,
             "sessionId": id,
-            "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
+            "transcriptCopyRemoved":
+                receipt.is_some_and(|receipt| receipt["transcript_copy_removed"] == true),
         }))
     }
     /// What a live switch acts from: the session's launch generation and
@@ -1190,13 +1231,14 @@ fn controls(services: &crate::services::Services) -> Option<Arc<Controls>> {
         confirmed: services.confirmed_controls.clone(),
         lifecycle: services.lifecycle.clone(),
         rows: services.session_snapshots.clone(),
+        proxies: services.remote_proxy_snapshots.clone(),
         open: services.session_open(),
         hub: services.handle.clone(),
         home: services.host.home_dir.clone().unwrap_or_default(),
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
         references: services.session_references(),
-        links: services.pull_requests.as_ref().map(|s| s.links.clone()),
+        forgetters: services.forgetters.clone(),
     }))
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
@@ -1502,13 +1544,14 @@ mod tests {
             confirmed,
             lifecycle: None,
             rows: rows.clone(),
+            proxies: Default::default(),
             open: None,
             hub: hub.handle(),
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
             references: None,
-            links: None,
+            forgetters: Default::default(),
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1822,18 +1865,29 @@ mod history_tests {
             Some(archive.clone()),
             None,
         ));
+        let forgetters = Forgetters::default();
+        forgetters.add_blocking("the sidebar", &open, |open, id| open.forget_history(id));
+        forgetters.add_blocking("the archive", &archive, |archive, id| archive.forget(id));
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        forgetters.add_blocking("the usage", &failing, |failing, id| {
+            use std::sync::atomic::Ordering;
+            assert_eq!(id, "done", "nothing is asked about a live session");
+            anyhow::ensure!(!failing.swap(false, Ordering::SeqCst), "disk full");
+            Ok(false)
+        });
         let controls = Controls {
             engine: engine.client(),
             confirmed: Default::default(),
             lifecycle: None,
             rows: rows.clone(),
+            proxies: Default::default(),
             open: Some(open.clone()),
             hub: hub.handle(),
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
             references: None,
-            links: None,
+            forgetters,
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -1995,10 +2049,9 @@ mod history_tests {
         let links = Arc::new(Links::memory());
         links.set("live", Link::unlinked())?;
         links.set("done", Link::unlinked())?;
-        let controls = Controls {
-            links: Some(links.clone()),
-            ..controls
-        };
+        controls
+            .forgetters
+            .add_blocking("the links", &links, |links, id| links.forget(id));
         let refused = controls
             .forget(parse(json!({"sessionId":"live"}))?)
             .await
@@ -2009,7 +2062,17 @@ mod history_tests {
         assert!(links.get("live").is_some());
         // A stopped one is deleted from History, the sidebar and the archive,
         // and its pull request link goes too.
+        // One store cannot be written at first: the others are cleared, and
+        // asking again finishes it though the engine has forgotten it.
         open.set(json!({"sessionId":"done","open":true})).ok();
+        let unfinished = controls
+            .forget(parse(json!({"sessionId":"done"}))?)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(unfinished.contains("the usage (disk full)"), "{unfinished}");
+        assert!(!open.ids().contains("done") && links.get("done").is_none());
+        links.set("done", Link::unlinked())?;
         let receipt = controls.forget(parse(json!({"sessionId":"done"}))?).await?;
         assert_eq!(receipt["ok"], true);
         assert_eq!(receipt["sessionId"], "done");

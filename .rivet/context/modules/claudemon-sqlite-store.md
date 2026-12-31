@@ -181,7 +181,9 @@ two there, `events_session_time` and `sessions_last_event` are dropped.
 
 Every connection keeps 64 prepared statements (use `execute_cached` and
 `query_row_cached` for anything that runs often) and a `journal_size_limit` of
-8 MB, so one large write does not leave the log that large.
+8 MB, so one large write does not leave the log that large. `secure_delete` is
+on all the time: switched on only for a delete, copies left by earlier page
+splits stay in the file. A delete also empties the log.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop
