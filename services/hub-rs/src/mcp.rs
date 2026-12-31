@@ -242,6 +242,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
+        "search_conversations" => "sessions.search",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
         "get_host_cwd" => "fs.cwd",
@@ -637,6 +638,9 @@ impl ServerHandler for Adapter {
             if last_message || text_only {
                 params.as_object_mut().unwrap().remove("limit");
             }
+        }
+        if request.name == "search_conversations" {
+            params["linked"] = true.into();
         }
         let include_ended = request.name == "list_agents"
             && params

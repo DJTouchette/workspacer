@@ -2077,3 +2077,41 @@ async fn import_chats_waits_for_the_end_and_names_what_could_not_be_read() {
     assert_eq!(String::from_utf8(out).unwrap(), "3 to go.\n");
     hub.shutdown().unwrap();
 }
+#[tokio::test]
+async fn search_prints_each_match_and_names_what_was_not_searched() {
+    let mut options = Options::default().handler("sessions.search", |_, params| async move {
+        assert_eq!(
+            params,
+            json!({"query": "the \"flaky test\"", "limit": 5, "linked": true})
+        );
+        Ok(json!({"query": "x", "results": [
+            {"session_id": "s1", "hub": "studio", "title": "Login", "kind": "assistant",
+                "timestamp": "2026-02-03T04:05:06Z", "snippet": "the\u{1b}[31m flaky\ntest"},
+        ], "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "off"}]}))
+    });
+    options.token = "host-fixture".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let port = match *hub.handle().status().borrow() {
+        Status::Ready {
+            address: Some(address),
+            ..
+        } => address.port().to_string(),
+        _ => panic!(),
+    };
+    let words = ["the", "\"flaky test\"", "-n", "5", "--hub-port", &port];
+    let words = ["workspacer", "search"].into_iter().chain(words);
+    let search = CommandLine::try_parse_from(words.chain(["--token", "host-fixture"])).unwrap();
+    let (mut out, mut err) = (vec![], vec![]);
+    assert_eq!(execute(&search, &mut out, &mut err).await.unwrap(), 0);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "s1  2026-02-03  assistant  studio  Login\n    the[31m flaky test\n"
+    );
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "Not searched: barn (not connected).\n"
+    );
+    hub.shutdown().unwrap();
+}

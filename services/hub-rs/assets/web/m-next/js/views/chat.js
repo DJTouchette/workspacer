@@ -14,6 +14,7 @@ import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js'
 import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
 import { mountMatch } from './match.js';
+import { chatHash } from '../search.js';
 import { unsentHtml, unsentClick, backToDraft } from './unsent.js';
 import { submit as post, leaving, onSent, pendingSends, saidTimes } from '../outbox.js';
 import { simpleChat } from '../simple.js';
@@ -87,11 +88,12 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
   // With a few blocks above it, so arriving does not itself load more.
   const reveal = (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } };
+  const on = params.get('on') || '';
   const match = mountMatch({ at: Number(params.get('at')) || 0, q: params.get('q') || '', scroll, tx, pin, elementOf, reveal, loadOlder: () => loadOlder(sessionId), connected: () => linkFor(sessions.get(sessionId)).connected, again: () => renderTranscript() });
   // Capturing: before the pill moves the reader itself.
   dock.addEventListener('click', (e) => { if (e.target.closest('.turnnav')) match.stop(); }, true);
   // It opens there once: Back to this chat, or a reload, is not another search.
-  if (match.seeking) history.replaceState(history.state, '', '#/s/' + encodeURIComponent(sessionId));
+  if (match.seeking) history.replaceState(history.state, '', chatHash(sessionId, on));
   const nav = mountTurnNav({
     dock, scroll, pin, elementOf, reveal,
     older: () => convOf(sessionId),
@@ -898,7 +900,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     renderDock();
   }
 
-  watchConversation(sessionId);
+  watchConversation(sessionId, on);
   renderAtts();
   render();
   if (!match.landed) pin.pin();

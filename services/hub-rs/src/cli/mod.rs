@@ -73,6 +73,8 @@ pub enum Command {
     },
     /// Print an agent's transcript
     Logs(agents::LogsArgs),
+    /// Find what was said in any chat, earlier ones and linked machines' too
+    Search(agents::SearchArgs),
     /// Send an agent a message
     Send(agents::SendArgs),
     /// Start a paused or ended agent again, with a message or none
@@ -597,6 +599,7 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
     match &args.command {
         Command::Run(run) => settle(agents::run(args, run, out, err).await, err),
         Command::Ps { all } => settle(agents::ps(args, *all, out).await, err),
+        Command::Search(search) => settle(agents::search(args, search, out, err).await, err),
         Command::Logs(logs) => settle(agents::logs(args, logs, out, err).await, err),
         Command::Send(send) => settle(agents::send(args, send, out, err).await, err),
         Command::Wait(wait) => settle(agents::wait(args, wait, out, err).await, err),

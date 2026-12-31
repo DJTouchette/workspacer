@@ -1,0 +1,308 @@
+//! `sessions.search` and `sessions.history` over the linked machines: one that
+//! is slow, off or of an older release neither holds up nor breaks the rest.
+use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
+use claudemon::session::conversation::{ConversationItem, ConversationStore};
+use claudemon::session::{Provider, SessionMode, SessionState};
+use claudemon::store::{Db, chats, history::HistoryFacts};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Arc, time::Duration};
+use workspacer_hub::{Hub, Options, backend::Backend, client::Client, federation::Peer};
+
+const LONG: Duration = Duration::from_secs(30);
+
+/// Stopped sessions with a saved chat of one message, as an engine leaves them.
+fn saved(state: &Path, sessions: &[(&str, &str, i64)]) {
+    let db = Db::open(state).unwrap();
+    let conv = ConversationStore::new();
+    conv.save_chats_in(&chats::beside(state), &db);
+    for (id, text, at) in sessions {
+        let at = time::OffsetDateTime::from_unix_timestamp(*at).unwrap();
+        let mut row = SessionState::new((*id).into(), Some("/work".into()));
+        row.mode = SessionMode::Stopped;
+        row.provider = Provider::OpenCode;
+        row.updated_at = at;
+        db.record_history(&[(HistoryFacts::from_state(&row), true)])
+            .unwrap();
+        conv.open_chat(id, "opencode", Some("/work"), None);
+        conv.push(
+            id,
+            vec![ConversationItem::UserMessage {
+                text: (*text).into(),
+                uuid: None,
+                receipt_uuid: None,
+                message_id: None,
+                timestamp: at
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .ok(),
+            }],
+        );
+    }
+    conv.close_chats(false, LONG);
+}
+
+fn rfc(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .unwrap()
+        .to_rfc3339()
+}
+
+async fn machine(options: Options) -> (Hub, String) {
+    let mut options = options;
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "linked".into();
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    (hub, format!("ws://{address}/bus"))
+}
+
+fn link(name: &str, url: &str) -> Peer {
+    Peer {
+        name: name.into(),
+        url: url.into(),
+        token: "linked".into(),
+        dispatch: false,
+    }
+}
+
+/// History of a machine: a row every ten seconds from `newest` down.
+fn rows(newest: i64, count: i64, params: &Value) -> Value {
+    let from = params["cursor"].as_str().map(|cursor| {
+        let (at, _) = cursor.split_once(':').unwrap();
+        at.parse::<i64>().unwrap()
+    });
+    let limit = params["limit"].as_u64().unwrap() as usize;
+    let all = (0..count).map(|n| newest - 10 * n);
+    let mut left = all.filter(|at| from.is_none_or(|from| *at < from));
+    let page: Vec<i64> = left.by_ref().take(limit).collect();
+    let mut reply = json!({"sessions": page.iter().map(|at| json!({
+        "sessionId": format!("far-{at}"), "updatedAt": at * 1000})).collect::<Vec<_>>()});
+    if left.next().is_some() {
+        let at = page.last().unwrap();
+        reply["next"] = format!("{at}:far-{at}").into();
+    }
+    reply
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for folder in ["home", "config"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    let now = chrono::Utc::now().timestamp();
+    saved(
+        &root.join("state.db"),
+        &[
+            ("home-new", "the walrus here", now - 60),
+            ("home-old", "nothing much", now - 95),
+        ],
+    );
+
+    // A machine of this release, with more than one page of each.
+    let (studio, studio_url) = machine(
+        Options::default()
+            .handler("sessions.search", move |caller, params| async move {
+                anyhow::ensure!(caller.federated, "it is asked as a linked machine");
+                if params["cursor"] == "studio-2" {
+                    return Ok(json!({"results": [{"session_id": "far-2",
+                        "snippet": "a walrus", "rank": 1.0}]}));
+                }
+                anyhow::ensure!(params == json!({"query": "walrus", "limit": 5}), "{params}");
+                Ok(
+                    json!({"results": [{"session_id": "far-1", "snippet": "walrus", "rank": 99.0,
+                    "hub": "somebody else"}], "next": "studio-2",
+                    "incomplete": {"chats": 3, "importing": false}}),
+                )
+            })
+            .handler("sessions.history", move |_, params| async move {
+                Ok(rows(now, 25, &params))
+            }),
+    )
+    .await;
+    // An older one, which does not say how good a match is.
+    let (attic, attic_url) = machine(
+        Options::default()
+            .handler("sessions.search", move |_, _| async move {
+                Ok(
+                    json!({"results": [{"session_id": "attic-1", "snippet": "a walrus of old",
+                    "timestamp": rfc(now - 400 * 86_400)}], "truncated": true}),
+                )
+            })
+            .handler("sessions.history", move |_, params| async move {
+                Ok(rows(now - 5, 2, &params))
+            }),
+    )
+    .await;
+    // One from before there was a search.
+    let (cellar, cellar_url) = machine(Options::default()).await;
+    // One that never answers.
+    let (snail, snail_url) = machine(
+        Options::default()
+            .handler("sessions.search", |_, _| std::future::pending())
+            .handler("sessions.history", |_, _| std::future::pending()),
+    )
+    .await;
+
+    let mut options = Options::default();
+    options.token = "owner".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.config_dir = Some(root.join("config"));
+    options.data_dir = Some(root.join("data"));
+    options.home_dir = Some(root.join("home"));
+    options.federation_peers = vec![
+        link("studio", &studio_url),
+        link("attic", &attic_url),
+        link("cellar", &cellar_url),
+        link("snail", &snail_url),
+        link("barn", "ws://127.0.0.1:1/bus"),
+    ];
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let address = backend.handle().ready().await.unwrap().unwrap();
+    let bus = format!("ws://{address}/bus");
+    let client = Client::connect_remote(&bus, "owner").await.unwrap();
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+    tokio::time::timeout(LONG, async {
+        loop {
+            let peers = call("federation.peers", json!({})).await;
+            let on = |peer: &&Value| peer["connected"] == true;
+            if peers.as_array().unwrap().iter().filter(on).count() == 4 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let state = |reply: &Value, hub: &str| {
+        let machines = reply["machines"].as_array().unwrap();
+        let machine = machines.iter().find(|machine| machine["hub"] == hub);
+        machine.unwrap_or_else(|| panic!("{hub}: {reply}"))["state"].clone()
+    };
+    let ids = |reply: &Value, list: &str, id: &str| -> Vec<(String, Option<String>)> {
+        let rows = reply[list].as_array().unwrap().iter();
+        rows.map(|row| {
+            let hub = row["hub"].as_str().map(str::to_owned);
+            (row[id].as_str().unwrap().to_owned(), hub)
+        })
+        .collect()
+    };
+    let of = |id: &str, hub: &str| (id.to_owned(), Some(hub.to_owned()));
+
+    // Asked for itself, this machine answers at once, and names the others.
+    let asked = std::time::Instant::now();
+    let here = call("sessions.search", json!({"query": "walrus", "limit": 5})).await;
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    let home = ("home-new".to_owned(), None);
+    assert_eq!(ids(&here, "results", "session_id"), [home.clone()]);
+    for hub in ["studio", "attic", "cellar", "snail", "barn"] {
+        assert_eq!(state(&here, hub), "unasked");
+    }
+
+    let everywhere = json!({"query": "walrus", "limit": 5, "linked": true});
+    let asked = std::time::Instant::now();
+    let all = call("sessions.search", everywhere.clone()).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        ids(&all, "results", "session_id"),
+        [of("far-1", "studio"), home, of("attic-1", "attic")]
+    );
+    let states = ["studio", "attic", "cellar", "snail", "barn"].map(|hub| state(&all, hub));
+    assert_eq!(states, ["ok", "ok", "old", "slow", "off"]);
+    assert_eq!(all["machines"][0]["incomplete"]["chats"], 3, "{all}");
+    let mut second = everywhere.clone();
+    second["cursor"] = all["next"].clone();
+    let second = call("sessions.search", second).await;
+    assert_eq!(
+        ids(&second, "results", "session_id"),
+        [of("far-2", "studio")]
+    );
+    assert_eq!(
+        (&second["truncated"], second.get("next")),
+        (&json!(false), None)
+    );
+
+    // Every row once, the newest first, over the pages.
+    let (mut seen, mut cursor) = (Vec::new(), Value::Null);
+    let mut pages = 0;
+    loop {
+        let params = json!({"limit": 4, "linked": true, "cursor": cursor});
+        let page = call("sessions.history", params).await;
+        for row in page["sessions"].as_array().unwrap() {
+            let at = row["updatedAt"].as_i64().unwrap();
+            seen.push((at, row["hub"].as_str().unwrap_or_default().to_owned()));
+        }
+        pages += 1;
+        assert!(pages < 20);
+        cursor = page["next"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let count = |hub: &str| seen.iter().filter(|(_, of)| of == hub).count();
+    assert_eq!([count("studio"), count("attic"), count("")], [25, 2, 2]);
+    assert!(seen.is_sorted_by(|a, b| a.0 >= b.0), "{seen:?}");
+
+    for bad in [
+        json!({"linked": 1}),
+        json!({"linked": true, "cursor": "12:x"}),
+    ] {
+        let mut params = json!({"query": "walrus"});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(
+            client.call("sessions.search", params).await.is_err(),
+            "{bad}"
+        );
+    }
+
+    // A linked machine gets what is here, and not through here what is
+    // elsewhere.
+    let mut options = Options::default();
+    let mut peer = link("near", &bus);
+    peer.token = "owner".into();
+    options.federation_peers = vec![peer];
+    let other = Hub::start(options).unwrap();
+    other.ready().await.unwrap();
+    let guest = Arc::new(Client::connect(&other.handle()).await.unwrap());
+    let reply = tokio::time::timeout(LONG, async {
+        loop {
+            let reply = guest.call("hub:near/sessions.search", everywhere.clone());
+            if let Ok(reply) = reply.await {
+                return reply;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ids(&reply, "results", "session_id").len(), 1);
+    assert_eq!(reply["machines"], json!([]));
+
+    client.close();
+    backend.shutdown().await.unwrap();
+    for hub in [other, studio, attic, cellar, snail] {
+        let _ = hub.shutdown();
+    }
+}

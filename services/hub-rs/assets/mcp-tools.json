@@ -844,6 +844,36 @@
       "annotations": {
         "readOnlyHint": true
       },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its sessionId (and hub), a snippet and the seq to read around with get_conversation. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 20)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "description": "Get the workspacer host process's current working directory — a sensible default base for new agents.",
       "inputSchema": {
         "additionalProperties": false,
@@ -3603,6 +3633,36 @@
       "annotations": {
         "readOnlyHint": true
       },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its sessionId (and hub), a snippet and the seq to read around with get_conversation. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 20)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "description": "Get the workspacer host process's current working directory — a sensible default base for new agents.",
       "inputSchema": {
         "additionalProperties": false,
@@ -3937,6 +3997,36 @@
         "type": "object"
       },
       "name": "get_conversation"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its sessionId (and hub), a snippet and the seq to read around with get_conversation. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 20)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
     },
     {
       "annotations": {

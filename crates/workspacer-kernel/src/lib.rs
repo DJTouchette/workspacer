@@ -59,6 +59,7 @@ pub mod attachment;
 mod codex_access;
 pub mod hub_blocks;
 mod ids;
+pub mod linked;
 pub mod model_name;
 mod project;
 mod protocol;

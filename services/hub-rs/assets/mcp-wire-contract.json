@@ -836,6 +836,25 @@
         }
       }
     },
+    "search_conversations": {
+      "type": "searchConversationsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "cursor": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "limit": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "query": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "get_host_cwd": {
       "type": "listAgentsIn",
       "rule": {

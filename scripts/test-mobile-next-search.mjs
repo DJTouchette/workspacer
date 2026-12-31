@@ -48,6 +48,7 @@ function fakeBus(source) {
   const seqs = (items) => items.map((it, i) => ({ ...it, seq: i + 1 }));
   const chats = {
     long, short,
+    away: seqs([U('Look at the zebra', 1), A('The Café is open ' + pad, 2)]),
     old: seqs([U('It was flaky, long ago', 1), A('Old reply ' + pad, 2)]),
     turn: seqs([U('Start the job', 1), ...times(40, (i) => T('p' + i, 2)), A('The walrus ORIGINAL ' + pad, 10), ...times(20, (i) => A(`Step ${i} ${pad}`, 11)), U('Second question', 20), A('Later walrus elsewhere ' + pad, 21), ...times(8, (i) => [U('Q' + i, 30 + i), A(`R${i} ${pad}`, 30 + i)])]),
     worker: seqs([U('[fleet] session:boss (Boss) says:\nPlease do it', 1), A('The walrus is done ' + pad, 2), A('End ' + pad, 3)]),
@@ -65,7 +66,8 @@ function fakeBus(source) {
   w.__later = () => { w.__late = [hit('short', 'user', 'nothing much', 1)]; };
   w.__calls = []; w.__fail = {}; w.__hold = '';
   const hit = (session_id, kind, snippet, n, more) => ({ session_id, kind, snippet, cwd: '/w/a', ...(n ? { timestamp: iso(n) } : {}), ...more });
-  const answer = (method, p) => {
+  const answer = (asked, p) => {
+    const [, hub, method] = /^(?:hub:([^/]+)\/)?(.+)$/.exec(asked);
     const fail = w.__fail[method];
     if (fail) { delete w.__fail[method]; throw new Error(fail); }
     if (method === 'sessions.snapshots') return { rows, same: [], hashes: {} };
@@ -74,6 +76,15 @@ function fakeBus(source) {
       const to = p.beforeSeq ? p.beforeSeq - 1 : items.length, page = p.sinceSeq ? items.filter((it) => it.seq > p.sinceSeq) : items.slice(Math.max(0, to - (p.limit || 50)), to);
       return { seq: items.length, first_seq: 1, window_first_seq: page.length ? page[0].seq : 0, items: page, ...(p.beforeSeq ? { before: p.beforeSeq } : {}) };
     }
+    // Two linked machines, one of them off.
+    if (method === 'sessions.search' && p.query === 'cafe') return !p.linked
+      ? { query: p.query, results: [hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: false, machines: [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] }
+      : p.cursor ? { query: p.query, results: [hit('long', 'user', 'an older cafe', 1, { item: 9 })], truncated: false, machines: [{ hub: 'studio', state: 'ok' }] }
+        : { query: p.query, results: [hit('away', 'assistant', 'The Café is open', 2, { hub: 'studio', title: 'Away', item: 2, rank: 4 }), hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: true, next: 'more',
+          incomplete: { chats: 4, importing: false }, machines: [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'off', error: 'not connected' }] };
+    if (method === 'sessions.history' && hub === 'studio') return { sessions: [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', mode: 'stopped' }], next: null };
+    if (method === 'sessions.history' && w.__linked && !p.query) return { sessions: [{ sessionId: 'gone', title: 'Gone here', cwd: '/w/a', provider: 'claude' }, ...(p.linked ? [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', hub: 'studio' }] : [])], next: null,
+      machines: p.linked ? [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'slow' }] : [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] };
     if (method === 'sessions.search') return { query: p.query, scanned: 3, truncated: false, results:
       p.query === 'nothing' ? w.__late || [] : p.query === 'proj-77' ? [hit('long', 'reference', 'PROJ-77', 90)] : p.query === 'walrus' ? [hit('long', 'tool', 'grep walrus', 60)]
         : p.query === 'hello' ? [hit('short', 'user', 'Hello there')]
@@ -326,6 +337,31 @@ await page.click('[data-import-again]');
 await waits(() => !document.querySelector('[data-import-again]'));
 await waits(() => /Check again/.test(document.querySelector('[data-import]').textContent));
 check((await calls('sessions.importChats')).length === 1 && /The chats of 12 sessions are saved/.test(await page.evaluate(() => document.querySelector('[data-import]').textContent)), 'trying again follows it to its end');
+
+// ── what linked machines have ─────────────────────────────────────────────
+await page.evaluate(() => { location.hash = '#/history?q=cafe'; });
+await page.waitForSelector('[data-more-hits]');
+hits = await found();
+check(hits.length === 2 && /Away · on studio/.test(hits[0]) && !/ on /.test(hits[1]), 'a match on a linked machine says which', JSON.stringify(hits));
+const without = await page.evaluate(() => document.querySelector('[data-missing]').textContent);
+check(/^Not searched: barn \(not connected\)\. Older chats on this machine are still/.test(without), 'and a machine that was not searched is named', without);
+await shot('linked');
+await page.click('[data-more-hits]');
+await waits(() => document.querySelectorAll('[data-hit]').length === 3);
+check(await page.evaluate(() => !document.querySelector('[data-more-hits]')), 'further matches join them until there are none');
+await page.click('[data-hit="0"]');
+await lands('The Café is open', 'it opens at the match, found without its accent');
+check((await calls('hub:studio/sessions.conversation')).length > 0 && await page.evaluate(() => !window.__calls.some((c) => c.method === 'sessions.conversation' && c.params.sessionId === 'away')), 'read from the machine it is on');
+check(await page.evaluate(() => location.hash) === '#/s/away?on=studio', 'a reload finds it there again', await page.evaluate(() => location.hash));
+await page.evaluate(() => { window.__linked = true; location.hash = '#/history'; });
+await page.waitForSelector('input[type="search"]'); await page.fill('input', '');
+await page.waitForSelector('[data-forget="away"]');
+const listed = await page.evaluate(() => [document.querySelector('[data-list]').textContent, document.querySelector('[data-without]').textContent]);
+check(/studio · s/.test(listed[0]) && /Gone here/.test(listed[0]) && /Not listed: barn \(did not answer in time\)/.test(listed[1]), 'History lists the sessions of linked machines under their names', JSON.stringify(listed));
+page.once('dialog', (d) => d.accept());
+await page.click('[data-forget="away"]');
+await waits(() => window.__calls.some((c) => c.method === 'hub:studio/sessions.forget'));
+check((await calls('sessions.forget')).length === 0, 'and deletes one on the machine it is on');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

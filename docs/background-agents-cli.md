@@ -50,6 +50,7 @@ session, under the agent's own credential.
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
 | `ps` | List agents, paused and crashed ones included; `--all` adds ended and archived ones |
 | `logs AGENT` | Print the transcript, plans whole; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
+| `search WORD…` | Find what was said in any chat, earlier ones and those of linked machines too. All words must be in one message; `-n N` prints more matches |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |
 | `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval; `approve --always=N` also grants the "always allow" choice `ps` lists as N |

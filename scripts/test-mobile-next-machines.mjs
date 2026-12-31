@@ -42,6 +42,7 @@ function answer(h, method, p, linked = false) {
   switch (method) {
     case 'sessions.snapshots': return { rows: h.fleet, same: [], hashes: {} };
 
+    case 'sessions.search': return { query: p.query, truncated: false, ...h.said };
     case 'sessions.transcript': return { items: [], hasMore: false };
     case 'federation.peers': return Object.entries(h.links).map(([n, l]) => ({ name: n, connected: l.up && l.of.up, lastSeen: '' }));
     case 'sidebar.get': return withAssistant(h.assistant, { ...sidebarOf(listed(h), { version: h.version, view: h.view, triage: h.triage, hosts: Object.entries(h.links).map(([n, l]) => ({ name: n, reachable: l.up })) }) });
@@ -382,6 +383,30 @@ await pass(500);
 assert.equal(den.devices.size, 0, 'it is told to forget the phone');
 assert.equal(ids(), 'h1,h2,w1,w2');
 assert.equal(kept.size, 1);
+
+// ── one search asks every machine ─────────────────────────────────────────
+{
+  const { searchMessages, matchHash } = await load('search.js');
+  const hit = (session_id, rank, over) => ({ session_id, kind: 'user', snippet: 'the zebra', item: 1, rank, ...over });
+  // The same chat, told by this page's hub over its link and by the machine itself.
+  home.said = { results: [hit('h1', 2)], machines: [{ hub: 'workpc', state: 'unasked' }] };
+  work.said = { results: [hit('w1', 5)], next: 'w-more' };
+  const early = [];
+  const all = async () => { const asked = searchMessages('zebra', { first: (some) => early.push(some.hits.map((h) => h.id)) }); await pass(6000); return asked; };
+  let got = await all();
+  assert.deepEqual(early, [['h1']], 'what this hub has is shown first');
+  assert.deepEqual(got.hits.map((h) => [h.id, h.hub]), [['w1', key(work)], ['h1', '']], 'the best first, wherever it was said');
+  assert.equal(matchHash(got.hits[0], 'zebra'), `#/s/w1?on=${encodeURIComponent(key(work))}&q=zebra`);
+  assert.equal(called(home, 'sessions.search').at(-1).params.linked, true, 'this hub asks the machines linked to it');
+  work.said = { results: [hit('w2', 1)] };
+  got = await searchMessages('zebra', { next: got.next });
+  assert.deepEqual(got.hits.map((h) => h.id), ['w2']);
+  assert.equal(called(work, 'sessions.search').at(-1).params.cursor, 'w-more', 'more is asked of the one that has more');
+  work.mute = true;
+  got = await all();
+  assert.deepEqual([got.hits.map((h) => h.id), got.missing], [['h1'], 'Not searched: work (did not answer in time).'], 'one that is silent holds up nothing and is named');
+  work.mute = false;
+}
 
 // ── one on an older hub, which groups by state ──────────────────────────────────────
 home.triage = { pinned: { h1: { at: 1 } } }; home.version = 9;

@@ -611,6 +611,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         .handler("sessions.snapshots", |_, _| async {
             Ok(json!([{"sessionId":"local","requestedSelection":{"model":"sonnet","contextWindow":null}}]))
         })
+        .handler("sessions.search", |_, params| async move { Ok(params) })
         .handler("sessions.conversation", |_, _| async { Ok(json!(null)) });
     options.token = "host-fixture".into();
     options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
@@ -674,6 +675,15 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         failed_calls.load(Ordering::SeqCst),
         1,
         "peer failure must be exercised rather than skipped as disconnected"
+    );
+    // An agent's search asks the linked machines without being told to.
+    let searched = json!({"name":"search_conversations","arguments":{"query":"walrus"}});
+    let response =
+        result(rpc(&client, &address, "host-fixture", "tools/call", searched).await).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(response["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap(),
+        json!({"query":"walrus","linked":true})
     );
     let response=result(rpc(&client,&address,"host-fixture","tools/call",json!({"name":"get_conversation","arguments":{"sessionId":"remote","hub":"worker","sinceSeq":2,"lastMessage":true,"textOnly":true}})).await).await;
     assert_eq!(
