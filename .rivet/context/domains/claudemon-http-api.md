@@ -122,14 +122,10 @@ start of the file. The last 8 MiB are parsed and cached; the rest is walked once
 to index it (`session/conversation/head.rs`), and a `before` page parses only the
 rows around it. Decisions take part in the numbering on both sides of that seam.
 A read without `limit` gets at most the 5,000 items a live log would hold, so
-`window_first_seq`, not `first_seq`, says where it starts. Resuming, forking and
-searching still use the last 2,000 items of that tail, so they never pay for the
+`window_first_seq`, not `first_seq`, says where it starts. Resuming and forking
+still use the last 2,000 items of that tail, so they never pay for the
 walk; a fork from before an older message streams the file for its seed. A long
 Codex rollout is not indexed: it is its tail, with `older_omitted`.
-
-`GET /search` parses a stopped session's transcript only when its raw rows could
-match (`daemon/api/search/prefilter.rs`). Text an item adds, joins or rewrites
-relative to its row must be accounted for in `Prefilter::doubtful`.
 
 Approval and answer endpoints still require their corresponding pending mode
 and can reject stale actions with 409. Treat each endpoint's response contract
@@ -202,9 +198,11 @@ current caller.
 
 ## Searching what was said
 
-`GET /search` looks through every session and `GET /sessions/:id/find` through all
-of one. Both match by `workspacer_kernel::search_text::Words` (any order, any
-case, quotes for a phrase, whole numbers), which clients use to mark the words
+`GET /search` looks through every saved chat, by an index
+([saved chats](../modules/claudemon-chat-store.md)), for what people and agents
+said. `GET /sessions/:id/find` looks through all of one chat, what tools did too.
+Both match by `workspacer_kernel::search_text::Words` (any order, any case or
+accent, quotes for a phrase, whole numbers), which clients use to mark the words
 too. A match of `find` names an item by its sequence, as `/conversation`'s
 `item_ids` do, so the desktop app can read back to it (`Command::LoadBack`,
 `Transcript::row_at`). `row` is the item a client draws the match with: a tool

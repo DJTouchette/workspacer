@@ -3,6 +3,9 @@ title: claudemon Saved Chats (chats.db)
 tags: [claudemon, rust, sqlite, conversation, persistence, reattach]
 related_paths:
   - "services/claudemon/src/store/chats.rs"
+  - "services/claudemon/src/store/chats/index.rs"
+  - "services/claudemon/src/session/conversation/search.rs"
+  - "crates/workspacer-kernel/src/search_text.rs"
   - "services/claudemon/src/session/conversation/mod.rs"
   - "services/claudemon/src/session/conversation/saving.rs"
   - "services/claudemon/src/session/conversation/source.rs"
@@ -248,6 +251,45 @@ A chat that is there and cannot be read is an error (`read_window`, `whole_chat`
 `summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
 what was asked for, that is served.
 
+## Searching
+
+`GET /search` finds what was said in every saved chat: messages, replies, questions the agent
+put and commands typed (`search::said`). Not what tools did, notices, reasoning or context the
+hub adds, and not titles: `sessions.history` with a `query` finds those. `GET
+/sessions/:id/find` looks through all of one chat, tools too, and uses no index.
+
+`store/chats/index.rs` holds the index and its head comment says how it works: which message
+has which three characters in a row, in parts of about 128 KB that are written once. What was
+said after a chat's last part is read as it is, so a running chat is found at once and a
+streamed reply is never indexed twice. Rules:
+
+- **SQLite's FTS5 is not used.** With `secure-delete` it took seconds to delete a chat and
+  its own integrity check failed afterwards (3.46.0); without it, deleted words stay in the file.
+- Triggers in the file take a part out when an item in it is deleted or changed, in the same
+  transaction, whichever engine does it. An engine that only adds leaves `chats.seq` ahead of
+  `search_chats.seq`, which is how this one sees it.
+- A trigger may only use what an older engine can run: no function of ours.
+- A change of `fold`, of the pieces or of the kinds said needs `FORMAT` counted up. Chats of
+  another format are indexed anew.
+- The index is derived: a damaged one is dropped and made again, the chats stay.
+- Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the
+  trigger looks at the kinds that are said.
+
+The thread `chat-index` does the work, one part at a time with the writer's lock held only to
+write it. It waits for a chat to be quiet for 10 s, or for more than a part of new text. Until
+it is through, answers carry `incomplete: {chats, importing, problem}`: `chats` of those this
+answer went through were not looked at in full. A search goes from the chat used last back until it
+has 200 matches, sorts those, and the cursor goes on from there. It reads through a connection that
+only searches use, on a blocking thread, and stops when its request goes.
+
+Matching is `workspacer_kernel::search_text`: case and accents do not matter, every word must be
+in one message, a digit at a word's edge matches whole numbers only. `m-next/js/search.js` has
+the same rule to mark the words. A hit has `item` (the id `find` uses), `seq` and `rank`; the
+order is `search_text::rank`, how well it matches and then how recent it is. `next` is a cursor.
+
+The hub adds the linked machines (`live_controls/linked.rs`, see the
+[remote page](../domains/remote-mobile.md)).
+
 ## Deleting
 
 `POST /sessions/:id/forget` deletes the files, then the chat, then the row in `state.db`.
@@ -308,7 +350,7 @@ A kind this version does not know stays in the file and is not shown.
 
 ```bash
 cd crates/workspacer-shim && cargo build --bins --examples
-cd services/claudemon && cargo test --lib -- conversation claude_stream store::chats saved_chats
+cd services/claudemon && cargo test --lib -- conversation claude_stream store::chats saved_chats api::search
 cargo test --test saved_chats
 ```
 

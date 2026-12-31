@@ -558,10 +558,16 @@ and `interruptUnanswered` (`FULL_REST`).
   the end of the turn the limit cut short, as the hub's `lifts` does: a window
   that reset since still says what stopped it. Without a reading it shows the
   provider's words and lets the hub say whether the reset is known.
-- `sessions.search` names a match by its time and words, not its `seq`, so
-  `views/match.js` pages back until that time is held and looks for the words
-  from the user message before it. Folded work is not in the page: such a match
-  opens at the turn. The search covers this hub only, not linked machines.
+- `views/match.js` finds a match again by its time and words, whichever hub it is
+  from: it pages back until that time is held and looks for the words from the
+  user message before it. Folded work is not in the page: such a match opens at
+  the turn. A chat that is in no list has its machine in the address (`on=`).
+- `sessions.search` and `sessions.history` answer for one machine and name the
+  linked ones (`machines`, state `unasked`). Asked again with `linked: true`, the
+  hub asks them all, 2.5 s each at most, and says how each went: `ok`, `off`,
+  `slow`, `old`, `failed` (`live_controls/linked.rs`). Rows from there have `hub`.
+  Clients show the first answer at once. `js/everywhere.js` also asks the machines
+  the phone is paired with itself. A plugin or a linked hub cannot ask onwards.
 - No push names a hang. The ten-minute "still in flight" checkpoint is the one
   that leads to the silence card.
 - The outbox (`js/outbox.js`, storage key `wks-outbox`) writes a message down
