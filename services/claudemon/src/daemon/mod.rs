@@ -529,12 +529,20 @@ async fn reattach_shims(
     // Nor is an agent the previous engine told to stop: its app closed, so
     // its session is over (it reads Paused), however long the agent takes.
     let found = crate::agent_shim::see_off_stopping(found);
+    // One that died with its shim has nothing left, unless its last words are
+    // only there.
+    let (found, over): (Vec<_>, Vec<_>) = found.into_iter().partition(|shim| {
+        !shim.dead
+            || crate::providers::speaks_in_journal(&shim.record.provider, &shim.record.transport)
+    });
+    over.iter().for_each(crate::agent_shim::Found::discard);
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;
     }
-    // `discover` sorts oldest first, so the newest per session wins (per
-    // role: a Codex session has its app-server and the TUI attached to it).
+    // They are sorted, the dead first and then oldest first, so the newest
+    // that runs wins per session (and per role: a Codex session has its
+    // app-server and the TUI attached to it).
     let mut newest: std::collections::HashMap<(String, String, String), crate::agent_shim::Found> =
         std::collections::HashMap::new();
     let mut superseded = Vec::new();
@@ -615,6 +623,22 @@ async fn reattach_shims(
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
         open_picked_up(conv, &session_id, &provider).await;
+        if shim.dead {
+            // Its session is over, whatever its driver makes of it: only the
+            // chat takes in what the agent said.
+            let journal = shim.clone();
+            match crate::providers::reattach_session(SessionStore::new(), conv.clone(), shim, None)
+            {
+                Some(read) => {
+                    tracing::info!(session = %session_id, %provider, "reading the last words of an agent that is gone");
+                    replays.push(tokio::spawn(async move {
+                        let _ = read.await;
+                    }));
+                }
+                None => journal.discard(),
+            }
+            continue;
+        }
         let companion = companions.remove(&session_id);
         let replay = store.replaying(&session_id);
         store.note_found_running(&session_id);

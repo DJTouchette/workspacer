@@ -123,6 +123,10 @@ rest of the shim is shared.
   2 s, SIGKILL. Once the agent is gone the shim deletes its state and exits.
   The engine sends `Stop` both to stop an agent and to release one that has
   already exited.
+- A shim killed with its agent leaves its state. At start the engine reads the journal
+  of a dead one before it removes it (`claudemon-chat-store`). A folder without
+  `shim.json` is a launch the engine died in: no journal means the agent never started,
+  and the engine makes the file itself so that it cannot any more (`settle_start`).
 - With no engine connected for the orphan timeout, the shim stops its agent
   and cleans up.
 - A newer connection takes over from an older one, which is closed.

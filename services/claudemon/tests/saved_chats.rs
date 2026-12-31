@@ -167,15 +167,25 @@ impl Engine {
         row["mode"].as_str().unwrap_or_default().to_owned()
     }
 
-    /// The chat as a client reads it: who said what.
+    /// The chat as a client reads it: who said what, and the tool calls by
+    /// their number in it.
     async fn chat(&self) -> Vec<(String, String)> {
         let reply = self.get(&format!("/sessions/{SESSION}/conversation")).await;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
+        let calls: Vec<&Value> = items
+            .iter()
+            .filter(|item| item["kind"] == "tool_use")
+            .map(|item| &item["id"])
+            .collect();
+        let call = |id: &Value| match calls.iter().position(|call| *call == id) {
+            Some(at) => format!("call_{}", at + 1),
+            None => format!("unknown {id}"),
+        };
         let text = |item: &Value| {
             let kind = item["kind"].as_str().unwrap().to_owned();
             let text = match kind.as_str() {
-                "tool_use" => format!("{} {}", item["id"], item["name"]),
-                "tool_result" => format!("{} {}", item["tool_use_id"], item["content"]),
+                "tool_use" => format!("{} {}", call(&item["id"]), item["name"]),
+                "tool_result" => format!("{} {}", call(&item["tool_use_id"]), item["content"]),
                 _ => item["text"].as_str().unwrap_or_default().to_owned(),
             };
             (kind, text.replace('"', ""))
@@ -349,25 +359,26 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     engine
         .until("half a reply", async |e| e.words(1).await >= WORDS / 4)
         .await;
+    // Waits for the turn to end, and so for the next engine.
+    sends(&engine, "and again").await;
     claudemon::agent_shim::set_detach_on_shutdown(true);
     daemon.shutdown().await.unwrap();
 
     let (daemon, engine) = start().await;
-    engine.at_its_prompt().await;
-    let said = [
-        of("user_message", "count, please"),
-        of("assistant_text", &turn(1)),
-    ];
-    assert_eq!(engine.chat().await, said);
-    engine
-        .session("/message", json!({ "text": "and again" }))
-        .await;
     engine
         .until("half a second reply", async |e| {
             e.words(2).await >= WORDS / 4
         })
         .await;
     let seen = engine.chat().await;
+    let said = [
+        of("user_message", "count, please"),
+        of("assistant_text", &turn(1)),
+        of("user_message", "and again"),
+    ];
+    assert_eq!(seen[..3], said);
+    // Never to be sent: this time the agent is stopped.
+    sends(&engine, "once more").await;
     daemon.shutdown().await.unwrap();
 
     let (daemon, engine) = start().await;
@@ -380,6 +391,8 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
         "everything that was shown is saved"
     );
     assert!(saved.len() < all.len(), "it was stopped in the middle");
+    assert_eq!(chat[4], of("user_message", "once more"));
+    assert!(chat[5].1.contains("before it got the last message"));
     daemon.shutdown().await.unwrap();
 }
 
@@ -502,11 +515,11 @@ async fn a_whole_life(agent: Agent) {
     let said = chat;
 
     // Stopped, and read by this engine and the next. A stopped agent does not
-    // say it again, and a chat is written a moment after it grew.
+    // say it again, so its end is written before it goes.
     engine.stop().await;
-    assert_eq!(engine.chat().await, said);
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    let seen = engine.chat().await;
     engine.kill();
+    assert_eq!(seen, said);
     let engine = Engine::start(home, &shim).await;
     assert_eq!(engine.chat().await, said);
 
@@ -573,4 +586,185 @@ async fn an_opencode_that_forgot_says_so_in_the_chat() {
     said.extend(turn_of(agent, 2));
     comes_to(&engine, &said).await;
     engine.stop().await;
+}
+
+/// Home, shim and agents for one test, or nothing where they cannot run.
+fn agents() -> Option<(PathBuf, tempfile::TempDir)> {
+    let python = Command::new("python3").arg("--version").output();
+    let (Some(shim), Ok(_)) = (shim(), python) else {
+        eprintln!("skipping: no shim, or no python3");
+        return None;
+    };
+    Some((shim, home_with(AGENTS)))
+}
+
+/// End every shim under `home` and its agent, as a machine that goes down.
+fn all_die(home: &Path) {
+    let states = std::fs::read_dir(home.join("data/agent-shims")).unwrap();
+    for state in states.flatten() {
+        let Ok(info) = std::fs::read(state.path().join("shim.json")) else {
+            continue;
+        };
+        let info: Value = serde_json::from_slice(&info).unwrap();
+        for pid in ["shim_pid", "child_pid"] {
+            let pid = info[pid].to_string();
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+        }
+    }
+}
+
+const CUT_OFF: &str = "The agent was cut off here: it stopped together with Workspacer.";
+
+/// The agent goes on without the engine, and then everything stops: the next
+/// engine shows what it said, and the session goes on.
+async fn a_power_cut(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    sends(&engine, "please 2").await;
+    shows(&engine, "t2-a1 ").await;
+    engine.kill();
+    // Into the second half of the turn, at most.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    all_die(home);
+
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, CUT_OFF).await;
+    let mut chat = engine.chat().await;
+    assert_eq!(chat.pop(), Some(of("assistant_text", CUT_OFF)));
+    said.extend(turn_of(agent, 2));
+    let (all, _) = sorted_out(&said);
+    let (heard, asked) = sorted_out(&chat);
+    assert!(all.starts_with(&heard), "{heard}");
+    assert!(heard.contains(&format!("t2-a{HALF} ")), "{heard}");
+    assert_eq!(asked, ["please 1", "please 2"]);
+    chat.push(of("assistant_text", CUT_OFF));
+    let mut said = chat;
+    engine.kill();
+
+    // Once.
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.chat().await, said);
+    engine.launch(agent, home, true, "please 3").await;
+    said.extend(turn_of(agent, 3));
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_copilot_said_before_a_power_cut_is_in_the_chat() {
+    a_power_cut(("copilot", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_pi_said_before_a_power_cut_is_in_the_chat() {
+    a_power_cut(("pi", Some("Be brief."))).await;
+}
+
+/// A Copilot at rest, and its history as the engine that was killed just now
+/// left it: with a turn of "please 2" that had come as far as `lines`.
+async fn a_copilot_killed_at(lines: &[Value]) -> Option<(Engine, tempfile::TempDir)> {
+    let agent = ("copilot", None);
+    let (shim, tmp) = agents()?;
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    comes_to(&engine, &turn_of(agent, 1)).await;
+    engine.kill();
+    let states = std::fs::read_dir(home.join("data/agent-shims")).unwrap();
+    let history = states
+        .flatten()
+        .map(|state| state.path().join("history.jsonl"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let format = &time::format_description::well_known::Rfc3339;
+    let mut written = vec![
+        json!({ "u": "please 2", "id": "sent-2", "at": now.format(format).unwrap() }),
+        json!({ "s": "please 2", "r": false, "at": now.unix_timestamp() * 1000 }),
+    ];
+    written.extend(lines.iter().cloned());
+    let written: String = written.iter().map(|line| format!("{line}\n")).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(history)
+        .unwrap();
+    std::io::Write::write_all(&mut file, written.as_bytes()).unwrap();
+    Some((Engine::start(home, &shim).await, tmp))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_copilot_never_started_is_sent_again() {
+    let Some((engine, _home)) = a_copilot_killed_at(&[]).await else {
+        return;
+    };
+    let agent = ("copilot", None);
+    let mut said = turn_of(agent, 1);
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_copilot_is_gone_without_a_trace_is_reported_lost() {
+    let Some((engine, _home)) = a_copilot_killed_at(&[json!({ "r": true })]).await else {
+        return;
+    };
+    shows(&engine, "the rest of its answer is lost").await;
+    engine.at_its_prompt().await;
+    let chat = engine.chat().await;
+    assert_eq!(chat.len(), turn_of(("copilot", None), 1).len() + 2);
+    assert_eq!(chat[chat.len() - 2], of("user_message", "please 2"));
+    engine.stop().await;
+}
+
+/// Two messages wait behind an ACP agent's turn when the engine goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_waiting_behind_an_acp_turn_are_sent_once_by_the_next_engine() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    let tmp = home();
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, false, Some("count, please")).await;
+    shows(&engine, "t1-w10 ").await;
+    sends(&engine, "a second").await;
+    sends(&engine, "a third").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.kill();
+    // Killed again while the second is answered.
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "t2-w10 ").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    let said: Vec<_> = ["count, please", "a second", "a third"]
+        .iter()
+        .zip(1..)
+        .flat_map(|(text, n)| [of("user_message", text), of("assistant_text", &turn(n))])
+        .collect();
+    engine
+        .until("a third reply", async |e| e.words(3).await == WORDS)
+        .await;
+    comes_to(&engine, &said).await;
+
+    // The agent dies with one waiting: it is shown as not sent.
+    sends(&engine, "a fourth").await;
+    shows(&engine, "t4-w10 ").await;
+    sends(&engine, "a fifth").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.kill();
+    all_die(home);
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "stopped before it got the last message").await;
+    let chat = engine.chat().await;
+    let tail: Vec<&str> = chat[chat.len() - 3..]
+        .iter()
+        .map(|item| item.1.as_str())
+        .collect();
+    assert_eq!(tail[..2], [CUT_OFF, "a fifth"]);
 }

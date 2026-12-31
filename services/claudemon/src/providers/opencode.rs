@@ -251,7 +251,11 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
         // reply echoed back on the /event stream); mapping it to PermissionPending
         // would re-open an answered permission and wedge the session in Approval mode.
         "permission.asked" | "permission.updated" => {
-            let p = props.get("permission").unwrap_or(&props);
+            // A string there is the kind of the request, not the request.
+            let p = props
+                .get("permission")
+                .filter(|permission| permission.is_object())
+                .unwrap_or(&props);
             let id = p
                 .get("id")
                 .or_else(|| p.get("permissionID"))
@@ -341,10 +345,11 @@ fn translate_part(part: &Value, props: &Value, out: &mut Vec<AgentUpdate>) {
             }
         }
         "tool" => {
+            // The part's: a model may use a call id again in a later turn.
             let id = part
-                .get("callID")
+                .get("id")
                 .and_then(Value::as_str)
-                .or_else(|| part.get("id").and_then(Value::as_str))
+                .or_else(|| part.get("callID").and_then(Value::as_str))
                 .unwrap_or("")
                 .to_string();
             let name = part
@@ -401,7 +406,7 @@ fn translate_part(part: &Value, props: &Value, out: &mut Vec<AgentUpdate>) {
 
 /// A `task` tool part → the subagent row it dispatched.
 ///
-/// Keyed by the tool call id, which is what nests the row under its own tool
+/// Keyed by the tool card's id, which is what nests the row under its own tool
 /// card in the GUI. Status comes from the part's own state — opencode's tool
 /// states are `pending` / `running` / `completed` / `error` (its
 /// `ToolStatePending`/`Running`/`Completed`/`Error` schema); only the first two
@@ -1295,6 +1300,8 @@ async fn run_session(
         }
     }
 
+    // Before the server goes, which has it too.
+    super::save_chat(conv, session_id).await;
     child.stop();
     // On every `?` above, attach_pty's Drop kills the TUI instead.
     attach_pty.kill();
@@ -1728,6 +1735,29 @@ mod tests {
             vec![AgentUpdate::PermissionPending {
                 id: Some("perm_1".into()),
                 tool: Some("Bash".into()),
+                summary: Some("rm -rf build".into()),
+                raw: props,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_permission_asked_as_opencode_1_19_asks_it_shows_the_command() {
+        let props = json!({
+            "id": "per_1",
+            "sessionID": "ses_1",
+            "permission": "bash",
+            "patterns": ["rm -rf build"],
+            "metadata": { "command": "rm -rf build", "description": "Remove the build" },
+            "always": ["rm *"],
+            "tool": { "messageID": "msg_2", "callID": "call_0" }
+        });
+        let asked = json!({ "type": "permission.asked", "properties": props.clone() });
+        assert_eq!(
+            translate(&asked),
+            vec![AgentUpdate::PermissionPending {
+                id: Some("per_1".into()),
+                tool: Some("bash".into()),
                 summary: Some("rm -rf build".into()),
                 raw: props,
             }]

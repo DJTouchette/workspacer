@@ -166,7 +166,10 @@ def pi_terminal():
     if not os.path.exists(path):
         with open(path, 'w') as file:
             file.write(json.dumps({'type': 'session', 'version': 3, 'id': session, 'timestamp': now(), 'cwd': os.getcwd()}) + '\n')
-    # What was pasted before the terminal was raw ends in a newline.
+    # What is submitted while it starts is not taken.
+    time.sleep(0.3)
+    termios.tcflush(0, termios.TCIFLUSH)
+    os.write(1, b'\x1b]0;stand-in\x07')
     typed = b''
     while True:
         data = os.read(0, 4096)
@@ -174,7 +177,7 @@ def pi_terminal():
             return
         typed += data
         while True:
-            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
+            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~\r', typed, re.S)
             if not pasted:
                 break
             inbox.put(pasted.group(1).decode())
@@ -244,7 +247,8 @@ def opencode():
             session, turn = inbox.get()
             request = {'command': 'ls'}
             of = reply(session, turn, 'a')
-            tool = dict(type='tool', tool='bash', callID='call_%d' % turn)
+            # Some models count their calls anew every turn.
+            tool = dict(type='tool', tool='bash', callID='call_0')
             id, start = new_id('prt'), ms()
             part(session, of, id, **tool, state={'status': 'pending', 'input': {}, 'raw': ''})
             part(session, of, id, **tool, state={'status': 'running', 'input': request, 'time': {'start': start}})

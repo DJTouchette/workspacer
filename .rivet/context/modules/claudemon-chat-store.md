@@ -110,9 +110,30 @@ OpenCode session (`source_life`), so a resume goes on in it when the server stil
 Pi goes on under `--session-id`. Where the agent's own conversation is gone, the driver
 puts a notice in the chat.
 
+No provider's tool call id is unique in a chat: some models count `call_0` anew every
+turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
+turn becomes `call_0#2` (`TranslateState::calls`).
+
+A message that waits behind a running turn is not in the chat until it is sent. ACP and
+Antigravity write theirs into the sidecar (`Sidecar::record_queue`) with the number of
+messages sent by then, so the next engine sends each once. If the agent ends first they
+are shown as the user's messages, with a notice that it never got them.
+
 Copilot's `history.jsonl` holds what a revive needs besides the chat (messages not sent
-yet, the turn in flight, usage). Its text is shown only for a session without a chat: one
+yet, the turn in flight, usage). A turn is written before its process starts
+(`"r": false`) and again once it runs, so an engine that finds neither process nor shim
+knows whether to run it again or to say in the chat that it was lost. Its text is shown only for a session without a chat: one
 that an engine from before saved chats left running.
+
+### An agent that died with its engine
+
+After a power cut the journal in the dead shim's folder is the only place that has what
+the agent said last. `reattach_shims` lets the driver replay it from the saved counts on,
+as if the agent ran, against a scratch `SessionStore`; the session itself stays over.
+`AgentProcess::Gone` stands for the process, and its `shutdown` removes the folder, after
+the chat is on disk. Only for providers that speak in the journal
+(`providers::speaks_in_journal`); the others keep the conversation themselves. A shim that
+stopped its agent for want of an engine (30 minutes) leaves no folder, so that is lost.
 
 ## Reading
 
