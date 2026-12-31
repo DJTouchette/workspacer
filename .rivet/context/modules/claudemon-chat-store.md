@@ -12,6 +12,7 @@ related_paths:
   - "services/claudemon/src/session/conversation/codex_file.rs"
   - "services/claudemon/src/session/conversation/follow.rs"
   - "services/claudemon/src/session/conversation/import.rs"
+  - "services/claudemon/src/session/conversation/doubles.rs"
   - "services/claudemon/src/session/conversation/tail.rs"
   - "services/claudemon/src/daemon/chat_import.rs"
   - "services/claudemon/src/providers/adapter.rs"
@@ -37,6 +38,7 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/file.rs` | what of a provider's file a chat lacks |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
 | `conversation/import.rs` | adding that to a chat nobody runs |
+| `conversation/doubles.rs` | what an engine from before saved Claude and Codex chats added a second time |
 | `conversation/tail.rs`, `follow.rs` | adding it to one that runs: a Claude terminal's, and Codex's |
 | `daemon/chat_import.rs` | when: on demand, and all of History in the background |
 
@@ -207,16 +209,19 @@ transcript.
 1. `FilePlace`: the chat holds the file up to this byte, and the first 512 bytes and the
    512 before that place are still the same (the files of a Codex thread that went back
    twice can be the same but for their first line). A file of the same length is not read
-   at all.
+   at all. A message that the place is in the middle of is in `within`, with how much of it
+   the chat has: its later rows add only the rest.
 2. `Place::tip`: the last record a driver heard, or the one a fork was made at. All
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it.
 
-An import only adds. A file that was cut, rewritten, moved or deleted never takes anything
-out of the chat, and a new file (`/clear`, a resume with another id) goes on in the same
-chat. What a rewind left behind stays in the transcript as a branch of the `parentUuid`
+A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
+new file (`/clear`, a resume with another id) goes on in the same chat. What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
-(`Record::took_back`) takes the messages back from the chat too. A compaction adds its
+(`Record::took_back`) takes the messages back from the chat too. A branch that goes on after it was taken back
+(two terminals on one conversation) is added again (`FileReader::came_back`). An older engine
+that resumes a saved chat adds the whole file to it once more, without ids; `doubles.rs`
+takes that out before the next import adds what is missing. A compaction adds its
 summary as before and takes nothing away.
 
 A live agent is heard on the wire; its file is read only when it was picked up and on
@@ -231,17 +236,21 @@ items or 4 MB and saves how far it got, so a kill costs one part. The source is 
 transcript, else one found by session id under the Claude accounts (for Codex, by the thread
 in the session's sidecar, `archived_sessions/` included), else our copy.
 
+What cannot be saved because the disk refuses is held in memory for who opens the chat, up to
+20,000 items; the background import leaves it for later.
+
 `imports` in `chats.db` keeps why a session has no chat: `gone` (no file left) or `failed`
 (tried again when opened or asked). A session that is being deleted is left alone
 (`is_deleting`); a delete that a crash cut off is finished before the first import.
-`GET /chats/import` is the state, `POST` clears the notes and starts. The hub has
+`GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
 `sessions.chatImport` and `sessions.importChats`, the CLI `workspacer import-chats`;
 Session history shows it. Outside conversations are in no History, so none is read before
 one is continued.
 
 **Subagents.** The chat of a subagent has the key `session\0agent` (`child_chat`), a row of
 its own with `agent_id`, and goes with its parent when that is deleted. It is brought up
-from its file when it is read, and with its parent.
+from its file when it is read, and with its parent. Which ones a session had is in its History
+row (`sessions.subagents`), so they are listed after a restart.
 
 **What transcripts are still for:** resuming and forking (`claude --resume` and Codex read
 their own files), the import, usage, subagent status, and listing outside conversations. Our
@@ -303,6 +312,9 @@ Easy to get wrong:
   eyes, and none that the catch-up read from the file (`codex/messages.rs`).
 - A session that fell back to a terminal starts a thread of its own. The sidecar notes the one
   it left (`left`), so the tailer does not follow that.
+- With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
+  not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
+  is not there or not whole looks for those (`Unpacking`), in a folder that goes afterwards.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 
@@ -310,11 +322,12 @@ What is not covered:
 
 - Before 0.142, turns heard live and then taken back outside of Workspacer can stay in the
   chat.
-- `*.jsonl.zst` files are not read. If a file that another builds on is gone, only the later
-  part is there.
+- If a file that another builds on is gone, only the later part is there.
 - Web searches are not read from the file; a call Codex refuses as unsupported is only there.
-  The text of a failed turn's error is only heard live.
-- `/new` or `/resume` typed into Codex's own terminal is not followed.
+  The text of a failed turn's error is only heard live, and so is the part of a reply that was
+  cut off: both are saved as they come, but an import cannot know them.
+- `/new` or `/resume` typed into Codex's own terminal is not followed. The chat gets a notice
+  (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
 - A message sent into a running turn less than half a second before the engine is killed can
   stand at the end of that turn, after ones sent later:
   until then only Codex has it. Calls that run side by side stand in the order they ended.
