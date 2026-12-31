@@ -42,7 +42,7 @@ use axum::http::StatusCode;
 
 use super::{Facade, ModelInfo};
 use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
-use crate::session::conversation::{ConversationItem, Replay};
+use crate::session::conversation::{ConversationItem, FileReader};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -165,6 +165,7 @@ pub trait ProviderAdapter: Send + Sync {
         &self,
         _store: &'a SessionStore,
         _conv: &'a ConversationStore,
+        _db: &'a crate::store::Db,
         _payload: &'a SpawnManagedPayload,
         _source: &'a str,
         _before: Option<&'a str>,
@@ -245,18 +246,36 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// Replay a transcript found by [`Self::source_transcript`] (or its
-    /// history copy) into conversation items. Empty when there is none.
-    fn replay_transcript<'a>(&self, _path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
+    /// How the provider's file of a conversation is read into its saved chat
+    /// ([`FileReader`]); `child`: a subagent's file. With this a session that
+    /// nobody runs has its chat brought up to that file, or our copy of it,
+    /// before it is read, and all of History is imported
+    /// (`daemon::chat_import`). `None` for a provider whose chats are not read
+    /// from a file.
+    fn chat_file(&self, _child: bool) -> Option<Box<dyn FileReader>> {
+        None
+    }
+
+    /// The provider's file for a session that has none recorded, or whose
+    /// recorded one is gone. `everywhere`: also where a look is expensive.
+    fn find_transcript<'a>(
+        &self,
+        state: &'a SessionState,
+        _everywhere: bool,
+    ) -> BoxFuture<'a, Option<PathBuf>> {
+        self.source_transcript(state)
+    }
+
+    /// The files of a session's subagents by their ids, given its own.
+    fn child_chat_files<'a>(&self, _main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(async { Vec::new() })
     }
 
-    /// [`Self::replay_transcript`] for a view of a stopped session: every
-    /// item is within reach, not only the recent ones, and those held are
-    /// shared with the provider's replay cache when it keeps one.
-    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
-        let replay = self.replay_transcript(path);
-        Box::pin(async move { std::sync::Arc::new(replay.await).into() })
+    /// Replay a transcript found by [`Self::source_transcript`] (or its
+    /// history copy) into conversation items, for a provider whose chats are
+    /// not saved. Empty when there is none.
+    fn replay_transcript<'a>(&self, _path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
+        Box::pin(async { Vec::new() })
     }
 
     /// The conversation of a child agent the parent's snapshot exposes.
@@ -381,11 +400,12 @@ mod tests {
         assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
         assert_eq!(
             which(&|a| a.saves_chats()),
-            ["copilot", "antigravity", "opencode", "pi", "acp"]
+            ["claude", "copilot", "antigravity", "opencode", "pi", "acp"]
         );
+        assert_eq!(which(&|a| a.chat_file(false).is_some()), ["claude"]);
         assert_eq!(
             which(&|a| a.subagent_conversation(&state, "a").is_some()),
-            ["claude", "codex", "antigravity"]
+            ["codex", "antigravity"]
         );
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
         assert_eq!(
@@ -417,6 +437,6 @@ mod tests {
         assert_eq!(claude_pty.image_use(), ImageUse::Inline);
         assert!(claude_pty.bills_claude_account());
         assert!(claude_pty.post_switch_context_confirmation().is_none());
-        assert!(claude_pty.subagent_conversation(&state, "a").is_some());
+        assert!(claude_pty.saves_chats() && claude_pty.chat_file(true).is_some());
     }
 }

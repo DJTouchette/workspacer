@@ -13,7 +13,7 @@
 //! with one is parsed whatever it holds. A query with no such run (accents
 //! only, Chinese, punctuation) has no prefilter.
 
-use std::io::{BufRead, Seek, SeekFrom};
+use std::io::BufRead;
 use std::path::Path;
 
 use memchr::memmem::Finder;
@@ -21,9 +21,7 @@ use serde_json::Value;
 use workspacer_kernel::search_text::Words;
 
 use super::searchable;
-use crate::session::conversation::{
-    items_from_row, ApiErrorMarking, ConversationItem, REPLAY_TAIL_BYTES,
-};
+use crate::session::conversation::{items_from_row, ApiErrorMarking, ConversationItem};
 
 /// Row bytes parsed without a match before the file is handed to the ordinary
 /// path, which parses it once and keeps its text: a word every row holds
@@ -108,12 +106,7 @@ impl Prefilter {
     }
 
     fn scan(&self, path: &Path, rows: Rows) -> std::io::Result<bool> {
-        let mut file = std::fs::File::open(path)?;
-        if rows == Rows::Claude {
-            // As much of it as a replay reads.
-            let len = file.metadata()?.len();
-            file.seek(SeekFrom::Start(len.saturating_sub(REPLAY_TAIL_BYTES)))?;
-        }
+        let file = std::fs::File::open(path)?;
         let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
         let (mut row, mut lower) = (Vec::new(), Vec::new());
         let mut parsed = 0;

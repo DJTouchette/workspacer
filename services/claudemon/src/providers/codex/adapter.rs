@@ -229,6 +229,7 @@ impl ProviderAdapter for CodexAdapter {
         &self,
         store: &'a SessionStore,
         conv: &'a ConversationStore,
+        _db: &'a crate::store::Db,
         _payload: &'a SpawnManagedPayload,
         source: &'a str,
         before: Option<&'a str>,

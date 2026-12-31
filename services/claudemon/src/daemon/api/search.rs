@@ -125,7 +125,8 @@ async fn find(
             break;
         }
         scanned += 1;
-        let Some(entries) = entries_for(conv, db, candidate, prefilter.as_ref()).await else {
+        let Some(entries) = entries_for(store, conv, db, candidate, prefilter.as_ref()).await
+        else {
             continue;
         };
         for entry in matches(&entries, words, PER_SESSION) {
@@ -220,6 +221,7 @@ fn row_title(row: &crate::store::history::HistoryRow) -> Option<String> {
 /// (both cached). `None` when that is nothing, or nothing `prefilter`'s query
 /// matches.
 async fn entries_for(
+    store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
     c: &Candidate,
@@ -256,6 +258,16 @@ async fn entries_for(
         if !may_match {
             return None;
         }
+    }
+    if source.is_imported() {
+        crate::daemon::chat_import::bring_up(store, conv, db, &c.id)
+            .await
+            .ok()?;
+        let name = conv.saved_name(&c.id)?;
+        let chat = whole_chat(conv, &c.id).await.ok()??;
+        let entries = Arc::new(extract(&chat.items));
+        remember(&c.id, CacheKey::Chat(name), entries.clone());
+        return Some(entries);
     }
     let items = match source.kind {
         SourceKind::CodexRollout => {
@@ -297,6 +309,11 @@ struct Source {
 }
 
 impl Source {
+    /// It is read into the session's chat, and never searched itself.
+    fn is_imported(&self) -> bool {
+        matches!(self.kind, SourceKind::Adapter(adapter) if adapter.chat_file(false).is_some())
+    }
+
     /// How its rows read, for a format the prefilter knows.
     fn rows(&self) -> Option<Rows> {
         match self.kind {
@@ -646,17 +663,10 @@ mod tests {
             [("resumable".into(), "Noted where we left off.".into())]
         );
         assert_eq!(v["results"][0]["kind"], "assistant");
-        // The second search is served from the cached text.
-        assert!(cached("resumable", &{
-            let path = scratch.0.join(".claude/projects/-work/resumable.jsonl");
-            let meta = std::fs::metadata(&path).unwrap();
-            CacheKey::File(
-                std::fs::canonicalize(&path).unwrap(),
-                meta.len(),
-                meta.modified().unwrap(),
-            )
-        })
-        .is_some());
+        // It has its chat saved now, and the second search is served from the
+        // cached text of that.
+        let name = state.conv.saved_name("resumable").expect("a saved chat");
+        assert!(cached("resumable", &CacheKey::Chat(name)).is_some());
     }
 
     #[tokio::test]

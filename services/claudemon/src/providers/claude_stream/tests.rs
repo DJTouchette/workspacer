@@ -16,6 +16,29 @@ use crate::session::store::{
 };
 use crate::session::{ConversationStore, SessionStore};
 
+/// A thinking block that did not stream (no partial messages for it) lands
+/// whole from the assistant frame; one that streamed is not repeated.
+#[test]
+fn a_thinking_block_lands_once() {
+    let frame = json!({ "type": "assistant", "message": { "id": "msg_9", "content": [
+        { "type": "thinking", "thinking": "plan it", "signature": "s" }
+    ]}});
+    let delta = json!({ "type": "stream_event", "api_message_id": "msg_9", "event": {
+        "type": "content_block_delta", "index": 0,
+        "delta": { "type": "thinking_delta", "thinking": "plan" }
+    }});
+    for before in [vec![], vec![delta]] {
+        let mut line = Line::new(false);
+        before.into_iter().for_each(|delta| line.feed(delta));
+        line.feed(frame.clone());
+        let (_, items) = line.conv.snapshot("sid-e").unwrap();
+        let [ConversationItem::Reasoning { item_id, text, .. }] = &items[..] else {
+            panic!("{items:?}");
+        };
+        assert_eq!((item_id.as_str(), text.as_str()), ("msg_9:0", "plan it"));
+    }
+}
+
 /// Feed lines through `handle_line` with fresh per-test driver state.
 struct Line {
     store: SessionStore,
@@ -1697,62 +1720,18 @@ async fn history_controls_round_trip_through_the_driver() {
     store.terminate_managed(sid);
 }
 
-/// A resumed stream session opens with its prior history (its driver only
-/// narrates new turns), seeded once from the transcript — never on top of a
-/// log that already exists.
-#[tokio::test]
-async fn resume_seeds_prior_history_once_from_the_transcript() {
-    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
-    let (_dir, path) = transcript_fixture(&two_turn_rows());
-    let store = SessionStore::new();
-    let conv = ConversationStore::new();
-    store.hydrate(vec![crate::store::RestoredSession {
-        id: "resumed".into(),
-        cwd: Some("/work".into()),
-        tool_calls: 0,
-        created_at: 1000,
-        last_event_at: 2000,
-        user_prompt_count: 1,
-        model: None,
-        requested_model: None,
-        requested_selection: None,
-        transcript_path: Some(path),
-        config_root: None,
-        provider: None,
-        transport: None,
-        conversation_on_record: false,
-        surfaced_at: None,
-        last_turn: None,
-    }]);
-    seed_resumed_history(&store, &conv, "resumed").await;
-    let (seq, items) = conv.snapshot("resumed").expect("history seeded");
-    let text = serde_json::to_string(&items).unwrap();
-    assert!(text.contains("pick this up later"));
-    assert!(text.contains("Noted where we left off."));
-    seed_resumed_history(&store, &conv, "resumed").await;
-    assert_eq!(
-        conv.snapshot("resumed").unwrap().0,
-        seq,
-        "never seeded twice"
-    );
-    // Unknown sessions and missing transcripts are a quiet no-op.
-    seed_resumed_history(&store, &conv, "never-seen").await;
-    assert!(!conv.has_conversation("never-seen"));
-}
-
-/// A resume starts its CLI while the prior history is still being read, but
-/// the driver takes input only once that history is in the log: the message
-/// that resumes the session lands after it, never ahead of it or in its
-/// place (the seed only fills an empty log).
+/// A resume starts its CLI while the prior tasks are still being read, but
+/// the driver takes input only once it has them: a task the first turn touches
+/// must be found on the list.
 ///
-/// The seed is held here until the CLI is seen running, which is the order
+/// The read is held here until the CLI is seen running, which is the order
 /// a long transcript gives: the driver must wait for it all the same.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
-    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+async fn a_resumed_session_takes_no_message_before_its_tasks_are_read() {
+    use crate::session::conversation::tests::transcript_fixture;
     use std::os::unix::fs::PermissionsExt;
-    let (_transcript, path) = transcript_fixture(&two_turn_rows());
+    let (_transcript, path) = transcript_fixture(&prior_tasks());
     let dir =
         ScratchDir(std::env::temp_dir().join(format!("claudemon-seed-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&dir.0).expect("scratch dir");
@@ -1818,45 +1797,42 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
             outside: None,
         },
     );
-    // The CLI is up and its history is still unread: the driver has told it
+    // The CLI is up and its tasks are still unread: the driver has told it
     // nothing yet (no handshake, no message) and takes no input.
     assert!(
         settles(|| started.exists()).await,
-        "the CLI starts beside the seed"
+        "the CLI starts beside the read"
     );
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert!(
         logged(&log).is_empty(),
-        "nothing reaches the CLI ahead of the history: {:?}",
+        "nothing reaches the CLI ahead of the tasks: {:?}",
         logged(&log)
     );
-    assert!(!conv.has_conversation(sid));
+    assert!(store.get(sid).unwrap().plan.is_none());
     assert!(
         !matches!(
             store.submit_message(sid, "too early".into()),
             crate::session::MessageOutcome::Sent
         ),
-        "no input is taken before the history is in the log"
+        "no input is taken before the tasks are known"
     );
     seed.add_permits(1);
-    // The handshake follows the seed; by then the history is there.
+    // The handshake follows the read.
     assert!(settles(|| !logged(&log).is_empty()).await);
-    let (seeded, items) = conv.snapshot(sid).expect("history seeded before input");
-    let history = serde_json::to_string(&items).unwrap();
-    assert!(history.contains("pick this up later"));
+    assert_eq!(store.get(sid).unwrap().plan.unwrap().steps.len(), 1);
+    assert!(
+        !conv.has_conversation(sid),
+        "the list is no part of what is said now"
+    );
     assert!(matches!(
         store.submit_message(sid, "carry on from there".into()),
         crate::session::MessageOutcome::Sent
     ));
-    assert!(settles(|| conv.snapshot(sid).is_some_and(|(seq, _)| seq > seeded)).await);
-    let (_, after) = conv.snapshot(sid).unwrap();
-    assert_eq!(
-        serde_json::to_string(&after[..items.len()]).unwrap(),
-        history,
-        "the prior history stays first, untouched"
-    );
+    assert!(settles(|| conv.has_conversation(sid)).await);
+    let (_, items) = conv.snapshot(sid).unwrap();
     assert!(matches!(
-        &after[items.len()],
+        &items[0],
         ConversationItem::UserMessage { text, timestamp: Some(_), .. } if text == "carry on from there"
     ));
     // The CLI was started for a resume of this very session.
@@ -2144,10 +2120,9 @@ async fn a_shell_slower_than_its_task_frames_is_still_proven() {
     store.terminate_managed(sid);
 }
 
-#[tokio::test]
-async fn resume_continues_the_prior_task_list() {
-    use crate::session::conversation::tests::transcript_fixture;
-    let rows = vec![
+/// A transcript's one task, in progress.
+fn prior_tasks() -> Vec<Value> {
+    vec![
         json!({"type":"assistant","message":{"role":"assistant","content":[
                 {"type":"tool_use","id":"tc1","name":"TaskCreate",
                  "input":{"subject":"Old task","description":"d","activeForm":"Doing old"}}]}}),
@@ -2157,8 +2132,13 @@ async fn resume_continues_the_prior_task_list() {
         json!({"type":"assistant","message":{"role":"assistant","content":[
                 {"type":"tool_use","id":"tu1","name":"TaskUpdate",
                  "input":{"taskId":"1","status":"in_progress"}}]}}),
-    ];
-    let (_dir, path) = transcript_fixture(&rows);
+    ]
+}
+
+#[tokio::test]
+async fn resume_continues_the_prior_task_list() {
+    use crate::session::conversation::tests::transcript_fixture;
+    let (_dir, path) = transcript_fixture(&prior_tasks());
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.hydrate(vec![crate::store::RestoredSession {
@@ -2179,7 +2159,7 @@ async fn resume_continues_the_prior_task_list() {
         surfaced_at: None,
         last_turn: None,
     }]);
-    let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;
+    let tasks = resumed_tasks(&store, &conv, "resumed-tasks").await;
     let plan = store
         .get("resumed-tasks")
         .unwrap()
@@ -2607,7 +2587,7 @@ mod replay {
             block(json!({ "type": "thinking", "thinking": format!("think {id} more") })),
             delta(json!({ "type": "text_delta", "text": format!("text {id} ") })),
             delta(json!({ "type": "text_delta", "text": "and \\ \"on\"" })),
-            block(json!({ "type": "text", "text": "whole" })),
+            block(json!({ "type": "text", "text": format!("text {id} and \\ \"on\"") })),
             block(json!({ "type": "tool_use", "id": format!("t-{id}"), "name": "Bash", "input": {} })),
         ]
         .iter()
@@ -2788,7 +2768,13 @@ mod replay {
         let is_delta = |line: &&String| line.contains("content_block_delta");
         let deltas: Vec<_> = kept.iter().filter(is_delta).collect();
         assert_eq!(deltas.len(), 4, "the last message's");
-        assert_eq!(kept.len(), all.len() - 4);
+        let blank = |line: &&String| line.trim().is_empty();
+        let lines_of = |kept: &[String]| kept.iter().map(|r| r.lines().count()).sum::<usize>();
+        assert_eq!(
+            kept.iter().filter(|line| !blank(line)).count(),
+            all.len() - 4
+        );
+        assert_eq!(lines_of(&kept), all.len(), "each still counts as a line");
 
         let mut filter = WithoutSpentDeltas::default();
         let odd = r#"{"event":{"type":"content_block_delta"},"type":"stream_event"}"#;

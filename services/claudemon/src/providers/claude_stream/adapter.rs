@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 
 use super::{spawn_session, SpawnConfig};
 use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
-use crate::providers::adapter::{
-    BoxFuture, ForkRefusal, ManagedLaunch, ProviderAdapter, SubagentReplay,
-};
+use crate::providers::adapter::{BoxFuture, ForkRefusal, ManagedLaunch, ProviderAdapter};
 use crate::providers::claude_pty;
-use crate::session::conversation::{ConversationItem, Replay};
+use crate::session::claude_subagents;
+use crate::session::conversation::{ApiErrorMarking, ClaudeFile, FileReader};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -91,12 +90,13 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         &self,
         store: &'a SessionStore,
         conv: &'a ConversationStore,
+        db: &'a crate::store::Db,
         payload: &'a SpawnManagedPayload,
         source: &'a str,
         before: Option<&'a str>,
     ) -> Option<BoxFuture<'a, Result<ForkPlan, ForkRefusal>>> {
         Some(Box::pin(crate::daemon::spawn::claude_fork_plan(
-            store, conv, payload, source, before,
+            store, conv, db, payload, source, before,
         )))
     }
 
@@ -130,19 +130,23 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         Box::pin(claude_pty::source_transcript(state))
     }
 
-    fn replay_transcript<'a>(&self, path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
-        Box::pin(claude_pty::replay_transcript(path))
+    fn saves_chats(&self) -> bool {
+        true
     }
 
-    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
-        Box::pin(claude_pty::replay_transcript_shared(path))
+    fn chat_file(&self, child: bool) -> Option<Box<dyn FileReader>> {
+        Some(Box::new(ClaudeFile::new(child, ApiErrorMarking::Tailer)))
     }
 
-    fn subagent_conversation<'a>(
+    fn find_transcript<'a>(
         &self,
         state: &'a SessionState,
-        agent_id: &'a str,
-    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
-        Some(Box::pin(claude_pty::subagent_conversation(state, agent_id)))
+        everywhere: bool,
+    ) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(claude_pty::find_transcript(state, everywhere))
+    }
+
+    fn child_chat_files<'a>(&self, main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        Box::pin(claude_subagents::child_files(main))
     }
 }

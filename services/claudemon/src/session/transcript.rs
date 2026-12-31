@@ -237,19 +237,6 @@ pub struct Transcript {
     pub path: Option<String>,
     #[serde(default)]
     pub messages: Vec<TranscriptMessage>,
-    /// Set when this response is not "no transcript recorded yet" but rather
-    /// "this session's provider never writes a Claude-shaped JSONL transcript
-    /// at all" (codex/opencode/pi). Their history lives elsewhere and is
-    /// served by `get_conversation`/`sessions.conversation` instead, which
-    /// even replays the codex rollout on a restarted daemon. Without this
-    /// flag both cases render as an empty `messages: []`, and empty reads as
-    /// "this session has nothing to show" — which is wrong and unactionable
-    /// for a provider that was never going to have one.
-    #[serde(default)]
-    pub unsupported: bool,
-    /// Human-readable reason, set alongside `unsupported`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
 }
 
 /// Roles we display by default. Everything else (summary, meta entries)
@@ -267,25 +254,6 @@ pub fn read_for_cwd(cwd: &str) -> Result<Transcript> {
 /// transcript file when the caller knows the Claude session id.
 pub fn read_for_session(cwd: &str, session_id: &str) -> Result<Transcript> {
     read_for_cwd_and_session(cwd, Some(session_id))
-}
-
-/// Parse the transcript at an exact absolute path (the `transcript_path` from
-/// the hook). The authoritative read — no cwd guessing.
-///
-/// Confined by [`path_is_allowed`], like the cwd-driven lookups below.
-/// `transcript_path` arrives from the (unauthenticated) hook ingress and is
-/// stored verbatim on the session, so without this an attacker who can post one
-/// hook points it at any file on disk and reads it back through
-/// `GET /sessions/:id/transcript`. A path the predicate refuses is not read.
-pub fn read_at(path: &str) -> Result<Transcript> {
-    let path = PathBuf::from(path);
-    if !path_is_allowed(&path) {
-        anyhow::bail!(
-            "refusing to read transcript outside the claude projects root: {}",
-            path.display()
-        );
-    }
-    read_transcript_file(path)
 }
 
 fn read_for_cwd_and_session(cwd: &str, session_id: Option<&str>) -> Result<Transcript> {
@@ -735,25 +703,17 @@ mod tests {
     }
 
     #[test]
-    fn read_at_refuses_a_path_outside_the_projects_root() {
+    fn a_path_outside_the_projects_root_is_refused() {
         // `transcript_path` comes off the unauthenticated hook ingress, so a
-        // forged hook must not turn GET /sessions/:id/transcript into an
-        // arbitrary file read.
+        // forged hook must not turn a session's chat into an arbitrary file
+        // read.
         if projects_dir().is_none() {
-            return; // no home dir to confine to; read_at is unrestricted by design
+            return; // no home dir to confine to: unrestricted by design
         }
-        let err = read_at("/etc/passwd").unwrap_err();
-        assert!(
-            err.to_string().contains("refusing to read transcript"),
-            "got: {err}"
-        );
+        assert!(!path_is_allowed("/etc/passwd".as_ref()));
         // Traversal back out of the root is caught lexically too.
-        let escape = projects_dir()
-            .unwrap()
-            .join("../../.ssh/id_rsa")
-            .to_string_lossy()
-            .into_owned();
-        assert!(read_at(&escape).is_err());
+        let escape = projects_dir().unwrap().join("../../.ssh/id_rsa");
+        assert!(!path_is_allowed(&escape));
     }
 
     #[test]
@@ -765,14 +725,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let file = root.join("sess.jsonl");
         fs::write(&file, line(json!({ "type": "summary" })) + "\n").unwrap();
-        let path = file.to_string_lossy().into_owned();
 
-        assert!(read_at(&path).is_err(), "unknown root is refused");
+        assert!(!path_is_allowed(&file), "unknown root is refused");
         allow_spawn_env(&std::collections::HashMap::from([(
             "CLAUDE_CONFIG_DIR".to_string(),
             dir.to_string_lossy().into_owned(),
         )]));
-        assert!(read_at(&path).is_ok(), "registered root is readable");
+        assert!(path_is_allowed(&file), "registered root is readable");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -805,17 +764,14 @@ mod tests {
         )
         .unwrap();
 
-        let tx = read_at(&file.to_string_lossy()).expect("profile transcript reads");
+        assert!(path_is_allowed(&file));
+        let tx = read_transcript_file(file).expect("profile transcript reads");
         assert_eq!(tx.messages.len(), 1);
 
         // The shape rule is not a way back out: a real profile must not become a
         // springboard to anything above its projects dir.
-        let escape = dir
-            .join("projects")
-            .join("../../../../etc/passwd")
-            .to_string_lossy()
-            .into_owned();
-        assert!(read_at(&escape).is_err(), "traversal out of a profile root");
+        let escape = dir.join("projects").join("../../../../etc/passwd");
+        assert!(!path_is_allowed(&escape), "traversal out of a profile root");
         // And a claude-shaped dir does not expose the files beside `projects/`.
         assert!(
             !under_a_claude_config_dir(&dir.join("settings.json")),

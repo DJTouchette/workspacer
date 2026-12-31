@@ -1,0 +1,468 @@
+//! Bringing saved chats up to their providers' files, for sessions nobody runs:
+//! at once for one somebody opens, searches, forks or resumes
+//! ([`bring_up`]), and for all of History in the background after each start
+//! ([`spawn`]), newest first, one at a time.
+//!
+//! What a session's chat is read from is its adapter's to say
+//! ([`ProviderAdapter::chat_file`]); how, is in
+//! [`crate::session::conversation`]. Outside conversations are in no History,
+//! so none is read before Workspacer continues it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::{json, Value};
+
+use crate::daemon::spawn::ForkedChat;
+use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
+use crate::session::conversation::{child_chat, ConversationStore, History, Imported};
+use crate::session::state::{Provider, Transport};
+use crate::session::{SessionMode, SessionState, SessionStore};
+use crate::store::chats::ImportNote;
+use crate::store::history::HistoryRow;
+use crate::store::Db;
+
+/// How long after a start the background import waits: the first window and
+/// the agents to pick up go first.
+const START_AFTER: Duration = Duration::from_secs(10);
+/// How often it looks again for sessions that went on outside of Workspacer.
+const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
+/// The least it rests between two sessions, and between two pages of History.
+const REST: Duration = Duration::from_millis(5);
+const PAGE: usize = 200;
+
+/// A session's files, as far as they are still there.
+struct Files {
+    adapter: &'static dyn ProviderAdapter,
+    cwd: Option<String>,
+    provider: Provider,
+    main: Option<PathBuf>,
+    /// Something was said in it.
+    used: bool,
+}
+
+/// Bring the chat of `id` up to its provider's file, with those of its
+/// subagents, unless somebody runs it. Cheap when nothing is new. An error is
+/// for people, and says why what the file has is not all in the chat.
+pub(crate) async fn bring_up(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> Result<(), String> {
+    bring_up_as(conv, db, id, store.get(id)).await
+}
+
+/// [`bring_up`] for a session as `state` has it, which may be in no store yet.
+pub(crate) async fn bring_up_as(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    state: Option<SessionState>,
+) -> Result<(), String> {
+    if conv.is_driven(id) || conv.import_note(id) == Some(ImportNote::Deleted) {
+        return Ok(());
+    }
+    // Nothing to look up for the usual one: a file that did not grow.
+    if let Some(path) = state.as_ref().and_then(|state| {
+        let path = state.transcript_path.as_ref()?;
+        session_adapter(state).chat_file(false)?;
+        Some(PathBuf::from(path))
+    }) {
+        let (conv, key) = (conv.clone(), id.to_owned());
+        let current = tokio::task::spawn_blocking(move || {
+            let current = conv.has_saved(&key) && conv.is_up_to(&key, &path).unwrap_or(false);
+            if current {
+                conv.note_read(&key, &path);
+            }
+            current
+        });
+        if current.await.unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    let row = history_row(db, id).await;
+    // A look through every project folder is for the one chance to get it.
+    let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
+    let Some(files) = files_of(id, state, row, everywhere).await else {
+        return Ok(());
+    };
+    import(conv, db, id, files, false).await
+}
+
+async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
+    let (db, id) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || db.history_row(&id).ok().flatten())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// `None` for a session whose chat is not read from a file.
+async fn files_of(
+    id: &str,
+    state: Option<SessionState>,
+    row: Option<HistoryRow>,
+    everywhere: bool,
+) -> Option<Files> {
+    let used = state
+        .as_ref()
+        .is_some_and(|state| state.user_prompts > 0 || state.tool_calls > 0)
+        || row.as_ref().is_some_and(|row| {
+            let told = row.first_prompt.is_some() || row.title.is_some() || row.copy.is_some();
+            told || row.user_prompts > 0 || row.tool_calls > 0
+        });
+    let mut probe = match (state, &row) {
+        (Some(state), _) => state,
+        (None, Some(row)) => {
+            let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
+            let mut probe = SessionState::new(id.to_owned(), cwd);
+            probe.provider = Provider::from(row.provider());
+            probe.transport = Transport::from(row.transport());
+            probe.config_root = row.config_root.clone();
+            probe.mode = SessionMode::Stopped;
+            probe
+        }
+        (None, None) => return None,
+    };
+    let adapter = adapter_for(&probe.provider, &probe.transport);
+    adapter.chat_file(false)?;
+    let recorded = [
+        probe.transcript_path.take(),
+        row.as_ref().and_then(|row| row.transcript_path.clone()),
+        row.as_ref()
+            .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
+    ];
+    let mut main = None;
+    for path in recorded.into_iter().flatten().map(PathBuf::from) {
+        probe.transcript_path = Some(path.to_string_lossy().into_owned());
+        if adapter.source_transcript(&probe).await.is_some() && is_file(&path).await {
+            main = Some(path);
+            break;
+        }
+    }
+    if main.is_none() {
+        // Not recorded, or moved: with its folder, or to another account's.
+        probe.transcript_path = None;
+        main = adapter.find_transcript(&probe, everywhere).await;
+    }
+    if main.is_none() {
+        let copy = row.and_then(|row| Some(PathBuf::from(row.copy?.copy)));
+        main = match copy {
+            Some(copy) if is_file(&copy).await => Some(copy),
+            _ => None,
+        };
+    }
+    Some(Files {
+        adapter,
+        cwd: probe.cwd,
+        provider: probe.provider,
+        main,
+        used,
+    })
+}
+
+async fn is_file(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_file())
+}
+
+async fn import(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    files: Files,
+    slowly: bool,
+) -> Result<(), String> {
+    let Some(main) = files.main else {
+        if !conv.has_saved(id) && files.used {
+            note(conv, id, Some(ImportNote::Gone)).await;
+        }
+        return Ok(());
+    };
+    let children = files.adapter.child_chat_files(&main).await;
+    let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
+    let result = tokio::task::spawn_blocking(move || {
+        let history = History {
+            preambles: db.launch_preambles(&key),
+            decisions: db.decisions(&key),
+            cwd: files.cwd.clone(),
+            slowly,
+        };
+        let read = |chat: &str, path: &Path, child: bool, history: &History| {
+            let reader = || files.adapter.chat_file(child).expect("asked above");
+            owner.import_chat(chat, files.provider.as_str(), path, reader, history)
+        };
+        let done = read(&key, &main, false, &history)?;
+        owner.note_read(&key, &main);
+        let history = History {
+            cwd: files.cwd.clone(),
+            slowly,
+            ..History::default()
+        };
+        for (agent, path) in children {
+            // One that cannot be read holds up no other, nor its parent.
+            if let Err(err) = read(&child_chat(&key, &agent), &path, true, &history) {
+                tracing::warn!(session = %key, %agent, ?err, "a subagent's chat could not be saved");
+            }
+        }
+        anyhow::Ok(done)
+    });
+    let result = match result.await {
+        Ok(result) => result.map_err(|err| format!("{err:#}")),
+        Err(err) => Err(err.to_string()),
+    };
+    match result {
+        Ok(Imported::Not) => Ok(()),
+        Ok(Imported::Whole) => {
+            note(conv, id, None).await;
+            Ok(())
+        }
+        Err(why) => {
+            tracing::warn!(session = %id, %why, "a chat could not be read from its transcript");
+            note(conv, id, Some(ImportNote::Failed(why.clone()))).await;
+            Err(why)
+        }
+    }
+}
+
+async fn note(conv: &ConversationStore, id: &str, note: Option<ImportNote>) {
+    if conv.import_note(id) == note {
+        return;
+    }
+    let (conv, id) = (conv.clone(), id.to_owned());
+    let _ = tokio::task::spawn_blocking(move || conv.note_import(&id, note)).await;
+}
+
+/// Begin the chat of the fork `id` with what it continues (blocking).
+/// `resume_at`: the record of the source's file its own begins after.
+pub(crate) fn start_forked(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    history: &ForkedChat,
+    resume_at: Option<&str>,
+) -> Result<(), String> {
+    // A copy that was never written is made again, with its chat as it is.
+    if conv.has_saved(id) {
+        return Ok(());
+    }
+    let done = match history {
+        ForkedChat::Of { source, before } => {
+            conv.copy_chat(source, id, before.as_deref(), resume_at)
+        }
+        ForkedChat::File(path) => {
+            let adapter = adapter_for(&Provider::Claude, &Transport::Stream);
+            let reader = || adapter.chat_file(false).expect("Claude has one");
+            let history = History {
+                preambles: db.launch_preambles(id),
+                ..History::default()
+            };
+            conv.import_chat(id, "claude", path, reader, &history)
+                .map(|_| ())
+        }
+    };
+    done.map_err(|err| format!("{err:#}"))
+}
+
+/// Bring the chat of one subagent up to its file. Its parent may run.
+pub(crate) async fn bring_up_child(
+    conv: &ConversationStore,
+    state: &SessionState,
+    agent_id: &str,
+) -> Result<(), String> {
+    let adapter = session_adapter(state);
+    let Some(main) = adapter.source_transcript(state).await else {
+        return Ok(());
+    };
+    let children = adapter.child_chat_files(&main).await;
+    let Some((_, path)) = children.into_iter().find(|(id, _)| id == agent_id) else {
+        return Ok(());
+    };
+    let (conv, key) = (conv.clone(), child_chat(&state.session_id, agent_id));
+    let provider = state.provider.clone();
+    tokio::task::spawn_blocking(move || {
+        let reader = || adapter.chat_file(true).expect("it has child chats");
+        conv.import_chat(&key, provider.as_str(), &path, reader, &History::default())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map(|_| ())
+    .map_err(|err| format!("{err:#}"))
+}
+
+/// Import all of History now, and again from time to time.
+pub(crate) fn spawn(store: SessionStore, conv: ConversationStore, db: Db) {
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(START_AFTER, conv.import_asked()).await;
+        loop {
+            conv.set_importing_all(true);
+            pass(&store, &conv, &db).await;
+            conv.set_importing_all(false);
+            crate::memory::release_soon();
+            let _ = tokio::time::timeout(AGAIN_AFTER, conv.import_asked()).await;
+        }
+    });
+}
+
+async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
+    // Without a file to save them in, there is nothing to do.
+    if !conv.saves_chats() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let (mut before, mut looked_at) = (None, 0);
+    loop {
+        let (db_, at) = (db.clone(), before.take());
+        let page = tokio::task::spawn_blocking(move || db_.history_rows(at.as_deref(), PAGE));
+        let Ok(Ok((rows, next))) = page.await else {
+            tracing::warn!("History could not be read for the import of its chats");
+            return;
+        };
+        for row in rows {
+            let id = row.id.clone();
+            let state = store.get(&id);
+            if conv.is_driven(&id) {
+                // Its subagents' files are nobody else's to read.
+                if let Some(state) = state {
+                    bring_up_children(conv, db, &state).await;
+                }
+                continue;
+            }
+            let note = conv.import_note(&id);
+            if note == Some(ImportNote::Deleted) {
+                continue;
+            }
+            let everywhere = !conv.has_saved(&id) && note.is_none();
+            if let Some(files) = files_of(&id, state, Some(row), everywhere).await {
+                looked_at += 1;
+                let _ = import(conv, db, &id, files, true).await;
+            }
+            tokio::time::sleep(REST).await;
+        }
+        before = next;
+        if before.is_none() {
+            break;
+        }
+    }
+    tracing::info!(
+        looked_at,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "the chats of History are up to their transcripts"
+    );
+}
+
+async fn bring_up_children(conv: &ConversationStore, db: &Db, state: &SessionState) {
+    let adapter = session_adapter(state);
+    if adapter.chat_file(true).is_none() {
+        return;
+    }
+    let Some(main) = adapter.source_transcript(state).await else {
+        return;
+    };
+    // The parent itself is told apart as running by the import.
+    let files = Files {
+        adapter,
+        cwd: state.cwd.clone(),
+        provider: state.provider.clone(),
+        main: Some(main),
+        used: true,
+    };
+    let _ = import(conv, db, &state.session_id, files, true).await;
+}
+
+/// How the import stands, over the sessions of History that have a file.
+pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &Db) -> Value {
+    let (store, conv, db) = (store.clone(), conv.clone(), db.clone());
+    let counted = tokio::task::spawn_blocking(move || {
+        let (mut saved, mut gone, mut waiting) = (0, 0, 0);
+        let mut failed = Vec::new();
+        let mut before = None;
+        loop {
+            let (rows, next) = db.history_rows(before.as_deref(), PAGE)?;
+            for row in rows {
+                let adapter = adapter_for(
+                    &Provider::from(row.provider()),
+                    &Transport::from(row.transport()),
+                );
+                if adapter.chat_file(false).is_none() {
+                    continue;
+                }
+                match conv.import_note(&row.id) {
+                    Some(ImportNote::Failed(why)) => failed.push(json!({
+                        "session_id": row.id,
+                        "title": row.title.or(row.first_prompt).unwrap_or(row.name),
+                        "why": why,
+                    })),
+                    _ if conv.has_saved(&row.id) => saved += 1,
+                    Some(ImportNote::Gone) => gone += 1,
+                    Some(ImportNote::Deleted) => {}
+                    // One nothing was said in has no chat to wait for.
+                    None if row.user_prompts > 0
+                        || row.tool_calls > 0
+                        || row.first_prompt.is_some() =>
+                    {
+                        waiting += u64::from(
+                            store
+                                .get(&row.id)
+                                .is_none_or(|state| state.mode == SessionMode::Stopped),
+                        );
+                    }
+                    None => {}
+                }
+            }
+            before = next;
+            if before.is_none() {
+                break;
+            }
+        }
+        anyhow::Ok(json!({
+            "running": conv.importing_all(),
+            "saved": saved,
+            "gone": gone,
+            "waiting": waiting,
+            "failed": failed,
+            "problem": conv.chats_problem(),
+        }))
+    });
+    match counted.await {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => json!({ "problem": format!("{err:#}") }),
+        Err(err) => json!({ "problem": err.to_string() }),
+    }
+}
+
+/// `GET /chats/import`: how far the chats of earlier sessions are saved:
+/// `{running, saved, gone, waiting, failed: [{session_id, title, why}],
+/// problem}`. `gone` have no transcript left, nor a copy of ours.
+pub(super) async fn get_status(
+    State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
+    State(db): State<Db>,
+) -> Response {
+    Json(status(&store, &conv, &db).await).into_response()
+}
+
+/// `POST /chats/import`: look through History again now, also for what failed
+/// or was gone. Answers like the GET.
+pub(super) async fn post_start(
+    State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
+    State(db): State<Db>,
+) -> Response {
+    if !conv.saves_chats() {
+        let why = conv.chats_problem().unwrap_or_default();
+        return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
+    }
+    let owner = conv.clone();
+    let _ = tokio::task::spawn_blocking(move || owner.clear_import_notes()).await;
+    conv.ask_for_import();
+    Json(status(&store, &conv, &db).await).into_response()
+}

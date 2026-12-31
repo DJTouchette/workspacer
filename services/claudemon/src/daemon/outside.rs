@@ -20,8 +20,9 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::spawn::{ForkPlan, SpawnManagedPayload};
+use super::spawn::{ForkPlan, ForkedChat, SpawnManagedPayload};
 use crate::providers::codex_rollout;
+use crate::session::conversation::claude_says_anything;
 use crate::session::state::{TurnEnd, TurnOutcome};
 use crate::session::{Provider, SessionState, SessionStore};
 use crate::store::Db;
@@ -228,8 +229,20 @@ pub(super) async fn fork_plan(
         ));
     }
     let seed = match provider {
+        // Its chat is started from the file, once nothing refuses the start.
         Provider::Claude => {
-            crate::session::conversation::replay_transcript(&outside.transcript).await
+            let file = path.to_path_buf();
+            let says = tokio::task::spawn_blocking(move || claude_says_anything(&file)).await;
+            match says.unwrap_or_else(|err| Err(std::io::Error::other(err))) {
+                Ok(true) => {
+                    return Ok(ForkPlan {
+                        history: Some(ForkedChat::File(path.to_path_buf())),
+                        ..ForkPlan::default()
+                    })
+                }
+                Ok(false) => Ok(Vec::new()),
+                Err(err) => Err(err),
+            }
         }
         Provider::Codex => {
             let path = path.to_path_buf();
@@ -335,7 +348,10 @@ mod tests {
             transcript: path.clone(),
         };
         let plan = fork_plan(&Provider::Claude, &id, &source).await.unwrap();
-        assert_eq!(plan.seed.len(), 2);
+        let Some(ForkedChat::File(history)) = plan.history else {
+            panic!("its chat is read from the file");
+        };
+        assert_eq!(history, Path::new(&path));
         assert_eq!(plan.thread, None);
         // Another conversation's file, one that has gone, one with nothing in it.
         assert_eq!(

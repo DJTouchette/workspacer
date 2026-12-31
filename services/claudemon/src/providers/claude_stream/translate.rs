@@ -17,6 +17,16 @@ use crate::session::transcript::{blocks, flatten_tool_result, Block};
 
 // ── Pure translation ─────────────────────────────────────────────────────────
 
+/// The message whose blocks came whole last, and how many: its text and
+/// thinking in characters that are no white space.
+#[derive(Debug, Default)]
+pub(super) struct BlocksDone {
+    pub(super) message: String,
+    pub(super) blocks: usize,
+    pub(super) text: usize,
+    pub(super) thinking: usize,
+}
+
 /// Running token totals across the session. The CLI's `result` events carry
 /// *per-turn* token counts (verified: turn 1 `input_tokens: 18`, turn 2 `0`,
 /// turn 3 `10`), so the driver accumulates them here to feed the status line's
@@ -62,9 +72,7 @@ pub struct StreamTotals {
     pub(super) message_id: Option<String>,
     /// The message the assistant text last sent on was of.
     pub(super) text_message: Option<String>,
-    /// The latest API message whose thinking streamed as deltas: its whole
-    /// thinking block in the `assistant` frame must not be shown again.
-    pub(super) thinking_streamed: Option<String>,
+    pub(super) blocks_done: BlocksDone,
     /// Code Mode (`REPL`) calls made by the main thread, and the calls their
     /// scripts made that already became tool cards. See [`script_call`].
     pub(super) scripts: ScriptCalls,
@@ -582,7 +590,6 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                                     .or_else(|| totals.message_id.clone())
                                     .unwrap_or_default();
                                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
-                                totals.thinking_streamed = Some(message.clone());
                                 out.push(AgentUpdate::Reasoning {
                                     item_id: format!("{message}:{index}"),
                                     text: text.to_string(),
@@ -597,8 +604,8 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
             }
         }
         // One completed content block per event (verified NOT cumulative).
-        // Text blocks are skipped — their content already streamed in via
-        // text_deltas above. Tool uses land here, whole; TodoWrite becomes the
+        // Text and thinking blocks are skipped: what of them did not stream in
+        // via the deltas above, the driver adds (`complete_message`). Tool uses land here, whole; TodoWrite becomes the
         // session plan. The riding `usage` is the latest API call's request —
         // i.e. what's occupying the context window right now.
         "assistant" => {
@@ -613,21 +620,6 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
             let message_id = msg.get("id").and_then(Value::as_str).unwrap_or_default();
             let calls_from = out.len();
             for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
-                // A thinking block whose text did NOT already stream (no
-                // partial messages for it): the whole block lands here.
-                // Redacted / omitted blocks carry only a signature.
-                if let Block::Thinking { text } = b {
-                    if !text.trim().is_empty()
-                        && totals.thinking_streamed.as_deref() != Some(message_id)
-                    {
-                        out.push(AgentUpdate::Reasoning {
-                            item_id: message_id.to_string(),
-                            text: text.to_string(),
-                            complete: false,
-                        });
-                    }
-                    continue;
-                }
                 if let Block::ToolUse { name, input, id } = b {
                     if name == "TodoWrite" {
                         if let Some(plan) = crate::providers::plan_from_value(input) {
@@ -1268,33 +1260,6 @@ mod tests {
             ]}})
         )
         .is_empty());
-    }
-
-    /// A thinking block that did not stream (no partial messages for it)
-    /// lands whole from the assistant frame; one that streamed is not
-    /// repeated.
-    #[test]
-    fn assistant_thinking_block_lands_once() {
-        let frame = json!({ "type": "assistant", "message": { "id": "msg_9", "content": [
-            { "type": "thinking", "thinking": "plan it", "signature": "s" }
-        ]}});
-        assert_eq!(
-            t(frame.clone()),
-            vec![AgentUpdate::Reasoning {
-                item_id: "msg_9".into(),
-                text: "plan it".into(),
-                complete: false,
-            }]
-        );
-        let mut totals = StreamTotals::default();
-        translate(
-            &json!({ "type": "stream_event", "api_message_id": "msg_9", "event": {
-                "type": "content_block_delta", "index": 0,
-                "delta": { "type": "thinking_delta", "thinking": "plan it" }
-            }}),
-            &mut totals,
-        );
-        assert!(translate(&frame, &mut totals).is_empty());
     }
 
     #[test]

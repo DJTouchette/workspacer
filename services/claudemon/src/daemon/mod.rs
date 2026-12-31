@@ -1,4 +1,5 @@
 pub mod api;
+mod chat_import;
 mod codex_extras_api;
 pub mod embedded;
 pub mod heartbeat;
@@ -297,6 +298,9 @@ async fn run_controlled(
     // deltas to clients so they never re-read the JSONL themselves.
     conversation::spawn_tailer(store.clone(), conv.clone());
 
+    // Chats of sessions from before they were saved, or that went on outside.
+    chat_import::spawn(store.clone(), conv.clone(), db.clone());
+
     // Account-usage poller: fills the 5h/7d/monthly gauges for stream-transport
     // Claude sessions, whose wire events carry reset times but (in practice) no
     // utilization %. Costs zero tokens. See session::account_usage.
@@ -482,12 +486,13 @@ const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 const REATTACH_HOOKS: usize = 2000;
 
 /// Open the log of a session whose agent an earlier engine left running,
-/// before its driver replays anything into it.
+/// before its driver replays anything into it. `dir`: its shim's.
 async fn open_picked_up(
     store: &SessionStore,
     conv: &ConversationStore,
-    session_id: &str,
-    provider: &str,
+    db: &Db,
+    (session_id, provider): (&str, &str),
+    dir: &std::path::Path,
 ) {
     let id = crate::session::state::Provider::from(provider);
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
@@ -496,10 +501,21 @@ async fn open_picked_up(
     if !adapter.saves_chats() {
         return;
     }
-    let (owner, owned) = (conv.clone(), session_id.to_owned());
-    let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
-        .await
-        .unwrap_or_default();
+    let load = || async {
+        let (owner, owned) = (conv.clone(), session_id.to_owned());
+        let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned));
+        chat.await.unwrap_or_default()
+    };
+    let mut chat = load().await;
+    let life = dir.file_name().unwrap_or_default().to_string_lossy();
+    if adapter.chat_file(false).is_some() && !chat.as_ref().is_some_and(|c| c.heard(&life)) {
+        // An engine that did not save this chat started or drove the agent:
+        // what was said before it did is only in the file.
+        if let Err(why) = chat_import::bring_up(store, conv, db, session_id).await {
+            tracing::warn!(session = %session_id, %why, "an agent goes on without all of its history");
+        }
+        chat = load().await;
+    }
     let cwd = store.get(session_id).and_then(|state| state.cwd);
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);
 }
@@ -582,7 +598,7 @@ async fn reattach_shims(
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, &session_id, &provider).await;
+        open_picked_up(store, conv, db, (&session_id, &provider), &dir).await;
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -600,7 +616,7 @@ async fn reattach_shims(
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, &session_id, &provider).await;
+        open_picked_up(store, conv, db, (&session_id, &provider), &shim.dir).await;
         let companion = companions.remove(&session_id);
         let replay = store.replaying(&session_id);
         store.note_found_running(&session_id);

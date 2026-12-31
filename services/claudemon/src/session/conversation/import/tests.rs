@@ -1,0 +1,605 @@
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use super::super::saving::tests::{engine, file, open, tool};
+use super::super::tests::Scratch;
+use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, ReplayedLog, Step, Subject};
+use super::*;
+
+/// A transcript as the CLI (2.1.358) writes it, row by row.
+pub(in crate::session::conversation) struct Transcript {
+    _dir: Scratch,
+    pub(in crate::session::conversation) path: PathBuf,
+    /// What the next row follows.
+    pub(in crate::session::conversation) tip: Option<String>,
+    rows: usize,
+}
+
+impl Transcript {
+    pub(in crate::session::conversation) fn new() -> Self {
+        let dir = Scratch::new();
+        let project = dir.0.join(".claude/projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("one.jsonl");
+        std::fs::write(&path, "").unwrap();
+        Self {
+            _dir: dir,
+            path,
+            tip: None,
+            rows: 0,
+        }
+    }
+
+    /// Another file of the same folder, which begins with this one's rows.
+    pub(in crate::session::conversation) fn copied(&self, name: &str) -> Self {
+        let path = self.path.with_file_name(name);
+        std::fs::copy(&self.path, &path).unwrap();
+        Self {
+            _dir: Scratch::new(),
+            path,
+            tip: self.tip.clone(),
+            rows: self.rows,
+        }
+    }
+
+    fn time(&self) -> String {
+        let (minutes, seconds) = (self.rows / 60, self.rows % 60);
+        format!(
+            "2026-01-{:02}T{:02}:{:02}:{seconds:02}.000Z",
+            1 + minutes / 1440,
+            minutes / 60 % 24,
+            minutes % 60
+        )
+    }
+
+    fn row(&mut self, uuid: &str, mut row: Value) {
+        row["uuid"] = json!(uuid);
+        row["parentUuid"] = json!(self.tip);
+        row["isSidechain"] = json!(false);
+        row["timestamp"] = json!(self.time());
+        self.write(&format!("{row}\n"));
+        self.tip = Some(uuid.to_owned());
+        self.rows += 1;
+    }
+
+    fn write(&self, text: &str) {
+        use std::io::Write;
+        let file = std::fs::File::options().append(true).open(&self.path);
+        file.unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    pub(in crate::session::conversation) fn says(&mut self, uuid: &str, text: &str) {
+        self.row(
+            uuid,
+            json!({"type": "user", "message": {"role": "user", "content": text}}),
+        );
+    }
+
+    pub(in crate::session::conversation) fn replies(&mut self, uuid: &str, text: &str) {
+        self.block(uuid, json!({"type": "text", "text": text}));
+        self.row(
+            &format!("d-{uuid}"),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 9}),
+        );
+    }
+
+    fn block(&mut self, uuid: &str, block: Value) {
+        self.row(
+            uuid,
+            json!({"type": "assistant", "message":
+                {"id": format!("msg_{uuid}"), "role": "assistant", "content": [block]}}),
+        );
+    }
+
+    fn calls(&mut self, id: &str) {
+        let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
+        self.block(&format!("c-{id}"), block);
+    }
+
+    fn answers(&mut self, id: &str) {
+        self.row(
+            &format!("r-{id}"),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"tool_use_id": id, "type": "tool_result", "content": format!("out of {id}")}]}}),
+        );
+    }
+
+    fn compacts(&mut self) {
+        self.tip = None;
+        self.row(
+            "boundary",
+            json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+                "compactMetadata": {"trigger": "manual", "preTokens": 9000}}),
+        );
+        self.row(
+            "summary",
+            json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": {"role": "user", "content": "This session is being continued from"}}),
+        );
+    }
+
+    /// Two turns, one with a tool.
+    fn conversation() -> Self {
+        let mut it = Self::new();
+        it.says("u1", "one");
+        it.replies("a1", "first");
+        it.says("u2", "two");
+        it.calls("t1");
+        it.answers("t1");
+        it.replies("a2", "second");
+        it
+    }
+
+    pub(in crate::session::conversation) fn import(
+        &self,
+        conv: &ConversationStore,
+        key: &str,
+    ) -> Imported {
+        self.import_with(conv, key, &History::default()).unwrap()
+    }
+
+    fn import_with(
+        &self,
+        conv: &ConversationStore,
+        key: &str,
+        history: &History,
+    ) -> Result<Imported> {
+        let child = key.contains('\0');
+        let reader =
+            || Box::new(ClaudeFile::new(child, ApiErrorMarking::Tailer)) as Box<dyn FileReader>;
+        conv.import_chat(key, "claude", &self.path, reader, history)
+    }
+}
+
+pub(in crate::session::conversation) fn said(conv: &ConversationStore, key: &str) -> Vec<String> {
+    let Some(chat) = conv.whole_chat(key).unwrap() else {
+        return Vec::new();
+    };
+    chat.items
+        .iter()
+        .map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => format!("> {text}"),
+            ConversationItem::AssistantText { text, .. } => text.clone(),
+            ConversationItem::ToolUse { id, .. } => format!("call {id}"),
+            ConversationItem::ToolResult { content, .. } => content.clone(),
+            ConversationItem::Compaction { .. } => "compacted".into(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+const CONVERSATION: [&str; 6] = ["> one", "first", "> two", "call t1", "out of t1", "second"];
+
+fn chat() -> ConversationStore {
+    engine(&file())
+}
+
+#[test]
+fn a_chat_from_before_chats_were_saved_is_read_from_its_transcript_whole_and_in_order() {
+    let mut transcript = Transcript::new();
+    // More than a live log holds.
+    let count = crate::session::conversation::MAX_CONVERSATION_ITEMS;
+    for n in 0..count {
+        transcript.says(&format!("u{n}"), &format!("ask {n}"));
+        transcript.replies(&format!("a{n}"), &format!("answer {n}"));
+    }
+    let path = file();
+    let conv = engine(&path);
+    assert_eq!(transcript.import(&conv, "s"), Imported::Whole);
+    assert!(!conv.has_conversation("s"), "nothing of it stays in memory");
+    // As the next engine finds it.
+    drop(conv);
+    let conv = engine(&path);
+    let all = said(&conv, "s");
+    assert_eq!(all.len(), 2 * count);
+    for (n, turn) in all.chunks(2).enumerate() {
+        assert_eq!(turn, [format!("> ask {n}"), format!("answer {n}")]);
+    }
+    let last = conv.whole_chat("s").unwrap().unwrap().items.pop().unwrap();
+    let said_at = serde_json::to_value(&last).unwrap()["timestamp"].clone();
+    assert!(said_at
+        .as_str()
+        .is_some_and(|at| at.starts_with("2026-01-")));
+}
+
+#[test]
+fn what_was_said_outside_is_added_once() {
+    let conv = chat();
+    let mut transcript = Transcript::conversation();
+    for _ in 0..3 {
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), CONVERSATION);
+    }
+    transcript.says("u3", "three, outside");
+    transcript.replies("a3", "third");
+    for _ in 0..3 {
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s")[..6], CONVERSATION);
+        assert_eq!(said(&conv, "s")[6..], ["> three, outside", "third"]);
+    }
+}
+
+#[test]
+fn an_import_stopped_anywhere_goes_on_from_there() {
+    let mut transcript = Transcript::conversation();
+    transcript.says("u3", "three");
+    transcript.calls("t2");
+    transcript.answers("t2");
+    transcript.compacts();
+    transcript.says("u4", "four");
+    transcript.replies("a4", "fourth");
+    let whole = chat();
+    transcript.import(&whole, "s");
+    let whole = said(&whole, "s");
+    let bytes = std::fs::read(&transcript.path).unwrap();
+    for cut in (0..bytes.len()).step_by(97) {
+        let conv = chat();
+        std::fs::write(&transcript.path, &bytes[..cut]).unwrap();
+        transcript.import(&conv, "s");
+        std::fs::write(&transcript.path, &bytes).unwrap();
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), whole, "cut at {cut}");
+    }
+}
+
+/// What a stream session hears of the conversation of [`Transcript::conversation`].
+fn hears_conversation(conv: &ConversationStore) {
+    let life = conv.from_source("s", "life");
+    let frame = |uuid: &str, items: Vec<ConversationItem>| {
+        life.begin(Step::Said);
+        life.heard(uuid);
+        life.push("s", items);
+        life.end();
+    };
+    let said = |uuid: &str, text: &str| ConversationItem::UserMessage {
+        text: text.into(),
+        uuid: Some(uuid.into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    };
+    let replied = |uuid: &str, text: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        message_id: Some(format!("msg_{uuid}")),
+        timestamp: None,
+    };
+    frame("u1", vec![said("u1", "one")]);
+    frame("a1", vec![replied("a1", "first")]);
+    frame("u2", vec![said("u2", "two")]);
+    frame("c-t1", vec![tool("t1")]);
+    let out = ConversationItem::ToolResult {
+        tool_use_id: "t1".into(),
+        content: "out of t1".into(),
+        is_error: false,
+        timestamp: None,
+    };
+    frame("r-t1", vec![out]);
+    frame("a2", vec![replied("a2", "second")]);
+}
+
+#[test]
+fn a_chat_heard_live_is_not_read_again() {
+    let conv = chat();
+    open(&conv, "s");
+    hears_conversation(&conv);
+    let mut transcript = Transcript::conversation();
+    assert_eq!(
+        transcript.import(&conv, "s"),
+        Imported::Not,
+        "whoever drives it adds to it"
+    );
+    conv.end_saved("s");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), CONVERSATION);
+    // And goes on outside, in the same file or in a copy of it.
+    transcript.says("u3", "three");
+    let mut other = transcript.copied("other.jsonl");
+    transcript.import(&conv, "s");
+    other.replies("a3", "third");
+    other.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[6..], ["> three", "third"]);
+}
+
+#[test]
+fn a_reply_cut_short_by_the_engine_is_completed_from_the_transcript() {
+    let conv = chat();
+    open(&conv, "s");
+    let life = conv.from_source("s", "life");
+    life.begin(Step::Said);
+    life.push(
+        "s",
+        vec![ConversationItem::AssistantText {
+            text: "fir".into(),
+            message_id: Some("msg_a1".into()),
+            timestamp: None,
+        }],
+    );
+    life.end();
+    conv.end_saved("s");
+    let mut transcript = Transcript::new();
+    transcript.replies("a1", "first, and the rest");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), ["first, and the rest"]);
+}
+
+#[test]
+fn what_a_rewind_outside_took_back_goes_from_the_chat() {
+    let conv = chat();
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "one");
+    transcript.replies("a1", "first");
+    let there = transcript.tip.clone();
+    transcript.says("u2", "two");
+    transcript.replies("a2", "second");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), ["> one", "first", "> two", "second"]);
+    transcript.tip = there;
+    transcript.says("u3", "two, better");
+    transcript.replies("a3", "second, better");
+    let rewound = ["> one", "first", "> two, better", "second, better"];
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), rewound);
+    // One that finds it all done.
+    let conv = chat();
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), rewound);
+}
+
+#[test]
+fn a_compaction_leaves_what_came_before_it() {
+    let conv = chat();
+    let mut transcript = Transcript::conversation();
+    transcript.compacts();
+    transcript.says("u3", "three");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[..6], CONVERSATION);
+    assert_eq!(said(&conv, "s")[6..], ["compacted", "> three"]);
+}
+
+#[test]
+fn a_fork_has_the_part_of_its_parent_once_under_its_own_id() {
+    let path = file();
+    let conv = engine(&path);
+    let parent = Transcript::conversation();
+    parent.import(&conv, "s");
+    // From before the second message, and from the end.
+    conv.copy_chat("s", "early", Some("u2"), Some("a1"))
+        .unwrap();
+    conv.copy_chat("s", "late", None, None).unwrap();
+    assert_eq!(said(&conv, "early"), CONVERSATION[..2]);
+    assert_eq!(said(&conv, "late"), CONVERSATION);
+    // Their files begin with copies of the parent's rows.
+    let mut late = parent.copied("late.jsonl");
+    late.says("u9", "from here");
+    late.import(&conv, "late");
+    assert_eq!(said(&conv, "late")[..6], CONVERSATION);
+    assert_eq!(said(&conv, "late")[6..], ["> from here"]);
+    let mut early = Transcript::new();
+    early.says("u1", "one");
+    early.replies("a1", "first");
+    early.says("u8", "another way");
+    early.import(&conv, "early");
+    assert_eq!(said(&conv, "early"), ["> one", "first", "> another way"]);
+    // The parent can go.
+    conv.delete_chat("s").finish().unwrap();
+    assert_eq!(said(&conv, "late").len(), 7);
+    assert!(!conv.has_saved("s"));
+}
+
+#[test]
+fn a_fork_of_a_running_session_has_all_that_was_said() {
+    let conv = chat();
+    open(&conv, "s");
+    hears_conversation(&conv);
+    conv.copy_chat("s", "fork", None, None).unwrap();
+    assert_eq!(said(&conv, "fork"), CONVERSATION);
+    let mut transcript = Transcript::conversation();
+    transcript.says("u3", "on its own");
+    transcript.import(&conv, "fork");
+    assert_eq!(said(&conv, "fork")[6..], ["> on its own"]);
+}
+
+#[test]
+fn a_transcript_cut_replaced_or_gone_takes_nothing_from_the_chat() {
+    let conv = chat();
+    let transcript = Transcript::conversation();
+    let bytes = std::fs::read(&transcript.path).unwrap();
+    transcript.import(&conv, "s");
+    // Cut in the middle of a row.
+    std::fs::write(&transcript.path, &bytes[..bytes.len() / 2]).unwrap();
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), CONVERSATION);
+    // Written anew, with the last turn alone and one more.
+    let mut anew = Transcript::new();
+    std::fs::rename(&anew.path, &transcript.path).unwrap();
+    anew.path = transcript.path.clone();
+    anew.says("u2", "two");
+    anew.calls("t1");
+    anew.answers("t1");
+    anew.replies("a2", "second");
+    anew.says("u3", "three");
+    anew.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[..6], CONVERSATION);
+    assert_eq!(said(&conv, "s")[6..], ["> three"]);
+    std::fs::remove_file(&transcript.path).unwrap();
+    let gone = anew.import_with(&conv, "s", &History::default());
+    assert!(gone.is_err());
+    assert_eq!(said(&conv, "s").len(), 7);
+}
+
+#[test]
+fn a_transcript_that_was_moved_is_the_same_one() {
+    let conv = chat();
+    let transcript = Transcript::conversation();
+    transcript.import(&conv, "s");
+    let moved = transcript.copied("moved.jsonl");
+    assert!(conv.is_up_to("s", &moved.path).unwrap());
+}
+
+#[test]
+fn a_new_transcript_of_a_cleared_session_is_added_to_the_chat() {
+    let conv = chat();
+    Transcript::conversation().import(&conv, "s");
+    let mut cleared = Transcript::new();
+    cleared.says("v1", "a new start");
+    cleared.replies("b1", "yes");
+    cleared.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[..6], CONVERSATION);
+    assert_eq!(said(&conv, "s")[6..], ["> a new start", "yes"]);
+}
+
+#[test]
+fn a_message_sent_into_a_turn_is_there_once_whatever_the_cli_named_it() {
+    let conv = chat();
+    open(&conv, "s");
+    hears_conversation(&conv);
+    let sent = ConversationItem::UserMessage {
+        text: "and be quick".into(),
+        uuid: None,
+        receipt_uuid: Some("ours".into()),
+        message_id: None,
+        timestamp: None,
+    };
+    conv.push("s", vec![sent]);
+    conv.end_saved("s");
+    let mut transcript = Transcript::conversation();
+    transcript.says("theirs", "and be quick");
+    transcript.replies("a3", "quick");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[6..], ["> and be quick", "quick"]);
+}
+
+#[test]
+fn a_subagents_chat_is_read_beside_its_parents_and_deleted_with_it() {
+    let conv = chat();
+    let transcript = Transcript::conversation();
+    transcript.import(&conv, "s");
+    let mut child = Transcript::new();
+    child.says("k1", "look at this");
+    child.replies("k2", "looked");
+    let text = std::fs::read_to_string(&child.path).unwrap();
+    let marked = text.replace("\"isSidechain\":false", "\"isSidechain\":true");
+    std::fs::write(&child.path, marked).unwrap();
+    let key = child_chat("s", "agent-7");
+    child.import(&conv, &key);
+    child.import(&conv, &key);
+    assert_eq!(said(&conv, &key), ["> look at this", "looked"]);
+    assert_eq!(said(&conv, "s"), CONVERSATION);
+    conv.delete_chat("s").finish().unwrap();
+    assert!(said(&conv, &key).is_empty() && said(&conv, "s").is_empty());
+    assert!(
+        child.import_with(&conv, &key, &History::default()).is_err(),
+        "one that was deleted does not come back"
+    );
+}
+
+#[test]
+fn many_who_want_the_same_chat_get_it_once() {
+    let conv = chat();
+    let transcript = Transcript::conversation();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                transcript.import(&conv, "s");
+                assert_eq!(said(&conv, "s"), CONVERSATION);
+            });
+        }
+    });
+    assert!(conv.imports.is_empty());
+}
+
+#[test]
+fn a_launch_preamble_is_taken_off_what_is_read() {
+    let conv = chat();
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "Role note.\n\nsay hi");
+    let history = History {
+        preambles: Preambles {
+            exact: vec!["Role note.".into()],
+            origins: vec![],
+        },
+        ..History::default()
+    };
+    transcript.import_with(&conv, "s", &history).unwrap();
+    assert_eq!(said(&conv, "s"), ["> say hi"]);
+}
+
+/// A long transcript is read in parts, and what was decided in it stands where
+/// it would were every item at hand.
+#[test]
+fn an_import_in_parts_places_decisions_as_if_it_held_every_item() {
+    let time = |n: usize| format!("2026-10-07T{:02}:{:02}:30Z", n / 60, n % 60);
+    let filler = "y".repeat(60 * 1024);
+    let rows: Vec<Value> = (0..200)
+        .map(|n| {
+            json!({"type":"assistant","timestamp":time(n),"message":{"role":"assistant","content":[
+                {"type":"text","text":format!("{n} {filler}")},
+                {"type":"tool_use","id":format!("t{n}"),"name":"Bash","input":{}}]}})
+        })
+        .collect();
+    let transcript = Transcript::new();
+    rows.iter()
+        .for_each(|row| transcript.write(&format!("{row}\n")));
+    let len = std::fs::metadata(&transcript.path).unwrap().len();
+    assert!(len > 2 * PART_BYTES, "more than one part");
+    let decision = |id: String, call: Option<usize>, at: usize| Decision {
+        subject: Subject::Approval,
+        outcome: Outcome::Allowed,
+        request_id: Some(id),
+        tool_use_id: call.map(|n| format!("t{n}")),
+        tool: None,
+        summary: None,
+        rule: None,
+        note: None,
+        questions: vec![],
+        // Between this turn and the next.
+        timestamp: Some(time(at).replace(":30Z", ":45Z")),
+    };
+    let mut known: Vec<Decision> = (0..200)
+        .map(|n| decision(format!("r{n}"), (n % 3 > 0).then_some(n), n))
+        .collect();
+    known.push(decision("no such call".into(), Some(999), 7));
+    let items = super::super::tests::chat_in(&transcript.path.to_string_lossy());
+    let want = ReplayedLog::new(Arc::new(items), Preambles::default()).with_decisions(&known);
+    let conv = chat();
+    let history = History {
+        decisions: known,
+        ..History::default()
+    };
+    transcript.import_with(&conv, "s", &history).unwrap();
+    let names = |items: &[ConversationItem]| -> Vec<String> {
+        let name = |item: &ConversationItem| match item {
+            ConversationItem::AssistantText { text, .. } => text[..4].to_owned(),
+            ConversationItem::ToolUse { id, .. } => id.clone(),
+            ConversationItem::Decision(decision) => decision.request_id.clone().unwrap(),
+            other => format!("{other:?}"),
+        };
+        items.iter().map(name).collect()
+    };
+    // One after the end is known only when nothing follows it.
+    let want = names(&want.snapshot("s").1);
+    assert_eq!(names(&conv.whole_chat("s").unwrap().unwrap().items), want);
+}
+
+/// A queued message that also has a row of its own, many parts later.
+#[test]
+fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
+    let filler = "y".repeat(100 * 1024);
+    let mut transcript = Transcript::new();
+    let queued = json!({"type": "attachment", "attachment": {"type": "queued_command",
+        "prompt": "also fix the docs", "source_uuid": "22222222-2222-4222-8222-222222222222"}});
+    transcript.says("u1", "run the tests");
+    transcript.row("q1", queued);
+    for n in 0..70 {
+        transcript.replies(&format!("a{n}"), &format!("{n} {filler}"));
+    }
+    transcript.says("22222222-2222-4222-8222-222222222222", "also fix the docs");
+    let conv = chat();
+    transcript.import(&conv, "s");
+    let users: Vec<_> = said(&conv, "s")
+        .into_iter()
+        .filter(|s| s.starts_with('>'))
+        .collect();
+    assert_eq!(users, ["> run the tests", "> also fix the docs"]);
+}

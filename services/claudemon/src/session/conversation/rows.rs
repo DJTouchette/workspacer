@@ -165,6 +165,11 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
     {
         return out;
     }
+    // What a compaction left the model: the CLI does not show it either, only
+    // the `compact_boundary` before it.
+    if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+        return out;
+    }
     let row_type = value.get("type").and_then(Value::as_str).unwrap_or("");
     let ts = value
         .get("timestamp")

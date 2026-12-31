@@ -1021,7 +1021,7 @@ pub async fn handle_managed(
         if payload.resume.as_deref() == Some(session_id.as_str()) {
             return (StatusCode::BAD_REQUEST, "a fork needs its own session id").into_response();
         }
-        match resolve_fork(&store, &conv, &payload).await {
+        match resolve_fork(&store, &conv, &db, &payload).await {
             Ok(plan) => payload.fork_plan = Some(plan),
             Err((status, problem)) => return (status, problem).into_response(),
         }
@@ -1095,9 +1095,45 @@ pub async fn handle_managed(
             && crate::providers::adapter::managed_adapter(&payload.provider)
                 .is_some_and(|adapter| adapter.stamps_message_uuids())
     });
+    // Its chat was begun here: it goes again if the start is refused.
+    let mut forked = false;
     if crate::providers::adapter::managed_adapter(&payload.provider)
         .is_some_and(|adapter| adapter.saves_chats())
     {
+        let plan = payload.fork_plan.as_ref();
+        if let Some(history) = plan.and_then(|plan| plan.history.clone()) {
+            forked = !conv.has_saved(&session_id);
+            let resume_at = plan.and_then(|plan| plan.resume_at.clone());
+            let (conv, db, id) = (conv.clone(), db.clone(), session_id.clone());
+            let started = tokio::task::spawn_blocking(move || {
+                super::chat_import::start_forked(&conv, &db, &id, &history, resume_at.as_deref())
+            });
+            let started = started.await.unwrap_or_else(|err| Err(err.to_string()));
+            if let Err(why) = started {
+                tracing::warn!(%session_id, %why, "a fork starts without its history");
+            }
+        } else if payload.resume.is_some() {
+            // One Workspacer has never seen is resumed by its id alone.
+            let state = store.get(&session_id).unwrap_or_else(|| {
+                let cwd = Some(payload.cwd.clone());
+                let mut state = crate::session::SessionState::new(session_id.clone(), cwd);
+                state.provider = payload.provider.clone();
+                state.transport = crate::session::state::Transport::Stream;
+                let root = crate::session::account_usage::root_from_spawn_env(&payload.env);
+                state.config_root = Some(root);
+                state
+            });
+            let state = Some(state);
+            if conv.import_note(&session_id) == Some(crate::store::chats::ImportNote::Deleted) {
+                // In use again before the delete was done.
+                let (conv, id) = (conv.clone(), session_id.clone());
+                let _ = tokio::task::spawn_blocking(move || conv.forget_import(&id)).await;
+            }
+            if let Err(why) = super::chat_import::bring_up_as(&conv, &db, &session_id, state).await
+            {
+                tracing::warn!(%session_id, %why, "a session goes on without all of its history");
+            }
+        }
         let (conv, id) = (conv.clone(), session_id.clone());
         payload.saved_chat = tokio::task::spawn_blocking(move || conv.load_chat(&id))
             .await
@@ -1120,6 +1156,14 @@ pub async fn handle_managed(
         Err(err) => {
             if claimed {
                 store.warm.release(&session_id);
+            }
+            if forked && !conv.has_conversation(&session_id) {
+                let (conv, id) = (conv.clone(), session_id.clone());
+                let undone = tokio::task::spawn_blocking(move || {
+                    let _ = conv.delete_chat(&id).finish();
+                    conv.forget_import(&id);
+                });
+                let _ = undone.await;
             }
             return (StatusCode::CONFLICT, err.to_string()).into_response();
         }
@@ -1354,8 +1398,21 @@ pub struct ForkPlan {
     /// Codex: `thread/fork.lastTurnId`, the last turn kept (`None` = all).
     pub last_turn_id: Option<String>,
     /// The new session's visible history: the source's, cut at the fork
-    /// point.
+    /// point. Of a provider whose chats are saved, `history` instead.
     pub seed: Vec<crate::session::conversation::ConversationItem>,
+    pub history: Option<ForkedChat>,
+}
+
+/// What the saved chat of a fork begins with.
+#[derive(Debug, Clone)]
+pub enum ForkedChat {
+    /// The chat of the session `source`, up to its message `before`.
+    Of {
+        source: String,
+        before: Option<String>,
+    },
+    /// A conversation from outside, in this file.
+    File(std::path::PathBuf),
 }
 
 /// How long the source driver gets to name a Codex fork point.
@@ -1369,6 +1426,7 @@ const FORK_POINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 async fn resolve_fork(
     store: &SessionStore,
     conv: &ConversationStore,
+    db: &crate::store::Db,
     payload: &SpawnManagedPayload,
 ) -> Result<ForkPlan, (StatusCode, String)> {
     let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
@@ -1386,7 +1444,7 @@ async fn resolve_fork(
         return super::outside::fork_plan(&payload.provider, source, outside).await;
     }
     let plan = crate::providers::adapter::managed_adapter(&payload.provider)
-        .and_then(|adapter| adapter.fork_plan(store, conv, payload, source, before));
+        .and_then(|adapter| adapter.fork_plan(store, conv, db, payload, source, before));
     match plan {
         Some(plan) => plan.await,
         None => Err((
@@ -1408,20 +1466,18 @@ fn fork_live_log(
 }
 
 /// Claude's fork: `--resume-session-at` the transcript entry before the fork
-/// point, seeded from the live log or the transcript. The Claude stream
-/// adapter's `fork_plan`.
+/// point, with the source's chat up to there. The Claude stream adapter's
+/// `fork_plan`.
 pub(crate) async fn claude_fork_plan(
     store: &SessionStore,
     conv: &ConversationStore,
+    db: &crate::store::Db,
     payload: &SpawnManagedPayload,
     source: &str,
     before: Option<&str>,
 ) -> Result<ForkPlan, (StatusCode, String)> {
-    use crate::session::conversation::{
-        items_before_user, replay_transcript, replay_transcript_before, transcript_parent_of,
-    };
+    use crate::session::conversation::transcript_parent_of;
     let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
-    let live = fork_live_log(conv, source);
     let mut plan = ForkPlan::default();
     let state = store.get(source).unwrap_or_else(|| {
         let mut state =
@@ -1434,7 +1490,10 @@ pub(crate) async fn claude_fork_plan(
         None => crate::session::claude_subagents::discover_parent(&state).await,
     };
     // A copy from outside shows its history before it has any of its own.
-    if path.is_none() && !live.is_empty() && !state.conversation_recorded() {
+    if path.is_none()
+        && (conv.has_conversation(source) || conv.has_saved(source))
+        && !state.conversation_recorded()
+    {
         return Err(bad(
             StatusCode::CONFLICT,
             "nothing has been said in that session yet; send it a message, then fork it",
@@ -1464,32 +1523,25 @@ pub(crate) async fn claude_fork_plan(
             Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
         }
     }
-    let replayed = || async {
-        match &path {
-            Some(path) => replay_transcript(path).await.unwrap_or_default(),
-            None => Vec::new(),
+    // The source's own chat, not its transcript, which may hold less, or what
+    // was taken back.
+    if let Err(why) = super::chat_import::bring_up(store, conv, db, source).await {
+        return Err((StatusCode::CONFLICT, why));
+    }
+    if let Some(before) = before {
+        let (owner, from, uuid) = (conv.clone(), source.to_owned(), before.to_owned());
+        let shown = tokio::task::spawn_blocking(move || owner.has_message(&from, &uuid)).await;
+        if !shown.unwrap_or(false) {
+            return Err(bad(
+                StatusCode::CONFLICT,
+                "that message is not in the source's visible history",
+            ));
         }
-    };
-    plan.seed = match before {
-        // The live log first, then the transcript (whose rows carry
-        // their own uuids). A fork point neither shows is refused
-        // rather than seeding an empty history.
-        Some(before) => match items_before_user(&live, before) {
-            Some(seed) => seed,
-            None => match &path {
-                Some(path) => replay_transcript_before(path, before).await.ok().flatten(),
-                None => None,
-            }
-            .ok_or_else(|| {
-                bad(
-                    StatusCode::CONFLICT,
-                    "that message is not in the source's visible history",
-                )
-            })?,
-        },
-        None if live.is_empty() => replayed().await,
-        None => live,
-    };
+    }
+    plan.history = Some(ForkedChat::Of {
+        source: source.to_owned(),
+        before: before.map(str::to_owned),
+    });
     Ok(plan)
 }
 
@@ -2166,6 +2218,15 @@ mod tests {
         let (_dir, path) = transcript_fixture(&rows);
         let store = SessionStore::new();
         let conv = ConversationStore::new();
+        let db = crate::store::Db::open(&crate::testtmp::db_path("fork")).unwrap();
+        conv.save_chats_in(&crate::testtmp::db_path("fork-chats"), &db);
+        // How many items the fork's chat starts with.
+        let chat_of = |conv: &ConversationStore, id: &str, plan: &ForkPlan| {
+            let history = plan.history.as_ref().unwrap();
+            let resume_at = plan.resume_at.as_deref();
+            crate::daemon::chat_import::start_forked(conv, &db, id, history, resume_at).unwrap();
+            conv.whole_chat(id).unwrap().unwrap().items.len()
+        };
         store.hydrate(vec![crate::store::RestoredSession {
             id: "src-session".into(),
             cwd: Some("/work".into()),
@@ -2184,21 +2245,25 @@ mod tests {
             surfaced_at: None,
             last_turn: None,
         }]);
-        let plan = resolve_fork(&store, &conv, &fork_payload("claude", Some("u2")))
+        let plan = resolve_fork(&store, &conv, &db, &fork_payload("claude", Some("u2")))
             .await
             .unwrap();
         assert_eq!(plan.resume_at.as_deref(), Some("a1"));
-        assert_eq!(plan.seed.len(), 2, "first + one, not the forked-away turn");
-        let whole = resolve_fork(&store, &conv, &fork_payload("claude", None))
+        assert_eq!(
+            chat_of(&conv, "early", &plan),
+            2,
+            "not the forked-away turn"
+        );
+        let whole = resolve_fork(&store, &conv, &db, &fork_payload("claude", None))
             .await
             .unwrap();
         assert_eq!(whole.resume_at, None);
-        assert_eq!(whole.seed.len(), 4);
-        let first = resolve_fork(&store, &conv, &fork_payload("claude", Some("u1")))
+        assert_eq!(chat_of(&conv, "whole", &whole), 4);
+        let first = resolve_fork(&store, &conv, &db, &fork_payload("claude", Some("u1")))
             .await
             .unwrap_err();
         assert_eq!(first.0, StatusCode::BAD_REQUEST);
-        let unknown = resolve_fork(&store, &conv, &fork_payload("claude", Some("zz")))
+        let unknown = resolve_fork(&store, &conv, &db, &fork_payload("claude", Some("zz")))
             .await
             .unwrap_err();
         assert_eq!(unknown.0, StatusCode::NOT_FOUND);
@@ -2208,19 +2273,23 @@ mod tests {
     async fn fork_refuses_what_it_cannot_resolve() {
         let store = SessionStore::new();
         let conv = ConversationStore::new();
+        let db = crate::store::Db::open(&crate::testtmp::db_path("fork")).unwrap();
         // Codex: the source thread must be recorded.
-        let no_thread = resolve_fork(&store, &conv, &fork_payload("codex", None))
+        let no_thread = resolve_fork(&store, &conv, &db, &fork_payload("codex", None))
             .await
             .unwrap_err();
         assert_eq!(no_thread.0, StatusCode::CONFLICT);
-        let other = resolve_fork(&store, &conv, &fork_payload("copilot", None))
+        let other = resolve_fork(&store, &conv, &db, &fork_payload("copilot", None))
             .await
             .unwrap_err();
         assert_eq!(other.0, StatusCode::BAD_REQUEST);
         let mut no_source = fork_payload("claude", None);
         no_source.resume = None;
         assert_eq!(
-            resolve_fork(&store, &conv, &no_source).await.unwrap_err().0,
+            resolve_fork(&store, &conv, &db, &no_source)
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::BAD_REQUEST
         );
     }

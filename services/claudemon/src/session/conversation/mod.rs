@@ -9,9 +9,11 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod claude_file;
 mod decisions;
-mod head;
+mod file;
 mod idle;
+mod import;
 mod reactions;
 mod replay;
 mod rows;
@@ -33,14 +35,15 @@ use tokio::sync::broadcast;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
+pub use crate::store::chats::child_chat;
+pub use claude_file::{claude_says_anything, ClaudeFile};
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
+pub use file::{record_id, FileReader, Record, TakenBack};
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
+pub use import::{History, Imported};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
-pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
-pub use replay::{
-    items_before_user, replay_transcript, replay_transcript_before, replay_transcript_plan,
-    replay_transcript_shared, transcript_parent_of, Replay, ReplayedLog,
-};
+pub(crate) use replay::{cached_replay, remember_replay};
+pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of, ReplayedLog};
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
@@ -313,11 +316,6 @@ impl Default for LogEpoch {
 
 #[derive(Default)]
 struct TailLog {
-    path: String,
-    offset: u64,
-    /// Bytes after the last newline — kept as raw bytes so a UTF-8 sequence
-    /// split across reads survives intact.
-    partial: Vec<u8>,
     items: Vec<ConversationItem>,
     seq: u64,
     /// The sequence space `seq` currently counts in; new with every rebuild.
@@ -346,16 +344,6 @@ struct TailLog {
     /// only: a rebuild numbers from 1 again.
     item_ids: Vec<u64>,
     history_truncated: bool,
-    /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
-    /// TodoWrite plan, carried across batches because task edits are
-    /// incremental (unlike TodoWrite's full rewrites).
-    tasks: TaskFold,
-    /// The tailer's place in the rows, to tell a message written twice.
-    rows: rows::RowReader,
-    main_backlog: bool,
-    /// When this session's sub-agent transcripts were last looked over for
-    /// their cards.
-    children_scanned_at: Option<std::time::Instant>,
     /// Set for a session opened by [`ConversationStore::open_chat`]: such a
     /// log is there before anything is in it.
     opened: bool,
@@ -370,6 +358,13 @@ impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
         self.seq > 0 || !self.opened
+    }
+
+    /// Items of the chat below this id are only in the store.
+    fn held_from(&self) -> u64 {
+        let first = self.item_ids.first().copied().unwrap_or(self.seq + 1);
+        let cut = self.saved.as_ref().and_then(|saved| saved.cut);
+        first.min(cut.unwrap_or(u64::MAX))
     }
 
     /// The retained items the agent's present life added.
@@ -397,7 +392,9 @@ impl TailLog {
     /// Of a saved log only items that are on disk go, and readers find them
     /// there; anything else is gone, and said to be.
     fn let_go_of_oldest(&mut self) {
-        let overflow = self.items.len().saturating_sub(MAX_CONVERSATION_ITEMS);
+        let saved = self.saved.as_ref();
+        let keeps = saved.map_or(MAX_CONVERSATION_ITEMS, saving::Saved::keeps);
+        let overflow = self.items.len().saturating_sub(keeps);
         let (overflow, lost) = match &mut self.saved {
             Some(saved) => saved.evictable(overflow, &self.item_seqs),
             None => (overflow, overflow > 0),
@@ -406,26 +403,6 @@ impl TailLog {
         self.items.drain(0..overflow);
         self.item_seqs.drain(0..overflow);
         self.item_ids.drain(0..overflow);
-    }
-
-    /// Start the log over: a resume re-tails from a new transcript path, so the
-    /// previous life's items are void.
-    ///
-    /// `item_seqs` must go with `items`. Clearing one without the other leaves
-    /// `first_seq()` reporting a sequence from the previous life — larger than
-    /// the `seq` we just restarted at, which is incoherent. `items_skip` then
-    /// saturates to zero and `?since=` hands back the whole retained window on
-    /// every poll: the exact symptom the per-item sequences exist to remove.
-    /// `extend_bounded` drains both vectors equally, so the skew never heals.
-    fn reset_log(&mut self) {
-        self.items.clear();
-        self.item_seqs.clear();
-        self.item_ids.clear();
-        self.seq = 0;
-        self.epoch = LogEpoch::default();
-        self.history_truncated = false;
-        // Another transcript has other children.
-        self.children_scanned_at = None;
     }
 
     /// The sequence of the first item there is, retained here or saved, or
@@ -465,9 +442,11 @@ impl TailLog {
                 ..
             }
         );
-        if self.sealed && !named {
-            return false;
-        }
+        !(self.sealed && !named) && self.try_coalesce(item)
+    }
+
+    /// The same whatever life of the agent it is from.
+    fn try_coalesce(&mut self, item: &ConversationItem) -> bool {
         match (item, self.items.last_mut()) {
             (
                 ConversationItem::AssistantText {
@@ -509,6 +488,14 @@ pub struct ConversationStore {
     /// Sessions whose transcript the tailer has not found yet, and when it may
     /// next look through every project folder (see [`tail`]).
     searches: Arc<DashMap<String, tail::Search>>,
+    /// Where the tailer is in the transcript of each terminal session.
+    tails: Arc<DashMap<String, tail::Tail>>,
+    /// When each session's sub-agent transcripts were last looked over for
+    /// their cards.
+    children_scanned: Arc<DashMap<String, std::time::Instant>>,
+    /// Sessions whose chat is being imported: one import at a time each.
+    imports: import::Holds,
+    all_imports: Arc<import::All>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -542,6 +529,10 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             searches: Arc::new(DashMap::new()),
+            tails: Arc::new(DashMap::new()),
+            children_scanned: Arc::new(DashMap::new()),
+            imports: Default::default(),
+            all_imports: Default::default(),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
@@ -562,15 +553,23 @@ impl ConversationStore {
     /// log that begins afterwards arrives as its first, `reset`, delta. See
     /// the `idle` module.
     ///
-    /// A saved chat is named by its revision. Of any other session, only one a
-    /// read has replayed a file for can be named: the memo holds that file's
-    /// path, never the choice a read would make.
+    /// A saved chat is named by its revision, unless the file it was read from
+    /// has more by now (blocking: a small read). Of any other session, only
+    /// one a read has replayed a file for can be named: the memo holds that
+    /// file's path, never the choice a read would make.
     pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
         if self.logs.get(session_id).is_some_and(|log| log.begun()) {
             return None;
         }
         if let Some(name) = self.saved_name(session_id) {
-            return Some(name);
+            let read = self
+                .saved_place(session_id)
+                .is_some_and(|place| place.file.is_some());
+            let current = || {
+                let path = self.idle.path(session_id)?;
+                self.is_up_to(session_id, std::path::Path::new(&path)).ok()
+            };
+            return (!read || current() == Some(true)).then_some(name);
         }
         let facts = RowFacts::of(store, session_id);
         let path = self.idle.path(session_id)?;
@@ -595,6 +594,11 @@ impl ConversationStore {
     ) -> u64 {
         self.idle.note(session_id, &source.0);
         idle_name(session_id, facts, source)
+    }
+
+    /// The saved chat of `session_id` has all of the file at `path`.
+    pub fn note_read(&self, session_id: &str, path: &std::path::Path) {
+        self.idle.note(session_id, &path.to_string_lossy());
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -774,7 +778,10 @@ impl ConversationStore {
                 .entry(session_id.to_string())
                 .or_insert_with(|| self.log_to_append_to(session_id));
             // Looked at under the log's lock: a delete takes it after the mark.
-            if self.deleted.contains_key(session_id) {
+            if self
+                .deleted
+                .contains_key(crate::store::chats::owner(session_id).0)
+            {
                 drop(log);
                 self.logs
                     .remove_if(session_id, |_, _| self.deleted.contains_key(session_id));
@@ -860,36 +867,39 @@ impl ConversationStore {
             let Some(kept) = items_before_user(&log.items, uuid) else {
                 return false;
             };
-            log.items = kept;
-            let kept = log.items.len();
-            if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
-                log.item_seqs.truncate(kept);
-                log.item_ids.truncate(kept);
-                if let Some(saved) = &mut log.saved {
-                    saved.cut_from(cut);
-                }
-                self.save_soon(session_id, &mut log, None);
-            } else {
-                // A reset restarts the sequence space at the retained items,
-                // the way a transcript rebuild (`reset_log`) does.
-                let kept = kept as u64;
-                log.seq = kept;
-                log.item_seqs = (1..=kept).collect();
-                log.item_ids = (1..=kept).collect();
-            }
-            // The same count may come round again with different items.
-            log.epoch = LogEpoch::default();
-            ConversationDelta {
-                session_id: session_id.to_string(),
-                seq: log.seq,
-                epoch: log.epoch.0,
-                reset: true,
-                items: log.items.clone(),
-                reactions: None,
-            }
+            self.keep_first(session_id, &mut log, kept.len())
         };
         let _ = self.tx.send(delta);
         true
+    }
+
+    /// Cut the log, its lock held by the caller, after its first `kept` items.
+    fn keep_first(&self, session_id: &str, log: &mut TailLog, kept: usize) -> ConversationDelta {
+        log.items.truncate(kept);
+        if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
+            log.item_seqs.truncate(kept);
+            log.item_ids.truncate(kept);
+            if let Some(saved) = &mut log.saved {
+                saved.cut_from(cut);
+            }
+            self.save_soon(session_id, log, None);
+        } else if log.saved.is_none() {
+            // A reset restarts the sequence space at the retained items.
+            let kept = kept as u64;
+            log.seq = kept;
+            log.item_seqs = (1..=kept).collect();
+            log.item_ids = (1..=kept).collect();
+        }
+        // The same count may come round again with different items.
+        log.epoch = LogEpoch::default();
+        ConversationDelta {
+            session_id: session_id.to_string(),
+            seq: log.seq,
+            epoch: log.epoch.0,
+            reset: true,
+            items: log.items.clone(),
+            reactions: None,
+        }
     }
 
     /// Drop a session's accumulated conversation log. Called when a session ends
@@ -898,9 +908,14 @@ impl ConversationStore {
     /// read from the store from then on; one with something not written yet
     /// keeps its log until it is. Of any other nothing is left here.
     pub fn forget(&self, session_id: &str) {
+        // An import lets go of its log itself.
+        if self.is_importing(session_id) {
+            return;
+        }
         if !self.end_saved(session_id) && self.logs.remove(session_id).is_some() {
             crate::memory::release_soon();
         }
+        self.tails.remove(session_id);
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);

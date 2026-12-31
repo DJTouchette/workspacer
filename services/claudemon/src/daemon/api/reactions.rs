@@ -132,6 +132,7 @@ mod tests {
     fn state(db: &std::path::Path) -> ApiState {
         let db = Db::open(db).unwrap();
         let conv = ConversationStore::new();
+        conv.save_chats_in(&crate::testtmp::db_path("reactions-chats"), &db);
         conv.restore_reactions(db.reactions());
         ApiState {
             store: SessionStore::new(),

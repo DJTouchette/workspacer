@@ -386,6 +386,12 @@ impl ConversationStore {
         }
     }
 
+    /// The decisions set and made since.
+    pub(super) fn known_decisions(&self, session_id: &str) -> Vec<Decision> {
+        let known = self.decisions.get(session_id);
+        known.map(|known| known.clone()).unwrap_or_default()
+    }
+
     /// Record `decision` as it is made: an item of the live log. Returns it as
     /// recorded, for the store, or `None` when this card's was already kept.
     pub fn record_decision(&self, session_id: &str, mut decision: Decision) -> Option<Decision> {

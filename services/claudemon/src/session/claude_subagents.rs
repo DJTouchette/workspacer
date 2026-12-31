@@ -1,6 +1,5 @@
 //! Claude children are provider artifacts, never independently adopted sessions.
 use super::{
-    conversation::{self, ApiErrorMarking, ConversationItem},
     state::{HookEvent, SessionState, SubagentInfo, SubagentStatus},
     transcript,
 };
@@ -16,8 +15,6 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 /// calls. Reads stream line by line and skip attachment rows unparsed, so
 /// memory follows the conversation, not the file.
 pub const MAX_CHILD_BYTES: u64 = 512 * 1024 * 1024;
-/// Newest conversation items a child replay returns.
-const MAX_REPLAY_ITEMS: usize = 2000;
 const MAX_CHILDREN: usize = 128;
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -362,54 +359,27 @@ impl ChildDir {
     }
 }
 
-async fn child_path(main: &str, id: &str) -> Result<PathBuf> {
-    if !valid_id(id) {
-        bail!("invalid child id");
-    }
-    ChildDir::open(main).await?.child(id).await
-}
-
-pub struct Replay {
-    pub items: Vec<ConversationItem>,
-    pub seq: usize,
-    pub first_seq: usize,
-}
-pub async fn replay(state: &SessionState, id: &str) -> Result<Replay> {
-    if !state.provider.is_claude() || !state.subagents.iter().any(|s| s.id == id) {
-        bail!("child not exposed on parent");
-    }
-    let main = state
-        .transcript_path
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("parent transcript unavailable"))?;
-    let path = child_path(main, id).await?;
-    let mut items = std::collections::VecDeque::new();
-    let mut seq = 0usize;
-    // A final line with no newline yet is read as well: a whole-file replay
-    // shows it if it already parses.
-    scan_rows(&path, 0, Vec::new(), |mut row, _complete| {
-        // In the child's own transcript sidechain rows are its main timeline.
-        row["isSidechain"] = Value::Bool(false);
-        for item in conversation::items_from_row(&row, ApiErrorMarking::Tailer) {
-            seq += 1;
-            items.push_back(item);
-            if items.len() > MAX_REPLAY_ITEMS {
-                items.pop_front();
-            }
-        }
-    })
-    .await?;
-    let items = Vec::from(items);
-    let first_seq = if items.is_empty() {
-        0
-    } else {
-        seq - items.len() + 1
+/// The transcripts of the children of the session whose own is `main`, by their
+/// ids.
+pub async fn child_files(main: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(confined) = ChildDir::open(&main.to_string_lossy()).await else {
+        return Vec::new();
     };
-    Ok(Replay {
-        items,
-        seq,
-        first_seq,
-    })
+    let Ok(mut directory) = tokio::fs::read_dir(&confined.directory).await else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    while let Ok(Some(entry)) = directory.next_entry().await {
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("agent-")?.strip_suffix(".jsonl"));
+        let Some(id) = id else { continue };
+        if let Ok(path) = confined.child(id).await {
+            found.push((id.to_owned(), path));
+        }
+    }
+    found
 }
 
 /// One transcript line as a row, or `None` for a blank, malformed or
@@ -1303,20 +1273,6 @@ mod tests {
                 .unwrap()
             )
         );
-        let replay = replay(&state, "child").await.unwrap();
-        assert_eq!(replay.seq, replay.items.len());
-        assert_eq!(replay.first_seq, 1);
-        assert!(
-            matches!(&replay.items[0], ConversationItem::UserMessage { text, .. } if text == "Audit the parser")
-        );
-        assert_eq!(
-            replay
-                .items
-                .iter()
-                .filter(|item| matches!(item, ConversationItem::ToolResult { .. }))
-                .count(),
-            24
-        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1357,10 +1313,6 @@ mod tests {
             Path::new(state.transcript_path.as_deref().unwrap()),
             main.canonicalize().unwrap()
         );
-        assert!(
-            replay(&state, "child").await.is_err(),
-            "artifact alone is not replay membership"
-        );
         state.subagents = artifacts(&state).await.unwrap();
         assert_eq!(state.subagents.len(), 1);
         assert_eq!(state.subagents[0].tokens, Some(13));
@@ -1375,13 +1327,10 @@ mod tests {
             "an idle parent is not evidence that its child stopped"
         );
         assert_eq!(state.subagents[0].completed_at, None);
-        let replay = replay(&state, "child").await.unwrap();
-        assert!(replay
-            .items
-            .iter()
-            .any(|item| matches!(item,ConversationItem::ToolUse {id,..} if id=="read")));
-        assert!(replay.items.iter().any(|item| matches!(item,ConversationItem::ToolResult {tool_use_id,..} if tool_use_id=="read")));
-        assert!(super::replay(&state, "../child").await.is_err());
+        let files = child_files(&main).await;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "child");
+        assert!(files[0].1.ends_with("subagents/agent-child.jsonl"));
         let zero = json!({"type":"assistant","message":{"id":"zero","model":"claude-sonnet-4-6","usage":{"input_tokens":0,"output_tokens":0},"content":[]}});
         std::fs::write(child_dir.join("agent-child.jsonl"), zero.to_string()).unwrap();
         let zero = artifacts(&state).await.unwrap();
@@ -1397,22 +1346,11 @@ mod tests {
         assert_eq!(absent[0].tokens, None);
         assert_eq!(absent[0].cost_usd, None);
         assert_eq!(absent[0].started_at, 0);
-        let trimmed = super::replay(&state, "child").await.unwrap();
-        assert_eq!(trimmed.seq, 2005);
-        assert_eq!(trimmed.first_seq, 6);
-        assert_eq!(trimmed.items.len(), 2000);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(child_dir.join("agent-child.jsonl"))
-            .unwrap()
-            .set_len(MAX_CHILD_BYTES + 1)
-            .unwrap();
-        assert!(super::replay(&state, "child").await.is_err());
         #[cfg(unix)]
         {
             std::fs::remove_file(child_dir.join("agent-child.jsonl")).unwrap();
             std::os::unix::fs::symlink(&main, child_dir.join("agent-child.jsonl")).unwrap();
-            assert!(super::replay(&state, "child").await.is_err());
+            assert!(child_files(&main).await.is_empty(), "a link is not a child");
             let other = project.join("other.jsonl");
             std::fs::write(&other, "{}").unwrap();
             std::fs::remove_file(&main).unwrap();
