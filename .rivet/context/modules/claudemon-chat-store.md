@@ -35,10 +35,11 @@ before the driver runs: from `handle_managed` (`load_chat`, off the runtime) thr
 `start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
 running. A log nobody opened is never saved.
 
-`picks_up_saved_chats` is false for a provider whose reattach still replays without a
-source (below). That life runs on a log of its own (`open_unsaved`): shown, not
-saved, and the saved chat is served again afterwards. Convert the driver before
-turning it on, or every replay is saved again.
+A driver uses a source (below) before its provider answers `true` there, or every
+reattach saves the replay again.
+
+`open_chat` also adds the decisions `state.db` has and the chat lacks: they are recorded
+at once, the chat a moment later. `set_decisions` goes before it.
 
 ## Writing
 
@@ -90,6 +91,28 @@ rules are at the top of `source.rs`. Easy to get wrong:
 - Whether to listen to an agent that recites its history (`session/load`) is
   `had_messages`, never `has_conversation`: the log may hold only an error.
 - `tool_running`, `has_reasoning` and `last_reply` look at the agent's present life only.
+- Records that carry their own time give it with `happened_at`, so a replay does not
+  date them to the restart.
+
+What is a life, and a record, per provider:
+
+| Provider | Life | Told apart by |
+|----------|------|---------------|
+| ACP, Antigravity, Pi headless | the process | lines of the journal, messages sent |
+| Copilot | the process of one turn | lines of that turn's journal |
+| Pi terminal | the path of its session file | lines of the file, read from the start each time |
+| OpenCode | its session and the server process | the server's ids (`opencode/taken.rs`), not counts |
+
+OpenCode has no journal. After a reattach the driver subscribes to `/event`, then asks for
+the message list and adds what `Taken` does not find in the chat. A text the server is
+still writing is empty in that list and follows when it is done. The life names the
+OpenCode session (`source_life`), so a resume goes on in it when the server still has it.
+Pi goes on under `--session-id`. Where the agent's own conversation is gone, the driver
+puts a notice in the chat.
+
+Copilot's `history.jsonl` holds what a revive needs besides the chat (messages not sent
+yet, the turn in flight, usage). Its text is shown only for a session without a chat: one
+that an engine from before saved chats left running.
 
 ## Reading
 
@@ -116,6 +139,9 @@ is still winding down from starting the chat again; `open_chat` lifts it.
 A file that is damaged, or written by a later version (`user_version`), is left as it is:
 chats stay in memory as before, `chats_problem()` says why, and `GET /health` carries it in
 `x-workspacer-chats` (the body stays `ok`). The same header is there while writes fail.
+The hub asks the embedded engine (`EmbeddedClient::chats_problem`) and puts the text in
+the `sessionOpen` document as `chatsProblem`; the native sidebar and `/m-next` show it
+until it is read.
 `state.db` keeps its version, and an older engine never opens `chats.db`.
 
 The stored format is only ever added to. `stored.rs` pins every kind as version 1 wrote it.
@@ -130,4 +156,7 @@ cargo test --test saved_chats
 ```
 
 `source/tests.rs` kills a fake engine at every point of a stream; `tests/saved_chats.rs`
-does it to the real binary with `kill -9`.
+does it to the real binary with `kill -9`. The agents there are stand-ins; `tests/support/agents.py`
+speaks as OpenCode 1.19, Pi 1.12 and Copilot 1.0.129 were seen to. OpenCode and Pi run
+without an account against any local OpenAI-compatible endpoint, which is how to check it
+against a new version.
