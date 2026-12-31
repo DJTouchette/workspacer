@@ -469,6 +469,15 @@ async fn comes_to(engine: &Engine, said: &[(String, String)]) {
     is(engine, said).await;
 }
 
+/// A terminal tells the end of its turn in a hook, which the engine that was
+/// killed may have had, or none.
+async fn comes_to_after_a_kill(engine: &Engine, agent: Agent, said: &[(String, String)]) {
+    match agent {
+        TERMINAL => reads(engine, said).await,
+        _ => comes_to(engine, said).await,
+    }
+}
+
 async fn reads(engine: &Engine, said: &[(String, String)]) {
     let deadline = Instant::now() + Duration::from_secs(40);
     while engine.chat().await != said && Instant::now() < deadline {
@@ -547,13 +556,7 @@ async fn a_whole_life(agent: Agent) {
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     let mut said = turn_of(agent, 1);
-    // A terminal says that its turn ended in a hook, which the engine that was
-    // killed may have had.
-    if agent == TERMINAL {
-        reads(&engine, &said).await;
-    } else {
-        comes_to(&engine, &said).await;
-    }
+    comes_to_after_a_kill(&engine, agent, &said).await;
 
     // Killed in a tool call, and the turn ends while there is no engine.
     tells(&engine, agent, "please 2").await;
@@ -750,7 +753,7 @@ async fn in_and_out(agent: Agent) {
     // The chats are back, and lack two turns; one goes on.
     let engine = Engine::start(home, &shim).await;
     said.extend(turn_of(agent, 7));
-    comes_to(&engine, &said).await;
+    comes_to_after_a_kill(&engine, agent, &said).await;
 
     // Claude deletes old transcripts.
     engine.stop().await;
@@ -899,6 +902,16 @@ async fn a_claude_fork_begins_with_the_part_of_its_source() {
     engine.session("/forget", json!({})).await;
     let fork = engine.chat_of("0a1b2c3d-0000-4000-8000-0000000000f1").await;
     assert_eq!(fork[..source.len()], source);
+    for n in 1..=2 {
+        let fork = format!("/sessions/0a1b2c3d-0000-4000-8000-0000000000f{n}");
+        let stop = json!({ "signal": "SIGTERM" });
+        assert!(engine.post(&format!("{fork}/signal"), stop).await.0);
+        engine
+            .until("the fork stops", async |e| {
+                e.get(&fork).await["mode"] == "stopped"
+            })
+            .await;
+    }
     engine.kill();
 }
 
@@ -985,6 +998,8 @@ async fn a_power_cut_with_claude(agent: Agent) {
 
     let engine = Engine::start(home, &shim).await;
     shows(&engine, "call_2 bash").await;
+    // Until it has read the transcript to its end.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let chat = engine.chat().await;
     said.extend(turn_of(agent, 2));
     let (all, _) = sorted_out(&said);
