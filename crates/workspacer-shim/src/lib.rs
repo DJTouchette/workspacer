@@ -147,6 +147,11 @@ pub enum FromShim {
         /// Absent from a shim that predates the field, which reads as false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stdout_unjournaled: bool,
+        /// How many engines have connected so far, this one included: what an
+        /// engine left for the next is out of date when another one drove the
+        /// agent in between. Absent (0) from a shim that predates the field.
+        #[serde(default)]
+        engines: u64,
     },
     /// A journal record. During replay this includes stdin records; once
     /// live, only stdout and stderr. `at` is the record's journal offset.
@@ -434,6 +439,7 @@ mod tests {
             size: None,
             stdin_unjournaled: false,
             stdout_unjournaled: false,
+            engines: 1,
         };
         let quiet_line = serde_json::to_string(&quiet).unwrap();
         assert!(!quiet_line.contains("stdin_unjournaled"));
@@ -446,6 +452,7 @@ mod tests {
             size: None,
             stdin_unjournaled: true,
             stdout_unjournaled: false,
+            engines: 1,
         };
         let line = serde_json::to_string(&lost).unwrap();
         assert!(line.contains(r#""stdin_unjournaled":true"#));
@@ -459,6 +466,7 @@ mod tests {
             size: None,
             stdin_unjournaled: false,
             stdout_unjournaled: true,
+            engines: 1,
         };
         let line = serde_json::to_string(&unheard).unwrap();
         assert!(line.contains(r#""stdout_unjournaled":true"#));

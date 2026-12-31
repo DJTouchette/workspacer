@@ -290,6 +290,29 @@ fn what_the_log_no_longer_holds_is_not_taken_again() {
     }
 }
 
+/// OpenCode died while it wrote "prt_2", and works on another turn now.
+#[test]
+fn a_text_that_never_got_its_end_holds_nothing_up() {
+    let events = [
+        message("msg_1", "user"),
+        text("msg_1", "prt_1", "please look"),
+        message("msg_2", "assistant"),
+        text("msg_2", "prt_2", ""),
+        message("msg_3", "user"),
+        text("msg_3", "prt_3", "again"),
+        message("msg_4", "assistant"),
+        text("msg_4", "prt_4", "I look."),
+        text("msg_4", "prt_5", ""),
+    ];
+    let mut taken = Taken::default();
+    let mut chat = Vec::new();
+    let missed = taken.missed(&list(&events), true);
+    show(&mut chat, missed.into_iter().map(|(update, _)| update));
+    assert_eq!(chat.len(), 3, "{chat:?}");
+    show(&mut chat, taken.event(&text("msg_4", "prt_5", "Found it.")));
+    assert_eq!(chat.len(), 4, "{chat:?}");
+}
+
 #[test]
 fn a_messages_tokens_count_once() {
     let used = |updates: Vec<AgentUpdate>| -> u64 {
