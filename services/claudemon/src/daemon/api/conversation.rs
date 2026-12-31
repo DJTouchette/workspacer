@@ -278,6 +278,9 @@ pub(super) async fn forget_session(
             {
                 crate::session::usage::forget_usage(path).context("its usage cache")?;
             }
+            if let Some(dir) = crate::session::handoff::handoffs_dir() {
+                crate::session::handoff::forget(&dir, &owned).context("its handoff briefs")?;
+            }
             crate::providers::acp::Sidecar::forget(&owned).context("its agent's session")?;
             let remove = |row: &crate::store::history::HistoryRow| {
                 let copy = row.copy.as_ref();

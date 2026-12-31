@@ -161,7 +161,9 @@ SQLite never shrinks the file by itself. New databases are created with
 time, keeping 256 for the next rows. An older file gets one full `VACUUM` the
 first time it has more free than that (it holds the connection: 0.4 s for a
 1 GB file that was nearly all output); the pragma alone does nothing to a file
-that has tables. In WAL mode the file and the log shrink only at
+that has tables. A file with over 64 MB free and under 100 MB in use is
+rebuilt at once too: freed session by session, 2 GB took minutes in small steps
+and 0.7 s that way. In WAL mode the file and the log shrink only at
 `wal_checkpoint(TRUNCATE)`. `PRAGMA incremental_vacuum` frees one page a step,
 so its rows must be read to the end.
 
@@ -184,7 +186,9 @@ Every connection keeps 64 prepared statements (use `execute_cached` and
 `query_row_cached` for anything that runs often) and a `journal_size_limit` of
 8 MB, so one large write does not leave the log that large. `secure_delete` is
 on all the time: switched on only for a delete, copies left by earlier page
-splits stay in the file. A delete also empties the log.
+splits stay in the file. A delete also empties the log. It is not a guarantee:
+a piece of 2 in 300 deleted sessions was still found in unused parts of live
+pages, until the next rebuild.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop

@@ -42,6 +42,12 @@ const LOG_BYTES: i64 = 8 * 1024 * 1024;
 const SPARE_PAGES: i64 = 256;
 /// Pages given back under one hold of the connection.
 const RECLAIM_PAGES: i64 = 256;
+/// With more free pages than this (64 MB) and fewer in use than
+/// [`REBUILD_USED`], the file is rebuilt: at two pages moved for each one freed
+/// that is minutes of small steps, or under a second at once.
+const REBUILD_FREE: i64 = 16 * 1024;
+/// 100 MB, which is what bounds how long a rebuild holds the connection.
+const REBUILD_USED: i64 = 25 * 1024;
 const INCREMENTAL: i64 = 2;
 
 /// A hook payload as it is stored: without a finished tool's input and output.
@@ -266,12 +272,15 @@ impl Db {
     /// more: the caller asks again, so other work gets the connection between.
     pub(crate) fn give_back_space(&self) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        if pragma(&guard, "freelist_count")? <= SPARE_PAGES {
+        let free = pragma(&guard, "freelist_count")?;
+        if free <= SPARE_PAGES {
             return Ok(false);
         }
-        if pragma(&guard, "auto_vacuum")? != INCREMENTAL {
+        let before = pragma(&guard, "page_count")?;
+        if pragma(&guard, "auto_vacuum")? != INCREMENTAL
+            || (free > REBUILD_FREE && before - free < REBUILD_USED)
+        {
             let started = std::time::Instant::now();
-            let before = pragma(&guard, "page_count")?;
             guard.pragma_update(None, "auto_vacuum", INCREMENTAL)?;
             guard.execute_batch("VACUUM")?;
             truncate_log(&guard)?;
@@ -767,6 +776,24 @@ mod tests {
         db.record_event(&hook("Stop", json!({}))).unwrap();
         let log = std::fs::metadata(format!("{}-wal", db.path.display())).unwrap();
         assert!(log.len() <= LOG_BYTES as u64, "{}", log.len());
+    }
+
+    #[test]
+    fn a_file_that_is_mostly_free_is_rebuilt_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        db.record_event(&hook("SessionStart", json!({}))).unwrap();
+        for _ in 0..20 {
+            let message = "m".repeat(4 * 1024 * 1024);
+            db.record_event(&hook("Notification", json!({ "message": message })))
+                .unwrap();
+        }
+        trim_all(&db, 0, i64::MAX, 0);
+        assert!(number(&db, "PRAGMA freelist_count") > REBUILD_FREE);
+        assert!(!db.give_back_space().unwrap());
+        assert_eq!(number(&db, "PRAGMA freelist_count"), 0);
+        assert_eq!(number(&db, "PRAGMA auto_vacuum"), INCREMENTAL);
+        assert_eq!(number(&db, "SELECT COUNT(*) FROM sessions"), 1);
     }
 
     #[test]
