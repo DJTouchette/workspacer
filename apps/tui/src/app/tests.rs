@@ -1349,6 +1349,41 @@ fn searched(query: &str, sessions: &[&str], last: bool) -> AppMsg {
     }
 }
 
+/// A subagent's chat is one of its own: a row that is only read.
+#[tokio::test]
+async fn a_match_of_a_subagent_opens_its_chat_at_the_message() {
+    use crossterm::event::KeyCode;
+    let mut app = test_app();
+    app.open_search();
+    for c in "world".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    let hit = serde_json::json!({"session_id": "s1", "agent_id": "kid", "title": "Fix",
+        "snippet": "world 2", "seq": 2, "more": true, "cwd": "/w/repo"});
+    app.apply_msg(AppMsg::Searched {
+        query: "world".into(),
+        reply: Box::new(Ok(serde_json::json!({"results": [hit]}))),
+        last: true,
+    });
+    let chosen = app.search.as_ref().unwrap().chosen().unwrap().clone();
+    assert_eq!(subagent(&chosen.session_id), Some(("s1", "kid")));
+    assert_eq!(
+        (chosen.name.as_str(), chosen.more),
+        ("subagent of Fix", true)
+    );
+    key(&mut app, KeyCode::Enter);
+    let id = app.chat_session_id().unwrap();
+    assert_eq!(id, chosen.session_id);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: id.as_str().into(),
+        snapshot: window(&["hello", "world 2"], 1),
+        limit: app.conv_limit(&id),
+    });
+    assert!(app.landing.as_ref().unwrap().ready);
+    assert!(app.blocked(&id));
+    assert!(app.toast().unwrap().contains("parent session"));
+}
+
 #[tokio::test]
 async fn a_search_shows_only_answers_to_what_is_typed_and_says_what_was_left_out() {
     use crossterm::event::KeyCode;

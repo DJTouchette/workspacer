@@ -30,7 +30,7 @@ use base64::Engine as _;
 use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
-pub use search::{Landing, SearchState};
+pub use search::{subagent, Landing, SearchState};
 pub use state::*;
 use state::{fuzzy_match, ALERT_TTL, TOAST_TTL};
 

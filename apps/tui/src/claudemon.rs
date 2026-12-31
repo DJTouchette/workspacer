@@ -166,12 +166,11 @@ impl Claudemon {
     /// `limit` ignores it and answers whole, which reads as "nothing older".
     pub async fn conversation_window(&self, session_id: &str, limit: usize) -> Result<Value> {
         if let Some(hub) = &self.hub {
-            return hub
-                .call(
-                    methods::SESSIONS_CONVERSATION,
-                    json!({ "sessionId": session_id, "limit": limit }),
-                )
-                .await;
+            return hub_conversation(hub, None, session_id, limit).await;
+        }
+        if let Some((session, agent)) = crate::app::subagent(session_id) {
+            let path = format!("/sessions/{session}/subagents/{agent}/conversation?limit={limit}");
+            return self.get_json(&path).await.map(as_window);
         }
         self.get_json(&format!(
             "/sessions/{session_id}/conversation?limit={limit}"
@@ -806,6 +805,33 @@ pub fn spawn_status_lines(base: String) -> mpsc::UnboundedReceiver<StatusLineMsg
 /// `on_data`. Returns `Ok(())` on a clean EOF; errors on a non-2xx status or a
 /// transport failure, so the caller's reconnect loop can back off.
 ///
+/// [`Claudemon::conversation_window`] through a hub, of a session on it or on
+/// the machine `linked` to it.
+pub async fn hub_conversation(
+    hub: &crate::bus::BusClient,
+    linked: Option<&HostName>,
+    session_id: &str,
+    limit: usize,
+) -> Result<Value> {
+    let on = linked.map_or(String::new(), |linked| format!("hub:{linked}/"));
+    if let Some((session, agent)) = crate::app::subagent(session_id) {
+        let params = json!({ "sessionId": session, "agentId": agent, "limit": limit });
+        let method = format!("{on}{}", methods::SESSIONS_SUBAGENT_CONVERSATION);
+        return hub.call(&method, params).await.map(as_window);
+    }
+    let params = json!({ "sessionId": session_id, "limit": limit });
+    let method = format!("{on}{}", methods::SESSIONS_CONVERSATION);
+    hub.call(&method, params).await
+}
+
+/// A subagent's chat, whose `first_seq` is that of what was read, as a
+/// session's.
+fn as_window(mut chat: Value) -> Value {
+    chat["window_first_seq"] = chat["first_seq"].take();
+    chat["first_seq"] = json!(1);
+    chat
+}
+
 /// Shared by the statusline and conversation feeds — they differ only in the
 /// path and what they do with a payload, and a third hand-rolled copy of the
 /// header/buffer/frame dance was one too many.

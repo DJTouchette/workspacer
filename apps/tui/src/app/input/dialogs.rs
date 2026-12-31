@@ -560,6 +560,10 @@ impl App {
         let Some(agent) = self.target_agent() else {
             return;
         };
+        if let Some(notice) = agent.read_only_notice() {
+            self.set_toast(notice);
+            return;
+        }
         if self.failed_launch(agent.session_id.as_str()).is_some() {
             let id = agent.session_id.to_string();
             self.relaunch(&id);

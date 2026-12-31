@@ -442,7 +442,8 @@ pub(super) fn render_search(f: &mut Frame, area: Rect, app: &App) {
         let name = crate::types::truncate(&name, NAME_COL);
         let snippet = crate::alerts::plain(&hit.snippet);
         // The match, not what leads up to it, is what fits.
-        let room = inner_w.saturating_sub(NAME_COL + 4).max(8);
+        let more = if hit.more { "  +more" } else { "" };
+        let room = inner_w.saturating_sub(NAME_COL + 4 + more.len()).max(8);
         let snippet = around(&snippet, words.places(&snippet).first(), room);
         let style = match selected {
             true => Style::default().add_modifier(Modifier::BOLD),
@@ -463,6 +464,7 @@ pub(super) fn render_search(f: &mut Frame, area: Rect, app: &App) {
             at = place.end;
         }
         row.push(Span::styled(snippet[at..].to_owned(), style));
+        row.push(Span::styled(more, dim));
         lines.push(Line::from(row));
     }
     if s.hits.is_empty() {

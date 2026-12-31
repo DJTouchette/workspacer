@@ -23,9 +23,19 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 /// Lines of a transcript looked at together for the message of a match.
 const NEAR_LINES: usize = 6;
 
+/// Between a session and its subagent, in the id of a row that shows the
+/// subagent's chat. No session's id has it.
+const SUBAGENT: char = '\0';
+
+/// The session and the subagent whose chat the row `id` shows, if it does.
+pub fn subagent(id: &str) -> Option<(&str, &str)> {
+    id.split_once(SUBAGENT)
+}
+
 /// One message found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
+    /// The row that shows its chat; a [`subagent`]'s is one of its own.
     pub session_id: String,
     /// The linked machine it is on.
     pub hub: Option<HostName>,
@@ -34,6 +44,8 @@ pub struct SearchHit {
     pub snippet: String,
     /// Its place in the chat (a conversation item's `seq`).
     pub seq: u64,
+    /// Its chat has more matches than are listed.
+    pub more: bool,
     cwd: String,
 }
 
@@ -107,16 +119,23 @@ fn hits_of(reply: &Value) -> Vec<SearchHit> {
         let session_id = row["session_id"].as_str().filter(|id| !id.is_empty())?;
         let (title, cwd) = (text(&row["title"]), text(&row["cwd"]));
         let folder = cwd.rsplit(['/', '\\']).next().unwrap_or_default();
+        let mut name = if title.is_empty() {
+            folder.into()
+        } else {
+            title
+        };
+        let mut session_id = session_id.to_owned();
+        if let Some(agent) = row["agent_id"].as_str().filter(|id| !id.is_empty()) {
+            session_id = format!("{session_id}{SUBAGENT}{agent}");
+            name = format!("subagent of {name}");
+        }
         Some(SearchHit {
-            session_id: session_id.to_owned(),
+            session_id,
             hub: row["hub"].as_str().map(HostName::from),
-            name: if title.is_empty() {
-                folder.into()
-            } else {
-                title
-            },
+            name,
             snippet: text(&row["snippet"]),
             seq: row["seq"].as_u64().unwrap_or(0),
+            more: row["more"] == true,
             cwd,
         })
     })
@@ -238,7 +257,7 @@ impl App {
         self.open_session_transcript(id.clone());
         self.seek_landing(&id);
         // What else is known of it, such as who can resume it.
-        if self.past.iter().any(|a| a.session_id == id) {
+        if subagent(&id).is_none() && self.past.iter().any(|a| a.session_id == id) {
             let (cm, tx) = (self.claudemon.clone(), self.tx.clone());
             tokio::spawn(async move {
                 if let Some(row) = cm.past_session(&id, hub.as_ref()).await {
@@ -248,7 +267,8 @@ impl App {
         }
     }
 
-    /// List a stopped session that is in no list, as long as the app runs.
+    /// List a stopped session that is in no list, or a subagent, as long as
+    /// the app runs.
     fn show_past(&mut self, hit: &SearchHit) {
         let row = json!({
             "sessionId": hit.session_id, "cwd": hit.cwd, "name": hit.name,

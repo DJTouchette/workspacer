@@ -222,7 +222,8 @@ impl App {
         }
         // What comes after this read. The hub sends a conversation only to who
         // asks for it; without a hub the engine's feed has them all.
-        if let Some(bus) = &self.bus {
+        let bus = self.bus.as_ref();
+        if let Some(bus) = bus.filter(|_| subagent(&session_id).is_none()) {
             let _ = bus.subscribe(vec![format!(
                 "{}{session_id}",
                 events::SESSIONS_CONVERSATION_PREFIX

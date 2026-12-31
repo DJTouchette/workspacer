@@ -647,8 +647,12 @@ impl Agent {
         self.lookout && self.hub.is_some()
     }
 
-    /// Why this session is read-only here ([`Agent::read_only_here`]).
+    /// Why this session is read-only here ([`Agent::read_only_here`], or the
+    /// row of a subagent's chat).
     pub fn read_only_notice(&self) -> Option<String> {
+        if crate::app::subagent(self.session_id.as_str()).is_some() {
+            return Some("A subagent takes its instructions from its parent session.".into());
+        }
         let hub = self.hub.as_ref().filter(|_| self.read_only_here())?;
         let name = self
             .label
