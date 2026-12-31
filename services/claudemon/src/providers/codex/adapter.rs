@@ -269,6 +269,25 @@ impl ProviderAdapter for CodexAdapter {
             tokio::task::spawn_blocking(find).await.unwrap_or_default()
         })
     }
+
+    /// The driver hears of a subagent before the rollout of its parent names it.
+    fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        let ids: Vec<String> = state.subagents.iter().map(|sub| sub.id.clone()).collect();
+        Box::pin(async move {
+            let main = self.source_transcript(state).await;
+            let find = move || {
+                let named = main.map(|main| codex_rollout::child_rollouts(&main));
+                let mut found = named.unwrap_or_default();
+                for id in ids {
+                    if found.iter().all(|(known, _)| *known != id) {
+                        found.extend(codex_rollout::rollout_for_thread(&id).map(|path| (id, path)));
+                    }
+                }
+                found
+            };
+            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+        })
+    }
 }
 
 /// The access level a launch runs at. A session comes back at the level it had,

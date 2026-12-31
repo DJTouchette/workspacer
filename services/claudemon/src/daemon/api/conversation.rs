@@ -2190,15 +2190,29 @@ mod tests {
         codex_rollout::forget_thread(&sid);
     }
 
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_codex_subagents_chat_is_read_from_its_own_rollout() {
+        reads_a_codex_subagent(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_codex_subagent_is_read_before_its_parents_rollout_names_it() {
+        reads_a_codex_subagent(false).await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    async fn reads_a_codex_subagent(named: bool) {
         use crate::providers::codex_rollout;
         use crate::session::state::{SubagentStatus, SubagentUpdate};
 
         let home = CodexHome::new();
         let [parent, agent_id] = [(); 2].map(|_| uuid::Uuid::new_v4().to_string());
-        let started = json!({ "agent_id": agent_id }).to_string();
+        let started = if named {
+            json!({ "agent_id": agent_id })
+        } else {
+            json!({})
+        }
+        .to_string();
         home.write(
             &parent,
             &[

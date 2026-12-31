@@ -32,7 +32,6 @@ const NAMES: &[&str] = &[
     "allowed_roots",
     "projects_dir",
     r#".jsonl""#,
-    r#".jsonl")"#,
     ".claude/projects",
     r#"join("projects")"#,
     r#"antigravity-cli""#,
