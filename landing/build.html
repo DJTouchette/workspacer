@@ -70,7 +70,7 @@ make run-native-local</code></pre>
 <table>
 <thead><tr><th>Folder</th><th>What it is</th></tr></thead>
 <tbody>
-<tr><td><code>apps/native</code></td><td>The desktop app, <code class="n">wks-native</code>, drawn with GPUI. No browser engine inside.</td></tr>
+<tr><td><code>apps/native</code></td><td>The desktop app, <code class="n">wks-native</code>, drawn with GPUI. No browser engine inside: the hub runs a Chromium it finds on the machine and the app draws its pages.</td></tr>
 <tr><td><code class="n">services/hub-rs</code></td><td>The hub: bus, services, MCP tools, phone page and the <code>workspacer</code> command. The source tree calls the executable <code class="n">workspacer-rust</code>.</td></tr>
 <tr><td><code class="n">services/claudemon</code></td><td>The session engine: it runs the agents and keeps their conversations.</td></tr>
 <tr><td><code>apps/tui</code></td><td><code>wks-tui</code>, the terminal client.</td></tr>
@@ -218,7 +218,7 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <tr><td><code>claude</code></td><td>Claude Code</td><td><code>claude --print</code> with JSON lines in both directions</td></tr>
 <tr><td><code>codex</code></td><td>Codex</td><td><code>codex app-server</code>, JSON-RPC over a local WebSocket</td></tr>
 <tr><td><code class="n">antigravity</code></td><td>Antigravity</td><td><code>agy acp</code>, the Agent Client Protocol over standard input and output</td></tr>
-<tr><td><code>acp</code></td><td>Any other ACP agent you add to <code class="n">config.yaml</code></td><td>The same ACP client</td></tr>
+<tr><td><code>acp</code></td><td>Any other ACP agent you add</td><td>The same ACP client</td></tr>
 <tr><td><code>copilot</code></td><td>GitHub Copilot</td><td>One <code>copilot -p</code> process for each turn, read as JSON lines</td></tr>
 </tbody>
 </table>
@@ -229,7 +229,7 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <ul>
 <li><strong>Claude Code.</strong> Approvals, questions, interrupts and changes of model or permissions travel over the stream. In a terminal, the engine follows it through hooks, the transcript in <code>~/.claude</code> and the status line. The hooks are added to that launch only; your own Claude settings are not touched.</li>
 <li><strong>Codex.</strong> A message starts a turn, or steers the one that is running. In a terminal, the Codex interface and Workspacer share one conversation. Codex reports tokens and no price, so the cost is an estimate. Put your own rates in <code>~/.workspacer/model-rates.json</code>.</li>
-<li><strong>Antigravity and other ACP agents.</strong> One ACP client drives them all. Add an agent under <code>acp.agents</code>, as described in <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/acp-agents.md">docs/acp-agents.md</a>. It gets the Workspacer tools only if it accepts MCP servers over HTTP.</li>
+<li><strong>Antigravity and other ACP agents.</strong> One ACP client drives them all. Add an agent in Settings or under <code>acp.agents</code> in <code>config.yaml</code>, as described in <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/acp-agents.md">docs/acp-agents.md</a>. It gets the Workspacer tools only if it accepts MCP servers over HTTP.</li>
 <li><strong>Copilot.</strong> It cannot stop to ask in this mode. You choose between staying in the folder and full access. Its cost is an estimate too.</li>
 </ul>
 <p>The adapters are in <code>services/claudemon/src/providers/</code>. Each one translates its agent's events into the shared list in <code>updates.rs</code>, and one common layer applies them to the session. To support another agent, start there, or see first whether it speaks ACP.</p>
@@ -271,6 +271,7 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <li><strong>Files and search:</strong> <code>read_file</code>, <code>write_file</code>, <code>list_dir</code>, <code>search_project</code>.</li>
 <li><strong>Terminals:</strong> <code>create_terminal</code>, <code>terminal_input</code>.</li>
 <li><strong>Models and settings:</strong> <code>list_models</code>, <code>list_profiles</code>, <code>get_config</code>.</li>
+<li><strong>Browser and Boards:</strong> <code>browser_open</code>, <code>browser_act</code>, <code>browser_screenshot</code>, <code>publish_board</code>, <code>read_board</code>.</li>
 <li><strong>Work:</strong> <code>pull_request</code>, <code>search_tickets</code>, <code>notify</code>.</li>
 </ul>
 <p>That is a selection. The <code>help</code> tool lists them all, and <code>services/hub-rs/assets/mcp-effective-tools.json</code> has the full list by access level.</p>

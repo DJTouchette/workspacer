@@ -228,6 +228,7 @@ blockquote footer { font-size: 15px; color: var(--mute); margin-top: 18px; }
 .foot { max-width: 1200px; }
 
 h2.mid + .cols { margin-top: 0; }
+.chapter .cols + p { margin-top: 32px; }
 .hosts { border: 1px solid var(--line); border-radius: 20px; background: var(--side); padding: 10px; margin: 8px 0 40px; }
 .seg { display: flex; gap: 2px; background: var(--grey-btn); border-radius: 14px; padding: 3px; width: fit-content; max-width: 100%; margin-bottom: 6px; }
 .seg button { min-height: 44px; padding: 0 17px; border-radius: 11px; font-size: 15px; color: var(--mute); white-space: nowrap; }

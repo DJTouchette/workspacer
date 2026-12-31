@@ -221,9 +221,11 @@
     <div><dt>Accept edits</dt><dd>It changes files without asking. Other tools may still need your approval.</dd></div>
     <div><dt>Auto</dt><dd>Edits and safe commands go ahead. The agent decides what is safe, Workspacer does not.</dd></div>
     <div><dt>Plan mode</dt><dd>It explores first and writes a plan for you to approve.</dd></div>
-    <div><dt>Full access</dt><dd>It never asks.</dd></div>
+    <div><dt>Read only</dt><dd>It reads files, and runs commands that change nothing. It asks before it changes a file or goes online.</dd></div>
+    <div><dt>Own folder only</dt><dd>It never asks. It can read everything, but change files only in its own folder and the temp folder. Changes elsewhere, Git commits and going online are refused, and so are most Workspacer tools, such as starting another agent.</dd></div>
+    <div><dt>Full access</dt><dd>It runs commands and changes files without asking.</dd></div>
   </dl>
-  <p class="small">Claude Code and Antigravity have all five. Codex has the first and the last. GitHub Copilot, which your agents can bring in, never asks for approval.</p>
+  <p class="small">Claude Code and Antigravity have all of these except Read only and Own folder only. Codex has those two, Ask to approve and Full access, and holds itself to them. GitHub Copilot, which your agents can bring in, never asks for approval.</p>
   <p class="caveat">Juno, the assistant that watches your other agents, has full access unless you turn that off in the config file. The same goes for the agents Juno starts.</p>
 </section>
 
@@ -256,7 +258,7 @@
   <dl class="levels">
     <div><dt>Read-only</dt><dd>Watch, and touch nothing.</dd></div>
     <div><dt>Triage <span>the default</span></dt><dd>Approve, deny and reply. It cannot message an agent that never asks for permission, unless you allow that when you pair the phone.</dd></div>
-    <div><dt>Full control</dt><dd>Also answer questions, start agents, commit and push. Treat it like a login to your computer.</dd></div>
+    <div><dt>Full control</dt><dd>Also answer questions, start agents, commit and push, and review and merge pull requests. Treat it like a login to your computer.</dd></div>
   </dl>
 </section>
 
@@ -274,7 +276,7 @@
   <div class="cols">
     <div>
       <h3>Several machines, one list</h3>
-      <p>Link your machines and their agents join the list in your app. Reply and approve from there. Files, terminals and git stay on the machine they belong to.</p>
+      <p>Link your machines and their agents join the list in your app. Reply and approve from there. With full control of the other machine you can also read its changes and files, and use its terminal. A session can continue on another machine that has the project.</p>
     </div>
     <div>
       <h3>One person per server</h3>

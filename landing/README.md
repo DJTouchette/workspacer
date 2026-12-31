@@ -83,11 +83,15 @@ Every claim is checked against code. If you change one, check it again:
 | Status words, their order, Triage, set aside | `docs/triage-view-and-lookout.md`, `apps/native/src/ui/sessions/` |
 | Agents start agents, wakes, "End your turn" quote | `services/hub-rs/assets/skills/spawn-agent/SKILL.md` (quoted word for word) |
 | Juno and its full access | `docs/triage-view-and-lookout.md` |
+| Access levels, and who offers which | `apps/native/src/launch/mod.rs` |
+| The browser: which ones it uses, sites, recordings | `docs/architecture/browser.md` |
+| Boards | `docs/architecture/boards.md` |
+| Chats side by side | `docs/features.md`, `apps/native/README.md` |
 | Pull requests, branch review | `docs/pull-requests.md`, `docs/branch-review.md` |
 | Tickets | `docs/tickets.md` |
 | Phone levels and pairing | `docs/remote-sharing-security.md`, `services/hub-rs/assets/web/m-next/` |
 | The terminal commands and their output | `docs/background-agents-cli.md`, `services/hub-rs/src/cli/` |
-| Linked machines, always-on hub | `docs/hub-federation.md`, `services/hub-rs/README.md` |
+| Linked machines, continuing on another one, always-on hub | `docs/hub-federation.md`, `services/hub-rs/README.md` |
 | Which files a release has | `.github/workflows/release.yml` |
 
 Claims that are easy to get wrong:
@@ -99,10 +103,18 @@ Claims that are easy to get wrong:
 - Juno, and the agents it starts, have full access by default. Say so next to
   any claim about Juno.
 - A Triage phone cannot message an agent that never asks for permission, unless
-  that was allowed when it was paired. No paired phone can see or run jobs.
+  that was allowed when it was paired. Only a phone with Full
+  control can see, pause and run jobs. None can approve or change one.
 - The limits: `docs.html#limits` has all of them. The home page names the ones
   a person needs before installing (alpha, unsigned, not a sandbox) in one quiet
   paragraph under the download card. Keep both true.
+- There is no Electron, but don't say "no browser inside": agents have a browser
+  pane. It uses the Chromium, Chrome, Brave or Edge on the **hub's** machine,
+  and never the profile of the visitor's own browser.
+- What a linked machine shows here has limits: changes and files are read-only
+  in the app, those and the terminal need Full control on both sides, and its
+  browsers need `workspacer token browsers` there. Pull requests, archiving and
+  switching provider do not cross a link.
 - Don't say "one binary", "your code never leaves your machine", or give memory
   or speed numbers.
 
@@ -128,8 +140,8 @@ view is ready.
 ## Docs
 
 `docs.html` documents the native app first (overview, getting started, running
-agents, agents that spawn agents, the conversation, views, keys, attention,
-remote, settings, the command line), then the hub topics that apply to any client (jobs,
+agents, agents that spawn agents, the conversation, views, the browser, Boards, pull
+requests, keys, attention, remote, settings, the command line), then the hub topics that apply to any client (jobs,
 MCP, configuration). It is written from
 `apps/native/README.md` and the shipped skills; when the README changes, this
 page is what goes stale.

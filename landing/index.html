@@ -61,6 +61,8 @@
 <symbol id="i-sun-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.500"/><path d="m8.500 12.200 2.500 2.500 4.500-5"/></symbol>
 <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.500 2.600 3.800 5.600 3.800 9s-1.300 6.400-3.800 9c-2.500-2.600-3.800-5.600-3.800-9s1.300-6.400 3.800-9z"/></symbol>
+<symbol id="i-board" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="3.500" width="7" height="9" rx="1.500"/><rect x="13.500" y="3.500" width="7" height="5" rx="1.500"/><rect x="13.500" y="11.500" width="7" height="9" rx="1.500"/><rect x="3.500" y="15.500" width="7" height="5" rx="1.500"/></symbol>
 <symbol id="i-git-pull-request" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.500"/><circle cx="6" cy="18" r="2.500"/><circle cx="18" cy="18" r="2.500"/><path d="M6 8.500v7M18 15.500V9a3 3 0 0 0-3-3h-3M14 3.500 11.500 6 14 8.500"/></symbol>
 </svg>
 
@@ -82,11 +84,12 @@
   </div>
 
   <div class="list" id="list">
-    <p class="list-head total"><span>Sessions</span><span class="counts"><span class="count" data-count="waiting"><i class="mark" aria-hidden="true"></i><b>2</b> <span class="vh">waiting</span></span><span class="count" data-count="finished"><i class="mark" aria-hidden="true"></i><b>2</b> <span class="vh">finished</span></span><span class="count" data-count="working"><i class="mark" aria-hidden="true"></i><b>6</b> <span class="vh">working</span></span></span></p>
+    <p class="list-head total"><span>Sessions</span><span class="counts"><span class="count" data-count="waiting"><i class="mark" aria-hidden="true"></i><b>2</b> <span class="vh">waiting</span></span><span class="count" data-count="finished"><i class="mark" aria-hidden="true"></i><b>2</b> <span class="vh">finished</span></span><span class="count" data-count="working"><i class="mark" aria-hidden="true"></i><b>7</b> <span class="vh">working</span></span></span></p>
     <div class="rows">
       <a class="row on" href="#start" data-id="start" data-s="finished"><i class="mark" aria-hidden="true"></i><span class="t">Tell them what this is</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>hello</span></span><span class="st">Finished</span></a>
       <a class="row" href="#answer" data-id="answer" data-s="approval"><i class="mark" aria-hidden="true"></i><span class="t">Answer in the chat</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>chat</span></span><span class="st">Needs approval</span></a>
       <a class="row" href="#agents" data-id="agents" data-s="working"><i class="mark" aria-hidden="true"></i><span class="t">Let agents call each other</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>agents</span></span><span class="st">Working</span></a>
+      <a class="row" href="#browser" data-id="browser" data-s="working"><i class="mark" aria-hidden="true"></i><span class="t">Try what they build</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>browser</span></span><span class="st">Working</span></a>
       <a class="row" href="#switch" data-id="switch" data-s="working"><i class="mark" aria-hidden="true"></i><span class="t">When Claude runs out</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>limits</span></span><span class="st">Working</span></a>
       <a class="row" href="#phone" data-id="phone" data-s="working"><i class="mark" aria-hidden="true"></i><span class="t">Answer from the couch</span><span class="m"><span class="prov openai"><svg class="i" aria-hidden="true"><use href="#i-openai"/></svg><span>Codex</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>phone</span></span><span class="st">Working</span></a>
       <a class="row" href="#pr" data-id="pr" data-s="finished"><i class="mark" aria-hidden="true"></i><span class="t">Watch the pull request</span><span class="m"><span class="prov claude"><svg class="i" aria-hidden="true"><use href="#i-claude"/></svg><span>Claude</span></span><span class="sep">&middot;</span><span class="proj"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>git</span></span><span class="st">Finished</span></a>
@@ -101,7 +104,7 @@
 
   <div class="side-foot">
     <div class="meter needs-js" aria-hidden="true">
-      <span>This page</span><span class="track"><i id="meter"></i></span><span id="meter-n">1 of 11</span>
+      <span>This page</span><span class="track"><i id="meter"></i></span><span id="meter-n">1 of 12</span>
     </div>
     <div class="mode needs-js" aria-hidden="true"><kbd id="mode">NORMAL</kbd><span id="mode-hint"><b>j</b> <b>k</b> move &middot; <b>i</b> ask</span></div>
     <details class="workspace">
@@ -228,7 +231,7 @@
   <div class="quote-row">
     <blockquote><p>After spawning, end your turn. Do&nbsp;not&nbsp;poll.</p><footer>From the skill Workspacer gives its agents</footer></blockquote>
     <div>
-      <p>The child is a full session. Open it, message it, approve for it. It can work in its own git worktree, on its own branch, so the two of them do not edit the same files.</p>
+      <p>The child is a full session. Open it, message it, approve for it. Hold <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> and click it to read it beside its parent. A wide window fits three chats side by side. The child can work in its own git worktree, on its own branch, so the two of them do not edit the same files.</p>
       <div class="needs-js try">
         <button class="btn" type="button" id="spawn"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Start a child session</button>
         <p class="small">It will count the words on this page and report back. Both agents are a few lines of JavaScript, but the sidebar moves like this in the app.</p>
@@ -236,6 +239,35 @@
     </div>
   </div>
   <div id="child-out" role="status"></div>
+  <a class="next" href="#browser"><span>Next session</span><strong>Try what they build</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+</section>
+
+<section class="chapter" id="browser" aria-labelledby="h-browser">
+  <p class="ask">Can they see what they build?</p>
+  <h2 id="h-browser">Yes. They open the page and try it.</h2>
+  <p>An agent can click through its own work, type into it and read the errors. You watch the same page beside the chat while it does. Take over with your own mouse and keyboard whenever you like.</p>
+
+  <figure class="inset">
+    <div class="inset-body">
+      <p class="ask">Two labels in settings vanish in the dark theme. Fix them and show me.</p>
+      <div class="card strip"><span class="tile"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span><span class="strip-main"><strong>Used the browser</strong><span class="meta">localhost:5173 &middot; 9 steps &middot; 40s</span></span></div>
+      <div class="card strip"><span class="tile"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg></span><span class="strip-main"><strong>Settings, before and after</strong><span class="meta">Six screenshots, light and dark</span></span></div>
+      <p class="reply">Both are readable now, in either theme. The Board has every page, before and after.</p>
+    </div>
+    <figcaption>In the app, the first card plays back what the agent did. The second one opens a Board.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <div>
+      <h3>A page instead of a wall of text</h3>
+      <p>That is a Board. An agent can make one when the answer is long or needs pictures: a comparison, a plan, a report. It opens beside the chat, in the theme you use.</p>
+    </div>
+    <div>
+      <h3>Other sites ask first</h3>
+      <p>Pages on the agent&rsquo;s own machine open freely. Any other site waits for your yes, unless you allow all of them. That is about the browser, not what an agent does in its shell. Each agent has a browser of its own, without your tabs or sign-ins.</p>
+    </div>
+  </div>
+  <p class="small">This needs Chromium, Chrome, Brave or Edge on the machine that runs the agents. What they do in it is recorded there and kept for 7 days. You can turn that off.</p>
   <a class="next" href="#switch"><span>Next session</span><strong>When Claude runs out</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
 </section>
 
@@ -257,7 +289,7 @@
       <li><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-openai"/></svg></span><strong>Codex</strong><span>The same.</span></li>
       <li><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-orbit"/></svg></span><strong>Antigravity</strong><span>Start it from the app or a terminal.</span></li>
       <li><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-copilot"/></svg></span><strong>GitHub Copilot</strong><span>Your other agents can call it in, or start it from a terminal.</span></li>
-      <li><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-plug"/></svg></span><strong>Your own</strong><span>Any agent that speaks ACP. Add it in the config file.</span></li>
+      <li><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-plug"/></svg></span><strong>Your own</strong><span>Any agent that speaks ACP. Add it in Settings.</span></li>
     </ul>
   </div>
   <p>They are your own command-line tools, installed by you and signed in with your own accounts. Nothing is proxied through us.</p>
@@ -282,7 +314,7 @@
   <dl class="levels">
     <div><dt>Read-only</dt><dd>Watch, and touch nothing.</dd></div>
     <div><dt>Triage <span>the default</span></dt><dd>Approve, deny and reply. It cannot message an agent that never asks for permission, unless you allow that when you pair.</dd></div>
-    <div><dt>Full control</dt><dd>Also answer questions, start Claude or Codex, read the diff, commit and push. Treat it like a login to your computer.</dd></div>
+    <div><dt>Full control</dt><dd>Also answer questions, start Claude or Codex, read the diff, commit and push, and review and merge pull requests. Treat it like a login to your computer.</dd></div>
   </dl>
   <a class="next" href="#pr"><span>Next session</span><strong>Watch the pull request</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
 </section>
@@ -318,7 +350,7 @@
   <div class="cols">
     <div>
       <h3>Your branch, in one list</h3>
-      <p>Everything the branch changed is there, committed or not. Stage, commit, push and open the pull request without leaving. You can also see which files each turn changed. On Claude, you can put them back.</p>
+      <p>Everything the branch changed is there, committed or not. Stage, commit, push and open the pull request without leaving. You can also see which files each turn changed, and put them back.</p>
     </div>
     <div>
       <h3>Somebody else&rsquo;s branch</h3>
@@ -416,9 +448,16 @@ Approved for 3f2a91c0: Bash: make release</pre>
     </ul>
   </div>
   <div class="cols">
-    <p>Reply and approve across all of your machines from one place. Files, terminals and git stay on the machine they belong to.</p>
-    <p>You can put the hub, the part that keeps the list, on a server. It can sleep when nothing runs, and it wakes when you open it.</p>
+    <div>
+      <h3>Reach into the other machine</h3>
+      <p>Reply and approve from one place. With full control of the other machine, you can also read its changes and files, search them, and open a terminal there. Its agents&rsquo; browsers need a separate yes on that machine.</p>
+    </div>
+    <div>
+      <h3>Take a session with you</h3>
+      <p>Continue it on another machine that has the project. Its commits and uncommitted files go along, and a new agent starts from notes. You see first what stays behind. The old session is kept.</p>
+    </div>
   </div>
+  <p>You can put the hub, the part that keeps the list, on a server. It can sleep when nothing runs, and it wakes when you open it.</p>
   <a class="next" href="#made"><span>Next session</span><strong>What it is made of</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
 </section>
 
@@ -426,7 +465,7 @@ Approved for 3f2a91c0: Bash: make release</pre>
   <p class="ask">And what is it made of?</p>
   <h2 id="h-made">Rust, down to the window.</h2>
   <div class="cols">
-    <p>It is a native app with no Electron and no browser inside. If it updates or crashes, your agents keep running for up to 30 minutes while you open it again. Quitting stops them. To keep them going with no app open, run the hub as a service. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+    <p>It is a native app, with no Electron. To show a web page, it uses the Chromium, Chrome, Brave or Edge you already have. If it updates or crashes, your agents keep running for up to 30 minutes while you open it again. Quitting stops them. To keep them going with no app open, run the hub as a service. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
     <p>There is no account, no telemetry and no server of ours. The agents talk to their own providers. The app checks GitHub and npm for updates, and makes a few small calls to your providers, such as writing a title for a session. It has eight themes, and Vim keys from the start. The license is MIT.</p>
   </div>
   <a class="next" href="#get"><span>Next session</span><strong>Download it</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
