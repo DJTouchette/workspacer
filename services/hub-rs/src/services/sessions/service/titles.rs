@@ -43,7 +43,7 @@ pub(super) fn opening(items: &Value) -> (Option<String>, Option<String>) {
     };
     let reply = items[first + 1..]
         .iter()
-        .filter(|item| item["kind"] == "assistant_text")
+        .filter(|item| item["kind"] == "assistant_text" && item["notice"] != true)
         .find_map(text);
     (text(&items[first]), reply)
 }
@@ -244,6 +244,7 @@ mod tests {
             {"kind":"user_message","text":"  "},
             {"kind":"user_message","text":"Fix the login redirect"},
             {"kind":"tool_use","id":"t","name":"Read","input":{}},
+            {"kind":"assistant_text","text":"Pi is still starting.","notice":true},
             {"kind":"assistant_text","text":"Looking at the router"},
             {"kind":"user_message","text":"later"},
             {"kind":"assistant_text","text":"later reply"}

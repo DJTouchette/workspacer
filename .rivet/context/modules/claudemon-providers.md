@@ -590,6 +590,8 @@ The driver uses one prompt channel (`register_managed_prompt`, `ManagedPrompt
 and never parks. Driver notices are `AssistantNotice` (`assistant_text` +
 `notice:true`). Any client that coalesces streamed assistant text MUST NOT merge
 an item carrying `questions`/`async`/`notice`, and must not append later deltas to it.
+A reader that asks what the agent said last skips items with `notice:true`: they are
+Workspacer's words, not the agent's.
 The desktop applier marks such a turn `sealed`. Codex's desktop answers async questions
 as ordinary input in this envelope:
 `<send_user_message_question_reply>[{"questionItemId","question","answer"}]</send_user_message_question_reply>`
