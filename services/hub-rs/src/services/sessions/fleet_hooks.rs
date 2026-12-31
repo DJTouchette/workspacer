@@ -116,6 +116,12 @@ pub(crate) trait LookoutObserver: Send + Sync {
         let _ = id;
         false
     }
+    /// The session of `row`, not the user, sends `text` to the Lookout. An
+    /// error says why it was not taken.
+    fn agent_message(&self, row: &Value, text: &str) -> Result<()> {
+        let _ = (row, text);
+        anyhow::bail!("this hub has no assistant")
+    }
     /// The user (not an agent, not the hub) sends `text` to `target`. When
     /// `target` is the Lookout, returns the text to deliver (with what
     /// happened since it last looked prefixed) and the event seq it shows.

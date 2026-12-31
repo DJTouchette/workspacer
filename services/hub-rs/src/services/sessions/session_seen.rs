@@ -77,6 +77,19 @@ pub(crate) fn phase(row: &Value) -> Option<Phase> {
     })
 }
 
+/// What the Lookout answers when an agent's report changes nothing for the
+/// user (its doctrine and the report's tail tell it to).
+pub(crate) const NOTED: &str = "Noted.";
+
+/// The Lookout's turn ended with nothing for the user to read: no mark, no
+/// notification.
+pub(crate) fn quiet(row: &Value) -> bool {
+    row["lookout"] == true
+        && TurnEnd::read(&row["lastTurn"])
+            .and_then(|turn| turn.reply)
+            .is_some_and(|reply| reply == NOTED)
+}
+
 pub struct SessionSeen {
     document: Mutex<Value>,
     path: Option<PathBuf>,
@@ -153,7 +166,7 @@ impl SessionSeen {
             return false;
         }
         // The provider refused to resume it: no turn ran, so none finished.
-        if row["resumeRefused"] == true {
+        if row["resumeRefused"] == true || quiet(row) {
             return false;
         }
         let turn = TurnEnd::read(&row["lastTurn"]).map(|turn| turn.outcome);
@@ -287,6 +300,31 @@ mod tests {
                 .unwrap()["version"],
             2
         );
+    }
+
+    /// The assistant hears every report of the agents it started; the user is
+    /// told only of the turns that say something.
+    #[test]
+    fn a_report_the_assistant_only_noted_marks_nothing() {
+        let seen = SessionSeen::open(None, None);
+        let end = |lookout: bool, reply: &str| {
+            seen.observe(&row("a", "responding"));
+            seen.observe(&json!({"sessionId":"a","mode":"input","lookout":lookout,
+                "lastTurn":{"outcome":"finished","at":1,"reply":reply}}))
+        };
+        assert!(!end(true, NOTED));
+        assert_eq!(seen.get()["unseen"], json!({}));
+        assert!(end(true, "Both agents are done."));
+        // What the user has not read yet stays marked.
+        assert!(!end(true, NOTED));
+        assert!(seen.get()["unseen"]["a"].is_i64());
+        assert!(end(false, NOTED), "anybody else's words are for the user");
+        for text in [
+            include_str!("../../../assets/lookout-doctrine.md"),
+            include_str!("../../../assets/fleet-messages.json"),
+        ] {
+            assert!(text.contains(NOTED));
+        }
     }
 
     #[test]

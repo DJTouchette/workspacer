@@ -98,6 +98,8 @@ pub struct Services {
     pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
     /// The Lookout's event log, notes and record (with a data directory).
     pub(crate) lookout: Option<Arc<fleet::lookout::Lookout>>,
+    /// What the agents the Lookout started have to tell it.
+    pub(crate) lookout_reports: Option<Arc<fleet::lookout::reports::Reports>>,
     pub(crate) workflow_artifacts: Option<Arc<fleet::workflow_artifacts::Service>>,
     /// Fleet behind the port Sessions owns.
     pub(crate) fleet_hooks: Arc<dyn sessions::fleet_hooks::FleetHooks>,
@@ -284,6 +286,8 @@ impl Services {
             .engine
             .as_ref()
             .map(|_| fleet::delivery::FleetDelivery::new(lineage.clone()));
+        let lookout_reports = (host.engine.is_some() && host.data_dir.is_some())
+            .then(|| fleet::lookout::reports::Reports::open(host.data_dir.clone()));
         let wakes = host.engine.clone().map(|engine| {
             fleet::wakes::open(
                 engine,
@@ -294,6 +298,7 @@ impl Services {
                 lineage.as_deref(),
                 fleet_delivery.as_ref().expect("built with the engine"),
                 configured.as_deref(),
+                lookout_reports.clone(),
             )
         });
         let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
@@ -318,6 +323,16 @@ impl Services {
         });
         if let (Some(lookout), Some(tokens)) = (&lookout, &host.scoped_tokens) {
             lookout.attach_token_store(tokens.clone());
+        }
+        if let (Some(lookout), Some(reports), Some(delivery)) =
+            (&lookout, &lookout_reports, &fleet_delivery)
+        {
+            lookout.attach_reports(reports.clone());
+            reports.attach(
+                Arc::downgrade(lookout),
+                owner_lookup.clone(),
+                delivery.messages(),
+            );
         }
         // Its own folder, `<home>/.workspacer/lookout`, beside the hub's
         // worktrees.
@@ -517,6 +532,7 @@ impl Services {
             workflow_runtime,
             wakes,
             lookout,
+            lookout_reports,
             workflow_artifacts,
             fleet_hooks,
             lifecycle,

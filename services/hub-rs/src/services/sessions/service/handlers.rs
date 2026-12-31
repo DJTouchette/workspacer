@@ -36,7 +36,16 @@ fn route<P, F, Fut>(
 }
 
 pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
-    route(registrar, methods::SESSIONS_CLOSE, service, Sessions::close);
+    let closes = service.clone();
+    registrar.handler(
+        methods::SESSIONS_CLOSE,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_CLOSE, &mut raw)
+                .and_then(|()| parse::<Target>(raw))
+                .map(|params| closes.clone().close(caller, params));
+            async move { call?.await }
+        },
+    );
     route(
         registrar,
         methods::SESSIONS_ORPHANS,
@@ -1008,8 +1017,13 @@ impl Sessions {
         Ok(crate::services::sessions::agent_ops::orphans(&rows))
     }
 
-    async fn close(self: Arc<Self>, params: Target) -> Result<Value> {
-        self.close_agent(&params).await
+    async fn close(
+        self: Arc<Self>,
+        caller: crate::runtime::Caller,
+        params: Target,
+    ) -> Result<Value> {
+        let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;
+        self.close_agent(&params, by_user).await
     }
 
     async fn reparent_to(self: Arc<Self>, params: Reparent) -> Result<Value> {
@@ -1194,6 +1208,19 @@ impl Sessions {
         // its folder changed), goes to the fresh conversation: never lost.
         let mut id = id.to_owned();
         let mut fresh = None;
+
+        // An agent's message to the assistant is a report, told when it is
+        // free to hear, and only from an agent it started.
+        let author = params.from_session_id.as_ref().map(SessionId::as_str);
+        if let Some(author) = author.or(agent_caller(params.caller_session_id.as_deref()))
+            && let Some(lookout) = lookout
+                .filter(|lookout| lookout.is_conversation(&id) && !lookout.is_conversation(author))
+        {
+            let row = self.local_row(author);
+            let text = text.unwrap_or_default();
+            tokio::task::spawn_blocking(move || lookout.agent_message(&row, &text)).await??;
+            return Ok(json!({"ok": true, "queued": true}));
+        }
 
         // An agent's message names who wrote it, whether the facade stamped
         // its session (`callerSessionId`) or it named one (`fromSessionId`):
@@ -2589,7 +2616,7 @@ mod tests {
             .await?;
         assert_ne!(row["mode"], "stopped", "{row}");
         service
-            .close_agent(&parse(json!({"sessionId": "closed"}))?)
+            .close_agent(&parse(json!({"sessionId": "closed"}))?, true)
             .await?;
         for id in ["ended", "closed", "former"] {
             for (from, typed) in [(None, true), (Some("manager"), false), (None, false)] {

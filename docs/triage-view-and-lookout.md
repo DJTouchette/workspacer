@@ -229,10 +229,50 @@ written by another writer reads as Juno. Blank or null resets it to Juno.
   request review and a launch on a Peer do not. False leaves all of them
   to the ordinary defaults (`claude.skipPermissionsDefault`).
 
+### Agents it starts report to it
+
+The Lookout starts agents through the ordinary spawn flow, and each one reports
+to it by itself until the work is over. No tasks, workflows or dispatch records
+are involved.
+
+- **Whose they are.** The sessions are the user's: no parent, their own row in
+  the sidebar, their own triage. The hub marks the launch (`reportsToLookout`
+  on the launch record and the row); only the launcher sets the mark, from who
+  asked. A resume keeps it and a provider switch moves it. It names the role,
+  not a conversation, so a reset changes nothing.
+- **What is reported.** The last message each time it finishes, a Pending
+  request it still waits on after 20 seconds, a `report_progress` note, a
+  message it sends the Lookout (`send_message`, at most 1,500 characters), and
+  its end when the user stops it. A session whose own agents still work has not
+  finished. Those agents report to it, never to the Lookout, and their messages
+  to the Lookout are refused, as are any other session's.
+- **How much.** At most the first 1,500 characters of a last message, with
+  where to read the rest. The doctrine has the Lookout check the lineage's
+  summary first, then read a little.
+- **When.** Reports are saved (`lookout-reports.json`) and told when the
+  Lookout is free: 2 seconds after the first, up to 12 in one message, after its
+  turn (or in it, when that lasts over 5 minutes), never while it waits on the
+  user. A Lookout paused for idleness is resumed. One that is not running since
+  the app closed is not: its reports wait until the user brings it back. With
+  nothing to tell, nothing runs.
+- **Back.** The Lookout answers with `send_message`, and the agent reports again.
+  Reports are data, not instructions. Approvals stay with the user unless they
+  tell the Lookout otherwise. It writes to the user when the work is done or
+  needs them, and answers "Noted." otherwise. The hub reads that answer as
+  nothing for the user: no Finished mark, no phone notification.
+- **Tools.** Start, message, list, read, stop: `spawn_agent`, `send_message`,
+  `list_agents`, `get_conversation` and `close_session`, loaded from the start
+  with short schemas. `close_session` also stops an agent it started. The Fleet
+  Manager and worker tools are not in its list.
+- **Not covered.** An agent started on a linked machine does not report, nor
+  does a thread the Lookout picked back up with `resume_session`; for the
+  latter, and any session it did not start, `notify_when` still works.
+
 ### Not systematized: lazy wakes
 
 The expensive part of the Fleet Manager was waking it on every event. The
-Lookout does not get woken per event. Instead:
+Lookout is woken only by the agents it started (above), not by the rest of the
+fleet. For that:
 
 - The hub keeps a bounded **digest** of fleet events since the Lookout last
   took a turn: finishes, resurfaces, failures, pending requests, Done/Later
@@ -244,7 +284,7 @@ Lookout does not get woken per event. Instead:
   Pending request older than N minutes. It goes through the existing
   `notify_when` / threshold path. It is off by default.
 
-So an unwatched Lookout costs zero tokens.
+So a Lookout with no work of its own under way costs zero tokens.
 
 ### Disposable conversations, durable role
 
@@ -256,7 +296,8 @@ moved to another Provider. The *role* must survive all of that. So:
   Provider, the hub spawns a fresh Session. It boots from **Lookout notes**
   plus the current fleet snapshot. There is no transcript replay, and the
   manager-replacement journal is not used: the Lookout owns no Workers, so
-  there is no ownership to transfer.
+  there is no ownership to transfer. Reports from the agents it started go to
+  the conversation it has when they are told.
 - Sessions the Lookout spawns are ordinary Sessions owned by the user, not by
   the Lookout. Recycling the Lookout never orphans anything.
 
