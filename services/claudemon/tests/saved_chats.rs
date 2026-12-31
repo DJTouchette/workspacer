@@ -1,5 +1,7 @@
-//! The engine's own binary and an ACP agent under a real shim: what is said
-//! is in the saved chat exactly once, whatever happens to the engine.
+//! The engine's own binary and an agent under a real shim: what is said is in
+//! the saved chat exactly once, whatever happens to the engine. An ACP agent
+//! first, then the providers that have drivers of their own
+//! (`support/agents.py`).
 //!
 //! Needs `crates/workspacer-shim` built (`cargo build --bins`), like
 //! `agent_shim_reattach`; skipped without it.
@@ -147,6 +149,19 @@ impl Engine {
         assert!(ok, "{said}");
     }
 
+    /// One of the agents in `support/agents.py`.
+    async fn launch(&self, agent: Agent, home: &Path, resume: bool, first: &str) {
+        let mut body = json!({
+            "provider": agent.0, "instructions": agent.1, "bin": home.join("agent"),
+            "cwd": home, "session_id": SESSION, "first_message": first,
+        });
+        if resume {
+            body["resume"] = json!(SESSION);
+        }
+        let (ok, said) = self.post("/sessions/spawn-managed", body).await;
+        assert!(ok, "{said}");
+    }
+
     async fn mode(&self) -> String {
         let row = self.get(&format!("/sessions/{SESSION}")).await;
         row["mode"].as_str().unwrap_or_default().to_owned()
@@ -158,7 +173,12 @@ impl Engine {
         let items = reply["items"].as_array().cloned().unwrap_or_default();
         let text = |item: &Value| {
             let kind = item["kind"].as_str().unwrap().to_owned();
-            (kind, item["text"].as_str().unwrap_or_default().to_owned())
+            let text = match kind.as_str() {
+                "tool_use" => format!("{} {}", item["id"], item["name"]),
+                "tool_result" => format!("{} {}", item["tool_use_id"], item["content"]),
+                _ => item["text"].as_str().unwrap_or_default().to_owned(),
+            };
+            (kind, text.replace('"', ""))
         };
         items.iter().map(text).collect()
     }
@@ -200,11 +220,15 @@ fn in_the_files(home: &Path, text: &str) -> bool {
         .any(|bytes| memchr::memmem::find(&bytes, text.as_bytes()).is_some())
 }
 
-/// A home with the agent in it.
+/// A home with the ACP agent in it.
 fn home() -> tempfile::TempDir {
+    home_with(AGENT)
+}
+
+fn home_with(script: &str) -> tempfile::TempDir {
     let home = tempfile::Builder::new().prefix("chats").tempdir().unwrap();
     let agent = home.path().join("agent");
-    std::fs::write(&agent, AGENT).unwrap();
+    std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o755)).unwrap();
     home
 }
@@ -357,4 +381,196 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     );
     assert!(saved.len() < all.len(), "it was stopped in the middle");
     daemon.shutdown().await.unwrap();
+}
+
+/// Provider and role instructions of a session. With those Pi has no terminal.
+type Agent = (&'static str, Option<&'static str>);
+const AGENTS: &str = include_str!("support/agents.py");
+/// Words in each of the two texts of a turn (`WORDS` there).
+const HALF: usize = 40;
+
+/// What turn `n` of `agent` leaves in the chat.
+fn turn_of(agent: Agent, n: usize) -> Vec<(String, String)> {
+    let text = |part: &str| -> String {
+        let words = (1..=HALF).map(|w| format!("t{n}-{part}{w} "));
+        words.collect()
+    };
+    let mut turn = vec![
+        of("user_message", &format!("please {n}")),
+        of("assistant_text", &text("a")),
+        of("tool_use", &format!("call_{n} bash")),
+        of("tool_result", &format!("call_{n} out-{n}")),
+        of("assistant_text", &text("b")),
+    ];
+    if agent.0 == "copilot" {
+        turn.push(of("assistant_text", &format!("over {n}")));
+    }
+    turn
+}
+
+/// Everything the agent said, and every message of the user's, for turns that
+/// lie across each other.
+fn sorted_out(chat: &[(String, String)]) -> (String, Vec<String>) {
+    let text = |kind: &str| {
+        let kind = kind.to_owned();
+        let of_kind = chat.iter().filter(move |item| item.0 == kind);
+        of_kind.map(|item| item.1.clone())
+    };
+    (
+        text("assistant_text").collect(),
+        text("user_message").collect(),
+    )
+}
+
+/// The chat becomes `said`, and stays that.
+async fn comes_to(engine: &Engine, said: &[(String, String)]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while engine.chat().await != said && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    engine.at_its_prompt().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(engine.chat().await, said);
+}
+
+async fn shows(engine: &Engine, what: &str) {
+    engine
+        .until(what, async |e| {
+            e.chat().await.iter().any(|item| item.1.contains(what))
+        })
+        .await;
+}
+
+async fn sends(engine: &Engine, text: &str) {
+    engine.session("/message", json!({ "text": text })).await;
+}
+
+async fn a_whole_life(agent: Agent) {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    let python = Command::new("python3").arg("--version").output();
+    if python.is_err() {
+        eprintln!("skipping: no python3 for the agent stand-ins");
+        return;
+    }
+    let tmp = home_with(AGENTS);
+    let home = tmp.path();
+
+    // Killed in the first text of the reply, and again in the second.
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "t1-a9 ").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "t1-b1 ").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+
+    // Killed in a tool call, and the turn ends while there is no engine.
+    sends(&engine, "please 2").await;
+    shows(&engine, "call_2 bash").await;
+    engine.kill();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let engine = Engine::start(home, &shim).await;
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
+
+    // Killed at rest, twice.
+    engine.kill();
+    Engine::start(home, &shim).await.kill();
+    let engine = Engine::start(home, &shim).await;
+    comes_to(&engine, &said).await;
+
+    // Killed with a message waiting behind the turn.
+    sends(&engine, "please 3").await;
+    shows(&engine, "t3-a1 ").await;
+    sends(&engine, "please 4").await;
+    shows(&engine, "call_3 bash").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, &format!("t4-b{HALF} ")).await;
+    engine.at_its_prompt().await;
+    let before = said.len();
+    said.extend(turn_of(agent, 3));
+    said.extend(turn_of(agent, 4));
+    let chat = engine.chat().await;
+    assert_eq!(sorted_out(&chat[before..]), sorted_out(&said[before..]));
+    let said = chat;
+
+    // Stopped, and read by this engine and the next. A stopped agent does not
+    // say it again, and a chat is written a moment after it grew.
+    engine.stop().await;
+    assert_eq!(engine.chat().await, said);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.chat().await, said);
+
+    // Resumed: the agent remembers, and counts on.
+    engine.launch(agent, home, true, "please 5").await;
+    let mut said = said;
+    said.extend(turn_of(agent, 5));
+    comes_to(&engine, &said).await;
+
+    engine.stop().await;
+    engine.session("/forget", json!({})).await;
+    assert!(engine.chat().await.is_empty());
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert!(engine.chat().await.is_empty());
+    assert!(!in_the_files(home, "please 1"));
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_chat_is_saved_once_through_kills_and_a_resume() {
+    a_whole_life(("opencode", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_chat_is_saved_once_through_kills_and_a_resume() {
+    a_whole_life(("pi", Some("Be brief."))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_terminals_chat_is_saved_once_through_kills_and_a_resume() {
+    a_whole_life(("pi", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_chat_is_saved_once_through_kills_and_a_resume() {
+    a_whole_life(("copilot", None)).await;
+}
+
+/// OpenCode lost the conversation: the chat stays, and says what the agent
+/// does not know any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_that_forgot_says_so_in_the_chat() {
+    let agent = ("opencode", None);
+    let python = Command::new("python3").arg("--version").output();
+    let (Some(shim), Ok(_)) = (shim(), python) else {
+        eprintln!("skipping: no shim, or no python3");
+        return;
+    };
+    let tmp = home_with(AGENTS);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+    std::fs::remove_dir_all(home.join("opencode")).unwrap();
+
+    engine.launch(agent, home, true, "please 2").await;
+    shows(&engine, "t2-a1 ").await;
+    let notice = engine.chat().await[said.len()].clone();
+    assert!(notice.1.contains("does not remember"), "{notice:?}");
+    said.push(notice);
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
+    engine.stop().await;
 }
