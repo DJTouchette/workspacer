@@ -130,10 +130,11 @@ but **session rows are never deleted**: History is permanent (see
 its hook events (`store/compact.rs`, `daemon::trim_ended_hooks`): every row but
 `UserPromptSubmit` goes, and those stay with an empty payload, because the
 prompt count is their only reader. `first_prompt` is filled from the oldest one
-first if a row from before that column lacks it. "Ended" is `ended_at` plus a
-known transport or a `SessionEnd` hook: `ended_at` alone is written for a
-terminal agent the engine only knew through its hooks. Those go by the older
-rule instead, idle for seven days and outside the newest 100. Never for a
+first if a row from before that column lacks it. "Ended" is `ended_at` plus an
+execution lease (this engine started it) or a `SessionEnd` hook with no later
+`SessionStart`: `ended_at` alone is also written for a terminal agent only known
+through its hooks, when it is silent for long or the engine restarts. Those go
+by the older rule instead, idle for seven days and outside the newest 100. Never for a
 session that is live in memory or has a record under `agent-shims/`: a
 reattached terminal agent gets its state back from these rows. The check is
 made again, under the connection's lock, in the step that deletes. Steps are

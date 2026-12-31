@@ -913,7 +913,7 @@ const FORGOTTEN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 6
 
 /// Drop what is kept of a transcript's usage, in memory and on disk: its
 /// session was deleted from History.
-pub fn forget_usage(path: &str) {
+pub fn forget_usage(path: &str) -> std::io::Result<()> {
     {
         let mut forgotten = FORGOTTEN.lock().unwrap_or_else(|p| p.into_inner());
         forgotten.retain(|_, at| at.elapsed() < FORGOTTEN_FOR);
@@ -931,8 +931,9 @@ pub fn forget_usage(path: &str) {
         persisted.remove(path);
     }
     if let Some(saved) = fold_file(path) {
-        let _ = std::fs::remove_file(saved);
+        crate::store::history::remove_if_there(&saved)?;
     }
+    Ok(())
 }
 
 fn was_forgotten(path: &str) -> bool {
@@ -2402,7 +2403,7 @@ mod tests {
         std::fs::write(&path, format!("{}\n", jsonl_row("m1", 500))).unwrap();
         let first = usage_for_path(Some(p));
         assert!(saved.exists());
-        forget_usage(p);
+        forget_usage(p).unwrap();
         assert!(!saved.exists());
         assert!(!USAGE_CACHE.lock().unwrap().contains_key(p));
         assert!(!PERSISTED.lock().unwrap().contains_key(p));

@@ -1,6 +1,7 @@
 //! Transcript, history and conversation reads, including subagent replay,
 //! and the history forget route.
 
+use anyhow::Context;
 use axum::{
     extract::{Path, Query},
     Json,
@@ -255,13 +256,18 @@ pub(super) async fn forget_session(
                 .into_response()
         }
     };
+    // A stopped ACP agent's conversation is still in memory. Now, as the id can
+    // be started again while the rest is deleted.
+    conv.forget(&id);
     let owned = id.clone();
     let checkpoints_db = db.clone();
     let result =
         tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
-            let row = db.forget_history(&owned)?;
-            let copied = row.as_ref().and_then(|row| row.copy.as_ref());
-            let stored = row.as_ref().and_then(|row| row.transcript_path.as_ref());
+            // The files first: with one of them still there the session stays
+            // in History, where the delete can be tried again.
+            let known = db.history_row(&owned)?;
+            let copied = known.as_ref().and_then(|row| row.copy.as_ref());
+            let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
             for path in [
                 live_transcript.as_ref(),
                 stored,
@@ -270,16 +276,22 @@ pub(super) async fn forget_session(
             .into_iter()
             .flatten()
             {
-                crate::session::usage::forget_usage(path);
+                crate::session::usage::forget_usage(path).context("its usage cache")?;
             }
-            crate::providers::acp::Sidecar::forget(&owned);
-            let Some(row) = row else {
-                return Ok((false, false, None));
+            crate::providers::acp::Sidecar::forget(&owned).context("its agent's session")?;
+            let remove = |row: &crate::store::history::HistoryRow| {
+                let copy = row.copy.as_ref();
+                copy.map_or(Ok(false), |copy| {
+                    crate::store::history::remove_copy(&db, copy)
+                })
+                .context("the copy of its transcript")
             };
-            let removed = row
-                .copy
-                .as_ref()
-                .is_some_and(|record| crate::store::history::remove_copy(&db, record));
+            let mut removed = known.as_ref().map_or(Ok(false), remove)?;
+            let Some(row) = db.forget_history(&owned)? else {
+                return Ok((false, removed, None));
+            };
+            // One made in between.
+            removed |= remove(&row)?;
             Ok((true, removed, Some(row.cwd)))
         })
         .await;
@@ -309,8 +321,6 @@ pub(super) async fn forget_session(
     let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
     match result {
         Ok(Ok((had_row, copy_removed))) if had_row || resident => {
-            // A stopped ACP agent's conversation is still in memory.
-            conv.forget(&id);
             conv.forget_reactions(&id);
             Json(json!({
                 "ok": true,
@@ -322,7 +332,11 @@ pub(super) async fn forget_session(
         Ok(Ok(_)) => (StatusCode::NOT_FOUND, "session not found").into_response(),
         Ok(Err(err)) => {
             tracing::warn!(?err, session = %id, "deleting session history failed");
-            (StatusCode::INTERNAL_SERVER_ERROR, "history delete failed").into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("history delete failed: {err:#}"),
+            )
+                .into_response()
         }
         Err(err) => {
             tracing::warn!(?err, "history delete task panicked");
@@ -2888,6 +2902,30 @@ mod history_api_tests {
         let (status, _) = call(&state, "POST", "/sessions/..%2Fx/forget").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+
+    /// Its row goes last, so the session is still in History to try again on.
+    #[tokio::test]
+    async fn a_copy_that_cannot_be_removed_fails_the_delete_and_can_be_tried_again() {
+        let state = state();
+        let id = uuid::Uuid::new_v4().to_string();
+        let forget = format!("/sessions/{id}/forget");
+        let (_dir, transcript) = transcript_fixture(&two_turn_rows());
+        evicted_claude(&state, &id, &transcript);
+        let copy = state.db.history_row(&id).unwrap().unwrap().copy.unwrap();
+        // A folder in its place cannot be removed as a file, whoever runs this.
+        std::fs::remove_file(&copy.copy).unwrap();
+        std::fs::create_dir(&copy.copy).unwrap();
+        let (status, _) = call(&state, "POST", &forget).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(state.db.history_row(&id).unwrap().is_some());
+        std::fs::remove_dir(&copy.copy).unwrap();
+        std::fs::write(&copy.copy, "copy").unwrap();
+        let (status, body) = call(&state, "POST", &forget).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!std::path::Path::new(&copy.copy).exists());
+        assert!(state.db.history_row(&id).unwrap().is_none());
+    }
+
     /// Its worktree is gone, the repository is not: the checkpoints go too,
     /// found through where another session ran, or a folder above.
     #[tokio::test]

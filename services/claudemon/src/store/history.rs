@@ -531,13 +531,14 @@ impl Db {
     }
 
     /// Record (or replace) a session's transcript copy.
-    pub fn set_transcript_copy(&self, id: &str, record: &CopyRecord) -> Result<()> {
+    /// `false` when the session has no row (any more).
+    pub fn set_transcript_copy(&self, id: &str, record: &CopyRecord) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute_cached(
+        let rows = guard.execute_cached(
             "UPDATE sessions SET transcript_copy = ?2 WHERE id = ?1",
             params![id, serde_json::to_string(record)?],
         )?;
-        Ok(())
+        Ok(rows > 0)
     }
 
     /// Remember a transcript path learned outside hooks (stream sessions
@@ -735,7 +736,11 @@ pub fn copy_transcript(
         mtime_ms: mtime,
         copied_at: OffsetDateTime::now_utc().unix_timestamp(),
     };
-    db.set_transcript_copy(id, &record)?;
+    if !db.set_transcript_copy(id, &record)? {
+        // Deleted from History while it was copied.
+        remove_copy(db, &record)?;
+        return Ok(None);
+    }
     Ok(Some(record))
 }
 
@@ -954,10 +959,27 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
 }
 
-/// Remove a session's transcript copy, if it lives in the copy store.
-pub fn remove_copy(db: &Db, record: &CopyRecord) -> bool {
-    let copy = PathBuf::from(&record.copy);
-    inside_copies(db, &copy) && std::fs::remove_file(copy).is_ok()
+/// Remove a session's transcript copy, if it lives in the copy store. Whether
+/// there was one; an error when it is still there.
+pub fn remove_copy(db: &Db, record: &CopyRecord) -> std::io::Result<bool> {
+    let copy = match std::fs::canonicalize(&record.copy) {
+        Ok(copy) => copy,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if !copy.starts_with(std::fs::canonicalize(db.transcript_copies_dir())?) {
+        return Ok(false);
+    }
+    remove_if_there(&copy)
+}
+
+/// Remove a file. `false` when there is none.
+pub(crate) fn remove_if_there(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -1587,7 +1609,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let row = db.forget_history("gone").unwrap().expect("deleted row");
-        assert!(remove_copy(&db, row.copy.as_ref().unwrap()));
+        assert!(remove_copy(&db, row.copy.as_ref().unwrap()).unwrap());
         assert!(!Path::new(&copied.copy).exists());
         assert!(
             Path::new(&original).exists(),

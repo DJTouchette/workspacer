@@ -119,9 +119,11 @@ pub(super) fn truncate_log(conn: &Connection) -> rusqlite::Result<()> {
 /// See [`Db::find_ended_hooks`].
 pub(super) const ENDED_HOOKS: &str = "SELECT s.id, s.last_event_at FROM sessions s
   WHERE (s.last_event_at < ?1 AND s.ended_at < ?1
-         AND (s.transport IS NOT NULL OR EXISTS (
-            SELECT 1 FROM events e
-             WHERE e.session_id = s.id AND e.event_type = 'SessionEnd')))
+         AND (EXISTS (SELECT 1 FROM execution_leases l WHERE l.session_id = s.id)
+           OR (SELECT MAX(id) FROM events e
+                WHERE e.session_id = s.id AND e.event_type = 'SessionEnd')
+              > COALESCE((SELECT MAX(id) FROM events e
+                WHERE e.session_id = s.id AND e.event_type = 'SessionStart'), 0)))
      OR (s.last_event_at < ?2 AND s.id NOT IN
          (SELECT id FROM sessions ORDER BY last_event_at DESC, id DESC LIMIT ?3))";
 
@@ -144,9 +146,11 @@ impl HookTrim {
 impl Db {
     /// Fill `trim` with the sessions whose hooks nobody needs any more:
     ///
-    /// - ended before `ended_before`. A session this engine only knew through
-    ///   its hooks counts as ended when it said so itself: silence is no proof
-    ///   (its agent may sit at its prompt in some terminal).
+    /// - ended before `ended_before`. One this engine started has a lease, and
+    ///   ended when its process did. One only known through its hooks (an agent
+    ///   in some terminal) also gets an `ended_at` when it is silent for long
+    ///   or the engine restarts, so it has to have said so itself, and not
+    ///   started again since.
     /// - or idle since before `idle_before` and outside the newest `keep`.
     ///
     /// Whether an agent still runs is not in the database:
@@ -577,8 +581,13 @@ mod tests {
         }
         let conn = db.conn.lock().unwrap();
         conn.execute(
-            "UPDATE sessions SET transport = 'stream', ended_at = ?2 WHERE id = ?1",
+            "UPDATE sessions SET transport = 'pty', ended_at = ?2 WHERE id = ?1",
             params![id, ended.then_some(at)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO execution_leases VALUES (?1, '{}')",
+            [id],
         )
         .unwrap();
     }
@@ -603,18 +612,27 @@ mod tests {
         agent(&db, "ended", 1000, true);
         agent(&db, "just-ended", 5000, true);
         agent(&db, "not-ended", 1000, false);
-        // Known from its hooks only: silent, and one that said it ended.
-        agent(&db, "silent", 1000, true);
-        agent(&db, "said-so", 1000, true);
-        let mut end = hook("SessionEnd", json!({}));
-        end.session_id = "said-so".into();
-        end.timestamp = time::OffsetDateTime::from_unix_timestamp(1000).ok();
-        db.record_event(&end).unwrap();
+        // Known from their hooks only: silent, one that said it ended, and one
+        // that did but was started again.
+        for id in ["silent", "said-so", "started-again"] {
+            agent(&db, id, 1000, true);
+        }
+        for (id, event) in [
+            ("said-so", "SessionEnd"),
+            ("started-again", "SessionEnd"),
+            ("started-again", "SessionStart"),
+        ] {
+            let mut hook = hook(event, json!({}));
+            hook.session_id = id.into();
+            hook.timestamp = time::OffsetDateTime::from_unix_timestamp(1000).ok();
+            db.record_event(&hook).unwrap();
+        }
         db.conn
             .lock()
             .unwrap()
             .execute(
-                "UPDATE sessions SET transport = NULL WHERE id IN ('silent', 'said-so')",
+                "DELETE FROM execution_leases
+                  WHERE session_id IN ('silent', 'said-so', 'started-again')",
                 [],
             )
             .unwrap();
@@ -628,6 +646,7 @@ mod tests {
             assert_eq!(hooks.len(), 3, "{kept}");
             assert!(hooks[1].1.contains("task for"), "{kept}");
         }
+        assert_eq!(hooks_of(&db, "started-again").len(), 5);
         // What is left still answers the readers of these rows.
         let row = db.history_row("ended").unwrap().unwrap();
         assert_eq!(row.first_prompt.as_deref(), Some("task for ended"));
