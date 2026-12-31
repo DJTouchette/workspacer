@@ -274,8 +274,12 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     .get("isApiErrorMessage")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+            let own = msg.get("model").and_then(Value::as_str) == Some("<synthetic>");
             for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
                 match b {
+                    // The CLI closes a turn that was cut off with this row
+                    // when it is resumed. Nobody said it.
+                    Block::Text { text } if own && text.trim() == "No response requested." => {}
                     Block::Text { text } if !text.trim().is_empty() => {
                         let text = if is_api_error {
                             format!("⚠️ Error: {}\n", text.trim())

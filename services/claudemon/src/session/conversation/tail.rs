@@ -404,7 +404,7 @@ impl Batch {
         {
             return;
         }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
         let events = background_tasks::parse_transcript_row(&value);
@@ -538,3 +538,6 @@ async fn read_on(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod terminal_tests;

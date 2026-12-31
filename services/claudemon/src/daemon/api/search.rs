@@ -83,6 +83,22 @@ struct Candidate {
     history: Option<crate::store::history::HistoryRow>,
 }
 
+impl Candidate {
+    /// The session, or what it was as far as History knows.
+    fn probe(&self) -> Option<SessionState> {
+        if self.state.is_some() {
+            return self.state.clone();
+        }
+        let row = self.history.as_ref()?;
+        let mut probe = SessionState::new(row.id.clone(), self.cwd.clone());
+        probe.provider = Provider::from(row.provider());
+        probe.transport = Transport::from(row.transport());
+        probe.mode = SessionMode::Stopped;
+        probe.transcript_path = row.transcript_path.clone();
+        Some(probe)
+    }
+}
+
 pub(super) async fn get_search(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -231,6 +247,10 @@ async fn entries_for(
         let chat = whole_chat(conv, &c.id).await.ok()??;
         return Some(Arc::new(extract(&chat.items)));
     }
+    if conv.has_saved(&c.id) {
+        // What was said outside of Workspacer since; the rest is there anyway.
+        let _ = crate::daemon::chat_import::bring_up_as(conv, db, &c.id, c.probe()).await;
+    }
     if let Some(name) = conv.saved_name(&c.id) {
         let key = CacheKey::Chat(name);
         if let Some(hit) = cached(&c.id, &key) {
@@ -350,18 +370,7 @@ async fn locate(c: &Candidate) -> Option<Source> {
             kind: SourceKind::CodexRollout,
         });
     }
-    let probe = match (&c.state, &c.history) {
-        (Some(state), _) => state.clone(),
-        (None, Some(row)) => {
-            let mut probe = SessionState::new(row.id.clone(), c.cwd.clone());
-            probe.provider = Provider::from(row.provider());
-            probe.transport = Transport::from(row.transport());
-            probe.mode = SessionMode::Stopped;
-            probe.transcript_path = row.transcript_path.clone();
-            probe
-        }
-        (None, None) => return None,
-    };
+    let probe = c.probe()?;
     let adapter = session_adapter(&probe);
     if let Some(path) = adapter.source_transcript(&probe).await {
         return Some(Source {

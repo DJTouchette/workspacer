@@ -1,0 +1,109 @@
+//! A terminal session's chat comes from its transcript alone.
+
+use super::super::import::tests::{said, Transcript};
+use super::super::saving::tests::{engine, file, LONG};
+use super::*;
+
+/// An engine with the terminal session `s`, whose agent it just started or
+/// picked up.
+fn terminal(chats: &Path) -> (SessionStore, ConversationStore) {
+    let store = SessionStore::new();
+    store.register_managed("s", "/work", "claude");
+    store.set_transport("s", Transport::Pty);
+    (store, engine(chats))
+}
+
+async fn tail(engine: &(SessionStore, ConversationStore), transcript: &Transcript) -> Vec<String> {
+    let path = transcript.path.to_str().unwrap();
+    crate::session::transcript::allow_root(transcript.path.parent().unwrap().to_path_buf());
+    tail_one(&engine.0, &engine.1, "s", path).await.unwrap();
+    assert!(engine.1.flush_chats(LONG));
+    said(&engine.1, "s")
+}
+
+#[tokio::test]
+async fn a_terminals_chat_is_the_same_whenever_its_engine_is_killed() {
+    let mut transcript = Transcript::conversation();
+    transcript.compacts();
+    transcript.says("u3", "three");
+    transcript.replies("a3", "third");
+    let rows = std::fs::read_to_string(&transcript.path).unwrap();
+    let whole = tail(&terminal(&file()), &transcript).await;
+    assert_eq!(whole.len(), 9);
+    std::fs::write(&transcript.path, "").unwrap();
+    let chats = file();
+    let mut lines = rows.split_inclusive('\n').peekable();
+    let mut n = 0;
+    while lines.peek().is_some() {
+        let engine = terminal(&chats);
+        tail(&engine, &transcript).await;
+        for line in lines.by_ref().take(1 + n % 3) {
+            // A row is not always written at once.
+            let (head, rest) = line.split_at(line.len() / 2);
+            transcript.write(head);
+            tail(&engine, &transcript).await;
+            transcript.write(rest);
+            tail(&engine, &transcript).await;
+        }
+        // This one was written while no engine ran.
+        lines
+            .by_ref()
+            .take(n % 2)
+            .for_each(|line| transcript.write(line));
+        n += 1;
+    }
+    let engine = terminal(&chats);
+    assert_eq!(tail(&engine, &transcript).await, whole);
+}
+
+#[tokio::test]
+async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "one");
+    transcript.replies("a1", "first");
+    let there = transcript.tip.clone();
+    transcript.says("u2", "two");
+    transcript.replies("a2", "second");
+    assert_eq!(
+        tail(&engine, &transcript).await,
+        ["> one", "first", "> two", "second"]
+    );
+    transcript.tip = there;
+    transcript.says("u3", "two, better");
+    let rewound = ["> one", "first", "> two, better"];
+    assert_eq!(tail(&engine, &transcript).await, rewound);
+    // The rows stay in the file; the next engine leaves them there.
+    let next = terminal(&chats);
+    assert_eq!(tail(&next, &transcript).await, rewound);
+}
+
+#[tokio::test]
+async fn a_cleared_terminal_goes_on_in_its_new_transcript() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut before = Transcript::conversation();
+    let first = tail(&engine, &before).await;
+    let mut cleared = Transcript::new();
+    cleared.says(
+        "clear",
+        "<command-name>/clear</command-name><command-args></command-args>",
+    );
+    assert_eq!(tail(&engine, &cleared).await, first);
+    // Killed before anything else was said in it.
+    let engine = terminal(&chats);
+    assert_eq!(tail(&engine, &cleared).await, first);
+    cleared.says("v1", "a new start");
+    let chat = tail(&engine, &cleared).await;
+    assert_eq!(chat[..first.len()], first);
+    let new = &chat[first.len()..];
+    assert_eq!(new.len(), 2, "{new:?}");
+    assert!(new[0].contains("SlashCommand"), "{new:?}");
+    assert_eq!(new[1], "> a new start");
+    // Resumed from the one before.
+    before.says("u3", "three");
+    let engine = terminal(&chats);
+    let chat = tail(&engine, &before).await;
+    assert_eq!(chat[chat.len() - 2..], ["> a new start", "> three"]);
+}

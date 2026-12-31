@@ -63,7 +63,7 @@ impl Transcript {
         self.rows += 1;
     }
 
-    fn write(&self, text: &str) {
+    pub(in crate::session::conversation) fn write(&self, text: &str) {
         use std::io::Write;
         let file = std::fs::File::options().append(true).open(&self.path);
         file.unwrap().write_all(text.as_bytes()).unwrap();
@@ -105,7 +105,7 @@ impl Transcript {
         );
     }
 
-    fn compacts(&mut self) {
+    pub(in crate::session::conversation) fn compacts(&mut self) {
         self.tip = None;
         self.row(
             "boundary",
@@ -120,7 +120,7 @@ impl Transcript {
     }
 
     /// Two turns, one with a tool.
-    fn conversation() -> Self {
+    pub(in crate::session::conversation) fn conversation() -> Self {
         let mut it = Self::new();
         it.says("u1", "one");
         it.replies("a1", "first");

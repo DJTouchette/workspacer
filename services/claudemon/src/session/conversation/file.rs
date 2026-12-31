@@ -221,13 +221,22 @@ pub(super) fn rest_of(held: &mut String, whole: &str) -> Option<String> {
 }
 
 impl ConversationStore {
-    /// Whether the chat of `session_id` was read, or heard, up to this record of
-    /// the provider's file.
-    pub fn ends_with_record(&self, session_id: &str, record: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|log| {
-            let cursor = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
-            cursor.is_some_and(|cursor| cursor.files.tip == Some(record_id(record)))
-        })
+    /// The [`record_id`]s of what the chat of `session_id` has of the file it
+    /// was last read from (blocking).
+    pub fn records_held(&self, session_id: &str, mut reader: Box<dyn FileReader>) -> HashSet<u64> {
+        let mut held = HashSet::new();
+        let place = self.saved_place(session_id).and_then(|place| place.file);
+        let Some((path, place)) = self.idle.path(session_id).zip(place) else {
+            return held;
+        };
+        let read = for_each_line(Path::new(&path), 0, place.end, |line, end| {
+            held.extend(reader.look_over(line, end));
+            true
+        });
+        if let Err(err) = read {
+            tracing::warn!(?err, session = %session_id, "what a chat has of its transcript could not be read");
+        }
+        held
     }
 
     /// What the chat lacks of `whole`, a part of the message `id` it is still in:
@@ -420,13 +429,12 @@ impl Joining {
     /// Where the chat is with everything read so far. `seen`: how long the
     /// file is, once all of it was read.
     pub(super) fn place(&self, path: &Path, seen: u64) -> std::io::Result<Place> {
-        let end = match &self.undecided {
-            Some((from, items)) if !items.is_empty() => *from,
-            _ => self.end,
-        };
+        let waiting = self.undecided.as_ref();
+        let waiting = waiting.filter(|(_, items)| !items.is_empty());
+        let end = waiting.map_or(self.end, |(from, _)| *from);
         // One further on is still the last the chat holds.
         let ahead = matches!(self.tip, Tip::Before(tip) if end < tip);
-        let last = self.last.filter(|_| !ahead);
+        let last = self.last.filter(|_| !ahead && waiting.is_none());
         Ok(Place {
             tip: last.or(self.named),
             file: Some(FilePlace::at(path, end, seen.max(end))?),

@@ -4,7 +4,7 @@
 use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,7 +19,9 @@ use super::*;
 use crate::providers::elicitation::{self, FormError};
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
 use crate::session::background_tasks;
-use crate::session::conversation::{ConversationItem, Step, TaskFold};
+use crate::session::conversation::{
+    record_id, ApiErrorMarking, ClaudeFile, ConversationItem, Step, TaskFold,
+};
 use crate::session::evidence::SessionUse;
 use crate::session::inventory::enrich_inventory;
 use crate::session::state::{Pending, SessionMode};
@@ -859,8 +861,17 @@ pub(super) async fn drive(
     {
         let started = std::time::Instant::now();
         let count = records.len();
+        let mut held = HashSet::new();
+        if !conv.goes_on() {
+            let (conv, id) = (conv.clone(), session_id.clone());
+            let reader = ClaudeFile::new(false, ApiErrorMarking::Driver);
+            let read =
+                tokio::task::spawn_blocking(move || conv.records_held(&id, Box::new(reader)));
+            held = read.await.unwrap_or_default();
+        }
         let initialized = replay_journal(
             records,
+            &held,
             store,
             conv,
             &session_id,
@@ -1291,10 +1302,13 @@ const REPLY_WITHIN: usize = 50;
 
 /// How many of a journal's lines from and to the CLI the chat holds, for a life
 /// it never heard: an engine from before chats were saved drove it, or one that
-/// died at once. Then the chat was read from the transcript, up to a record the
-/// CLI wrote on its output too.
+/// died at once. Then the chat was read from the transcript, and has `records`
+/// of it: the CLI writes most of them on its output too, in that order. What it
+/// was sent it repeats later, or puts into a record of its own, so that is told
+/// apart by the messages.
 fn in_transcript(
     lines: &[(Stream, Vec<u8>)],
+    records: &HashSet<u64>,
     conv: &ConversationStore,
     session_id: &str,
 ) -> (u64, u64) {
@@ -1305,16 +1319,22 @@ fn in_transcript(
             let own = value["parent_tool_use_id"].is_null();
             own.then(|| value["uuid"].as_str().map(str::to_owned))?
         };
+        let uuid = uuid();
         match stream {
             Stream::Stdin => {
                 let user = serde_json::from_slice::<Value>(line)
                     .is_ok_and(|value| value["type"] == "user");
                 sent += u64::from(user);
+                if uuid.is_some_and(|uuid| conv.has_message(session_id, &uuid)) {
+                    found.1 = sent;
+                }
             }
-            _ => said += 1,
-        }
-        if uuid().is_some_and(|uuid| conv.ends_with_record(session_id, &uuid)) {
-            found = (said, sent);
+            _ => {
+                said += 1;
+                if uuid.is_some_and(|uuid| records.contains(&record_id(&uuid))) {
+                    found.0 = said;
+                }
+            }
         }
     }
     found
@@ -1405,7 +1425,8 @@ fn complete_message(
 /// engine sent). Stdin lines are what that engine sent: a user message marks the
 /// session busy; a `control_response` unparks the request it answered; a
 /// `control_request` of ours is remembered so its response is understood.
-/// Finally, any answer the replay produced that never reached the CLI (the
+/// `held`: the records of its transcript that a chat has which never heard this
+/// life. Finally, any answer the replay produced that never reached the CLI (the
 /// engine stopped between deciding and writing) is sent now.
 ///
 /// Returns whether the journal holds the `initialize` handshake: whether
@@ -1413,6 +1434,7 @@ fn complete_message(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn replay_journal(
     records: Vec<Record>,
+    held: &HashSet<u64>,
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
@@ -1433,7 +1455,7 @@ pub(super) fn replay_journal(
     let mut answered = std::collections::HashSet::new();
     let lines = crate::agent_shim::journal_lines(records);
     if !conv.goes_on() {
-        let (said, sent) = in_transcript(&lines, conv, session_id);
+        let (said, sent) = in_transcript(&lines, held, conv, session_id);
         conv.holds_already(said, sent);
     }
     let time = |line: &[u8]| -> Option<String> {

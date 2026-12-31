@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""OpenCode, Pi and Copilot, told apart by their arguments.
+"""OpenCode, Pi, Copilot and Claude, told apart by their arguments.
 
-Each says what its real CLI says (OpenCode 1.19, Pi 1.12, Copilot 1.0.129), as
-far as the engine reads it. Turn n of a conversation is a text of WORDS words, a
+Each says what its real CLI says (OpenCode 1.19, Pi 1.12, Copilot 1.0.129,
+Claude 2.1.358), as far as the engine reads it. Turn n of a conversation is a text of WORDS words, a
 tool call, and a second text; conversations are remembered on disk, so one that
 is continued goes on counting.
 """
@@ -137,6 +137,23 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
+def typed(inbox):
+    """The messages pasted into the terminal."""
+    # What was pasted before the terminal was raw ends in a newline.
+    typed = b''
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            return
+        typed += data
+        while True:
+            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
+            if not pasted:
+                break
+            inbox.put(pasted.group(1).decode())
+            typed = typed[pasted.end():]
+
+
 def pi_terminal():
     import termios, tty
     tty.setraw(0, termios.TCSANOW)
@@ -166,19 +183,170 @@ def pi_terminal():
     if not os.path.exists(path):
         with open(path, 'w') as file:
             file.write(json.dumps({'type': 'session', 'version': 3, 'id': session, 'timestamp': now(), 'cwd': os.getcwd()}) + '\n')
-    # What was pasted before the terminal was raw ends in a newline.
-    typed = b''
-    while True:
-        data = os.read(0, 4096)
-        if not data:
-            return
-        typed += data
+    typed(inbox)
+
+
+class Claude:
+    """A conversation of Claude's: its transcript, and what is written there."""
+
+    def __init__(self, session, resumed):
+        self.folder = '%s/.claude/projects/%s' % (HOME, re.sub('[^a-zA-Z0-9]', '-', os.getcwd()))
+        os.makedirs(self.folder, exist_ok=True)
+        self.begin(session)
+        if resumed:
+            with open(self.path) as file:
+                rows = [json.loads(row) for row in file]
+            if '--resume-session-at' in args:
+                last = next(n for n, row in enumerate(rows) if row['uuid'] == option('--resume-session-at'))
+                rows = rows[:last + 1]
+            if '--fork-session' in args:
+                self.begin(option('--session-id'))
+                for row in rows:
+                    self.write({**row, 'sessionId': self.session})
+            self.tip = rows[-1]['uuid']
+            self.said = [(row['parentUuid'], row['message']['content']) for row in rows
+                         if row['type'] == 'user' and isinstance(row['message']['content'], str)]
+
+    def begin(self, session):
+        self.session, self.tip, self.said = session, None, []
+        self.path = '%s/%s.jsonl' % (self.folder, session)
+
+    def write(self, row):
+        with open(self.path, 'a') as file:
+            file.write(json.dumps(row) + '\n')
+
+    def row(self, kind, id=None, **more):
+        id = id or str(uuid.uuid4())
+        self.write({'parentUuid': self.tip, 'isSidechain': False, 'type': kind, 'uuid': id, 'timestamp': now(),
+                    'sessionId': self.session, 'cwd': os.getcwd(), 'version': '2.1.358', **more})
+        self.tip = id
+        return id
+
+    def user(self, content, id=None, **more):
+        if isinstance(content, str) and not more:
+            self.said.append((self.tip, content))
+        message = {'role': 'user', 'content': content}
+        id = self.row('user', id, message=message, **more)
+        return {'type': 'user', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
+
+    def block(self, of, block):
+        message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block],
+                   'usage': {'input_tokens': 9, 'output_tokens': 9}}
+        id = self.row('assistant', message=message)
+        return {'type': 'assistant', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
+
+    def turn(self, prompt, id=None, frame=lambda value: None, delta=lambda of, word: None):
+        turn = remembered('claude')
+        frame({'type': 'system', 'subtype': 'init', 'session_id': self.session, 'cwd': os.getcwd(), 'tools': [],
+               'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
+        frame({**self.user(prompt, id), 'isReplay': True})
+
+        def text(part):
+            of = 'msg_%s_%d%s' % (self.session[:8], turn, part)
+            said = whole(turn, part).rstrip()
+            for word in words(turn, part):
+                delta(of, word if said.find(word) >= 0 else word.rstrip())
+            frame(self.block(of, {'type': 'text', 'text': said}))
+            return of
+
+        of, call = text('a'), 'call_%d' % turn
+        frame(self.block(of, {'type': 'tool_use', 'id': call, 'name': 'bash', 'input': {'command': 'ls'}}))
+        work()
+        frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out-%d' % turn, 'is_error': False}],
+                        toolUseResult={'stdout': 'out-%d' % turn}))
+        text('b')
+        self.row('system', subtype='turn_duration', durationMs=9)
+        frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
+               'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
+
+    def command(self, name, output):
+        self.user('<local-command-caveat>Ran locally</local-command-caveat>', isMeta=True)
+        self.user('<command-name>/%s</command-name>\n<command-args></command-args>' % name, promptId='1')
+        self.user('<local-command-stdout>%s</local-command-stdout>' % output, promptId='1')
+
+    def compact(self):
+        self.tip, before = None, self.tip
+        self.row('system', subtype='compact_boundary', content='Conversation compacted', logicalParentUuid=before,
+                 compactMetadata={'trigger': 'manual', 'preTokens': 9000})
+        self.user('This session is being continued from a previous conversation.',
+                  isCompactSummary=True, isVisibleInTranscriptOnly=True)
+        self.command('compact', 'Compacted')
+
+    def rewind(self, to):
+        """Back to before the message `to`. Its rows stay in the file."""
+        self.tip = next(tip for tip, said in reversed(self.said) if said == to)
+
+
+def claude_chat():
+    if '--resume' in args:
+        return Claude(option('--resume'), True)
+    return Claude(option('--session-id'), False)
+
+
+def claude_stream():
+    chat = claude_chat()
+    inbox = queue.Queue()
+
+    def delta(of, word):
+        line({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': word}},
+              'api_message_id': of, 'session_id': chat.session, 'parent_tool_use_id': None, 'uuid': str(uuid.uuid4())})
+
+    def run():
         while True:
-            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
-            if not pasted:
-                break
-            inbox.put(pasted.group(1).decode())
-            typed = typed[pasted.end():]
+            chat.turn(*inbox.get(), frame=line, delta=delta)
+
+    threading.Thread(target=run, daemon=True).start()
+    for request in sys.stdin:
+        request = json.loads(request)
+        if request['type'] == 'control_request':
+            line({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': request['request_id'], 'response': {}}})
+        elif request['type'] == 'user':
+            content = request['message']['content']
+            text = content if isinstance(content, str) else ''.join(block.get('text', '') for block in content)
+            inbox.put((text, request.get('uuid')))
+
+
+def claude_terminal():
+    import subprocess, termios, tty, urllib.request
+    tty.setraw(0, termios.TCSANOW)
+    chat = claude_chat()
+    with open(option('--settings')) as file:
+        hooks = json.load(file)['hooks']
+
+    def hook(event, **more):
+        body = json.dumps({'hook_event_name': event, 'session_id': chat.session, 'transcript_path': chat.path,
+                           'cwd': os.getcwd(), **more}).encode()
+        for hook in (hook for group in hooks.get(event, []) for hook in group['hooks']):
+            try:
+                if hook['type'] == 'command':
+                    subprocess.run(['sh', '-c', hook['command']], input=body, stdout=subprocess.DEVNULL, timeout=5)
+                else:
+                    headers = {**hook.get('headers', {}), 'Content-Type': 'application/json'}
+                    urllib.request.urlopen(urllib.request.Request(hook['url'], body, headers), timeout=5).read()
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # No engine.
+
+    inbox = queue.Queue()
+
+    def run():
+        while True:
+            prompt = inbox.get()
+            if prompt == '/clear':
+                chat.begin(str(uuid.uuid4()))
+                chat.command('clear', '')
+                hook('SessionStart', source='clear')
+            elif prompt == '/compact':
+                chat.compact()
+            elif prompt.startswith('/rewind '):
+                chat.rewind(prompt[len('/rewind '):])
+            else:
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.turn(prompt)
+                hook('Stop')
+
+    hook('SessionStart', source='resume' if '--resume' in args else 'startup')
+    threading.Thread(target=run, daemon=True).start()
+    typed(inbox)
 
 
 def opencode():
@@ -332,6 +500,14 @@ if args[0] == 'serve':
 elif args[0] == 'attach':
     for _ in sys.stdin:
         pass
+elif '--version' in args:
+    print('2.1.358 (Claude Code)')
+elif '--outside' in args:
+    claude_chat().turn(option('--outside'))
+elif '--input-format' in args:
+    claude_stream()
+elif '--settings' in args:
+    claude_terminal()
 elif '-p' in args:
     copilot()
 elif '--mode' in args:

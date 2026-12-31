@@ -25,7 +25,7 @@ use super::{
 use crate::store::chats::{owner, ImportNote};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// An import writes what it has once it is this many items, or was read from
 /// this many bytes.

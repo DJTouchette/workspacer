@@ -2515,6 +2515,7 @@ mod replay {
         let (mut next_ctl, mut bg, mut idle) = (0, false, false);
         let initialized = replay_journal(
             records,
+            &std::collections::HashSet::new(),
             &line.store,
             &line.conv,
             "sid-e",

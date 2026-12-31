@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::session::conversation::{Decision, Step};
 
-const LONG: Duration = Duration::from_secs(20);
+pub(in crate::session::conversation) const LONG: Duration = Duration::from_secs(20);
 
 pub(in crate::session::conversation) fn file() -> PathBuf {
     crate::testtmp::db_path("chats")
