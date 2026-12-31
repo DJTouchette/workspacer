@@ -132,7 +132,10 @@ pub(super) fn truncate_log(conn: &Connection) -> rusqlite::Result<()> {
 /// See [`Db::find_ended_hooks`].
 pub(super) const ENDED_HOOKS: &str = "SELECT s.id, s.last_event_at FROM sessions s
   WHERE (s.last_event_at < ?1 AND s.ended_at < ?1
-         AND (EXISTS (SELECT 1 FROM execution_leases l WHERE l.session_id = s.id)
+         AND ((EXISTS (SELECT 1 FROM execution_leases l WHERE l.session_id = s.id)
+               AND NOT EXISTS (SELECT 1 FROM events e
+                WHERE e.session_id = s.id AND e.event_type = 'SessionStart'
+                  AND e.timestamp > s.ended_at))
            OR (SELECT MAX(id) FROM events e
                 WHERE e.session_id = s.id AND e.event_type = 'SessionEnd')
               > COALESCE((SELECT MAX(id) FROM events e
@@ -654,7 +657,15 @@ mod tests {
             )
             .unwrap();
 
+        // Its process ended, and the user went on with it in a terminal.
+        agent(&db, "elsewhere", 1000, true);
+        let mut again = hook("SessionStart", json!({}));
+        again.session_id = "elsewhere".into();
+        again.timestamp = time::OffsetDateTime::from_unix_timestamp(1001).ok();
+        db.record_event(&again).unwrap();
+
         trim_all(&db, 4000, 0, 100);
+        assert_eq!(hooks_of(&db, "elsewhere").len(), 4);
         let left = [("UserPromptSubmit".to_string(), "{}".to_string())];
         assert_eq!(hooks_of(&db, "ended"), left);
         assert_eq!(hooks_of(&db, "said-so"), left);

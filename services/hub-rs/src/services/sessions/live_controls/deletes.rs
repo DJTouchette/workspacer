@@ -4,7 +4,9 @@
 //! first: without it no screen lists the session any more, so nobody could
 //! ask again for what a failure or a crash left behind. A delete is therefore
 //! on disk before the engine is asked, until its last step is done, and the
-//! hub finishes the ones it finds: when it starts, and every [`PAUSE`].
+//! hub finishes the ones it finds: when it starts, and every [`PAUSE`]. Only
+//! what the engine no longer has: a session it still has, or has again, is in
+//! History, may have been used since, and is deleted only when asked.
 use super::*;
 use crate::services::sessions::forget::Gone;
 use claudemon::daemon::embedded::CommandRejected;
@@ -22,9 +24,6 @@ const PAUSE: Duration = Duration::from_secs(30);
 struct Unfinished {
     /// As [`Gone::known`].
     known: bool,
-    /// The engine deleted it. If it knows the session again, somebody started
-    /// it since.
-    deleted: bool,
 }
 
 /// The unfinished deletes by session id. The file holds nothing else about
@@ -118,7 +117,8 @@ impl Controls {
     async fn delete(&self, id: &str, asked: Asked) -> Result<Value> {
         let _turn = self.deletes.turn.lock().await;
         let before = self.deletes.get(id);
-        if asked == Asked::Again && before.is_none() {
+        if asked == Asked::Again && (before.is_none() || self.in_history(id).await?) {
+            self.deletes.end(id);
             return Ok(Value::Null);
         }
         if self.proxies.read().unwrap().contains_key(id) {
@@ -130,10 +130,6 @@ impl Controls {
             Err(error) => return Err(error),
         };
         let mut delete = before.unwrap_or_default();
-        if asked == Asked::Again && delete.deleted && row.is_some() {
-            self.deletes.end(id);
-            return Ok(Value::Null);
-        }
         delete.known |= row.is_some() || self.launched(id);
         // What it cost stays in the totals, and can only be read before.
         if let Some(row) = row {
@@ -151,10 +147,7 @@ impl Controls {
             .await
         {
             Ok(receipt) => {
-                delete = Unfinished {
-                    known: true,
-                    deleted: true,
-                };
+                delete.known = true;
                 if let Err(error) = self.deletes.set(id, Some(delete)) {
                     eprintln!("a delete goes on though it could not be noted: {error:#}");
                 }
@@ -169,7 +162,7 @@ impl Controls {
                 // Nothing there, or an earlier try deleted that part.
                 Some(404) => None,
                 _ => bail!(
-                    "This session could not be deleted now ({error:#}). Workspacer tries again by itself."
+                    "This session could not be deleted now ({error:#}). It is still in History; try again later."
                 ),
             },
         };
@@ -184,6 +177,13 @@ impl Controls {
             "transcriptCopyRemoved":
                 receipt.is_some_and(|receipt| receipt["transcript_copy_removed"] == true),
         }))
+    }
+
+    /// Whether the engine has session `id`, running or stopped.
+    async fn in_history(&self, id: &str) -> Result<bool> {
+        let asked = Some(json!({"ids": [id]}));
+        let answer = self.request("POST", "/history/known".into(), asked).await?;
+        Ok(answer["known"] == json!([id]))
     }
 
     /// Whether this hub launched `id`, and has not deleted it.

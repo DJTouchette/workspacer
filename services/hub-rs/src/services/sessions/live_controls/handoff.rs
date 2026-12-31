@@ -28,6 +28,9 @@ pub(super) fn forget(home: &Path, id: &str) -> Result<bool> {
     let mut any = false;
     for entry in entries {
         let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(&authored)

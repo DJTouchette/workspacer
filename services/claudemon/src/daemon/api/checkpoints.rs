@@ -286,12 +286,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        for _ in 0..200 {
-            if refs_of(&fx).is_empty() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("forget left checkpoint refs behind: {:?}", refs_of(&fx));
+        // Before it answers: a crash after it finds no folder to look in.
+        assert!(refs_of(&fx).is_empty(), "{:?}", refs_of(&fx));
     }
 }

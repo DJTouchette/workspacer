@@ -2048,7 +2048,7 @@ mod history_tests {
         assert!(!listed(&controls, "done").await);
         assert!(!open.ids().contains("done") && links.get("done").is_none());
         let noted = std::fs::read_to_string(&unfinished)?;
-        assert_eq!(noted.trim(), r#"{"done":{"deleted":true,"known":true}}"#);
+        assert_eq!(noted.trim(), r#"{"done":{"known":true}}"#);
         links.set("done", Link::unlinked())?;
         let controls = Arc::try_unwrap(controls).ok().expect("one owner");
         let restarted = |controls: Controls| {
@@ -2071,8 +2071,8 @@ mod history_tests {
         finished().await;
         finishing.abort();
         assert!(links.get("done").is_none());
-        // One that was noted before the hub died, in every stage it can be in:
-        // the engine not asked yet; it runs; somebody started it again.
+        // One that was noted before the hub died is finished only when the
+        // engine has it no more: the user may have gone on with the others.
         for (event, id) in [
             ("SessionStart", "asked"),
             ("UserPromptSubmit", "asked"),
@@ -2090,7 +2090,7 @@ mod history_tests {
         })
         .await?;
         let noted = json!({"asked":{"known":true},"live":{"known":true},
-            "again":{"known":true,"deleted":true},"nothing":{"known":true,"deleted":true}});
+            "again":{"known":true},"nothing":{"known":true}});
         std::fs::write(&unfinished, noted.to_string())?;
         for id in ["asked", "again", "nothing"] {
             links.set(id, Link::unlinked())?;
@@ -2100,10 +2100,11 @@ mod history_tests {
         let finishing = tokio::spawn(deletes::finish(Arc::downgrade(&controls), hub.handle()));
         finished().await;
         finishing.abort();
-        assert!(!listed(&controls, "asked").await);
-        assert!(listed(&controls, "live").await && listed(&controls, "again").await);
+        for id in ["asked", "live", "again"] {
+            assert!(listed(&controls, id).await, "{id}");
+        }
         let kept = ["asked", "nothing", "live", "again"].map(|id| links.get(id).is_some());
-        assert_eq!(kept, [false, false, true, true]);
+        assert_eq!(kept, [true, false, true, true]);
         // Asked by somebody, that one is deleted.
         let receipt = forget(&controls, "again").await.unwrap();
         assert!(links.get("again").is_none());

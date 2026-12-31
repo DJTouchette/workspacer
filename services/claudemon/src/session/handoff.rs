@@ -456,7 +456,13 @@ pub fn forget(dir: &Path, session_id: &str) -> std::io::Result<()> {
             continue;
         };
         let brief = dir.join(&name);
-        if !std::fs::read_to_string(&brief)?.contains(&source) {
+        // Only its own line: what it quotes can hold another brief's.
+        let text = std::fs::read(&brief)?;
+        let text = String::from_utf8_lossy(&text);
+        let own = text
+            .lines()
+            .find(|line| line.starts_with("- Source session: "));
+        if own != Some(source.trim_end()) {
             continue;
         }
         // The brief last: it is how the transcript is found again.
@@ -502,13 +508,25 @@ mod tests {
         let kept = written("12345678-other");
         std::fs::rename(&kept, dir.path().join("20200101-000000-12345678.md")).unwrap();
         written("12345678-gone");
+        let quoted = format!("see {}", source_line("12345678-gone"));
+        let quoting = [part("any", "claude", vec![user(&quoted)])];
+        let kept = persist(dir.path(), "12345678-quotes", None, &quoting);
+        std::fs::rename(
+            kept.unwrap().1,
+            dir.path().join("20200102-000000-12345678.md"),
+        )
+        .unwrap();
+        written("12345678-gone");
         forget(dir.path(), "12345678-gone").unwrap();
         let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["20200101-000000-12345678.md"]);
+        assert_eq!(
+            left,
+            ["20200101-000000-12345678.md", "20200102-000000-12345678.md"]
+        );
     }
 
     fn agent(text: &str) -> ConversationItem {
