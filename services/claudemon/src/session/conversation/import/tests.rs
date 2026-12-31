@@ -595,6 +595,41 @@ fn a_deleted_chat_is_not_imported_until_its_session_is_used_again() {
     assert_eq!(said(&conv, "s"), CONVERSATION);
 }
 
+/// A model behind a gateway may name its calls `call_0` in every turn.
+#[test]
+fn calls_that_share_an_id_are_all_in_the_chat() {
+    let mut transcript = Transcript::new();
+    for n in 0..3 {
+        transcript.says(&format!("u{n}"), &format!("ask {n}"));
+        let call = json!({"type": "tool_use", "id": "call_0", "name": "Bash", "input": {}});
+        transcript.block(&format!("c{n}"), call);
+        let answer = json!([{"tool_use_id": "call_0", "type": "tool_result", "content": "ok"}]);
+        let message = json!({"role": "user", "content": answer});
+        transcript.row(
+            &format!("r{n}"),
+            json!({"type": "user", "message": message}),
+        );
+        transcript.replies(&format!("a{n}"), &format!("answer {n}"));
+    }
+    let bytes = std::fs::read(&transcript.path).unwrap();
+    let conv = chat();
+    transcript.import(&conv, "s");
+    let whole = said(&conv, "s");
+    assert_eq!(whole.len(), 12);
+    let ends = bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
+    for (cut, _) in ends {
+        let conv = chat();
+        std::fs::write(&transcript.path, &bytes[..=cut]).unwrap();
+        transcript.import(&conv, "s");
+        // The CLI goes on in a copy.
+        let copy = transcript.copied("copy.jsonl");
+        std::fs::write(&copy.path, &bytes).unwrap();
+        copy.import(&conv, "s");
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), whole, "cut at {cut}");
+    }
+}
+
 /// The disk refuses while somebody opens an old chat, or resumes it.
 #[test]
 fn a_chat_that_cannot_be_written_is_held_whole_for_who_needs_it_now() {

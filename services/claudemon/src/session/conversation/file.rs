@@ -173,8 +173,9 @@ impl FilePlace {
 /// What a chat holds, for telling what of a file is new.
 #[derive(Default)]
 pub(super) struct Held {
-    /// The ids of its items ([`source_of`]), as [`record_id`]s.
-    pub(super) known: HashSet<u64>,
+    /// The ids of its items ([`source_of`]), as [`record_id`]s, and how many
+    /// have each.
+    known: HashMap<u64, u32>,
     /// What its last messages say, by the same ids, as [`hear_words`] keeps it.
     /// One of them may have been cut short, by the agent's end.
     pub(super) last_words: HashMap<u64, String>,
@@ -202,10 +203,11 @@ struct Steered {
 pub(super) const LAST_WORDS: usize = 200;
 
 impl Held {
-    /// Take in items of the chat.
-    pub(super) fn know(&mut self, items: &[ConversationItem]) {
-        let ids = items.iter().filter_map(source_of);
-        self.known.extend(ids.map(|id| record_id(&id)));
+    /// Take in the ids of the chat's items.
+    pub(super) fn know(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            *self.known.entry(record_id(&id)).or_default() += 1;
+        }
     }
 
     /// Take in what the chat's last items say.
@@ -298,6 +300,22 @@ impl Held {
             text: record_id(text.trim()),
         });
     }
+}
+
+/// Whether the call that `item` is, or answers, has an id that a model counted
+/// up itself (`call_0`, `functions.Bash:3`), and may use for the next one too.
+fn is_counted(item: &ConversationItem) -> bool {
+    let (ConversationItem::ToolUse { id, .. }
+    | ConversationItem::ToolResult {
+        tool_use_id: id, ..
+    }) = item
+    else {
+        return false;
+    };
+    let name = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = id.len() - name.len();
+    let apart = !name.ends_with(|c: char| c.is_ascii_alphanumeric());
+    (1..=4).contains(&digits) && apart && !name.contains(|c: char| c.is_ascii_digit())
 }
 
 fn words_of(item: &ConversationItem) -> Option<&str> {
@@ -523,7 +541,8 @@ impl Joining {
             self.with_known = false;
         }
         let known = |item: &ConversationItem| {
-            source_of(item).is_some_and(|id| self.held.known.contains(&record_id(&id)))
+            let id = source_of(item).filter(|_| !is_counted(item));
+            id.is_some_and(|id| self.held.known.contains_key(&record_id(&id)))
         };
         // Up to the last one the chat has, nothing of a record is new.
         let had = record.items.iter().rposition(known).map_or(0, |ix| ix + 1);
@@ -602,7 +621,18 @@ impl Joining {
             return (!self.with_known).then_some(item);
         };
         let hashed = record_id(&id);
-        if self.held.known.contains(&hashed) {
+        let counted = is_counted(&item);
+        let known = match self.held.known.get_mut(&hashed) {
+            // Each stands for one, where the chat has what is around it.
+            Some(times) if counted => {
+                let is_it = *times > 0 && (heard || self.with_known || self.undecided.is_some());
+                *times -= u32::from(is_it);
+                is_it
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if known {
             self.with_known = true;
             if matches!(item, ConversationItem::UserMessage { .. }) {
                 self.steered(|sent| sent.source == hashed);
@@ -649,17 +679,18 @@ impl Joining {
                     || self
                         .held
                         .known
-                        .contains(&record_id(&super::stored::call_source(tool_use_id)))
+                        .contains_key(&record_id(&super::stored::call_source(tool_use_id)))
             }
             ConversationItem::ToolUse { id, .. } => {
                 let answer = record_id(&super::stored::result_source(id));
-                !(heard && self.with_known) && !self.held.known.contains(&answer)
+                let answered = !counted && self.held.known.contains_key(&answer);
+                !(heard && self.with_known) && !answered
             }
             _ => !(heard && self.with_known),
         };
-        if new && matches!(item, ConversationItem::ToolUse { .. }) {
+        if new && !counted && matches!(item, ConversationItem::ToolUse { .. }) {
             // Its answer may stand behind a call that was there.
-            self.held.known.insert(hashed);
+            self.held.known.insert(hashed, 1);
         }
         if let (true, ConversationItem::UserMessage { uuid: None, .. }) = (new, &item) {
             self.found.push(hashed);

@@ -473,9 +473,12 @@ impl ConversationStore {
         let (session_id, agent_id) = owner(key);
         let looked_for = self.saved_place(key).and_then(|place| place.sent);
         let looked_for = looked_for.unwrap_or(0);
+        // Asked before the store is, so none is missed.
+        let saved = |log: &super::TailLog| Some(log.saved.as_ref()?.written());
+        let in_store = self.logs.get(key).and_then(|log| saved(&log)).unwrap_or(0);
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
-            held.known = known.iter().map(|id| record_id(id)).collect();
+            held.know(known);
             let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
@@ -484,13 +487,13 @@ impl ConversationStore {
             }
         }
         if let Some(log) = self.logs.get(key) {
-            let written = log.saved.as_ref().map_or(0, |saved| saved.written());
-            let written = written.max(looked_for);
-            let unwritten = log.item_ids.partition_point(|id| *id <= written);
+            let after = in_store.max(looked_for);
+            let unwritten = log.item_ids.partition_point(|id| *id <= after);
             log.items[unwritten..]
                 .iter()
                 .for_each(|item| held.sent(item));
-            held.know(&log.items);
+            let there = log.item_ids.partition_point(|id| *id <= in_store);
+            held.know(log.items[there..].iter().filter_map(source_of));
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
             let place = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
