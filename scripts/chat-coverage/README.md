@@ -1,5 +1,8 @@
 # Chat feature coverage
 
+`RESULTS.md` holds the last results: defects, one row per feature and provider,
+and every place that reads a chat.
+
 Drives a real `workspacer serve` with the real agent CLIs (Claude Code, Codex,
 Copilot, OpenCode, Pi, and OpenCode as a custom ACP agent) against
 `fake_model.py`, a local model that does what the prompt says. No account, no
@@ -21,6 +24,7 @@ Point it at another build with `COV_BIN=<dir with workspacer-rust and wks-shim>`
 - `linked_*.py`: two linked installs: reading, spawning, moving a session.
 - `apps_*.py`: the native app under Xvfb and the terminal app in tmux. Needs
   tmux, Xvfb, openbox, xdotool, ImageMagick, tesseract and a software Vulkan.
+- `codex_join.py`: when Codex in a terminal says what, against when the engine joins.
 - `web_*.py`: `/m-next`, `/m`, `/remote` and the timeline plugin in Chromium.
 
 `*_lib.py`, `*_common.py`, `*_rig.py` and `*_model.py` are helpers. Each script's
