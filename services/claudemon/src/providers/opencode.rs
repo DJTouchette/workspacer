@@ -1091,6 +1091,11 @@ async fn run_session(
     let mut outbox = Outbox::default();
 
     let running = reattached.is_some();
+    // At work when the last engine went, and so until the server says else.
+    let was_working = store.get(session_id).is_some_and(|s| s.turn_continues);
+    if running && was_working {
+        note_user_send(store, session_id, &mut cur_mode);
+    }
     let mut left = Vec::new();
     let mut left_by_the_last = false;
     let mut replayed = None;
@@ -1292,6 +1297,7 @@ async fn run_session(
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
     // What the chat missed, asked for now that the stream tells the rest.
+    let mut works = false;
     if !is_new {
         let now = ServerNow::ask(&client, &base, &oc_id).await;
         if now.messages.iter().any(|m| m["info"]["role"] == "user") {
@@ -1311,6 +1317,7 @@ async fn run_session(
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }
+        works = now.busy;
         if now.busy {
             set_mode(
                 store,
@@ -1338,6 +1345,10 @@ async fn run_session(
                 }
             }
         }
+    }
+    if running && was_working && !works && outbox.waiting().is_empty() {
+        let over = vec![AgentUpdate::Idle];
+        apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
     if let Some(replayed) = replayed {
         let _ = replayed.send(());

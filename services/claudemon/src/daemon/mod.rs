@@ -477,12 +477,15 @@ const CHATS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long boot waits to learn which restored sessions were never used.
 const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long boot waits for reattached agents' journals to be replayed.
+/// How long boot waits for reattached agents' journals to be replayed. A host
+/// that limits a whole start gives it longer than this.
 const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Reconnect to every agent shim a previous engine left running, newest per
-/// session (an older duplicate is stopped), and wait (bounded) for their
-/// journals to be replayed.
+/// And for an agent that must answer first. A server answers at once or is
+/// busy (OpenCode for a minute, on its first use of a config folder) or hangs:
+/// its session is live and its chat whole meanwhile, so it catches up later.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How many of a reattached terminal agent's latest hooks rebuild its state.
 const REATTACH_HOOKS: usize = 2000;
 
@@ -509,6 +512,9 @@ async fn open_picked_up(
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);
 }
 
+/// Reconnect to every agent shim a previous engine left running, newest per
+/// session (an older duplicate is stopped), and wait (bounded) for their
+/// journals to be replayed.
 async fn reattach_shims(
     settings: &crate::agent_shim::Settings,
     db: &Db,
@@ -599,7 +605,7 @@ async fn reattach_shims(
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, "reviving a session from a previous engine");
-                replays.push(replaying(replayed, replay));
+                replays.push((REATTACH_LIMIT, replaying(replayed, replay)));
             }
             None => {
                 tracing::warn!(session = %session_id, %provider, "a dormant session this engine cannot drive; dropping it");
@@ -621,9 +627,10 @@ async fn reattach_shims(
             {
                 Some(read) => {
                     tracing::info!(session = %session_id, %provider, "reading the last words of an agent that is gone");
-                    replays.push(tokio::spawn(async move {
+                    let read = tokio::spawn(async move {
                         let _ = read.await;
-                    }));
+                    });
+                    replays.push((REATTACH_LIMIT, read));
                 }
                 None => journal.discard(),
             }
@@ -650,10 +657,15 @@ async fn reattach_shims(
         } else {
             crate::providers::reattach_session(store.clone(), conv.clone(), shim, companion)
         };
+        let limit = if crate::providers::must_answer(&provider, &transport) {
+            ANSWER_LIMIT
+        } else {
+            REATTACH_LIMIT
+        };
         match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
-                replays.push(replaying(replayed, replay));
+                replays.push((limit, replaying(replayed, replay)));
             }
             None => tracing::warn!(
                 session = %session_id,
@@ -669,13 +681,14 @@ async fn reattach_shims(
     }
     let count = replays.len();
     let started = std::time::Instant::now();
-    if tokio::time::timeout(REATTACH_LIMIT, futures::future::join_all(replays))
-        .await
-        .is_err()
-    {
-        tracing::warn!(
-            "reattached agents still replaying after {REATTACH_LIMIT:?}; continuing boot"
-        );
+    // One that takes longer goes on by itself.
+    let replays = replays
+        .into_iter()
+        .map(|(limit, replay)| tokio::time::timeout(limit, replay));
+    let late = futures::future::join_all(replays).await;
+    let late = late.iter().filter(|replay| replay.is_err()).count();
+    if late > 0 {
+        tracing::warn!(late, "reattached agents still replaying; continuing boot");
     }
     tracing::info!(
         count,

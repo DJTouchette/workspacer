@@ -42,6 +42,12 @@ def work():
         time.sleep(0.02)
 
 
+def hangs():
+    """Answers nothing while there is a file `hangs`."""
+    while os.path.exists(HOME + '/hangs'):
+        time.sleep(0.02)
+
+
 def starts():
     """Takes as long as the file `starts` says, or fails."""
     if os.path.exists(HOME + '/starts'):
@@ -292,6 +298,7 @@ def opencode():
             self.wfile.write(body)
 
         def do_GET(self):
+            hangs()
             path = self.path.split('?')[0].strip('/').split('/')
             if path == ['event']:
                 mine = queue.Queue()

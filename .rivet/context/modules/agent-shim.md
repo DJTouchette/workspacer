@@ -210,8 +210,12 @@ shim's `main.rs`, `journal::plan_trim` in its library):
    session's earlier-life tasks are not rebuilt.
 
 `daemon::reattach_shims` runs at boot after `hydrate` and before history,
-persistence and readiness, and waits up to 20 s for replays. The order matters
-for two reasons:
+persistence and readiness, and waits up to 20 s (`REATTACH_LIMIT`) for replays
+from journals. An OpenCode has none: its server must answer, and one that hangs
+or is busy (over a minute on its first use of a config folder) does not. It gets
+3 s (`ANSWER_LIMIT`, `providers::must_answer`) and then goes on behind boot; its
+row meanwhile says what the last engine knew, `responding` when it was at work.
+The order matters for two reasons:
 - Replay re-runs every frame, so nothing should be subscribed to session
   updates yet.
 - The hub's first `agent_lifecycle::reconcile` sweeps MCP credentials for
@@ -241,6 +245,11 @@ nothing. Without detach, `drop` writes a `Stop` on a blocking handle to the
 same connection. Tokio's `OwnedWriteHalf` shuts the socket down when dropped,
 which would beat that stop to the shim, so `write_loop` holds it in `Writer`,
 which `forget`s it.
+
+A host whose start fails (`serve` gives it 45 s, the app 90 s), or whose hub
+fails under it, shuts down through `backend::failed`, which detaches: nobody
+asked for the agents to stop, and the next start finds them again. The user
+stopping a start stops them.
 
 A driver dropping its end of the agent's stdin while the engine detaches must
 not reach the agent as EOF: `write_loop` sends `CloseStdin` only when not

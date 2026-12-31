@@ -342,7 +342,7 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     std::env::set_var("HOME", home);
     std::env::set_var(claudemon::agent_shim::BIN_ENV, shim);
     std::env::remove_var(claudemon::agent_shim::MODE_ENV);
-    let start = async || {
+    let begin = || {
         let config = ServeConfig {
             host: "127.0.0.1".into(),
             hook_port: 0,
@@ -352,7 +352,10 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
         let options = Options {
             usage_poll_on_boot: Some(false),
         };
-        let mut daemon = EmbeddedDaemon::start_with_options(config, options).unwrap();
+        EmbeddedDaemon::start_with_options(config, options).unwrap()
+    };
+    let start = async || {
+        let mut daemon = begin();
         let ready = daemon.ready().await.unwrap();
         let engine = Engine {
             process: None,
@@ -371,6 +374,12 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     // Waits for the turn to end, and so for the next engine.
     sends(&engine, "and again").await;
     claudemon::agent_shim::set_detach_on_shutdown(true);
+    daemon.shutdown().await.unwrap();
+
+    // A start that is given up leaves it at work too.
+    let daemon = begin();
+    claudemon::agent_shim::set_detach_on_shutdown(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
     daemon.shutdown().await.unwrap();
 
     let (daemon, engine) = start().await;
@@ -614,6 +623,41 @@ async fn an_opencode_that_forgot_says_so_in_the_chat() {
     turn.insert(1, notice);
     said.extend(turn);
     comes_to(&engine, &said).await;
+    engine.stop().await;
+}
+
+/// A server that answers nothing holds up its own session only: the engine is
+/// up, the chat is whole as far as it is saved, and the agent still at work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_starts_while_an_opencode_does_not_answer() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "call_1 bash").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let half = engine.chat().await;
+    engine.kill();
+
+    std::fs::write(home.join("hangs"), "").unwrap();
+    let began = Instant::now();
+    let engine = Engine::start(home, &shim).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(15), "up after {took:?}");
+    assert_eq!(engine.mode().await, "responding");
+    assert_eq!(engine.chat().await[..half.len()], half);
+
+    // Its turn ends before it answers again.
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::fs::remove_file(home.join("hangs")).unwrap();
+    shows(&engine, &format!("t1-b{HALF} ")).await;
+    engine.at_its_prompt().await;
+    let mut chat = engine.chat().await;
+    // Said of one that takes longer than ten seconds.
+    chat.retain(|item| !item.1.contains("still starting"));
+    assert_eq!(chat, turn_of(agent, 1));
     engine.stop().await;
 }
 

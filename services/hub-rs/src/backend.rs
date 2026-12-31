@@ -173,12 +173,7 @@ impl Backend {
     ) -> Result<Self> {
         let mut owner = Self::prepare(config, engine_options)?;
         if let Err(error) = owner.initialize(options).await {
-            return match owner.shutdown().await {
-                Ok(()) => Err(error),
-                Err(cleanup) => {
-                    Err(error.context(format!("backend startup cleanup also failed: {cleanup:#}")))
-                }
-            };
+            return Err(failed(error, owner.shutdown()).await);
         }
         Ok(owner)
     }
@@ -312,10 +307,42 @@ impl Drop for Backend {
     }
 }
 
+/// Clean up after `error` with `shutdown`, but leave the agents running:
+/// nobody asked for them to stop, and the next start finds them again.
+pub async fn failed(
+    error: anyhow::Error,
+    shutdown: impl Future<Output = Result<()>>,
+) -> anyhow::Error {
+    claudemon::agent_shim::set_detach_on_shutdown(true);
+    match shutdown.await {
+        Ok(()) => error,
+        Err(cleanup) => error.context(format!("backend cleanup also failed: {cleanup:#}")),
+    }
+}
+
 /// Claudemon deliberately permits only one embedded engine per process.
 #[cfg(test)]
 pub(crate) static ENGINE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(test)]
+mod failure_tests {
+    use claudemon::agent_shim;
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_agents_running() {
+        let _engine = super::ENGINE_TEST_LOCK.lock().await;
+        assert!(!agent_shim::detaching());
+        let error = super::failed(anyhow::anyhow!("not ready"), async {
+            assert!(agent_shim::detaching());
+            anyhow::bail!("and stuck")
+        });
+        let error = error.await;
+        agent_shim::set_detach_on_shutdown(false);
+        assert_eq!(
+            format!("{error:#}"),
+            "backend cleanup also failed: and stuck: not ready"
+        );
+    }
+}
 #[cfg(test)]
 mod usage_tests {
     use super::usage_poll_setting;
