@@ -36,6 +36,7 @@ use super::{
     stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
     TailLog, MAX_CONVERSATION_ITEMS,
 };
+use crate::providers::adapter::managed_adapter;
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
 use crate::store::chats::{is_damage, About, Batch, ChatDb, Head, Row, Select, Writer, Written};
@@ -739,6 +740,9 @@ impl ConversationStore {
     /// it has no session for are listed in History again.
     pub fn save_chats_in(&self, path: &Path, state: &Db) {
         let opened = ChatDb::open(path).and_then(|db| {
+            db.leave_alone(|provider| {
+                managed_adapter(&provider.into()).is_some_and(|adapter| adapter.saves_chats())
+            })?;
             let noted: HashSet<String> = state.deleted_sessions()?.into_iter().collect();
             for session in &noted {
                 db.hide(session, true);
@@ -1380,13 +1384,22 @@ impl Deletion {
             Some(Chats::Unavailable(why)) => return Ok(Deleted::Later(why.clone())),
             None => return Ok(Deleted::Gone),
         };
+        let left_alone = saver.db.is_left_alone(&self.session);
+        if left_alone {
+            saver.db.hide(&self.session, false);
+        }
         let deleted = match saver.delete(&self.session) {
             Ok(()) => Deleted::Gone,
             Err(err) if is_damage(&err) => {
                 saver.note_damage(&err);
                 Deleted::Later(format!("{err:#}"))
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if left_alone {
+                    saver.db.show(&self.session);
+                }
+                return Err(err);
+            }
         };
         self.open = false;
         Ok(deleted)

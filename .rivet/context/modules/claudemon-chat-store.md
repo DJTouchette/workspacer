@@ -35,6 +35,11 @@ before the driver runs: from `handle_managed` (`load_chat`, off the runtime) thr
 `start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
 running. A log nobody opened is never saved.
 
+The file can hold chats of a provider this version does not save: a later version ran on
+it and was taken back. `save_chats_in` sets them aside (`ChatDb::leave_alone`): no reader
+or writer finds them, so the session is shown from the provider's files as before, and the
+later version goes on where it was. Only a delete from History takes them out.
+
 A driver uses a source (below) before its provider answers `true` there, or every
 reattach saves the replay again.
 
