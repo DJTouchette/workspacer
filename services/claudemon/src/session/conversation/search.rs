@@ -1,8 +1,9 @@
 //! Finding what was said, in every saved chat.
 //!
 //! Searched is what the user and the agent said to each other: messages, the
-//! questions an agent asked and commands the user typed. Not what tools were
-//! given or answered, notices, thinking, or what Workspacer put into a message.
+//! questions an agent asked with what was answered, the note to a refusal and
+//! commands the user typed. Not what tools were given or answered, notices,
+//! thinking, or what Workspacer put into a message.
 //! [`said`] decides.
 //!
 //! The thread `chat-index` keeps the index (`store/chats/index.rs`) up to the
@@ -13,7 +14,7 @@
 //! how many chats it left out.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +23,10 @@ use serde::Serialize;
 use workspacer_kernel::hub_blocks;
 use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
 
-use super::decisions::time_of;
+use super::decisions;
 use super::saving::Saver;
 use super::{stored, ConversationItem, ConversationStore, TailLog};
-use crate::store::chats::index::{Pieces, Reader, SaidItem, Searched, Snapshot};
+use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Searched, Snapshot};
 use crate::store::chats::{is_damage, owner, Writer};
 
 #[cfg(test)]
@@ -38,7 +39,7 @@ const REST: Duration = Duration::from_millis(5);
 /// The pause after the disk refused.
 const RETRY: Duration = Duration::from_secs(30);
 /// Messages that are not in the index one search looks through.
-const UNINDEXED: usize = 3000;
+const UNINDEXED: usize = 5000;
 /// Matches shown of one chat, so a long one cannot fill the list.
 const PER_CHAT: usize = 3;
 /// Messages of one chat looked at for its best matches.
@@ -62,6 +63,7 @@ pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
             let args = args.as_deref().unwrap_or_default();
             ("user", format!("/{name} {args}").trim_end().to_owned())
         }
+        ConversationItem::Decision(decision) => ("user", decision.words()),
         _ => return None,
     };
     (!text.trim().is_empty()).then_some((who, text))
@@ -90,39 +92,114 @@ pub struct Hit {
     pub seq: u64,
     /// `search_text::rank`: what the list is in the order of.
     pub rank: f64,
+    /// The last one shown of its chat, where more messages say it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// Where the search goes on after it, for who does not show all of a page.
+    pub cursor: String,
+    #[serde(skip)]
+    chat: i64,
 }
 
-/// Where a search goes on: after the chat `(updated_at, chat)`, leaving out the
-/// first `skip` of what it gathers from there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl Hit {
+    fn shown(&self) -> Shown {
+        (self.rank, self.chat, self.item)
+    }
+}
+
+/// A chat in the order of a search: when something was last said in it, and it.
+type At = (i64, i64);
+/// A match in the order it is shown in: its rank, its chat and its item.
+type Shown = (f64, i64, u64);
+
+/// Where a search goes on. The chats are gone through in groups, the ones used
+/// last first, and of a group the best matches come first. What is said while
+/// somebody pages must neither hide a match nor move it, so all of this is
+/// fixed: when the search began, which chats a group has, and what was shown of
+/// it. A chat used since is not where it was: those are all in the last group.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
-    after: Option<(i64, i64)>,
-    skip: usize,
+    /// When the search began (Unix ms).
+    began: i64,
+    /// The group is of the chats after this one...
+    after: At,
+    /// ...up to this one ([`LAST`]: all there are), and this was shown of it.
+    /// `None`: nothing yet.
+    shown: Option<(At, Shown)>,
+}
+
+const START: At = (i64::MAX, i64::MAX);
+const LAST: At = (i64::MIN, i64::MIN);
+
+impl Place {
+    fn start(began: i64) -> Self {
+        Self {
+            began,
+            after: START,
+            shown: None,
+        }
+    }
+
+    /// What of the matches of its group, which ends with `end`, is the page of
+    /// `limit` from here, and where the next one begins.
+    fn page(self, end: At, mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Option<Self>) {
+        let after = |hit: &Hit| Self {
+            shown: Some((end, hit.shown())),
+            ..self
+        };
+        // What is in memory comes first, and may be in the file as well.
+        let mut seen = HashSet::new();
+        hits.retain(|hit| seen.insert((hit.session_id.clone(), hit.agent_id.clone(), hit.item)));
+        best_first(&mut hits);
+        if let Some((_, shown)) = self.shown {
+            hits.retain(|hit| in_order(&hit.shown(), &shown).is_gt());
+        }
+        let is_more = hits.len() > limit;
+        hits.truncate(limit);
+        for hit in &mut hits {
+            hit.cursor = after(hit).to_string();
+        }
+        let next = match hits.last() {
+            Some(last) if is_more => Some(after(last)),
+            _ => (end != LAST).then_some(Self {
+                after: end,
+                shown: None,
+                ..self
+            }),
+        };
+        (hits, next)
+    }
 }
 
 impl std::fmt::Display for Place {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (updated, chat) = self.after.unwrap_or((i64::MAX, i64::MAX));
-        write!(f, "{updated}.{chat}.{}", self.skip)
+        write!(f, "{}.{}.{}", self.began, self.after.0, self.after.1)?;
+        if let Some((end, (rank, chat, item))) = self.shown {
+            write!(f, ".{}.{}.{}.{chat}.{item}", end.0, end.1, rank.to_bits())?;
+        }
+        Ok(())
     }
 }
 
 impl std::str::FromStr for Place {
     type Err = ();
     fn from_str(text: &str) -> Result<Self, ()> {
-        let mut parts = text.split('.');
-        let mut part = || parts.next().ok_or(());
-        let after = (
-            part()?.parse().map_err(|_| ())?,
-            part()?.parse().map_err(|_| ())?,
-        );
-        let skip = part()?.parse().map_err(|_| ())?;
-        (parts.next().is_none())
-            .then_some(Place {
-                after: Some(after),
-                skip,
-            })
-            .ok_or(())
+        let parts: Vec<&str> = text.split('.').collect();
+        let number = |ix: usize| parts[ix].parse::<i64>().map_err(|_| ());
+        let unsigned = |ix: usize| parts[ix].parse::<u64>().map_err(|_| ());
+        let shown = match parts.len() {
+            3 => None,
+            8 => {
+                let shown = (f64::from_bits(unsigned(5)?), number(6)?, unsigned(7)?);
+                Some(((number(3)?, number(4)?), shown))
+            }
+            _ => return Err(()),
+        };
+        Ok(Place {
+            began: number(0)?,
+            after: (number(1)?, number(2)?),
+            shown,
+        })
     }
 }
 
@@ -130,10 +207,17 @@ impl std::str::FromStr for Place {
 pub struct Found {
     /// The best first.
     pub hits: Vec<Hit>,
+    /// Where this page began.
+    pub from: Option<Place>,
     pub next: Option<Place>,
-    /// Chats that were not looked through: not indexed yet, or damaged.
+    /// Chats that were not looked through because they are not indexed yet...
     pub left_out: usize,
-    damaged: bool,
+    /// ...and because the file is damaged where they are.
+    pub damaged: usize,
+    /// What the damage is, in the first of them.
+    damage: Option<anyhow::Error>,
+    /// The index is damaged, so some were read instead.
+    index_damaged: bool,
 }
 
 /// Tells a search that nobody waits for it any more.
@@ -161,6 +245,8 @@ impl Drop for StopOnDrop {
 /// A message to look at.
 struct Message<'a> {
     key: &'a str,
+    /// In the store; 0: not there.
+    chat: i64,
     id: u64,
     seq: u64,
     at: Option<String>,
@@ -173,13 +259,7 @@ struct Looking<'a> {
     now: f64,
 }
 
-impl<'a> Looking<'a> {
-    fn new(words: &'a Words) -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_millis() as f64;
-        Self { words, now }
-    }
-
+impl Looking<'_> {
     /// `message` as a match, if it is one, and how good it is. `chat_at`: a time
     /// for one that has none.
     fn hit(&self, message: Message<'_>, chat_at: f64) -> Option<(Hit, f64)> {
@@ -188,8 +268,8 @@ impl<'a> Looking<'a> {
         if !self.words.all_in(&folded) {
             return None;
         }
-        let at =
-            time_of(&message.item).map_or(chat_at, |at| at.unix_timestamp_nanos() as f64 / 1e6);
+        let at = decisions::at(message.at.as_ref());
+        let at = at.map_or(chat_at, |at| at.unix_timestamp_nanos() as f64 / 1e6);
         let quality = self.words.quality(&folded);
         let (session, agent) = owner(message.key);
         let hit = Hit {
@@ -201,14 +281,26 @@ impl<'a> Looking<'a> {
             item: message.id,
             seq: message.seq,
             rank: rank(quality, (self.now - at) / DAY_MS),
+            more: false,
+            cursor: String::new(),
+            chat: message.chat,
         };
         Some((hit, quality))
     }
 }
 
+fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_millis() as i64
+}
+
+/// Whether `a` comes before `b` in the list.
+fn in_order(a: &Shown, b: &Shown) -> std::cmp::Ordering {
+    (b.0.total_cmp(&a.0)).then_with(|| (b.1, b.2).cmp(&(a.1, a.2)))
+}
+
 fn best_first(hits: &mut [Hit]) {
-    // The first of equals stays the first.
-    hits.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+    hits.sort_by(|a, b| in_order(&a.shown(), &b.shown()));
 }
 
 /// The best matches of one chat, which is looked through from its end.
@@ -231,12 +323,19 @@ impl Best {
     }
 
     fn is_enough(&self) -> bool {
-        self.perfect >= PER_CHAT || self.looked_at >= LOOK_AT
+        self.perfect > PER_CHAT || self.looked_at >= LOOK_AT
+    }
+
+    fn hits(mut self) -> Vec<Hit> {
+        if let Some(last) = self.hits.last_mut() {
+            last.more = self.looked_at > PER_CHAT;
+        }
+        self.hits
     }
 }
 
-/// The best matches in one chat, and whether all of it was looked through. It
-/// may read as many messages that are not indexed as `unindexed` says.
+/// Look for the best matches in one chat. Whether all of it was looked through:
+/// it may read as many messages that are not indexed as `unindexed` says.
 fn look_in(
     snapshot: &Snapshot<'_>,
     chat: &Searched,
@@ -244,10 +343,12 @@ fn look_in(
     looking: &Looking<'_>,
     pieces: &mut Pieces,
     unindexed: &mut usize,
-) -> Result<(Best, bool)> {
+    best: &mut Best,
+) -> Result<bool> {
     let hit = |found: SaidItem| {
         let message = Message {
             key,
+            chat: chat.chat,
             id: found.id,
             seq: found.seq,
             item: stored::decode(&found.kind, &found.body).ok()?,
@@ -255,7 +356,7 @@ fn look_in(
         };
         looking.hit(message, chat.updated_at as f64)
     };
-    let (mut best, mut whole) = (Best::default(), true);
+    let mut whole = true;
     if chat.behind {
         let items = snapshot.after_index(chat, *unindexed)?;
         whole = items.len() < *unindexed;
@@ -263,7 +364,7 @@ fn look_in(
         for item in items {
             best.add(hit(item));
             if best.is_enough() {
-                return Ok((best, whole));
+                return Ok(whole);
             }
         }
     }
@@ -272,31 +373,42 @@ fn look_in(
         for id in snapshot.having(chat, (first, end), pieces)? {
             best.add(snapshot.item(chat, id)?.and_then(&hit));
             if best.is_enough() {
-                return Ok((best, whole));
+                return Ok(whole);
             }
         }
         end = first;
     }
-    Ok((best, whole))
+    Ok(whole)
 }
 
-/// Look for `words` in the saved chats.
+/// Look for `words` in the saved chats. `unwritten`: matches that are only in
+/// memory.
 fn search(
     snapshot: &Snapshot<'_>,
     is_hidden: impl Fn(&str) -> bool,
     words: &Words,
-    from: Place,
+    from: Option<Place>,
+    unwritten: Vec<Hit>,
     limit: usize,
     stop: &Stop,
 ) -> Result<Found> {
-    let looking = Looking::new(words);
+    let from = match from {
+        Some(from) => from,
+        // What the snapshot has was said by then.
+        None => Place::start(snapshot.now()?),
+    };
+    let looking = Looking {
+        words,
+        now: from.began as f64,
+    };
     let mut pieces = Pieces::of(words);
     let mut found = Found::default();
     let mut unindexed = UNINDEXED;
-    // The last chat looked at, once there is enough.
-    let mut ended_at = None;
-    let start = from.after.unwrap_or((i64::MAX, i64::MAX));
-    snapshot.chats(start, |chat| {
+    // The last chat of the group, once it is known.
+    let mut end = from.shown.map(|(end, _)| end);
+    // Used since the search began: for the last group.
+    let mut used_since = Vec::new();
+    let mut look = |mut chat: Searched, found: &mut Found| {
         if stop.asked() {
             anyhow::bail!("nobody waits for this search any more");
         }
@@ -305,51 +417,73 @@ fn search(
             agent => super::child_chat(&chat.session_id, agent),
         };
         if is_hidden(&key) {
-            return Ok(true);
+            return Ok(());
         }
-        match look_in(snapshot, &chat, &key, &looking, &mut pieces, &mut unindexed) {
-            Ok((mut best, whole)) => {
-                found.hits.append(&mut best.hits);
-                found.left_out += usize::from(!whole);
-            }
-            // The others can be read.
+        let mut best = Best::default();
+        let mut look = |chat: &Searched, best: &mut Best| {
+            look_in(
+                snapshot,
+                chat,
+                &key,
+                &looking,
+                &mut pieces,
+                &mut unindexed,
+                best,
+            )
+        };
+        let mut whole = look(&chat, &mut best);
+        if whole.as_ref().is_err_and(is_index_damage) {
+            found.index_damaged = true;
+            (chat.upto, chat.behind) = (0, true);
+            best = Best::default();
+            whole = look(&chat, &mut best);
+        }
+        match whole {
+            Ok(whole) => found.left_out += usize::from(!whole),
+            // The others can be read, and so can some of this one.
             Err(err) if is_damage(&err) => {
-                tracing::warn!(?err, "a saved chat could not be searched");
-                found.left_out += 1;
-                found.damaged = true;
+                found.damaged += 1;
+                found.damage.get_or_insert(err);
             }
             Err(err) => return Err(err),
         }
-        if found.hits.len() >= GATHERED.max(limit) {
-            ended_at = Some((chat.updated_at, chat.chat));
-        }
-        Ok(ended_at.is_none())
-    })?;
-    best_first(&mut found.hits);
-    let more_here = found.hits.len() > from.skip + limit;
-    found.hits = std::mem::take(&mut found.hits)
-        .into_iter()
-        .skip(from.skip)
-        .take(limit)
-        .collect();
-    found.next = if more_here {
-        Some(Place {
-            after: Some(start),
-            skip: from.skip + limit,
-        })
-    } else {
-        ended_at.map(|after| Place {
-            after: Some(after),
-            skip: 0,
-        })
+        found.hits.append(&mut best.hits());
+        Ok(())
     };
+    snapshot.chats(START, |chat| {
+        if chat.updated_at > from.began {
+            used_since.push(chat);
+            return Ok(true);
+        }
+        Ok(false)
+    })?;
+    snapshot.chats(from.after.min((from.began, i64::MAX)), |chat| {
+        let at = (chat.updated_at, chat.chat);
+        if end.is_some_and(|end| at < end) {
+            return Ok(false);
+        }
+        look(chat, &mut found)?;
+        if end.is_none() && found.hits.len() >= GATHERED.max(limit) {
+            end = Some(at);
+        }
+        Ok(end != Some(at))
+    })?;
+    let end = end.unwrap_or(LAST);
+    if end == LAST {
+        for chat in used_since {
+            look(chat, &mut found)?;
+        }
+    }
+    let mut hits = unwritten;
+    hits.append(&mut found.hits);
+    (found.hits, found.next) = from.page(end, hits, limit);
+    found.from = Some(from);
     Ok(found)
 }
 
 impl ConversationStore {
     /// Messages that have all of `words`, the best of the chats used last
-    /// first (blocking). Chats that are only in memory come with the first
-    /// page.
+    /// first (blocking).
     pub fn search(
         &self,
         words: &Words,
@@ -357,35 +491,35 @@ impl ConversationStore {
         limit: usize,
         stop: &Stop,
     ) -> Result<Found> {
-        let mut found = match self.saver() {
-            Some(saver) => saver.search(words, from.unwrap_or_default(), limit, stop)?,
-            None => Found::default(),
+        // First, as what is written meanwhile is then found in the file. It is
+        // of the first group.
+        let place = from.unwrap_or_else(|| Place::start(now_ms()));
+        let unwritten = if place.after == START {
+            self.search_unwritten(words, place.began as f64)
+        } else {
+            Vec::new()
         };
-        if from.is_none() {
-            let mut hits = self.search_unwritten(words);
-            hits.append(&mut found.hits);
-            best_first(&mut hits);
-            // Written meanwhile, or a reply of which the file has the beginning.
-            let mut seen = HashSet::new();
-            hits.retain(|hit| {
-                seen.insert((hit.session_id.clone(), hit.agent_id.clone(), hit.item))
+        let Some(saver) = self.saver() else {
+            let (hits, next) = place.page(LAST, unwritten, limit);
+            return Ok(Found {
+                hits,
+                from: Some(place),
+                next,
+                ..Found::default()
             });
-            hits.truncate(limit.max(GATHERED));
-            found.hits = hits;
-        }
+        };
+        let mut found = saver.search(words, from, unwritten, limit, stop)?;
         // Deleted while this was looking.
-        if let Some(saver) = self.saver() {
-            found
-                .hits
-                .retain(|hit| !saver.db.is_hidden(&hit.session_id));
-        }
+        found
+            .hits
+            .retain(|hit| !saver.db.is_hidden(&hit.session_id));
         Ok(found)
     }
 
     /// The same in what is only in memory: the last moment, and all of a chat
     /// that is not saved or cannot be.
-    fn search_unwritten(&self, words: &Words) -> Vec<Hit> {
-        let looking = Looking::new(words);
+    fn search_unwritten(&self, words: &Words, now: f64) -> Vec<Hit> {
+        let looking = Looking { words, now };
         let mut hits = Vec::new();
         for log in self.logs.iter() {
             // Copied, so that nobody who has something to say waits.
@@ -396,6 +530,7 @@ impl ConversationStore {
                 let at = stored::encode(&item).ok().and_then(|(_, at, _)| at);
                 let message = Message {
                     key: &key,
+                    chat: 0,
                     id,
                     seq,
                     at,
@@ -406,7 +541,7 @@ impl ConversationStore {
                     break;
                 }
             }
-            hits.append(&mut best.hits);
+            hits.append(&mut best.hits());
         }
         hits
     }
@@ -429,6 +564,7 @@ impl TailLog {
                         | AssistantText { .. }
                         | AssistantQuestions { .. }
                         | SlashCommand { .. }
+                        | Decision(_)
                 )
             })
             .map(|((item, id), seq)| (*id, *seq, item.clone()))
@@ -437,23 +573,54 @@ impl TailLog {
 }
 
 impl Saver {
-    fn search(&self, words: &Words, from: Place, limit: usize, stop: &Stop) -> Result<Found> {
+    fn search(
+        &self,
+        words: &Words,
+        from: Option<Place>,
+        unwritten: Vec<Hit>,
+        limit: usize,
+        stop: &Stop,
+    ) -> Result<Found> {
         let mut held = self
             .index
             .reader
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let reader = match &mut *held {
-            Some(reader) => reader,
-            none => none.insert(self.db.reader()?),
-        };
         let is_hidden = |key: &str| self.db.is_hidden_chat(key);
-        let found = reader.at_once(|chats| search(chats, is_hidden, words, from, limit, stop));
-        if found.as_ref().map_or_else(is_damage, |found| found.damaged) {
-            // Opened again by the next search, on what is then there.
-            *held = None;
-            self.index.damaged.store(true, Ordering::Relaxed);
-            self.index.written();
+        let look = |reader: &mut Reader| {
+            let unwritten = unwritten.clone();
+            reader.at_once(|chats| search(chats, is_hidden, words, from, unwritten, limit, stop))
+        };
+        let made = self.index.made.load(Ordering::Relaxed);
+        let found = if self.db.has_index() {
+            let reader = match &mut *held {
+                Some(reader) => reader,
+                none => none.insert(self.db.reader()?),
+            };
+            let found = look(reader);
+            if found.is_err() {
+                *held = None;
+            }
+            let damaged =
+                (found.as_ref()).map_or_else(is_index_damage, |found| found.index_damaged);
+            // Unless there is a new one since this began.
+            if damaged && self.index.made.load(Ordering::Relaxed) == made {
+                self.index.damaged.store(true, Ordering::Relaxed);
+                self.index.written();
+            }
+            found
+        } else {
+            look(&mut self.db.reader_without_index()?)
+        };
+        let found = match found {
+            Err(err) if is_index_damage(&err) => look(&mut self.db.reader_without_index()?),
+            found => found,
+        };
+        if let Some(damage) = found
+            .as_ref()
+            .map_or_else(Some, |found| found.damage.as_ref())
+        {
+            self.note_damage(damage);
         }
         found.context("the saved chats could not be searched")
     }
@@ -475,8 +642,12 @@ pub(super) struct Index {
     signal: Arc<(Mutex<IndexSignal>, Condvar)>,
     /// A search found it damaged.
     damaged: AtomicBool,
-    /// It was started anew. Once: damage that is still there is not its own.
-    renewed: AtomicBool,
+    /// Something in the file is damaged, and it is not the index.
+    is_sound: AtomicBool,
+    /// How many new ones were made since the start.
+    made: AtomicU64,
+    /// Nothing more can be done about old indexes.
+    old_dropped: AtomicBool,
 }
 
 impl Drop for Index {
@@ -575,10 +746,16 @@ impl Saver {
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let quiet_since = (now.unwrap_or_default().saturating_sub(QUIET)).as_millis() as i64;
-        if self.index.damaged.swap(false, Ordering::Relaxed) {
-            self.renew_index(&mut self.db.writer());
+        if self.index.damaged.swap(false, Ordering::Relaxed) || !self.db.has_index() {
+            self.renew_index(&mut self.db.writer())?;
         }
-        let mut behind = reader.behind()?;
+        let mut behind = match reader.behind() {
+            Err(err) if is_index_damage(&err) => {
+                self.index.damaged.store(true, Ordering::Relaxed);
+                return Ok(Next::More);
+            }
+            behind => behind?,
+        };
         behind.retain(|(chat, key, _)| !unreadable.contains(chat) && !self.db.is_hidden_chat(key));
         let (mut later, first) = (false, Instant::now());
         for (chat, _, updated_at) in behind {
@@ -587,6 +764,10 @@ impl Saver {
                 Ok(None) => {
                     later = true;
                     continue;
+                }
+                Err(err) if is_index_damage(&err) => {
+                    self.index.damaged.store(true, Ordering::Relaxed);
+                    return Ok(Next::More);
                 }
                 Err(err) if is_damage(&err) => {
                     tracing::warn!(?err, "a saved chat that cannot be read cannot be searched");
@@ -597,34 +778,47 @@ impl Saver {
             };
             let mut writer = self.db.writer();
             let indexed = writer.index(&part);
-            if indexed.as_ref().is_err_and(is_damage) && self.renew_index(&mut writer) {
+            drop(writer);
+            if indexed.as_ref().is_err_and(is_index_damage) {
+                self.index.damaged.store(true, Ordering::Relaxed);
                 return Ok(Next::More);
             }
             indexed?;
-            drop(writer);
             // Asking for the list again costs less than many short chats do.
             if first.elapsed() > REST {
                 return Ok(Next::More);
             }
         }
+        if !self.index.old_dropped.swap(true, Ordering::Relaxed) {
+            self.db.writer().drop_old_indexes()?;
+        }
         Ok(if later { Next::Later } else { Next::Written })
     }
 
-    /// Something in the file is damaged: if it may be the index, start that
-    /// anew. Whether it did, so whoever failed can try again.
-    pub(super) fn renew_index(&self, writer: &mut Writer<'_>) -> bool {
-        if self.index.renewed.swap(true, Ordering::Relaxed) {
+    /// Something in the file is damaged: if that is the index, make a new one.
+    /// Whether it did, so whoever failed can try again.
+    pub(super) fn renew_damaged_index(&self, writer: &mut Writer<'_>) -> bool {
+        if self.index.is_sound.load(Ordering::Relaxed) {
             return false;
         }
-        tracing::warn!("the search index of the saved chats may be damaged: it is made anew");
-        let renewed = writer.renew_index();
-        if let Err(err) = &renewed {
-            tracing::error!(
-                ?err,
-                "the search index of the saved chats is damaged and stays off"
-            );
+        if !writer.index_is_damaged() {
+            self.index.is_sound.store(true, Ordering::Relaxed);
+            return false;
         }
+        (self.renew_index(writer))
+            .inspect_err(|err| tracing::error!(?err, "there is no search index any more"))
+            .is_ok()
+    }
+
+    fn renew_index(&self, writer: &mut Writer<'_>) -> Result<()> {
+        tracing::warn!(
+            "the search index of the saved chats is damaged or missing: it is made anew"
+        );
+        writer.renew_index()?;
+        self.index.made.fetch_add(1, Ordering::Relaxed);
+        self.index.is_sound.store(false, Ordering::Relaxed);
+        self.index.old_dropped.store(false, Ordering::Relaxed);
         self.index.written();
-        renewed.is_ok()
+        Ok(())
     }
 }

@@ -854,7 +854,10 @@ fn one_damaged_page_costs_one_chat_and_is_said() {
             state(&path).deleted_sessions().unwrap() == ["b"]
         });
         for id in ["a", "c"] {
-            assert!(!in_the_files(&path, &format!("the {id} secret")));
+            // The index may be reading them.
+            eventually("their text is gone", || {
+                !in_the_files(&path, &format!("the {id} secret"))
+            });
         }
         eventually("and it is said that one is not", || {
             conv.chats_problem().is_some()

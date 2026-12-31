@@ -40,6 +40,7 @@ use super::{
 };
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
+use crate::store::chats::index::{is_index_damage, PiecesLeft};
 use crate::store::chats::{is_damage, owner, About, Batch, ChatDb, Head, Select, Writer, Written};
 use crate::store::{history::HistoryFacts, Db};
 
@@ -390,18 +391,22 @@ impl Saver {
             // It was replaced by a new one, or somebody was faster.
             return Ok(());
         }
-        match writer.delete(session) {
-            Err(err) if is_damage(&err) && self.renew_index(&mut writer) => {
-                writer.delete(session)?
+        let deleted = match writer.delete(session) {
+            Err(err)
+                if is_damage(&err)
+                    && !err.is::<PiecesLeft>()
+                    && self.renew_damaged_index(&mut writer) =>
+            {
+                writer.delete(session)
             }
-            deleted => deleted?,
-        }
+            deleted => deleted,
+        };
         let emptied = writer.empty_log();
         drop(writer);
         if !emptied {
             self.tidy_in(TIDY_AGAIN);
         }
-        Ok(())
+        deleted
     }
 
     /// The deleted chat of `session` is gone: it need not be remembered.
@@ -411,9 +416,14 @@ impl Saver {
         }
     }
 
-    /// Whatever failed, `err` may say that the file is damaged.
-    fn note_damage(&self, err: &anyhow::Error) {
-        if !is_damage(err) {
+    /// Whatever failed, `err` may say that the chats are damaged. Where only
+    /// their index is, all of them can be read.
+    pub(super) fn note_damage(&self, err: &anyhow::Error) {
+        if err.is::<PiecesLeft>() {
+            tracing::warn!(?err, "a deleted chat is not all gone from the disk");
+            return;
+        }
+        if !is_damage(err) || is_index_damage(err) {
             return;
         }
         let mut signal = self.bell.lock();
@@ -453,7 +463,9 @@ impl Saver {
         };
         let saved = match saved {
             // A damaged index must not keep the chats from being saved.
-            Err(err) if is_damage(&err) && self.renew_index(&mut writer) => writer.save(&batches),
+            Err(err) if is_damage(&err) && self.renew_damaged_index(&mut writer) => {
+                writer.save(&batches)
+            }
             saved => saved,
         };
         let result = match saved {

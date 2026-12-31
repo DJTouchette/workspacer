@@ -196,6 +196,7 @@ pub struct ChatDb {
     hidden: DashMap<String, bool>,
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
+    has_index: AtomicBool,
     path: PathBuf,
 }
 
@@ -257,13 +258,16 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
-        write.execute_batch(index::SCHEMA)?;
+        // The chats are there without it, as on a full disk.
+        let index = index::open(&write)
+            .inspect_err(|err| tracing::warn!(?err, "there is no search index of the saved chats"));
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
             hidden: DashMap::new(),
+            has_index: AtomicBool::new(index.is_ok()),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
             path: path.to_owned(),
@@ -652,16 +656,28 @@ impl Writer<'_> {
     }
 
     /// Delete the chat of `session` and its subagents'. Its text is out of the
-    /// file once [`Self::empty_log`] worked as well.
+    /// file once [`Self::empty_log`] worked as well. With
+    /// [`index::PiecesLeft`] only an old index still has some of it; the chat's
+    /// row stays, without anything in it, for the next try.
     pub fn delete(&mut self, session: &str) -> Result<()> {
+        let left = match clear_old_indexes(&self.conn, session) {
+            Err(err) if is_damage(&err) => Some(err.context(index::PiecesLeft)),
+            cleared => cleared.map(|()| None)?,
+        };
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let gone = delete_rows(&tx, session)?;
+        let gone = match &left {
+            None => delete_rows(&tx, session)?,
+            Some(_) => empty_rows(&tx, session)?,
+        };
         note_import(&tx, session, None)?;
         tx.commit()?;
         if gone {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        }
+        if let Some(left) = left {
+            return Err(left);
         }
         self.db.heads.retain(|key, _| owner(key).0 != session);
         self.db.hidden.remove(session);
@@ -724,6 +740,31 @@ fn note_import(
     )?
     .execute(params![session_id, state, why, now_ms()])?;
     Ok(())
+}
+
+fn clear_old_indexes(conn: &Connection, session: &str) -> Result<()> {
+    let mut found = conn.prepare_cached("SELECT rowid FROM chats WHERE session_id = ?1")?;
+    let chats = found.query_map([session], |r| r.get(0))?;
+    let mut all = Ok(());
+    for chat in chats.collect::<rusqlite::Result<Vec<i64>>>()? {
+        all = all.and(index::clear_old(conn, chat));
+    }
+    all
+}
+
+/// Delete all of the chats of `session` but their rows. Whether there was
+/// anything.
+fn empty_rows(conn: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let items = conn
+        .prepare_cached(
+            "DELETE FROM items WHERE chat IN (SELECT rowid FROM chats WHERE session_id = ?1)",
+        )?
+        .execute([session])?;
+    conn.prepare_cached(
+        "UPDATE chats SET cwd = NULL, cursor = NULL, revision = revision + 1 WHERE session_id = ?1",
+    )?
+    .execute([session])?;
+    Ok(items > 0)
 }
 
 /// Whether there was anything.

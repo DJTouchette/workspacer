@@ -7,8 +7,8 @@
 //!
 //! A chat is indexed in parts of about [`PART_BYTES`]. A part is written once
 //! and never added to: what was said after the last one is read as it is, until
-//! it is enough for a part of its own or the chat has been quiet for a while.
-//! So a reply that streams costs the index nothing, and is found at once.
+//! it is enough for a part or the chat has been quiet for a while. So a reply
+//! that streams costs the index nothing, and is found at once.
 //!
 //! What keeps it right, whoever writes the chats:
 //!
@@ -20,11 +20,19 @@
 //!   If they differ, somebody added to the chat.
 //! - A part's rows lie together in the file, so a delete takes them out quickly,
 //!   and `secure_delete` blanks them. That is why this is not SQLite's own
-//!   FTS5: its `secure-delete` needed 10 s for a chat of 180 messages among
-//!   2,000 chats, and its index was damaged after it (SQLite 3.46.0).
+//!   FTS5 (3.46.0) with three-character tokens. With its `secure-delete` a
+//!   delete is slow and ends in a "malformed" index. A contentless table with
+//!   `detail=none` works, but keeps deleted words in the file until it merges,
+//!   an older engine would not delete from it, and it cannot look for two
+//!   characters.
+//!
+//! SQLite cannot drop a table with a damaged page. Such an index is given up
+//! under another name ([`OLD`]) and a new one made beside it; until that is
+//! whole, the chats are read instead.
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -32,24 +40,27 @@ use workspacer_kernel::search_text::{fold, Words};
 
 use super::{number, owner, ChatDb, Writer};
 
-/// Counted up when [`fold`], [`pieces`] or the kinds that are searched change:
+/// Counted up when [`fold`], [`pieces`] or what is searched changes:
 /// a chat indexed by another version is indexed anew.
 const FORMAT: i64 = 1;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
+/// This many messages are a part, however short they are: a search reads the
+/// ones that are in none, of every chat somebody works in.
+const PART_MESSAGES: usize = 64;
 /// Pieces of a query that are looked up. More of a long one say nothing new.
 const MAX_PIECES: usize = 32;
 
 /// The kinds of item that somebody said, as they are stored.
 macro_rules! said {
     () => {
-        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command')"
+        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command', 'decision')"
     };
 }
 
-pub(super) const SCHEMA: &str = concat!(
+const SCHEMA: &str = concat!(
     "
-CREATE TABLE IF NOT EXISTS search_chats (
+CREATE TABLE search_chats (
     chat   INTEGER PRIMARY KEY,
     format INTEGER NOT NULL,
     -- Everything said before the item of this id is in search_index.
@@ -57,14 +68,14 @@ CREATE TABLE IF NOT EXISTS search_chats (
     -- chats.seq when there was nothing else; -1: look again.
     seq    INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS search_parts (
+CREATE TABLE search_parts (
     chat  INTEGER NOT NULL,
     -- It holds the messages from this id up to the next part's.
     first INTEGER NOT NULL,
     bytes INTEGER NOT NULL,
     PRIMARY KEY (chat, first)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS search_index (
+CREATE TABLE search_index (
     chat  INTEGER NOT NULL,
     first INTEGER NOT NULL,
     -- Two characters next to each other, and every third one after them with
@@ -73,7 +84,7 @@ CREATE TABLE IF NOT EXISTS search_index (
     items BLOB NOT NULL,
     PRIMARY KEY (chat, first, pair)
 ) WITHOUT ROWID;
-CREATE TRIGGER IF NOT EXISTS search_item_deleted AFTER DELETE ON items
+CREATE TRIGGER search_item_deleted AFTER DELETE ON items
 WHEN old.kind IN ",
     said!(),
     " AND old.id < (SELECT upto FROM search_chats WHERE chat = old.chat)
@@ -86,7 +97,7 @@ BEGIN
     DELETE FROM search_parts WHERE chat = old.chat
        AND first >= (SELECT upto FROM search_chats WHERE chat = old.chat);
 END;
-CREATE TRIGGER IF NOT EXISTS search_item_changed AFTER UPDATE OF kind, body ON items
+CREATE TRIGGER search_item_changed AFTER UPDATE OF kind, body ON items
 WHEN old.id < (SELECT upto FROM search_chats WHERE chat = old.chat)
  AND (old.kind IN ",
     said!(),
@@ -102,7 +113,7 @@ BEGIN
     DELETE FROM search_parts WHERE chat = old.chat
        AND first >= (SELECT upto FROM search_chats WHERE chat = old.chat);
 END;
-CREATE TRIGGER IF NOT EXISTS search_chat_deleted AFTER DELETE ON chats
+CREATE TRIGGER search_chat_deleted AFTER DELETE ON chats
 BEGIN
     DELETE FROM search_index WHERE chat = old.rowid;
     DELETE FROM search_parts WHERE chat = old.rowid;
@@ -114,10 +125,110 @@ const DROP_TRIGGERS: &str = "
 DROP TRIGGER IF EXISTS search_item_deleted;
 DROP TRIGGER IF EXISTS search_item_changed;
 DROP TRIGGER IF EXISTS search_chat_deleted;";
-const DROP_TABLES: &str = "
-DROP TABLE IF EXISTS search_index;
-DROP TABLE IF EXISTS search_parts;
-DROP TABLE IF EXISTS search_chats;";
+const TABLES: [&str; 3] = ["search_index", "search_parts", "search_chats"];
+/// Tables and triggers of a whole index.
+const NAMES: &str = "('search_index', 'search_parts', 'search_chats',
+    'search_item_deleted', 'search_item_changed', 'search_chat_deleted')";
+
+/// An index that is no longer one: damaged so that SQLite cannot drop it, it
+/// only got other names (`search_index_old_1`).
+const OLD: &str = "_old_";
+
+/// The damage is in the index, not in the chats. Beside it is SQLite's error.
+#[derive(Debug)]
+struct IndexDamaged;
+
+impl std::fmt::Display for IndexDamaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the search index is damaged")
+    }
+}
+
+/// A chat is deleted, but an old index that is damaged still has pieces of what
+/// was said in it. Beside it is SQLite's error.
+#[derive(Debug)]
+pub struct PiecesLeft;
+
+impl std::fmt::Display for PiecesLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pieces of it are in a damaged part of the search index")
+    }
+}
+
+/// Whether `err` says that the index is damaged, wherever the chats are.
+pub fn is_index_damage(err: &anyhow::Error) -> bool {
+    err.is::<IndexDamaged>()
+}
+
+/// Of a read or a write that only touches the index, and what [`super::heads`]
+/// could read when the file was opened.
+fn of_index<T, E: Into<anyhow::Error>>(result: Result<T, E>) -> Result<T> {
+    result.map_err(|err| {
+        let err = err.into();
+        if super::is_damage(&err) {
+            err.context(IndexDamaged)
+        } else {
+            err
+        }
+    })
+}
+
+/// Have a whole index. One that lacks a table or a trigger misses matches
+/// without a word: it is made anew.
+pub(super) fn open(conn: &Connection) -> Result<()> {
+    let there: usize = conn.query_row(
+        &format!("SELECT COUNT(*) FROM sqlite_master WHERE name IN {NAMES}"),
+        [],
+        |r| r.get(0),
+    )?;
+    if there == 6 {
+        return Ok(());
+    }
+    make_anew(conn)
+}
+
+/// A new, empty index. What there is of the one before gets other names, which
+/// does not touch what is damaged in it ([`Writer::drop_old_indexes`]).
+fn make_anew(conn: &Connection) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch(DROP_TRIGGERS)?;
+    let mut names = tx.prepare("SELECT 1 FROM sqlite_master WHERE name = ?1")?;
+    for table in TABLES {
+        if !names.exists([table])? {
+            continue;
+        }
+        let mut n = 1;
+        while names.exists([format!("{table}{OLD}{n}")])? {
+            n += 1;
+        }
+        tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}{OLD}{n}"))?;
+    }
+    drop(names);
+    tx.execute_batch(SCHEMA)?;
+    Ok(tx.commit()?)
+}
+
+/// The tables of old indexes, or only those `of` one kind.
+fn old_tables(conn: &Connection, of: &str) -> rusqlite::Result<Vec<String>> {
+    let mut found = conn.prepare_cached(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB ?1 ORDER BY name",
+    )?;
+    let names = found.query_map([format!("{of}{OLD}[0-9]*")], |r| r.get(0))?;
+    names.collect()
+}
+
+/// Take what was said in `chat` out of the old indexes. An error of damage says
+/// that some of it is left. Not within a transaction: SQLite cannot commit one
+/// in which it found damage while it wrote.
+pub(super) fn clear_old(conn: &Connection, chat: i64) -> Result<()> {
+    debug_assert!(conn.is_autocommit());
+    let mut all = Ok(());
+    for table in old_tables(conn, "search_index")? {
+        let cleared = conn.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [chat]);
+        all = all.and(cleared.map(drop).map_err(Into::into));
+    }
+    all
+}
 
 /// What a stored item says, for [`Reader`] and [`Reader::next_part`]: `None`
 /// when that is nothing to search.
@@ -326,6 +437,7 @@ fn said_between(
 /// One part to write, and what the chat was like when it was read.
 pub struct Part {
     chat: i64,
+    created_at: i64,
     revision: i64,
     /// `search_chats` had this; `None`: nothing, or of another format.
     was: Option<(i64, i64)>,
@@ -347,6 +459,10 @@ impl Reader {
     /// The chats that have something to index, the ones used last first, with
     /// their keys and when something was last said in them (Unix ms).
     pub fn behind(&self) -> Result<Vec<(i64, String, i64)>> {
+        of_index(self.behind_now())
+    }
+
+    fn behind_now(&self) -> rusqlite::Result<Vec<(i64, String, i64)>> {
         let mut found = self.conn.prepare_cached(
             "SELECT c.rowid, c.session_id, c.agent_id, c.updated_at
                FROM chats c LEFT JOIN search_chats s ON s.chat = c.rowid
@@ -361,7 +477,7 @@ impl Reader {
             };
             Ok((r.get(0)?, key, r.get(3)?))
         })?;
-        Ok(chats.collect::<rusqlite::Result<_>>()?)
+        chats.collect()
     }
 
     /// What of `chat` to index next. `None`: nothing, or, unless it is `quiet`,
@@ -370,7 +486,7 @@ impl Reader {
         let tx = self.conn.transaction()?;
         let state = tx
             .prepare_cached(
-                "SELECT c.seq, c.revision, s.upto, s.seq, s.format
+                "SELECT c.seq, c.revision, s.upto, s.seq, s.format, c.created_at
                    FROM chats c LEFT JOIN search_chats s ON s.chat = c.rowid
                   WHERE c.rowid = ?1",
             )?
@@ -380,28 +496,29 @@ impl Reader {
                     Some(FORMAT) => Some((r.get(2)?, r.get(3)?)),
                     _ => None,
                 };
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, was))
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get(5)?, was))
             })
-            .optional()?;
-        let Some((seq, revision, was)) = state else {
+            .optional();
+        let Some((seq, revision, created_at, was)) = of_index(state)? else {
             return Ok(None);
         };
         let upto = was.map_or(0, |(upto, _)| upto as u64);
         let (mut messages, mut bytes) = (Vec::new(), 0);
-        let (mut end, mut whole) = (upto, true);
+        let (mut end, mut whole, mut read) = (upto, true, 0);
         said_between(&tx, chat, upto..u64::MAX, |item| {
             if bytes >= PART_BYTES {
                 whole = false;
                 return false;
             }
             end = item.id + 1;
+            read += 1;
             if let Some(text) = said(&item.kind, &item.body) {
                 bytes += text.len();
                 messages.push((item.id, text));
             }
             true
         })?;
-        if whole && !quiet {
+        if whole && !quiet && read < PART_MESSAGES {
             return Ok(None);
         }
         let mut first = upto;
@@ -413,8 +530,8 @@ impl Reader {
             .query_row([chat], |r| {
                 Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as usize))
             })
-            .optional()?;
-        if let Some((from, held)) = last {
+            .optional();
+        if let Some((from, held)) = of_index(last)? {
             if was.is_some() && !messages.is_empty() && held + bytes <= PART_BYTES {
                 let mut both = Vec::new();
                 said_between(&tx, chat, from..upto, |item| {
@@ -428,6 +545,7 @@ impl Reader {
         drop(tx);
         Ok(Some(Part {
             chat,
+            created_at,
             revision,
             was,
             first,
@@ -449,6 +567,14 @@ fn damaged() -> rusqlite::Error {
 pub struct Snapshot<'a>(Transaction<'a>);
 
 impl Snapshot<'_> {
+    /// A time (Unix ms) after everything that is in the snapshot.
+    pub fn now(&self) -> Result<i64> {
+        // The first read is what takes it.
+        self.0
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+        Ok(super::now_ms())
+    }
+
     /// Every chat after `(updated_at, chat)`, the ones used last first, until
     /// `each` says that it is enough.
     pub fn chats(
@@ -463,17 +589,18 @@ impl Snapshot<'_> {
               WHERE (c.updated_at, c.rowid) < (?1, ?2)
               ORDER BY c.updated_at DESC, c.rowid DESC",
         )?;
-        let mut rows = found.query(params![after.0, after.1, FORMAT])?;
-        while let Some(r) = rows.next()? {
-            let chat = Searched {
+        let chats = found.query_map(params![after.0, after.1, FORMAT], |r| {
+            Ok(Searched {
                 chat: r.get(0)?,
                 session_id: r.get(1)?,
                 agent_id: r.get(2)?,
                 updated_at: r.get(3)?,
                 upto: r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
                 behind: r.get(5)?,
-            };
-            if !each(chat)? {
+            })
+        })?;
+        for chat in chats {
+            if !each(of_index(chat)?)? {
                 break;
             }
         }
@@ -489,7 +616,7 @@ impl Snapshot<'_> {
             .0
             .prepare_cached("SELECT first FROM search_parts WHERE chat = ?1 ORDER BY first DESC")?;
         let parts = found.query_map([chat.chat], |r| Ok(r.get::<_, i64>(0)? as u64))?;
-        Ok(parts.collect::<rusqlite::Result<_>>()?)
+        of_index(parts.collect::<rusqlite::Result<_>>())
     }
 
     /// The messages of the part from `first` up to `end` that have all of
@@ -522,10 +649,11 @@ impl Snapshot<'_> {
             if let std::collections::hash_map::Entry::Vacant(place) = rows.entry(pair) {
                 let items = read
                     .query_row(params![chat.chat, number(first), pair], |r| r.get(0))
-                    .optional()?;
-                place.insert(items.unwrap_or_default());
+                    .optional();
+                place.insert(of_index(items)?.unwrap_or_default());
             }
-            let found = messages_of(first, &rows[&pair], third).ok_or_else(damaged)?;
+            let found = messages_of(first, &rows[&pair], third).ok_or_else(damaged);
+            let found = of_index(found)?;
             let both = match all {
                 None => found,
                 Some(mut all) => {
@@ -574,12 +702,30 @@ impl Snapshot<'_> {
     }
 }
 
+/// Empty tables that a connection finds in the place of the index.
+const NO_INDEX: &str = "
+CREATE TEMP TABLE search_chats (chat INTEGER, format INTEGER, upto INTEGER, seq INTEGER);
+CREATE TEMP TABLE search_parts (chat INTEGER, first INTEGER, bytes INTEGER);
+CREATE TEMP TABLE search_index (chat INTEGER, first INTEGER, pair INTEGER, items BLOB);";
+
 impl ChatDb {
     /// A connection to search or index with.
     pub fn reader(&self) -> Result<Reader> {
         Ok(Reader {
             conn: super::connect(&self.path)?,
         })
+    }
+
+    /// One that searches as if nothing were indexed yet.
+    pub fn reader_without_index(&self) -> Result<Reader> {
+        let reader = self.reader()?;
+        reader.conn.execute_batch(NO_INDEX)?;
+        Ok(reader)
+    }
+
+    /// There is an index, or could be none made.
+    pub fn has_index(&self) -> bool {
+        self.has_index.load(Ordering::Relaxed)
     }
 
     /// Whether the chat `key` is deleted as far as readers can see.
@@ -592,12 +738,23 @@ impl Writer<'_> {
     /// Put `part` in the index. `false` when the chat was written to since it
     /// was read: read it again.
     pub fn index(&mut self, part: &Part) -> Result<bool> {
+        of_index(self.index_part(part))
+    }
+
+    fn index_part(&mut self, part: &Part) -> Result<bool> {
+        if part.was.is_none() {
+            // Nobody asks an old index: what is damaged there stays.
+            match clear_old(&self.conn, part.chat) {
+                Err(err) if !super::is_damage(&err) => return Err(err),
+                _ => {}
+            }
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = tx
             .prepare_cached(
-                "SELECT c.revision, s.upto, s.seq, s.format
+                "SELECT c.revision, s.upto, s.seq, s.format, c.created_at
                    FROM chats c LEFT JOIN search_chats s ON s.chat = c.rowid
                   WHERE c.rowid = ?1",
             )?
@@ -606,10 +763,11 @@ impl Writer<'_> {
                     Some(FORMAT) => Some((r.get(1)?, r.get(2)?)),
                     _ => None,
                 };
-                Ok((r.get::<_, i64>(0)?, was))
+                Ok((r.get::<_, i64>(4)?, r.get::<_, i64>(0)?, was))
             })
             .optional()?;
-        if now != Some((part.revision, part.was)) {
+        // The row of a deleted chat may have gone to another one.
+        if now != Some((part.created_at, part.revision, part.was)) {
             return Ok(false);
         }
         if !part.rows.is_empty() || part.was.is_none() {
@@ -647,20 +805,37 @@ impl Writer<'_> {
         Ok(true)
     }
 
-    /// Start the index anew, because it is damaged: a chat must not become
-    /// unwritable for it. An error leaves no index, and nothing that needs one.
-    pub fn renew_index(&mut self) -> Result<()> {
-        let conn = &self.conn;
-        conn.execute_batch(&format!("BEGIN IMMEDIATE; {DROP_TRIGGERS} COMMIT;"))
-            .inspect_err(|_| rolled_back(conn))?;
-        conn.execute_batch(&format!("BEGIN IMMEDIATE; {DROP_TABLES} {SCHEMA} COMMIT;"))
-            .inspect_err(|_| rolled_back(conn))?;
-        Ok(())
+    /// Whether the index is what is damaged, when something in the file is.
+    /// Reads all of it.
+    pub fn index_is_damaged(&self) -> bool {
+        TABLES.iter().any(|table| {
+            let check = format!("PRAGMA quick_check('{table}')");
+            let said = self.conn.query_row(&check, [], |r| r.get::<_, String>(0));
+            !matches!(said.as_deref(), Ok("ok"))
+        })
     }
-}
 
-fn rolled_back(conn: &Connection) {
-    if !conn.is_autocommit() {
-        let _ = conn.execute_batch("ROLLBACK");
+    /// Make a new index: there is none, or it is damaged. That one gets other
+    /// names and is emptied chat by chat in [`Self::index`]. After an error
+    /// there is none, and the chats can be written.
+    pub fn renew_index(&mut self) -> Result<()> {
+        let made = make_anew(&self.conn);
+        if made.is_err() {
+            self.conn.execute_batch(DROP_TRIGGERS)?;
+        }
+        self.db.has_index.store(made.is_ok(), Ordering::Relaxed);
+        made
+    }
+
+    /// Delete what is left of old indexes. One that is damaged stays.
+    pub fn drop_old_indexes(&mut self) -> Result<()> {
+        for table in old_tables(&self.conn, "search_*")? {
+            let dropped = self.conn.execute_batch(&format!("DROP TABLE {table}"));
+            match dropped.map_err(anyhow::Error::from) {
+                Err(err) if !super::is_damage(&err) => return Err(err),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }

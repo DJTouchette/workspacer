@@ -65,13 +65,16 @@ pub(super) async fn get_search(
     // Somebody who types on asks again, and nobody waits for the first answer.
     let stop = Stop::default();
     let _stop = stop.on_drop();
-    let importing = conv.saves_chats() && conv.all_imported().is_none();
+    // At a start nothing is looked through yet, which matters if a chat waits.
+    let importing = conv.saves_chats()
+        && conv.all_imported().is_none()
+        && crate::daemon::chat_import::status(&store, &conv, &db).await["waiting"] != 0;
     let unavailable = conv.chats_unavailable().map(str::to_owned);
     let found = tokio::task::spawn_blocking(move || {
         let found = conv.search(&words, from, limit, &stop)?;
         anyhow::Ok(named(&store, &db, found))
     });
-    let (results, next, left_out) = match found.await {
+    let (results, found) = match found.await {
         Ok(Ok(found)) => found,
         Ok(Err(err)) => return unreadable(&err),
         Err(err) => return unreadable(&err.into()),
@@ -79,15 +82,20 @@ pub(super) async fn get_search(
     let mut reply = json!({
         "query": query,
         "results": results,
-        "truncated": next.is_some(),
+        "truncated": found.next.is_some(),
     });
-    if let Some(next) = next {
+    if let Some(from) = found.from {
+        reply["from"] = json!(from.to_string());
+    }
+    if let Some(next) = found.next {
         reply["next"] = json!(next.to_string());
     }
     // What was not looked through, and why.
-    if left_out > 0 || importing || unavailable.is_some() {
+    let (left_out, damaged) = (found.left_out, found.damaged);
+    if left_out > 0 || damaged > 0 || importing || unavailable.is_some() {
         reply["incomplete"] = json!({
             "chats": left_out,
+            "damaged": damaged,
             "importing": importing,
             "problem": unavailable,
         });
@@ -95,8 +103,9 @@ pub(super) async fn get_search(
     Json(reply).into_response()
 }
 
-/// The matches with their sessions' folders and names (blocking).
-fn named(store: &SessionStore, db: &Db, found: Found) -> (Vec<Named>, Option<Place>, usize) {
+/// The matches with their sessions' folders and names (blocking), and the rest
+/// of what was found.
+fn named(store: &SessionStore, db: &Db, mut found: Found) -> (Vec<Named>, Found) {
     let mut known: std::collections::HashMap<String, (Option<String>, Option<String>)> =
         Default::default();
     let mut names = |id: &str| {
@@ -113,13 +122,13 @@ fn named(store: &SessionStore, db: &Db, found: Found) -> (Vec<Named>, Option<Pla
         });
         name.clone()
     };
-    let results = { found.hits.into_iter() }
+    let results = { std::mem::take(&mut found.hits).into_iter() }
         .map(|hit| {
             let (cwd, title) = names(&hit.session_id);
             Named { hit, cwd, title }
         })
         .collect();
-    (results, found.next, found.left_out)
+    (results, found)
 }
 
 #[cfg(test)]

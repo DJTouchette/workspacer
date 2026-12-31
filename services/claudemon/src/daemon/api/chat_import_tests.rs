@@ -204,8 +204,12 @@ async fn one_that_is_opened_does_not_wait_for_the_others() {
     let home = Home::new();
     let transcript = home.transcript("-work", "now", "now");
     home.session("now", Some(&transcript), 1);
+    let found = home.ask(get("/search?q=anything")).await;
+    assert_eq!(found["incomplete"]["importing"], true, "one waits");
     assert_eq!(home.said("now").await, both("now"));
     assert_eq!(counts(&home.status().await), [1, 0, 0, 0]);
+    let found = home.ask(get("/search?q=anything")).await;
+    assert_eq!(found["incomplete"], Value::Null, "nothing does");
     // It went on in a terminal since.
     let more = json!({"type":"user","uuid":"more","parentUuid":"now-a","timestamp":"2026-10-07T11:00:00Z",
         "message":{"role":"user","content":"and in a terminal"}});

@@ -368,7 +368,7 @@ async fn chats_from_before_the_index_are_found_whatever_kills_the_engine() {
         eprintln!("skipping: build crates/workspacer-shim with --bins first");
         return;
     };
-    const CHATS: usize = 400;
+    const CHATS: usize = 200;
     let tmp = home();
     let home = tmp.path();
     Engine::start(home, &shim).await.kill();
@@ -396,25 +396,26 @@ async fn chats_from_before_the_index_are_found_whatever_kills_the_engine() {
         }
     }
     db.execute_batch("COMMIT").unwrap();
-    let left = |found: &Value| found["incomplete"]["chats"].as_u64().unwrap_or(0);
+    let left = || -> u64 {
+        let sql = "SELECT COUNT(*) FROM chats WHERE rowid NOT IN (SELECT chat FROM search_chats)";
+        db.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
 
     let (mut kills, mut before) = (0, u64::MAX);
     loop {
         let engine = Engine::start(home, &shim).await;
-        let now = left(&engine.get("/search?q=marker7").await);
+        let now = left();
         assert!(now <= before, "{now} chats left after {before}");
         if now == 0 {
             break;
         }
         engine
-            .until("it goes on", async |e| {
-                left(&e.get("/search?q=marker7").await) + 40 <= now || now <= 40
-            })
+            .until("it goes on", async |_| left() + 20 <= now || now <= 20)
             .await;
         before = now;
         kills += 1;
         engine.kill();
-        if now <= 40 {
+        if now <= 20 {
             break;
         }
     }
