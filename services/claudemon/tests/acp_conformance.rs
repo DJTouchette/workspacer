@@ -424,11 +424,10 @@ async fn stop_cancels_the_turn_and_a_parked_approval() {
     fx.approval().await;
     assert!(fx.store.interrupt_managed(&fx.sid));
     fx.idle().await;
-    let answer = fx
-        .sent()
-        .into_iter()
-        .find(|l| l.contains("\"perm-1\""))
-        .unwrap();
+    // The turn can end on the cancel alone, before the agent reads this.
+    let answer = || fx.sent().into_iter().find(|l| l.contains("\"perm-1\""));
+    assert!(settles(|| answer().is_some()).await);
+    let answer = answer().unwrap();
     assert!(
         answer.contains(r#""result":{"outcome":{"outcome":"cancelled"}}"#),
         "{answer}"
