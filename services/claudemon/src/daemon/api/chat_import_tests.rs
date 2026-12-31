@@ -174,6 +174,10 @@ async fn every_earlier_session_gets_its_chat_or_is_told_to_have_none() {
         assert_eq!(home.said(id).await, both(words), "{id}");
     }
     assert_eq!(home.said("here/subagents/a1").await, both("the child"));
+    let found = home.ask(get("/search?q=answered")).await.to_string();
+    for id in ["here", "copied", "moved"] {
+        assert!(found.contains(&format!("\"{id}\"")), "{id}: {found}");
+    }
     // Looked through again, nothing is lost with the files or there twice.
     assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
     assert_eq!(home.said("here").await, both("here"));

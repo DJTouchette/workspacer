@@ -262,6 +262,10 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
+    fn unpacks(&self, dir: &Path) -> Option<codex_rollout::Unpacking> {
+        Some(codex_rollout::Unpacking::into(dir))
+    }
+
     fn child_chat_files<'a>(&self, main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         let main = main.to_owned();
         Box::pin(async move {

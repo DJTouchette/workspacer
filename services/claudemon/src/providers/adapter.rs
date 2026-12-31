@@ -248,6 +248,12 @@ pub trait ProviderAdapter: Send + Sync {
         self.source_transcript(state)
     }
 
+    /// For as long as what it returns is there, this provider's compressed
+    /// files are found as well, unpacked into `dir` (blocking).
+    fn unpacks(&self, _dir: &Path) -> Option<super::codex_rollout::Unpacking> {
+        None
+    }
+
     /// The files of a session's subagents by their ids, given its own.
     fn child_chat_files<'a>(&self, _main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(async { Vec::new() })

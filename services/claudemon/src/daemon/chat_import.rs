@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
+use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{child_chat, ConversationStore, History, Imported};
 use crate::session::state::{Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
@@ -45,6 +46,7 @@ struct Files {
     main: Option<PathBuf>,
     /// Something was said in it.
     used: bool,
+    _unpacks: Option<Unpacking>,
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
@@ -111,7 +113,7 @@ async fn bring_up_or_hold(
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
-    let Some(files) = files_of(id, state, row, everywhere).await else {
+    let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
     import(conv, db, id, files, (false, hold)).await
@@ -125,12 +127,20 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
         .flatten()
 }
 
+/// Where compressed files of `id` are unpacked, if its chat needs them: one
+/// that has it all lost nothing when they were compressed.
+fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
+    let is_whole = conv.has_saved(id) && !conv.is_part(id);
+    (!is_whole).then(|| db.transcript_copies_dir().join("unpacked"))
+}
+
 /// `None` for a session whose chat is not read from a file.
 async fn files_of(
     id: &str,
     state: Option<SessionState>,
     row: Option<HistoryRow>,
     everywhere: bool,
+    unpack_into: Option<PathBuf>,
 ) -> Option<Files> {
     let used = state
         .as_ref()
@@ -154,6 +164,7 @@ async fn files_of(
     };
     let adapter = adapter_for(&probe.provider, &probe.transport);
     adapter.chat_file(false)?;
+    let unpacks = unpack_into.and_then(|dir| adapter.unpacks(&dir));
     let recorded = [
         probe.transcript_path.take(),
         row.as_ref().and_then(|row| row.transcript_path.clone()),
@@ -188,6 +199,7 @@ async fn files_of(
         provider: probe.provider,
         main,
         used,
+        _unpacks: unpacks,
     })
 }
 
@@ -381,7 +393,15 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             }
             let note = conv.import_note(&id);
             let everywhere = !conv.has_saved(&id) && note.is_none();
-            if let Some(files) = files_of(&id, state, Some(row), everywhere).await {
+            if let Some(files) = files_of(
+                &id,
+                state,
+                Some(row),
+                everywhere,
+                unpack_into(conv, db, &id),
+            )
+            .await
+            {
                 looked_at += 1;
                 let _ = import(conv, db, &id, files, (true, false)).await;
             }

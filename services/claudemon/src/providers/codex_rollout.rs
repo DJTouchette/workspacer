@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use anyhow::Context;
 use directories::BaseDirs;
 use serde_json::Value;
 use workspacer_kernel::CodexAccess;
@@ -498,6 +499,8 @@ struct Folder {
     folders: Vec<PathBuf>,
     /// Rollouts, by their names.
     files: Vec<(String, PathBuf)>,
+    /// Those that Codex compressed.
+    packed: Vec<(String, PathBuf)>,
 }
 
 impl Folder {
@@ -508,6 +511,7 @@ impl Folder {
             unsettled: age < Duration::from_secs(2),
             folders: Vec::new(),
             files: Vec::new(),
+            packed: Vec::new(),
         };
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -517,6 +521,13 @@ impl Folder {
                 let name = path.file_stem().and_then(|name| name.to_str());
                 folder
                     .files
+                    .extend(name.map(|name| (name.to_owned(), path.clone())));
+            } else if path.extension().is_some_and(|ext| ext == "zst") {
+                let plain = path.with_extension("");
+                let name = plain.file_stem().and_then(|name| name.to_str());
+                let name = name.filter(|_| is_rollout(&plain));
+                folder
+                    .packed
                     .extend(name.map(|name| (name.to_owned(), path.clone())));
             }
         }
@@ -528,6 +539,7 @@ impl Folder {
         known: &mut HashMap<PathBuf, Self>,
         dir: PathBuf,
         is_it: &impl Fn(&str) -> bool,
+        packed: bool,
     ) -> Option<(String, PathBuf)> {
         let before = known.remove(&dir);
         let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
@@ -535,10 +547,15 @@ impl Folder {
         let folder = before
             .filter(|folder| folder.changed == changed && !folder.unsettled)
             .unwrap_or_else(|| Self::read(&dir, changed));
-        let files = folder.files.iter().filter(|(name, _)| is_it(name));
+        let files = if packed {
+            &folder.packed
+        } else {
+            &folder.files
+        };
+        let files = files.iter().filter(|(name, _)| is_it(name));
         let mut newest = files.max().cloned();
         for inner in &folder.folders {
-            newest = newest.max(Self::newest(known, inner.clone(), is_it));
+            newest = newest.max(Self::newest(known, inner.clone(), is_it, packed));
         }
         known.insert(dir, folder);
         newest
@@ -546,14 +563,78 @@ impl Folder {
 }
 
 /// The newest rollout with such a name, in the first known home that has one.
+/// One that Codex compressed is found only while there is an [`Unpacking`].
 fn newest_rollout(is_it: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    newest_file(&is_it, false).or_else(|| Unpacking::unpacked(&is_it))
+}
+
+fn newest_file(is_it: &impl Fn(&str) -> bool, packed: bool) -> Option<PathBuf> {
     static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Folder>>> = LazyLock::new(Mutex::default);
     let mut known = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
     codex_homes().into_iter().find_map(|home| {
         let dirs = ROLLOUT_DIRS.iter().map(|dir| home.join(dir));
-        let newest = dirs.filter_map(|dir| Folder::newest(&mut known, dir, &is_it));
+        let newest = dirs.filter_map(|dir| Folder::newest(&mut known, dir, is_it, packed));
         newest.max().map(|(_, path)| path)
     })
+}
+
+/// Codex has an option to compress rollouts that were not used for some time,
+/// and unpacks one as it resumes its thread. For as long as one of these is
+/// there, such rollouts are found too, unpacked into a folder of ours.
+pub struct Unpacking(());
+
+/// How many there are, and the folder.
+static UNPACKING: Mutex<(usize, PathBuf)> = Mutex::new((0, PathBuf::new()));
+
+impl Unpacking {
+    pub(crate) fn into(dir: &Path) -> Self {
+        let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+        if all.0 == 0 {
+            // An engine that was killed left it.
+            let _ = std::fs::remove_dir_all(dir);
+            all.1 = dir.to_owned();
+        }
+        all.0 += 1;
+        Self(())
+    }
+
+    fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
+        let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+        if all.0 == 0 {
+            return None;
+        }
+        let packed = newest_file(is_it, true)?;
+        let path = all.1.join(packed.with_extension("").file_name()?);
+        if path.is_file() {
+            return Some(path);
+        }
+        match unpack(&packed, &path) {
+            Ok(()) => Some(path),
+            Err(err) => {
+                tracing::warn!(?err, path = %packed.display(), "a compressed rollout could not be read");
+                let _ = std::fs::remove_file(&path);
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Unpacking {
+    fn drop(&mut self) {
+        let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+        all.0 -= 1;
+        if all.0 == 0 {
+            let _ = std::fs::remove_dir_all(&all.1);
+        }
+    }
+}
+
+fn unpack(packed: &Path, into: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(into.parent().context("a folder")?)?;
+    let packed = std::io::BufReader::new(std::fs::File::open(packed)?);
+    let mut packed = ruzstd::decoding::StreamingDecoder::new(packed)?;
+    std::io::copy(&mut packed, &mut std::fs::File::create(into)?)?;
+    Ok(())
 }
 
 /// The rollout a thread goes on in: `rollout-<time>-<thread>`, or once it went
@@ -1139,6 +1220,26 @@ mod tests {
         let moved = newer.join("rollout-2026-07-11-th-1.jsonl");
         std::fs::write(&moved, "").unwrap();
         assert_eq!(rollout_for_thread("th-1").as_deref(), Some(moved.as_path()));
+
+        // Codex compressed the only one.
+        let rollout = newer.join("rollout-2026-07-11-th-3.jsonl.zst");
+        let packed = ruzstd::encoding::compress_to_vec(
+            &b"a line\n"[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        std::fs::write(&rollout, packed).unwrap();
+        assert_eq!(rollout_for_thread("th-3"), None);
+        let ours = home.join("unpacked");
+        let unpacking = [Unpacking::into(&ours), Unpacking::into(&ours)];
+        let found = rollout_for_thread("th-3").unwrap();
+        assert_eq!(std::fs::read(&found).unwrap(), b"a line\n");
+        assert_eq!(rollout_for_thread("th-1").as_deref(), Some(moved.as_path()));
+        let [first, last] = unpacking;
+        drop(first);
+        assert!(found.exists());
+        drop(last);
+        assert!(!ours.exists() && rollout.exists());
+        assert_eq!(rollout_for_thread("th-3"), None);
 
         // What the thread's last turn ran at.
         assert_eq!(last_turn_access("th-1"), None);
