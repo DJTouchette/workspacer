@@ -100,6 +100,15 @@ header shows `App::alerted` under any live toast, so an alert never hides an
 error that is said once. Session names and questions are agent-written, so all text for an
 escape sequence goes through `alerts::plain`.
 
+## Search in chats
+
+`app/search.rs` asks `sessions.search` (or the engine's `GET /search` without a
+hub), then again with `linked: true` when the hub names linked machines. Enter
+opens the chat at the message: `App::landing` holds the match until the
+transcript reaches back to its `seq` (`read_back_to`), then the next draw looks
+for its words in the lines as they are wrapped. A match in a session that is in
+no list adds a row for it to `App::past`, kept while the app runs.
+
 ## Driving agents and federation
 
 Keep each `Driver` verb, direct REST method and corresponding hub capability

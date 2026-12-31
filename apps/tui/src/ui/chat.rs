@@ -97,6 +97,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
         }
     }
     app.chat_total = total;
+    // A match opened from the search: its message, a few lines below the top.
+    if app.landing.as_ref().is_some_and(|landing| landing.ready) {
+        let text = |line: &Line| line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let lines: Vec<String> = cache.lines.iter().chain(&tail).map(text).collect();
+        if let Some(at) = app.landing.take().and_then(|landing| landing.line(&lines)) {
+            app.chat_follow = false;
+            app.chat_scroll = at.saturating_sub(2);
+        }
+    }
     let scroll = if app.chat_follow {
         max_scroll
     } else {

@@ -1230,3 +1230,63 @@ fn the_composer_shows_a_message_of_many_lines_and_its_cursor() {
         rows(&mut app, w, h);
     }
 }
+
+// ── search in chats ──────────────────────────────────────────────────────────
+
+/// A match in a stopped session of a linked machine, which no list has.
+#[tokio::test]
+async fn a_match_opens_its_chat_at_the_message() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    app.search = Some(Default::default());
+    for c in "zebra cafe".chars() {
+        app.handle_key(KeyCode::Char(c).into());
+    }
+    let hit = serde_json::json!({
+        "session_id": "past", "hub": "studio", "title": "Animals", "cwd": "/w", "seq": 40,
+        "snippet": "… and then the **zebra** went into the Café to wait",
+    });
+    app.apply_msg(AppMsg::Searched {
+        query: "zebra cafe".into(),
+        reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+        last: true,
+    });
+    let shown = joined(&mut app);
+    assert!(shown.contains("studio: Animals"), "{shown}");
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.chat_session_id().as_deref(), Some("past"));
+    assert!(app.is_remote_session("past"), "read from its own machine");
+
+    let page = |from: u64, limit| {
+        let text = |seq: u64| match seq {
+            40 => format!(
+                "{} and then the **zebra** went into the Café to wait",
+                "word ".repeat(60)
+            ),
+            _ => format!("message {seq} of a zebra"),
+        };
+        let items = (from..=900).map(|seq| {
+            serde_json::json!({"kind": "assistant_text", "message_id": seq.to_string(), "text": text(seq)})
+        });
+        AppMsg::Transcript {
+            session_id: "past".into(),
+            snapshot: Box::new(serde_json::json!({
+                "items": items.collect::<Vec<_>>(), "seq": 900, "epoch": 1, "first_seq": 1, "window_first_seq": from,
+            })),
+            limit,
+        }
+    };
+    // The newest page does not reach it: as many as do are read, not a page more.
+    app.apply_msg(page(501, 400));
+    assert!(!joined(&mut app).contains("into the Café to wait"));
+    assert_eq!(app.older_loading, Some(("past".to_string(), 861)));
+    app.apply_msg(page(40, 861));
+    let shown = joined(&mut app);
+    assert!(shown.contains("into the Café to wait"), "{shown}");
+    assert!(shown.contains("stopped"), "{shown}");
+    assert!(!app.chat_follow);
+    // Only once: the reader goes on from there.
+    app.chat_follow = true;
+    assert!(!joined(&mut app).contains("into the Café to wait"));
+}

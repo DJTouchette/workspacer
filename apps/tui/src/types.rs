@@ -961,66 +961,6 @@ fn plan_from_item(item: &Value) -> Plan {
     }
 }
 
-/// Flatten a conversation's turns into searchable lines for content search:
-/// non-empty text lines plus a compact `name summary result` line per tool.
-/// Each line is clipped and the total is capped so a huge transcript can't blow
-/// up the index.
-pub fn search_lines(turns: &[Turn]) -> Vec<String> {
-    const MAX_LINES: usize = 3000;
-    const MAX_LEN: usize = 200;
-    let clip = |s: &str| -> String { s.chars().take(MAX_LEN).collect() };
-    let mut out = Vec::new();
-    for t in turns {
-        for p in &t.parts {
-            match p {
-                Part::Text(s) => {
-                    for line in s.lines() {
-                        let l = line.trim();
-                        if !l.is_empty() {
-                            out.push(clip(l));
-                        }
-                    }
-                }
-                Part::Tool {
-                    name,
-                    summary,
-                    result,
-                    ..
-                } => {
-                    let mut s = format!("{name} {summary}");
-                    if let Some(r) = result {
-                        s.push(' ');
-                        s.push_str(r);
-                    }
-                    let s = s.trim();
-                    if !s.is_empty() {
-                        out.push(clip(s));
-                    }
-                }
-            }
-            if out.len() >= MAX_LINES {
-                return out;
-            }
-        }
-    }
-    out
-}
-
-/// Parse claudemon's `/conversation` payload (`{ items: [...] }`) into renderable
-/// turns. Items are a flat, `kind`-tagged stream (user_message / assistant_text
-/// / tool_use / tool_result / usage); consecutive same-role items coalesce into
-/// one turn, and a `tool_result` attaches back to its `tool_use` by id — so the
-/// parsed view shows tool *output*, not just the call (richer than the old
-/// transcript path).
-///
-/// `transport` is the session's wire transport (see [`Agent::transport`]) — see
-/// [`ConvFold`], which this is a one-shot wrapper around.
-pub fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
-    let mut fold = ConvFold::new(transport.is_stream());
-    fold.adopt_snapshot(v);
-    fold.into_turns()
-}
-
 /// A conversation folded *incrementally* — the state a delta feed needs.
 ///
 /// The daemon's `/conversation/stream` sends `{session_id, seq, reset, items}`
@@ -1124,6 +1064,11 @@ impl ConvFold {
         }
     }
 
+    /// The first and last item it holds; `None` when it does not know the first.
+    pub fn window(&self) -> Option<(u64, u64)> {
+        Some((self.window_first?, self.seq))
+    }
+
     /// Whether the daemon retains history older than what this fold holds
     /// (the fold was seeded from the newest page of a longer log).
     pub fn has_older(&self) -> bool {
@@ -1190,13 +1135,6 @@ impl ConvFold {
 
     pub fn plan(&self) -> Option<&Plan> {
         self.plan.as_ref().filter(|p| !p.is_empty())
-    }
-
-    /// Consume the fold for the one-shot case: commit the open run and hand
-    /// back the turns.
-    pub fn into_turns(mut self) -> Vec<Turn> {
-        self.flush_text();
-        self.turns
     }
 
     /// Adopt a full snapshot (`GET /sessions/:id/conversation`), discarding
@@ -1745,6 +1683,14 @@ pub fn window_short(mins: Option<u64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All turns of a `/conversation` answer, the open one too.
+    fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
+        let mut fold = ConvFold::new(transport.is_stream());
+        fold.adopt_snapshot(v);
+        fold.flush_text();
+        fold.turns
+    }
 
     fn edit_item(path: &str, old: &str, new: &str) -> Value {
         serde_json::json!({
