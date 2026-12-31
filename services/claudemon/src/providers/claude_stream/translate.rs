@@ -593,7 +593,6 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                                 out.push(AgentUpdate::Reasoning {
                                     item_id: format!("{message}:{index}"),
                                     text: text.to_string(),
-                                    complete: false,
                                 });
                             }
                         }
@@ -1215,7 +1214,6 @@ mod tests {
             vec![AgentUpdate::Reasoning {
                 item_id: "msg_1:0".into(),
                 text: "hmm".into(),
-                complete: false,
             }]
         );
         // The wrapper's `api_message_id` wins when present.
@@ -1230,7 +1228,6 @@ mod tests {
             vec![AgentUpdate::Reasoning {
                 item_id: "msg_2:2".into(),
                 text: "more".into(),
-                complete: false,
             }]
         );
     }

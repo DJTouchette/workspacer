@@ -8,11 +8,11 @@
 //! a [`ConversationDelta`]. The store (`Db::set_reaction`) keeps each one.
 //!
 //! It names its message by `message_id`: the provider's own id where there is
-//! one, so it means the same message in the live log and in a transcript
-//! replayed later. Where there is none (Codex, a message steered into a
-//! running Claude turn), the replay names the message differently; the
-//! reaction then finds it by its text and time, and is kept under the new id
-//! ([`ConversationStore::settle_reactions`]).
+//! one, so it means the same message in the live log and in a transcript read
+//! later. Where there is none (an older Codex, a message steered into a running
+//! Claude turn), or the reaction is from before chats were saved, the message
+//! has another name; the reaction then finds it by its text and time, and is
+//! kept under that ([`ConversationStore::settle_reactions`]).
 
 use std::hash::{Hash, Hasher};
 

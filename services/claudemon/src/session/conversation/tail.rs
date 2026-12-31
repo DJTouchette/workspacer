@@ -7,7 +7,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::Value;
 
-use crate::providers::adapter::adapter_for;
 use crate::session::background_tasks;
 use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
@@ -472,12 +471,10 @@ pub(super) async fn tail_one(
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
-    let saved = state
-        .filter(|state| adapter_for(&state.provider, &state.transport).saves_chats())
-        .map(|state| (state.provider.as_str().to_owned(), state.cwd));
+    let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
     let (owner, id, path) = (conv.clone(), session_id.to_owned(), file.to_owned());
     let tail = tokio::task::spawn_blocking(move || {
-        if let Some((provider, cwd)) = saved.filter(|_| !owner.is_driven(&id)) {
+        if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }

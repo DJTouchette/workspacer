@@ -21,7 +21,10 @@ use serde_json::Value;
 use workspacer_kernel::search_text::Words;
 
 use super::searchable;
-use crate::session::conversation::{items_from_row, ApiErrorMarking, ConversationItem};
+use crate::session::conversation::{
+    codex_row_item, items_from_row, ApiErrorMarking, ConversationItem,
+};
+use crate::session::Provider;
 
 /// Row bytes parsed without a match before the file is handed to the ordinary
 /// path, which parses it once and keeps its text: a word every row holds
@@ -36,14 +39,19 @@ pub(super) enum Rows {
 }
 
 impl Rows {
+    pub(super) fn of(provider: &Provider) -> Self {
+        match provider {
+            Provider::Codex => Self::CodexRollout,
+            _ => Self::Claude,
+        }
+    }
+
     fn items(self, row: &str) -> Vec<ConversationItem> {
         match self {
             Self::Claude => serde_json::from_str::<Value>(row)
                 .map(|value| items_from_row(&value, ApiErrorMarking::Tailer))
                 .unwrap_or_default(),
-            Self::CodexRollout => {
-                crate::providers::codex_rollout::replay_rows(std::iter::once(row))
-            }
+            Self::CodexRollout => codex_row_item(row).into_iter().collect(),
         }
     }
 }
@@ -115,6 +123,10 @@ impl Prefilter {
             if reader.read_until(b'\n', &mut row)? == 0 {
                 return Ok(false);
             }
+            // It builds on another file.
+            if rows == Rows::CodexRollout && holds(&row, b"\"history_base\":{") {
+                return Ok(true);
+            }
             lower.clear();
             lower.extend_from_slice(&row);
             lower.make_ascii_lowercase();
@@ -178,8 +190,10 @@ impl Prefilter {
         match rows {
             Rows::Claude => self.number && !every_value(row, b"\"input\"", |v| starts(v, b"{\"")),
             Rows::CodexRollout => {
-                // A message's parts are joined with nothing between them.
+                // A message's parts are joined with nothing between them, and
+                // a plan gets a heading.
                 memchr::memmem::find_iter(row, b"\"text\"").nth(1).is_some()
+                    || holds(row, b"\"plan\"")
                     || self.number
                         && !(every_value(row, b"\"output\"", |v| starts(v, b"\""))
                             && every_value(row, b"\"arguments\"", |v| {

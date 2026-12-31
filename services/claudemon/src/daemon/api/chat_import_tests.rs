@@ -127,7 +127,7 @@ fn counts(status: &Value) -> [u64; 4] {
 }
 
 #[tokio::test]
-async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
+async fn every_earlier_session_gets_its_chat_or_is_told_to_have_none() {
     let home = Home::new();
     let here = home.transcript("-work", "here", "here");
     home.session("here", Some(&here), 1);
@@ -146,13 +146,13 @@ async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
     home.session("moved", Some(&moved), 1);
     let gone = home.dir.0.join(".claude/projects/-work/gone.jsonl");
     home.session("gone", Some(&gone), 1);
-    // None of these has a chat to wait for, or it is not in a Claude file.
+    // None of these has a chat to wait for, or it is in no file.
     home.session("unused", None, 0);
-    let mut codex = SessionState::new("codex".into(), Some("/work".into()));
-    codex.provider = Provider::Codex;
-    codex.mode = SessionMode::Stopped;
-    codex.user_prompts = 1;
-    home.record(&codex);
+    let mut pi = SessionState::new("pi".into(), Some("/work".into()));
+    pi.provider = Provider::Pi;
+    pi.mode = SessionMode::Stopped;
+    pi.user_prompts = 1;
+    home.record(&pi);
     let outside = home.transcript("-work", "outside", "in a terminal");
     assert_eq!(counts(&home.status().await), [0, 0, 4, 0]);
 

@@ -72,12 +72,11 @@ pub struct ManagedLaunch<'a> {
     pub generation: Option<u64>,
 }
 
-/// A provider-owned child agent's conversation, as the subagent route
-/// returns it. `first_seq` is absent for providers whose replay has no window
-/// (Codex rollouts), and the reply then omits it.
+/// A provider-owned child agent's conversation, for a provider whose subagents
+/// have no saved chats.
 pub struct SubagentReplay {
     pub seq: usize,
-    pub first_seq: Option<usize>,
+    pub first_seq: usize,
     pub items: Vec<ConversationItem>,
 }
 
@@ -130,15 +129,6 @@ pub trait ProviderAdapter: Send + Sync {
     /// PTY argv itself) and Antigravity as its session's
     /// `systemPrompt.append`, so neither ever puts them in a user message.
     fn prepends_instructions(&self) -> bool {
-        false
-    }
-
-    /// The session's chat is saved in `chats.db` and read from there
-    /// ([`ConversationStore::open_chat`]), and its driver, picking up an agent
-    /// of an earlier engine, pushes only what the chat does not hold
-    /// (`session::conversation::source`). Off where the chat is still read
-    /// from the provider's own transcript.
-    fn saves_chats(&self) -> bool {
         false
     }
 
@@ -235,7 +225,7 @@ pub trait ProviderAdapter: Send + Sync {
     // ---- conversation -------------------------------------------------
 
     /// The session writes a Claude `~/.claude/projects` JSONL transcript
-    /// (`/transcript`, and a stopped session's replay, read it).
+    /// (`/transcript` reads it).
     fn writes_claude_transcript(&self) -> bool {
         false
     }
@@ -268,13 +258,6 @@ pub trait ProviderAdapter: Send + Sync {
 
     /// The files of a session's subagents by their ids, given its own.
     fn child_chat_files<'a>(&self, _main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
-        Box::pin(async { Vec::new() })
-    }
-
-    /// Replay a transcript found by [`Self::source_transcript`] (or its
-    /// history copy) into conversation items, for a provider whose chats are
-    /// not saved. Empty when there is none.
-    fn replay_transcript<'a>(&self, _path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
         Box::pin(async { Vec::new() })
     }
 
@@ -399,13 +382,12 @@ mod tests {
         );
         assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
         assert_eq!(
-            which(&|a| a.saves_chats()),
-            ["claude", "copilot", "antigravity", "opencode", "pi", "acp"]
+            which(&|a| a.chat_file(false).is_some()),
+            ["claude", "codex"]
         );
-        assert_eq!(which(&|a| a.chat_file(false).is_some()), ["claude"]);
         assert_eq!(
             which(&|a| a.subagent_conversation(&state, "a").is_some()),
-            ["codex", "antigravity"]
+            ["antigravity"]
         );
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
         assert_eq!(
@@ -437,6 +419,6 @@ mod tests {
         assert_eq!(claude_pty.image_use(), ImageUse::Inline);
         assert!(claude_pty.bills_claude_account());
         assert!(claude_pty.post_switch_context_confirmation().is_none());
-        assert!(claude_pty.saves_chats() && claude_pty.chat_file(true).is_some());
+        assert!(claude_pty.chat_file(true).is_some());
     }
 }

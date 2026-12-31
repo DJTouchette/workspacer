@@ -35,7 +35,7 @@ pub(super) async fn post_react(
         return refuse(StatusCode::BAD_REQUEST, "invalid session id");
     }
     let source = retained_conversation(&store, &conv, &db, &id).await;
-    settle_reactions(&conv, &db, &id, &source).await;
+    settle_reactions(&conv, &db, &id).await;
     let named = |items: &[ConversationItem]| {
         items
             .iter()

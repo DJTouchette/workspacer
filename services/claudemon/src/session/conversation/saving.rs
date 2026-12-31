@@ -764,7 +764,7 @@ fn name_of(session_id: &str, head: &Head) -> u64 {
     "saved chat name v1".hash(&mut hasher);
     session_id.hash(&mut hasher);
     head.hash(&mut hasher);
-    // As `idle_name`: a JavaScript reader compares it exactly.
+    // 53 bits, so a JavaScript reader compares it exactly.
     hasher.finish() & ((1u64 << 53) - 1)
 }
 

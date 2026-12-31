@@ -1,54 +1,35 @@
-//! Codex "hybrid" GUI half — tail a Codex TUI session's rollout JSONL and fold
-//! it into the shared session model, so a PTY-backed Codex session lights up the
-//! GUI conversation view exactly like a Claude session does from its transcript.
+//! Codex's rollouts: where they are, which one is a session's, and following
+//! that of a Codex terminal.
 //!
-//! A hybrid Codex agent is spawned as a normal PTY (`codex` TUI — the Term view,
-//! via `/sessions/spawn`). Codex persists that session incrementally to
-//! `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`. We discover that
-//! file (newest rollout whose `session_meta.cwd` matches, created right after the
-//! spawn), then tail it, translating each line into the same [`AgentUpdate`]s the
-//! app-server adapter emits — so conversation / mode / usage all flow through the
-//! unchanged `apply_updates` path under our canonical id.
-//!
-//! We parse the `response_item` records (assistant/user messages, `function_call`
-//! and `function_call_output`) for a rich GUI — the same structured items the
-//! app-server RPC would stream, including tool cards and their results — plus the
-//! `event_msg` `task_started`/`task_complete` (busy/idle) and `token_count`
-//! (usage). This is the Windows path: the Codex app-server *daemon* that would let
-//! a TUI and an RPC client share one live thread is Unix-only, so on Windows the
-//! rollout file is the only live structured channel out of the TUI session.
+//! A Codex TUI in a plain PTY has no other structured channel: it writes its
+//! session to `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl`
+//! as it goes. We find that file (the newest whose `session_meta.cwd` matches,
+//! written right after the spawn) and follow it: what was said goes into the
+//! chat ([`CodexFile`]), and mode, usage and plan through the [`AgentUpdate`]s
+//! the app-server driver emits too.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use directories::BaseDirs;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use workspacer_kernel::CodexAccess;
 
 use super::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{CodexFile, Following};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
 use crate::session::{ConversationStore, SessionStore};
 
-/// Translate one rollout JSONL line into typed updates. Pure and total.
+/// What one rollout line says of the session's state. Its chat is read by
+/// [`CodexFile`].
 ///
-/// Two record families matter:
-///   - `response_item` — the structured turn stream (the same items the
-///     app-server RPC emits): assistant/user `message`s, `function_call`s and
-///     their `function_call_output`s. This is what makes the GUI rich (tool
-///     cards + results), matching what the RPC path would show.
-///   - `event_msg` — high-level session events; we take only `task_started` /
-///     `task_complete` (busy/idle) and `token_count` (usage). Its
-///     `user_message` / `agent_message` are intentionally ignored — the same
-///     text already arrives as `response_item` messages, so honoring both would
-///     duplicate every turn.
-///
-/// `turn_context` yields only the model name; `session_meta` and reasoning
-/// items yield nothing.
+/// `event_msg` has busy, idle and usage, `turn_context` the model, and Codex's
+/// plan tool is a function call named `update_plan`.
 pub fn translate(value: &Value) -> Vec<AgentUpdate> {
     match value.get("type").and_then(Value::as_str) {
-        Some("response_item") => translate_response_item(value.get("payload").unwrap_or(value)),
+        Some("response_item") => plan_of(&value["payload"]).into_iter().collect(),
         Some("event_msg") => {
             let mut out = translate_event_msg(value.get("payload").unwrap_or(value));
             // A rollout row records when it happened; a request replayed from
@@ -87,220 +68,19 @@ pub fn translate(value: &Value) -> Vec<AgentUpdate> {
     }
 }
 
-/// Collect the text from a Codex message item's `content` array (elements like
-/// `{ "type": "input_text" | "output_text" | "text", "text": "…" }`).
-fn message_text(payload: &Value) -> String {
-    match payload.get("content") {
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
-        Some(Value::String(s)) => s.clone(),
-        _ => String::new(),
+fn plan_of(call: &Value) -> Option<AgentUpdate> {
+    if call["type"] != "function_call" || call["name"] != "update_plan" {
+        return None;
     }
-}
-
-/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
-/// to the model with the prompt, never typed by anyone.
-pub fn injected_context(text: &str) -> bool {
-    [
-        "<environment_context",
-        "<user_instructions",
-        "# AGENTS.md instructions for",
-    ]
-    .iter()
-    .any(|start| text.trim_start().starts_with(start))
-}
-
-fn translate_response_item(payload: &Value) -> Vec<AgentUpdate> {
-    let mut out = Vec::new();
-    match payload.get("type").and_then(Value::as_str).unwrap_or("") {
-        "message" => {
-            let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
-            let text = message_text(payload);
-            if text.trim().is_empty() {
-                return out;
-            }
-            match role {
-                "user" if injected_context(&text) => {}
-                "user" => out.push(AgentUpdate::UserText(text)),
-                "assistant" => out.push(AgentUpdate::AssistantText(text)),
-                _ => {} // system / developer instructions — not conversation
-            }
-        }
-        "function_call" => {
-            let name = payload
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("tool")
-                .to_string();
-            let id = payload
-                .get("call_id")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            // `arguments` is a JSON string; parse it so the GUI can render fields
-            // (command, path, …). Fall back to the raw string if it isn't JSON.
-            let mut input = payload
-                .get("arguments")
-                .and_then(Value::as_str)
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .or_else(|| payload.get("arguments").cloned())
-                .unwrap_or(Value::Null);
-            // Codex's plan tool is a function call named `update_plan` whose
-            // arguments carry `{ plan: [{ step, status }] }`. Surface it as a
-            // first-class plan in addition to the tool card, mirroring how the
-            // Claude path treats `TodoWrite`.
-            if name == "update_plan" {
-                if let Some(plan) = super::plan_from_value(&input) {
-                    out.push(AgentUpdate::Plan(plan));
-                }
-            }
-            // An apply_patch function call carries the raw patch text (as the
-            // whole arguments string, or under `input`/`patch`) — normalize to
-            // `{ path, diff }` so the GUI can name the file and show the diff.
-            if name == "apply_patch" {
-                if let Some(patch) = patch_text_of(&input) {
-                    input = apply_patch_input(&patch);
-                }
-            }
-            out.push(AgentUpdate::ToolUse { id, name, input });
-        }
-        // Codex ≥0.14x emits apply_patch as a *custom* tool call: `input` is the
-        // raw "*** Begin Patch …" text (not JSON). Without this arm the rollout
-        // path drops every file edit on the floor.
-        "custom_tool_call" => {
-            let name = payload
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("tool")
-                .to_string();
-            let id = payload
-                .get("call_id")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let raw = payload.get("input").and_then(Value::as_str).unwrap_or("");
-            let input = if name == "apply_patch" {
-                apply_patch_input(raw)
-            } else {
-                serde_json::json!({ "input": raw })
-            };
-            out.push(AgentUpdate::ToolUse { id, name, input });
-        }
-        "function_call_output" | "custom_tool_call_output" => {
-            let tool_use_id = payload
-                .get("call_id")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let (content, is_error) = function_output_text(payload.get("output"));
-            out.push(AgentUpdate::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            });
-        }
-        _ => {} // reasoning, etc. — skipped
-    }
-    out
-}
-
-/// Pull the raw patch text out of an apply_patch call's parsed arguments: the
-/// whole value when it's a string, else an `input` / `patch` string field.
-fn patch_text_of(input: &Value) -> Option<String> {
-    match input {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(map) => map
-            .get("input")
-            .or_else(|| map.get("patch"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        _ => None,
-    }
-}
-
-/// Build the ToolUse input for an apply_patch call from its raw patch text
-/// (`*** Begin Patch\n*** Update File: path\n…`): the touched paths give the
-/// GUI a `path` headline, and the whole patch rides as `diff` (rendered as the
-/// inline diff, same key the app-server path uses).
-fn apply_patch_input(patch: &str) -> Value {
-    let mut paths: Vec<String> = Vec::new();
-    for line in patch.lines() {
-        for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-            if let Some(rest) = line.strip_prefix(prefix) {
-                paths.push(rest.trim().to_string());
-            }
-        }
-    }
-    let mut input = serde_json::json!({ "diff": patch });
-    if let Some(first) = paths.first() {
-        input["path"] = serde_json::json!(first);
-    }
-    if paths.len() > 1 {
-        input["paths"] = serde_json::json!(paths);
-    }
-    input
-}
-
-/// Flatten a `function_call_output.output` / `custom_tool_call_output.output`
-/// (a string, an object that may carry `content`/`text`/`output` and a success
-/// flag, or — custom tool calls — a string that itself encodes such an object,
-/// e.g. `"{\"output\":\"…\",\"metadata\":{\"exit_code\":0}}"`) into display
-/// text + an error flag.
-fn function_output_text(output: Option<&Value>) -> (String, bool) {
-    fn object_text(map: &serde_json::Map<String, Value>) -> (String, bool) {
-        let is_error = map
-            .get("success")
-            .and_then(Value::as_bool)
-            .map(|ok| !ok)
-            .or_else(|| {
-                map.get("metadata")
-                    .and_then(|m| m.get("exit_code"))
-                    .and_then(Value::as_i64)
-                    .map(|code| code != 0)
-            })
-            .unwrap_or(false);
-        let text = ["content", "output", "text"]
-            .iter()
-            .find_map(|k| map.get(*k).and_then(Value::as_str))
-            .map(str::to_string)
-            .unwrap_or_else(|| Value::Object(map.clone()).to_string());
-        (text, is_error)
-    }
-    match output {
-        Some(Value::String(s)) => {
-            // custom_tool_call_output (and Codex's shell exec) wrap their
-            // envelope in the string: `{"output":"…","metadata":{"exit_code":…}}`.
-            // Only that exact shape is unwrapped — any other JSON-object string
-            // is a legitimate tool result (e.g. an MCP tool that answers with a
-            // JSON payload) and must be shown verbatim: flattening it would drop
-            // fields, and reading a `success: false` field in it as a failure
-            // would invent errors the tool never reported.
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(s) {
-                let looks_like_envelope = map.get("output").is_some_and(Value::is_string)
-                    && map.get("metadata").is_some_and(Value::is_object);
-                if looks_like_envelope {
-                    return object_text(&map);
-                }
-            }
-            (s.clone(), false)
-        }
-        Some(Value::Object(map)) => object_text(map),
-        Some(other) => (other.to_string(), false),
-        None => (String::new(), false),
-    }
+    let plan: Value = serde_json::from_str(call["arguments"].as_str()?).ok()?;
+    super::plan_from_value(&plan).map(AgentUpdate::Plan)
 }
 
 fn translate_event_msg(payload: &Value) -> Vec<AgentUpdate> {
     let mut out = Vec::new();
     match payload.get("type").and_then(Value::as_str).unwrap_or("") {
         "task_started" => out.push(AgentUpdate::Busy),
-        "task_complete" => out.push(AgentUpdate::Idle),
+        "task_complete" | "turn_aborted" => out.push(AgentUpdate::Idle),
         "token_count" => {
             let info = payload.get("info");
             let usage = info.and_then(|i| i.get("total_token_usage"));
@@ -358,7 +138,7 @@ fn translate_event_msg(payload: &Value) -> Vec<AgentUpdate> {
                 out.push(u);
             }
         }
-        _ => {} // user_message / agent_message ignored (see response_item messages)
+        _ => {}
     }
     out
 }
@@ -373,6 +153,36 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         return Some(PathBuf::from(h));
     }
     BaseDirs::new().map(|b| b.home_dir().join(".codex"))
+}
+
+/// Where Codex keeps rollouts in its home, and those of archived threads.
+const ROLLOUT_DIRS: [&str; 2] = ["sessions", "archived_sessions"];
+
+/// The homes that sessions were given by their profile.
+static OTHER_HOMES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn note_home(home: &str) {
+    let mut homes = OTHER_HOMES.lock().unwrap_or_else(|p| p.into_inner());
+    let home = PathBuf::from(home);
+    if home.is_absolute() && !homes.contains(&home) {
+        homes.push(home);
+    }
+}
+
+fn codex_homes() -> Vec<PathBuf> {
+    let others = OTHER_HOMES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut homes = others.clone();
+    homes.retain(|home| Some(home) != codex_home().as_ref());
+    homes.splice(0..0, codex_home());
+    homes
+}
+
+/// Persist the home this session's profile gave it, if it is not Codex's own.
+pub fn record_home(session_id: &str, home: Option<&str>) {
+    if let Some(home) = home {
+        note_home(home);
+    }
+    write_sidecar(session_id, "home", home);
 }
 
 /// Compare two filesystem paths for equality, tolerant of the differences that
@@ -398,11 +208,11 @@ fn paths_eq(a: &str, b: &str) -> bool {
 /// of the file is the whole conversation and can run to megabytes.
 const MAX_META_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Read the `session_meta.cwd` from the first JSON line of a rollout file —
-/// that line only, through a bounded reader, never the whole (growing) file.
-/// The flag says whether the answer is final: the line was complete, so a
-/// later read of the same file cannot change it.
-fn rollout_cwd(path: &Path) -> (Option<String>, bool) {
+/// Read the `session_meta` of a rollout file, its first JSON line: that line
+/// only, through a bounded reader, never the whole (growing) file. The flag
+/// says whether the answer is final: the line was complete, so a later read of
+/// the same file cannot change it.
+fn rollout_meta(path: &Path) -> (Option<Value>, bool) {
     use std::io::{BufRead, Read};
     let Ok(file) = std::fs::File::open(path) else {
         return (None, false);
@@ -418,29 +228,121 @@ fn rollout_cwd(path: &Path) -> (Option<String>, bool) {
         }
     }
     let complete = line.last() == Some(&b'\n');
-    let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+    let Ok(mut row) = serde_json::from_slice::<Value>(&line) else {
         return (None, complete);
     };
-    if v.get("type").and_then(Value::as_str) != Some("session_meta") {
-        return (None, complete);
-    }
-    let cwd = v
-        .get("payload")
-        .and_then(|p| p.get("cwd"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let meta = (row["type"] == "session_meta").then(|| row["payload"].take());
+    (meta, complete)
+}
+
+/// The folder a rollout's session ran in; and as with [`rollout_meta`].
+fn rollout_cwd(path: &Path) -> (Option<String>, bool) {
+    let (meta, complete) = rollout_meta(path);
+    let cwd = meta.and_then(|meta| Some(meta["cwd"].as_str()?.to_owned()));
     (cwd, complete)
+}
+
+/// The rollouts of the subagents in the one at `main`, and of theirs, by their
+/// threads (blocking). A call that starts an agent answers with its thread, and
+/// the agent's own rollout says whose child it is.
+pub(crate) fn child_rollouts(main: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut next = thread_in(main).map(|thread| (thread, main.to_owned()));
+    let mut at = 0;
+    while let Some((parent, path)) = next.take() {
+        for (thread, path) in agents_named_in(&path) {
+            if thread == parent || found.iter().any(|(known, _)| *known == thread) {
+                continue;
+            }
+            let (meta, _) = rollout_meta(&path);
+            let spawned = meta.unwrap_or_default();
+            let of = &spawned["source"]["subagent"]["thread_spawn"]["parent_thread_id"];
+            if *of == parent {
+                found.push((thread, path));
+            }
+        }
+        next = found.get(at).cloned();
+        at += 1;
+    }
+    found
+}
+
+/// The threads other than its own that the rollout at `path` names as agents,
+/// with their rollouts. What was read of a file is kept: it only grows.
+fn agents_named_in(path: &Path) -> Vec<(String, PathBuf)> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    /// A rollout, how much of it was read, and the agents there.
+    type Read = (PathBuf, u64, Vec<String>);
+    static READ: Mutex<Vec<Read>> = Mutex::new(Vec::new());
+    const KEPT: usize = 64;
+
+    let known = |read: &Read| read.0 == path;
+    let mut kept = READ.lock().unwrap_or_else(|p| p.into_inner());
+    let before = kept.iter().position(known).map(|at| kept.remove(at));
+    drop(kept);
+    let len = std::fs::metadata(path).map_or(0, |meta| meta.len());
+    let (_, mut end, mut threads) = before
+        .filter(|(_, end, _)| *end <= len)
+        .unwrap_or_else(|| (path.to_owned(), 0, Vec::new()));
+    if end < len {
+        let read = std::fs::File::open(path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(end))?;
+            let mut reader = std::io::BufReader::new(file);
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+                end += line.len() as u64;
+                for thread in agents_named(&line) {
+                    if !threads.contains(&thread) {
+                        threads.push(thread);
+                    }
+                }
+                line.clear();
+            }
+            Ok(())
+        });
+        if let Err(err) = read {
+            tracing::warn!(?err, path = %path.display(), "a rollout could not be searched for subagents");
+        }
+    }
+    let mut kept = READ.lock().unwrap_or_else(|p| p.into_inner());
+    kept.retain(|read| !known(read));
+    if kept.len() == KEPT {
+        kept.remove(0);
+    }
+    kept.push((path.to_owned(), end, threads.clone()));
+    drop(kept);
+    let rollout = |thread: String| rollout_for_thread(&thread).map(|path| (thread, path));
+    threads.into_iter().filter_map(rollout).collect()
+}
+
+/// The agents a line's call started: `{"agent_id": …}` is its output, and
+/// newer versions also list them (`receiver_thread_ids`).
+fn agents_named(line: &[u8]) -> Vec<String> {
+    let says = |word: &str| memchr::memmem::find(line, word.as_bytes()).is_some();
+    if !says("agent_id") && !says("receiver_thread_ids") {
+        return Vec::new();
+    }
+    let Ok(row) = serde_json::from_slice::<Value>(line) else {
+        return Vec::new();
+    };
+    let payload = &row["payload"];
+    let output = payload["output"].as_str();
+    let output: Value = output
+        .and_then(|output| serde_json::from_str(output).ok())
+        .unwrap_or_default();
+    let listed = payload["item"]["receiver_thread_ids"].as_array();
+    let listed = listed.into_iter().flatten();
+    std::iter::once(&output["agent_id"])
+        .chain(listed)
+        .filter_map(|id| Some(id.as_str()?.to_owned()))
+        .collect()
 }
 
 // ── Session ↔ thread persistence (restart durability + resume) ──────────────
 //
-// The ws adapter's conversation lives in daemon memory, but Codex itself
-// writes a durable rollout (`<codex home>/sessions/**/rollout-*-<thread>.jsonl`).
-// Persisting the session→thread mapping in a tiny sidecar lets a restarted
-// daemon find that rollout again — to replay the conversation of a Stopped row,
-// and to `thread/resume` the same thread on a respawn. A sidecar (not the
-// SQLite sessions table) because the schema is columnar with no migration
-// machinery, and this is one provider-scoped string.
+// Which thread a session is on, in a tiny sidecar, so that a later engine finds
+// its rollout and resumes the same thread. (Not in the SQLite sessions table:
+// this is one provider's own.)
 
 /// `~/.workspacer/codex-threads`, not touched on disk.
 fn threads_dir_path() -> Option<PathBuf> {
@@ -472,7 +374,7 @@ fn read_sidecar(session_id: &str) -> serde_json::Map<String, Value> {
 /// records the thread while an HTTP request records an access switch, so the
 /// read and the write are one step.
 fn write_sidecar(session_id: &str, key: &str, value: Option<&str>) {
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let mut sidecar = read_sidecar(session_id);
     if sidecar.get(key).and_then(Value::as_str) == value {
@@ -538,14 +440,27 @@ pub fn last_turn_access(thread: &str) -> Option<CodexAccess> {
 
 /// The thread recorded for a (possibly prior-life) session id.
 pub fn thread_for(session_id: &str) -> Option<String> {
-    read_sidecar(session_id)
-        .get("thread_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    let recorded = read_sidecar(session_id);
+    let text = |key: &str| recorded.get(key).and_then(Value::as_str);
+    if let Some(home) = text("home") {
+        note_home(home);
+    }
+    text("thread_id").map(str::to_owned)
 }
 
-/// Every thread a session here is recorded on.
-pub(crate) fn recorded_threads() -> Vec<String> {
+/// The rollout of a session's thread.
+pub fn rollout_for_session(session_id: &str) -> Option<PathBuf> {
+    rollout_for_thread(&thread_for(session_id)?)
+}
+
+/// The rollout of a session: of the thread it is on, or if none is known, of
+/// the one whose rollout was `recorded` for it.
+pub fn rollout_of(session_id: &str, recorded: Option<&Path>) -> Option<PathBuf> {
+    rollout_for_session(session_id).or_else(|| rollout_for_thread(&thread_in(recorded?)?))
+}
+
+/// Every session here that is recorded on a thread, with that.
+pub(crate) fn recorded_threads() -> Vec<(String, String)> {
     let Some(files) = threads_dir_path().and_then(|dir| std::fs::read_dir(dir).ok()) else {
         return Vec::new();
     };
@@ -553,43 +468,101 @@ pub(crate) fn recorded_threads() -> Vec<String> {
         .flatten()
         .filter_map(|file| {
             let name = file.file_name();
-            thread_for(name.to_str()?.strip_suffix(".json")?)
+            let session = name.to_str()?.strip_suffix(".json")?;
+            Some((session.to_owned(), thread_for(session)?))
         })
         .collect()
 }
 
-/// Thread → rollout paths already located, keyed by sessions root too so a
-/// changed `CODEX_HOME` cannot serve another home's file. A rollout never moves
-/// once written; an entry whose file has gone is dropped and looked up again.
-type ThreadRollouts = std::collections::HashMap<(PathBuf, String), PathBuf>;
-static THREAD_ROLLOUTS: std::sync::LazyLock<std::sync::Mutex<ThreadRollouts>> =
-    std::sync::LazyLock::new(Default::default);
-const MAX_THREAD_ROLLOUTS: usize = 1024;
+/// What a folder of rollouts has, as it was when it last changed.
+struct Folder {
+    changed: std::time::SystemTime,
+    /// It may have changed again within the same tick of its clock.
+    unsettled: bool,
+    folders: Vec<PathBuf>,
+    /// Rollouts, by their names.
+    files: Vec<(String, PathBuf)>,
+}
 
-/// Locate a thread's rollout on disk: the filename ends `-<thread_id>.jsonl`.
-/// Remembered once found, and otherwise walked newest day first, stopping at
-/// the first match — the thread asked about is almost always a recent one.
+impl Folder {
+    fn read(dir: &Path, changed: std::time::SystemTime) -> Self {
+        let age = changed.elapsed().unwrap_or_default();
+        let mut folder = Self {
+            changed,
+            unsettled: age < Duration::from_secs(2),
+            folders: Vec::new(),
+            files: Vec::new(),
+        };
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folder.folders.push(path);
+            } else if is_rollout(&path) {
+                let name = path.file_stem().and_then(|name| name.to_str());
+                folder
+                    .files
+                    .extend(name.map(|name| (name.to_owned(), path.clone())));
+            }
+        }
+        folder
+    }
+
+    /// The newest rollout in `dir`, and in what is in it, with such a name.
+    fn newest(
+        known: &mut HashMap<PathBuf, Self>,
+        dir: PathBuf,
+        is_it: &impl Fn(&str) -> bool,
+    ) -> Option<(String, PathBuf)> {
+        let before = known.remove(&dir);
+        let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
+        let changed = changed.ok()?;
+        let folder = before
+            .filter(|folder| folder.changed == changed && !folder.unsettled)
+            .unwrap_or_else(|| Self::read(&dir, changed));
+        let files = folder.files.iter().filter(|(name, _)| is_it(name));
+        let mut newest = files.max().cloned();
+        for inner in &folder.folders {
+            newest = newest.max(Self::newest(known, inner.clone(), is_it));
+        }
+        known.insert(dir, folder);
+        newest
+    }
+}
+
+/// The newest rollout with such a name, in the first known home that has one.
+fn newest_rollout(is_it: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Folder>>> = LazyLock::new(Mutex::default);
+    let mut known = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
+    codex_homes().into_iter().find_map(|home| {
+        let dirs = ROLLOUT_DIRS.iter().map(|dir| home.join(dir));
+        let newest = dirs.filter_map(|dir| Folder::newest(&mut known, dir, &is_it));
+        newest.max().map(|(_, path)| path)
+    })
+}
+
+/// The rollout a thread goes on in: `rollout-<time>-<thread>`, or once it went
+/// back to an earlier turn, `rollout-<time>-<thread>_<id>`.
 pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
-    let root = codex_home()?.join("sessions");
-    let key = (root.clone(), thread_id.to_owned());
-    let cached = THREAD_ROLLOUTS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&key)
-        .cloned();
-    if let Some(path) = cached.filter(|p| p.is_file()) {
-        return Some(path);
-    }
-    let suffix = format!("-{thread_id}.jsonl");
-    let found = find_newest_first(&root, &|name| {
-        name.starts_with("rollout-") && name.ends_with(&suffix)
-    })?;
-    let mut cache = THREAD_ROLLOUTS.lock().unwrap_or_else(|p| p.into_inner());
-    if cache.len() >= MAX_THREAD_ROLLOUTS {
-        cache.clear();
-    }
-    cache.insert(key, found.clone());
-    Some(found)
+    let (first, later) = (format!("-{thread_id}"), format!("-{thread_id}_"));
+    newest_rollout(|name| name.ends_with(&first) || name.contains(&later))
+}
+
+/// The rollout that another one names as what it builds on: by its own id, or
+/// by its thread's for the first one of a thread.
+pub fn rollout_by_id(id: &str) -> Option<PathBuf> {
+    newest_rollout(|name| {
+        let before = name.strip_suffix(id);
+        before.is_some_and(|before| before.ends_with(['-', '_']))
+    })
+}
+
+/// Whether `path` is in a folder Codex keeps rollouts in.
+pub(crate) fn is_rollout_path(path: &Path) -> bool {
+    codex_homes().iter().any(|home| {
+        ROLLOUT_DIRS
+            .iter()
+            .any(|dir| path.starts_with(home.join(dir)))
+    })
 }
 
 /// The models `thread_id` has run on, from its rollout. Empty without one.
@@ -620,132 +593,24 @@ fn models_in(path: &Path) -> std::io::Result<std::collections::BTreeSet<String>>
     Ok(models)
 }
 
-/// Depth-first walk of `dir` in descending name order (newest first under the
-/// YYYY/MM/DD layout), returning the first file whose name satisfies `matches`.
-fn find_newest_first(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
-    let mut entries: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| Some((e.path(), e.file_type().ok()?.is_dir())))
-        .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
-    if let Some((path, _)) = entries
-        .iter()
-        .find(|(p, is_dir)| !is_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(matches))
-    {
-        return Some(path.clone());
-    }
-    entries
-        .iter()
-        .filter(|(_, is_dir)| *is_dir)
-        .find_map(|(path, _)| find_newest_first(path, matches))
-}
-
-/// Replay a whole rollout file into conversation items — the offline half of
-/// the tailer, for restoring a Stopped codex session's conversation after a
-/// daemon restart and pre-seeding a resume.
-///
-/// The file is read a row at a time, so a long rollout's text is never held
-/// whole beside the items built from it (a handoff of a stopped session reads
-/// the whole rollout, uncached). The items themselves are all returned: the
-/// handoff brief walks them backwards for its tail and across all of them for
-/// its spine and file lists, and a resume seeds every one.
-///
-/// As a whole-file read did, a file that cannot be read to its end, or that
-/// is not UTF-8, replays as nothing rather than as a part.
-pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
-    use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let mut items = Vec::new();
-    let mut row = Vec::new();
-    loop {
-        row.clear();
-        match reader.read_until(b'\n', &mut row) {
-            Ok(0) => return items,
-            Ok(_) => {}
-            Err(_) => return Vec::new(),
-        }
-        let Ok(text) = std::str::from_utf8(&row) else {
-            return Vec::new();
-        };
-        // `str::lines` semantics: the newline and a carriage return before it
-        // are not part of the row.
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        let text = text.strip_suffix('\r').unwrap_or(text);
-        items.extend(replay_rows(std::iter::once(text)));
-    }
-}
-
-pub(crate) fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
-    rows.filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .flat_map(|v| {
-            // The row says when it happened; reading it again is not that.
-            let at = v.get("timestamp").and_then(Value::as_str);
-            let item = |u: &_| super::updates::conversation_item_at(u, at.map(str::to_owned));
-            translate(&v).iter().filter_map(item).collect::<Vec<_>>()
+/// Collect every `rollout-*.jsonl` under `sessions_root` (recurses the
+/// YYYY/MM/DD layout), with its modified time. Bounded, best-effort.
+pub(crate) fn collect_rollouts(sessions_root: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let files = rollout_files(sessions_root).into_iter();
+    files
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+            Some((path, modified))
         })
         .collect()
 }
 
-/// How much of a rollout [`replay_recent`] reads: as much as a stopped Claude
-/// session's view does of its transcript.
-const RECENT_TAIL_BYTES: u64 = 8 * 1024 * 1024;
-
-/// What [`replay_recent`] read of a rollout.
-pub struct Recent {
-    pub items: Vec<ConversationItem>,
-    /// The whole file was read: `items` is what [`replay_conversation`]
-    /// gives. False: only the tail, which is a VIEW and never a session's
-    /// log (a resume or a fork seeded from it would lose the older history).
-    pub whole: bool,
-    /// Bytes read, for the replay cache's budget.
-    pub bytes: u64,
+fn is_rollout(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
 }
 
-/// The recent end of a rollout, for VIEWING a stopped session: its last
-/// [`RECENT_TAIL_BYTES`], so opening a long thread does not read and parse
-/// hundreds of megabytes. Every row translates on its own, so starting
-/// mid-file only costs the row the cut lands in. A resume, a fork, a search
-/// and a reattach take the whole rollout ([`replay_conversation`]); a caller
-/// here must not store a tail as the session's log (see [`Recent::whole`]).
-pub fn replay_recent(path: &Path) -> Recent {
-    use std::io::{Read, Seek, SeekFrom};
-    let read = || -> std::io::Result<(Vec<u8>, bool)> {
-        let mut file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len();
-        let start = len.saturating_sub(RECENT_TAIL_BYTES);
-        file.seek(SeekFrom::Start(start))?;
-        let mut buf = Vec::new();
-        file.take(len - start).read_to_end(&mut buf)?;
-        Ok((buf, start > 0))
-    };
-    let Ok((buf, partial)) = read() else {
-        return Recent {
-            items: Vec::new(),
-            whole: true,
-            bytes: 0,
-        };
-    };
-    let text = String::from_utf8_lossy(&buf);
-    let mut rows = text.lines();
-    if partial {
-        // Starting mid-file lands inside a row; drop that fragment.
-        rows.next();
-    }
-    Recent {
-        items: replay_rows(rows),
-        whole: !partial,
-        bytes: buf.len() as u64,
-    }
-}
-
-/// Collect every `rollout-*.jsonl` under `sessions_root` (recurses the
-/// YYYY/MM/DD layout), with its modified time. Bounded, best-effort.
-pub(crate) fn collect_rollouts(sessions_root: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+fn rollout_files(sessions_root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![sessions_root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -757,15 +622,8 @@ pub(crate) fn collect_rollouts(sessions_root: &Path) -> Vec<(PathBuf, std::time:
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(path);
-            } else if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-                .unwrap_or(false)
-            {
-                if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-                    out.push((path, modified));
-                }
+            } else if is_rollout(&path) {
+                out.push(path);
             }
         }
     }
@@ -780,11 +638,7 @@ fn rollouts_in(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
     entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        })
+        .filter(|e| is_rollout(&e.path()))
         .filter_map(|e| Some((e.path(), e.metadata().and_then(|m| m.modified()).ok()?)))
         .collect()
 }
@@ -904,10 +758,15 @@ async fn discover_rollout(
         })
         .await
         .ok()?;
-        if found.is_some() {
-            return found;
-        }
         rejected = back;
+        if let Some(path) = found {
+            if !of_another(store, session_id, &path) {
+                return Some(path);
+            }
+            // The next one in this folder may be ours.
+            rejected.insert(path);
+            continue;
+        }
         if tokio::time::Instant::now() >= deadline {
             return None;
         }
@@ -916,9 +775,18 @@ async fn discover_rollout(
     }
 }
 
-/// Spawn the rollout tailer for a hybrid Codex session. Returns immediately; the
-/// session id is already registered (as a PTY) by the caller. Ends when the
-/// session is deregistered or the daemon shuts down.
+/// Whether another session that runs has the thread whose rollout is at `path`.
+fn of_another(store: &SessionStore, session_id: &str, path: &Path) -> bool {
+    let thread = thread_in(path);
+    recorded_threads().into_iter().any(|(session, of)| {
+        let runs = |state: crate::session::SessionState| state.mode != SessionMode::Stopped;
+        session != session_id && Some(of) == thread && store.get(&session).is_some_and(runs)
+    })
+}
+
+/// Follow the rollout of a Codex TUI in a plain PTY. Returns immediately; the
+/// session id is already registered by the caller. Ends when the session is
+/// deregistered or the daemon shuts down.
 pub fn spawn_tailer(store: SessionStore, conv: ConversationStore, session_id: String, cwd: String) {
     spawn_tailer_owned(store, conv, session_id, cwd, None);
 }
@@ -932,36 +800,30 @@ pub(crate) fn spawn_tailer_owned(
 ) {
     tokio::spawn(async move {
         let since = std::time::SystemTime::now();
-        let Some(path) = discover_rollout(&store, &session_id, &cwd, since).await else {
+        // One an earlier engine left running has its rollout already.
+        let (id, owner) = (session_id.clone(), conv.clone());
+        let dir = cwd.clone();
+        let known = tokio::task::spawn_blocking(move || {
+            if !owner.is_driven(&id) {
+                let chat = owner.load_chat(&id);
+                owner.open_chat(&id, "codex", Some(&dir), chat);
+            }
+            rollout_for_session(&id)
+        });
+        let known = known.await.ok().flatten();
+        let path = match known {
+            Some(path) => Some(path),
+            None => discover_rollout(&store, &session_id, &cwd, since).await,
+        };
+        let Some(path) = path else {
             tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
             return;
         };
-        tracing::info!(session = %session_id, path = %path.display(), "tailing codex rollout");
-        if let Err(err) = tail(&store, &conv, &session_id, &path, generation).await {
-            tracing::warn!(?err, session = %session_id, "codex rollout tail ended with error");
+        tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
+        if let Err(err) = tail(&store, &conv, &session_id, path, generation).await {
+            tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
         }
     });
-}
-
-/// Fold a freshly-read chunk into the carried partial-line bytes, returning
-/// every now-complete line. The carry is the ONE mechanism for lines caught
-/// mid-write (the read offset always advances past every byte read) — carrying
-/// the partial AND rewinding the offset would replay those bytes twice and
-/// corrupt the record. It is raw *bytes*, not a `String`, because a poll can
-/// also land mid-UTF-8-character: decoding happens only on complete lines, and
-/// lossily, so one bad byte degrades a single line instead of killing the
-/// tailer. Same pattern as the transcript tailer in `session::conversation`.
-fn drain_complete_lines(carry: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
-    carry.extend_from_slice(chunk);
-    let Some(idx) = carry.iter().rposition(|&b| b == b'\n') else {
-        return Vec::new(); // still no complete line — keep carrying
-    };
-    let rest = carry.split_off(idx + 1);
-    let complete = std::mem::replace(carry, rest);
-    String::from_utf8_lossy(&complete)
-        .lines()
-        .map(str::to_owned)
-        .collect()
 }
 
 fn apply_for_generation(
@@ -990,15 +852,13 @@ fn apply_for_generation(
     }
 }
 
-/// Tail a rollout file from the beginning, folding each new line into the stores
-/// until the session is gone. Reads any already-written lines first (so a
-/// resumed session replays its history into the GUI), then polls for appends by
-/// tracking the byte offset.
+/// Read the rollout at `path`, and the ones its thread goes on in, into the
+/// session's state and chat until the session is gone.
 async fn tail(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
-    path: &Path,
+    path: PathBuf,
     generation: Option<u64>,
 ) -> anyhow::Result<()> {
     let mut cur_mode = SessionMode::Input;
@@ -1018,64 +878,79 @@ async fn tail(
         return Ok(());
     }
 
+    let thread = thread_in(&path);
+    if let Some(thread) = &thread {
+        record_thread(session_id, thread);
+    }
+    let silent = conv.silent(session_id);
     // What the rollout already holds is the past.
     let mut history = Some(store.reading_back(session_id));
-    let mut offset: u64 = 0;
-    // Bytes of a trailing record caught mid-write (see `drain_complete_lines`).
-    let mut carry: Vec<u8> = Vec::new();
+    let mut following: Option<Following> = None;
     loop {
-        // The session vanished (deregistered / exited) — stop tailing.
+        // The session vanished (deregistered / exited) — stop.
         if store.get(session_id).is_none()
             || !apply_for_generation(store, session_id, generation, || {})
         {
-            break;
+            return Ok(());
         }
-        let mut file = match tokio::fs::File::open(path).await {
-            Ok(f) => f,
-            Err(_) => break, // rollout removed
-        };
-        let len = file.metadata().await.map(|m| m.len()).unwrap_or(offset);
-        if len > offset {
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
-            // Bound the read to the length we statted so `offset` stays
-            // consistent even if the file grows while we read.
-            let mut chunk = Vec::with_capacity((len - offset) as usize);
-            (&mut file)
-                .take(len - offset)
-                .read_to_end(&mut chunk)
-                .await?;
-            offset += chunk.len() as u64;
-            for line in drain_complete_lines(&mut carry, &chunk) {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
+        let (owner, id) = (conv.clone(), session_id.to_owned());
+        let (thread, path) = (thread.clone(), path.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let path = thread
+                .and_then(|thread| rollout_for_thread(&thread))
+                .unwrap_or(path);
+            let mut following = match following.filter(|following| following.path() == path) {
+                Some(following) => following,
+                None => owner.follow(&id, &path, Box::new(CodexFile::new(false)))?,
+            };
+            let mut rows = Vec::new();
+            let news = following.read(|line, held| {
+                if says_state(line) {
+                    let row = serde_json::from_slice::<Value>(line);
+                    rows.extend(row.ok().map(|row| (row, held)));
                 }
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(past) = &history {
-                        past.entry(&value);
-                    }
-                    let updates = translate(&value);
-                    if !updates.is_empty()
-                        && !apply_for_generation(store, session_id, generation, || {
-                            apply_updates(
-                                store,
-                                conv,
-                                session_id,
-                                updates,
-                                &mut cur_mode,
-                                &mut acc,
-                            );
-                        })
-                    {
-                        return Ok(());
-                    }
+            })?;
+            std::io::Result::Ok((following, news, rows))
+        });
+        let (now, news, rows) = read.await??;
+        let applied = apply_for_generation(store, session_id, generation, || {
+            conv.take_news(session_id, &now, news);
+            for (row, held) in rows {
+                if let Some(past) = &history {
+                    past.entry(&row);
                 }
+                let conv = if held { &silent } else { conv };
+                let updates = translate(&row);
+                apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
             }
+        });
+        if !applied {
+            return Ok(());
         }
-        history.take();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let behind = now.behind;
+        following = Some(now);
+        if !behind {
+            history.take();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
     }
-    Ok(())
+}
+
+/// Whether [`translate`] can say anything of `line`: the others are most of a
+/// rollout, and can be megabytes.
+fn says_state(line: &[u8]) -> bool {
+    ["\"event_msg\"", "\"turn_context\"", "\"update_plan\""]
+        .iter()
+        .any(|word| memchr::memmem::find(line, word.as_bytes()).is_some())
+}
+
+/// The thread whose rollout is at `path`, by its name.
+pub(crate) fn thread_in(path: &Path) -> Option<String> {
+    let name = path.file_stem()?.to_str()?.strip_prefix("rollout-")?;
+    let name = name.split_once('_').map_or(name, |(first, _)| first);
+    let thread = name.get(name.len().checked_sub(36)?..)?;
+    uuid::Uuid::parse_str(thread).ok()?;
+    Some(thread.to_owned())
 }
 
 // ── Test support ─────────────────────────────────────────────────────────────
@@ -1085,8 +960,35 @@ async fn tail(
 /// other's homes mid-test.
 #[cfg(test)]
 pub(crate) fn codex_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `CODEX_HOME` as it is for one test.
+#[cfg(test)]
+pub(crate) struct HomeInUse {
+    before: Option<std::ffi::OsString>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl HomeInUse {
+    pub(crate) fn new(home: &Path) -> Self {
+        let _lock = codex_home_test_lock();
+        let before = std::env::var_os("CODEX_HOME");
+        std::env::set_var("CODEX_HOME", home);
+        Self { before, _lock }
+    }
+}
+
+#[cfg(test)]
+impl Drop for HomeInUse {
+    fn drop(&mut self) {
+        match self.before.take() {
+            Some(before) => std::env::set_var("CODEX_HOME", before),
+            None => std::env::remove_var("CODEX_HOME"),
+        }
+    }
 }
 
 /// The real `~/.workspacer/codex-threads` dir, exposed for the spawn-route
@@ -1151,262 +1053,6 @@ mod tests {
         ));
         // Ordinary PTY caller preserves its existing behavior.
         assert!(apply_for_generation(&store, "tail-race", None, || {}));
-    }
-
-    #[test]
-    fn replay_conversation_folds_a_whole_rollout_into_items() {
-        use crate::session::conversation::ConversationItem;
-        let dir = std::env::temp_dir().join(format!("wks-replay-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rollout-2026-07-10-th1.jsonl");
-        let lines = [
-            item(json!({ "type": "message", "role": "user",
-                "content": [{ "type": "input_text", "text": "hi" }] }))
-            .to_string(),
-            // What Codex tells the model about its surroundings is not a
-            // message anyone wrote.
-            item(json!({ "type": "message", "role": "user",
-                "content": [{ "type": "input_text",
-                    "text": "<environment_context>\n  <cwd>/p</cwd>\n</environment_context>" }] }))
-            .to_string(),
-            item(json!({ "type": "message", "role": "user",
-                "content": [{ "type": "input_text",
-                    "text": "# AGENTS.md instructions for /p\n\nBe brief." }] }))
-            .to_string(),
-            // Non-conversational noise must be skipped, not break the replay.
-            json!({ "type": "turn_context", "payload": { "model": "gpt-5-codex" } }).to_string(),
-            item(json!({ "type": "message", "role": "assistant",
-                "content": [{ "type": "output_text", "text": "OK" }] }))
-            .to_string(),
-        ];
-        std::fs::write(&path, lines.join("\n")).unwrap();
-
-        let items = replay_conversation(&path);
-        assert_eq!(items.len(), 2);
-        assert!(matches!(&items[0], ConversationItem::UserMessage { text, .. } if text == "hi"));
-        assert!(matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "OK"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_replayed_item_keeps_the_time_its_row_was_written() {
-        let mut row = item(json!({ "type": "message", "role": "assistant",
-            "content": [{ "type": "output_text", "text": "OK" }] }));
-        let time = |row: &Value| {
-            serde_json::to_value(&replay_rows(std::iter::once(row.to_string().as_str()))[0])
-                .unwrap()["timestamp"]
-                .clone()
-        };
-        row.as_object_mut().unwrap().remove("timestamp");
-        assert_eq!(time(&row), Value::Null, "unknown, not now");
-        row["timestamp"] = json!("2026-12-24T22:30:33.042Z");
-        assert_eq!(time(&row), "2026-12-24T22:30:33.042Z");
-    }
-
-    /// Read a row at a time, a rollout replays exactly as its whole text
-    /// split into lines did: CRLF rows, blank rows, a bad row, no final
-    /// newline; and a file that is not UTF-8 still replays as nothing.
-    #[test]
-    fn replay_conversation_reads_rows_as_the_whole_text_did() {
-        use crate::session::conversation::ConversationItem;
-        let dir = std::env::temp_dir().join(format!(
-            "wks-replay-rows-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rollout-2026-07-10-rows.jsonl");
-        let said = |role: &str, kind: &str, text: &str| {
-            item(json!({ "type": "message", "role": role,
-                "content": [{ "type": kind, "text": text }] }))
-            .to_string()
-        };
-        let body = format!(
-            "{}\r\n\r\n{{not json\n{}\n\n{}",
-            said("user", "input_text", "one"),
-            said("assistant", "output_text", "two"),
-            said("user", "input_text", "three"),
-        );
-        std::fs::write(&path, &body).unwrap();
-        let texts = |items: &[ConversationItem]| -> Vec<String> {
-            items
-                .iter()
-                .map(|item| match item {
-                    ConversationItem::UserMessage { text, .. }
-                    | ConversationItem::AssistantText { text, .. } => text.clone(),
-                    _ => "other".into(),
-                })
-                .collect()
-        };
-        let streamed = replay_conversation(&path);
-        assert_eq!(texts(&streamed), ["one", "two", "three"]);
-        assert_eq!(texts(&streamed), texts(&replay_rows(body.lines())));
-
-        let mut bytes = body.into_bytes();
-        bytes.extend_from_slice(b"\n\xff\xfe\n");
-        std::fs::write(&path, &bytes).unwrap();
-        assert!(replay_conversation(&path).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A stopped session's view reads the recent end of a long rollout; a
-    /// short one is read whole, exactly as the full replay reads it.
-    #[test]
-    fn replay_recent_reads_only_the_end_of_a_long_rollout() {
-        use crate::session::conversation::ConversationItem;
-        let dir = std::env::temp_dir().join(format!(
-            "wks-replay-recent-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rollout-2026-07-10-th2.jsonl");
-        let said = |role: &str, kind: &str, text: &str| {
-            item(json!({ "type": "message", "role": role,
-                "content": [{ "type": kind, "text": text }] }))
-            .to_string()
-        };
-        let short = [
-            said("user", "input_text", "first"),
-            said("assistant", "output_text", "OK"),
-        ];
-        std::fs::write(&path, short.join("\n")).unwrap();
-        // Without the replay's own timestamps (these rows carry none).
-        let said_in = |items: &[ConversationItem]| -> Vec<String> {
-            items
-                .iter()
-                .map(|item| match item {
-                    ConversationItem::UserMessage { text, .. } => format!("user: {text}"),
-                    ConversationItem::AssistantText { text, .. } => format!("assistant: {text}"),
-                    _ => "other".into(),
-                })
-                .collect()
-        };
-        assert_eq!(
-            said_in(&replay_recent(&path).items),
-            ["user: first", "assistant: OK"]
-        );
-        assert_eq!(
-            said_in(&replay_recent(&path).items),
-            said_in(&replay_conversation(&path))
-        );
-
-        // Past the tail: the oldest rows are left unread, the newest kept.
-        let filler = "x".repeat(1024 * 1024);
-        let mut long = vec![said("user", "input_text", "first")];
-        long.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
-        long.push(said("user", "input_text", "last"));
-        std::fs::write(&path, long.join("\n")).unwrap();
-        let whole = replay_conversation(&path);
-        let recent = replay_recent(&path);
-        assert!(!recent.whole, "a tail is marked as one");
-        let recent = recent.items;
-        assert!(matches!(&whole[0], ConversationItem::UserMessage { text, .. } if text == "first"));
-        assert!(recent.len() < whole.len() && recent.len() >= 7);
-        assert!(!matches!(&recent[0], ConversationItem::UserMessage { .. }));
-        assert!(
-            matches!(recent.last(), Some(ConversationItem::UserMessage { text, .. }) if text == "last")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Where the tail starts is a byte count, not a row or a character. A
-    /// cut inside a multi-byte character costs only the row it lands in, and
-    /// a tool output whose call lies before the cut is still shown (each row
-    /// translates on its own), with every later row whole.
-    #[test]
-    fn replay_recent_survives_a_cut_inside_a_character_and_before_a_tool_output() {
-        use crate::session::conversation::ConversationItem;
-        let dir = std::env::temp_dir().join(format!(
-            "wks-replay-cut-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rollout-2026-07-12-th3.jsonl");
-        let said = |role: &str, kind: &str, text: &str| {
-            item(json!({ "type": "message", "role": role,
-                "content": [{ "type": kind, "text": text }] }))
-            .to_string()
-        };
-        let call = item(
-            json!({ "type": "function_call", "name": "shell", "call_id": "c1",
-            "arguments": "{\"command\":[\"ls\"]}" }),
-        )
-        .to_string();
-        let output =
-            item(json!({ "type": "function_call_output", "call_id": "c1", "output": "listed" }))
-                .to_string();
-        let after = [
-            output,
-            said("assistant", "output_text", "résumé: 日本語 ✓"),
-            said("user", "input_text", "dernière — ça va ?"),
-        ]
-        .join("\n");
-        // A row of three-byte characters, long enough that the tail's first
-        // byte falls inside it whatever the exact lengths around it. Try
-        // each alignment: one of any three consecutive offsets splits one.
-        for pad in 0..3 {
-            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
-            let lines = [
-                said("user", "input_text", "first"),
-                call.clone(),
-                said(
-                    "assistant",
-                    "output_text",
-                    &format!("{}{wide}", "x".repeat(pad)),
-                ),
-                after.clone(),
-            ];
-            std::fs::write(&path, lines.join("\n")).unwrap();
-            let len = std::fs::metadata(&path).unwrap().len();
-            assert!(
-                len > RECENT_TAIL_BYTES,
-                "the rollout is longer than the tail"
-            );
-            let cut = (len - RECENT_TAIL_BYTES) as usize;
-            let recent = replay_recent(&path);
-            assert!(!recent.whole);
-            if pad == 0 {
-                // The fixture does what it says: the cut is inside the wide
-                // row, after the call it orphans.
-                let wide_row_starts = lines[0].len() + 1 + lines[1].len() + 1;
-                assert!(cut > wide_row_starts && cut < len as usize - after.len());
-            }
-            // The row the cut landed in is gone; everything after it is whole.
-            let items = recent.items;
-            assert_eq!(items.len(), 3, "pad {pad}: {items:?}");
-            assert!(
-                matches!(&items[0], ConversationItem::ToolResult { content, .. } if content == "listed"),
-                "pad {pad}: the output outlives its call: {:?}",
-                items[0]
-            );
-            assert!(
-                matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "résumé: 日本語 ✓")
-            );
-            assert!(
-                matches!(&items[2], ConversationItem::UserMessage { text, .. } if text == "dernière — ça va ?")
-            );
-        }
-        // And some alignment did split a character (else this proves less).
-        let split = (0..3).any(|pad| {
-            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
-            let lines = [
-                said("user", "input_text", "first"),
-                call.clone(),
-                said(
-                    "assistant",
-                    "output_text",
-                    &format!("{}{wide}", "x".repeat(pad)),
-                ),
-                after.clone(),
-            ];
-            let bytes = lines.join("\n").into_bytes();
-            let cut = bytes.len() - RECENT_TAIL_BYTES as usize;
-            std::str::from_utf8(&bytes[cut..]).is_err()
-        });
-        assert!(split, "one of three alignments cuts inside a character");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1499,16 +1145,14 @@ mod tests {
     }
 
     #[test]
-    fn non_conversational_lines_are_ignored() {
+    fn lines_that_say_nothing_of_the_state_are_ignored() {
         assert!(
             translate(&json!({ "type": "session_meta", "payload": { "cwd": "/x" } })).is_empty()
         );
         assert!(translate(&json!({ "type": "turn_context", "payload": {} })).is_empty());
-        // reasoning items are not surfaced
+        // What was said is read by `CodexFile`.
         assert!(translate(&item(json!({ "type": "reasoning", "summary": [] }))).is_empty());
-        // event_msg messages are dropped (the same text comes via response_item)
-        assert!(translate(&ev(json!({ "type": "agent_message", "message": "dup" }))).is_empty());
-        assert!(translate(&ev(json!({ "type": "user_message", "message": "dup" }))).is_empty());
+        assert!(translate(&ev(json!({ "type": "agent_message", "message": "a" }))).is_empty());
     }
 
     #[test]
@@ -1524,50 +1168,14 @@ mod tests {
     }
 
     #[test]
-    fn response_item_messages_map_to_text() {
-        assert_eq!(
-            translate(&item(json!({ "type": "message", "role": "user",
-                "content": [{ "type": "input_text", "text": "hi" }] }))),
-            vec![AgentUpdate::UserText("hi".into())]
-        );
-        assert_eq!(
-            translate(&item(json!({ "type": "message", "role": "assistant",
-                "content": [{ "type": "output_text", "text": "OK" }] }))),
-            vec![AgentUpdate::AssistantText("OK".into())]
-        );
-        // system/developer messages and empty content are not conversation
-        assert!(translate(&item(json!({ "type": "message", "role": "system",
-            "content": [{ "type": "text", "text": "rules" }] })))
-        .is_empty());
-        assert!(translate(&item(
-            json!({ "type": "message", "role": "assistant", "content": [] })
-        ))
-        .is_empty());
-    }
-
-    #[test]
-    fn function_call_maps_to_tool_use_with_parsed_args() {
-        assert_eq!(
-            translate(&item(json!({ "type": "function_call", "name": "shell",
-                "call_id": "c1", "arguments": "{\"command\":\"ls\"}" }))),
-            vec![AgentUpdate::ToolUse {
-                id: "c1".into(),
-                name: "shell".into(),
-                input: json!({ "command": "ls" }),
-            }]
-        );
-    }
-
-    #[test]
-    fn update_plan_function_call_yields_plan_and_tool_use() {
+    fn an_update_plan_call_yields_the_plan() {
         use crate::session::state::PlanStatus;
         let v = item(
             json!({ "type": "function_call", "name": "update_plan", "call_id": "c1",
             "arguments": "{\"explanation\":\"go\",\"plan\":[{\"step\":\"a\",\"status\":\"completed\"},{\"step\":\"b\",\"status\":\"in_progress\"}]}" }),
         );
         let updates = translate(&v);
-        // A plan update PLUS the tool card (parallel to Claude's TodoWrite).
-        assert_eq!(updates.len(), 2);
+        assert_eq!(updates.len(), 1);
         match &updates[0] {
             AgentUpdate::Plan(plan) => {
                 assert_eq!(plan.steps.len(), 2);
@@ -1576,201 +1184,6 @@ mod tests {
             }
             other => panic!("expected Plan first, got {other:?}"),
         }
-        assert!(matches!(&updates[1], AgentUpdate::ToolUse { name, .. } if name == "update_plan"));
-    }
-
-    #[test]
-    fn function_call_output_maps_to_tool_result() {
-        assert_eq!(
-            translate(&item(
-                json!({ "type": "function_call_output", "call_id": "c1", "output": "done" })
-            )),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c1".into(),
-                content: "done".into(),
-                is_error: false
-            }]
-        );
-        // object output with a success=false flag is an error
-        assert_eq!(
-            translate(&item(
-                json!({ "type": "function_call_output", "call_id": "c2",
-                "output": { "content": "boom", "success": false } })
-            )),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c2".into(),
-                content: "boom".into(),
-                is_error: true
-            }]
-        );
-    }
-
-    #[test]
-    fn custom_apply_patch_call_yields_path_and_diff() {
-        // The shape Codex ≥0.14x actually writes: a custom_tool_call whose
-        // `input` is the raw patch text.
-        let patch =
-            "*** Begin Patch\n*** Update File: app/models/user.rb\n@@\n-old\n+new\n*** End Patch";
-        let v = item(json!({ "type": "custom_tool_call", "name": "apply_patch",
-            "call_id": "c9", "input": patch, "status": "completed" }));
-        assert_eq!(
-            translate(&v),
-            vec![AgentUpdate::ToolUse {
-                id: "c9".into(),
-                name: "apply_patch".into(),
-                input: json!({ "diff": patch, "path": "app/models/user.rb" }),
-            }]
-        );
-    }
-
-    #[test]
-    fn custom_apply_patch_multi_file_lists_all_paths() {
-        let patch = "*** Begin Patch\n*** Add File: a.rs\n+x\n*** Delete File: b.rs\n*** End Patch";
-        let v = item(json!({ "type": "custom_tool_call", "name": "apply_patch",
-            "call_id": "c10", "input": patch }));
-        match &translate(&v)[0] {
-            AgentUpdate::ToolUse { input, .. } => {
-                assert_eq!(input["path"], "a.rs");
-                assert_eq!(input["paths"], json!(["a.rs", "b.rs"]));
-                assert_eq!(input["diff"], patch);
-            }
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn function_call_apply_patch_normalizes_wrapped_patch_text() {
-        // Some builds route apply_patch through a function_call whose JSON
-        // arguments wrap the patch under `input`.
-        let v = item(
-            json!({ "type": "function_call", "name": "apply_patch", "call_id": "c11",
-            "arguments": "{\"input\":\"*** Begin Patch\\n*** Update File: src/x.ts\\n@@\\n+hi\\n*** End Patch\"}" }),
-        );
-        match &translate(&v)[0] {
-            AgentUpdate::ToolUse { name, input, .. } => {
-                assert_eq!(name, "apply_patch");
-                assert_eq!(input["path"], "src/x.ts");
-                assert!(input["diff"].as_str().unwrap().contains("+hi"));
-            }
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn custom_tool_call_output_unwraps_json_envelope() {
-        // The output string itself encodes {"output": …, "metadata": {exit_code}}.
-        let v = item(json!({ "type": "custom_tool_call_output", "call_id": "c9",
-            "output": "{\"output\":\"Success. Updated the following files:\\nM app/models/user.rb\\n\",\"metadata\":{\"exit_code\":0,\"duration_seconds\":0.0}}" }));
-        assert_eq!(
-            translate(&v),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c9".into(),
-                content: "Success. Updated the following files:\nM app/models/user.rb\n".into(),
-                is_error: false,
-            }]
-        );
-        // Non-zero exit_code in the envelope flags the error.
-        let err = item(json!({ "type": "custom_tool_call_output", "call_id": "c12",
-            "output": "{\"output\":\"boom\",\"metadata\":{\"exit_code\":1}}" }));
-        assert_eq!(
-            translate(&err),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c12".into(),
-                content: "boom".into(),
-                is_error: true,
-            }]
-        );
-    }
-
-    #[test]
-    fn function_call_output_plain_json_string_passes_through_verbatim() {
-        // An MCP / generic function tool may legitimately answer with a JSON
-        // object *string*. It is NOT the codex exec envelope (no `output` +
-        // `metadata`), so it must be shown verbatim — not flattened to one
-        // field, and a `success: false` field inside it must not be read as a
-        // tool failure.
-        let payload = "{\"success\":false,\"reason\":\"no deploy yet\"}";
-        let v = item(json!({ "type": "function_call_output", "call_id": "c20",
-            "output": payload }));
-        assert_eq!(
-            translate(&v),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c20".into(),
-                content: payload.into(),
-                is_error: false,
-            }]
-        );
-        // A JSON string with a `text` field is still not the envelope: keep the
-        // full payload, don't collapse it to the `text` field.
-        let rich = "{\"text\":\"3 issues\",\"issues\":[1,2,3]}";
-        let v = item(json!({ "type": "function_call_output", "call_id": "c21",
-            "output": rich }));
-        assert_eq!(
-            translate(&v),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "c21".into(),
-                content: rich.into(),
-                is_error: false,
-            }]
-        );
-    }
-
-    #[test]
-    fn drain_complete_lines_reassembles_record_split_across_reads() {
-        // Simulates the tailer's poll catching a JSONL record mid-write: the
-        // first read ends inside the record, the second delivers the rest. The
-        // record must come out whole, exactly once.
-        let record = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}}"#;
-        let full = format!("{record}\n");
-        let (a, b) = full.as_bytes().split_at(30);
-
-        let mut carry = Vec::new();
-        assert!(
-            drain_complete_lines(&mut carry, a).is_empty(),
-            "no complete line yet"
-        );
-        let lines = drain_complete_lines(&mut carry, b);
-        assert_eq!(lines, vec![record.to_string()]);
-        assert!(carry.is_empty(), "nothing left carried");
-
-        // And the reassembled line parses + translates like any other.
-        let value: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(
-            translate(&value),
-            vec![AgentUpdate::AssistantText("OK".into())]
-        );
-    }
-
-    #[test]
-    fn drain_complete_lines_survives_read_boundary_inside_utf8_char() {
-        // The read boundary lands inside a multi-byte character ("é" = 2 bytes).
-        // The old read_line-based tailer returned InvalidData here and died for
-        // the rest of the session; the byte carry must reassemble it losslessly.
-        let full = "{\"k\":\"café\"}\n".as_bytes().to_vec();
-        let split = full.iter().position(|&b| b == 0xC3).unwrap() + 1; // mid-'é'
-        let (a, b) = full.split_at(split);
-
-        let mut carry = Vec::new();
-        assert!(drain_complete_lines(&mut carry, a).is_empty());
-        assert_eq!(
-            drain_complete_lines(&mut carry, b),
-            vec!["{\"k\":\"café\"}".to_string()]
-        );
-    }
-
-    #[test]
-    fn drain_complete_lines_handles_multiple_lines_and_trailing_partial() {
-        let mut carry = Vec::new();
-        let lines = drain_complete_lines(&mut carry, b"{\"a\":1}\n{\"b\":2}\n{\"c\"");
-        assert_eq!(
-            lines,
-            vec!["{\"a\":1}".to_string(), "{\"b\":2}".to_string()]
-        );
-        assert_eq!(carry, b"{\"c\"");
-        assert_eq!(
-            drain_complete_lines(&mut carry, b":3}\n"),
-            vec!["{\"c\":3}".to_string()]
-        );
     }
 
     #[test]

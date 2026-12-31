@@ -503,9 +503,6 @@ async fn open_picked_up(
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
         return;
     };
-    if !adapter.saves_chats() {
-        return;
-    }
     let load = || async {
         let (owner, owned) = (conv.clone(), session_id.to_owned());
         let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned));

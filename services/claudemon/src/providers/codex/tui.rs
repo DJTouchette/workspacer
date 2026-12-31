@@ -90,7 +90,7 @@ pub(super) fn handle_message(
     out_tx: &mpsc::UnboundedSender<Value>,
     thread_id: &mut Option<String>,
     subscribed: &mut bool,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     req_id: &mut u64,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
@@ -143,12 +143,12 @@ pub(super) fn flush_pending_prompts(
     out_tx: &mpsc::UnboundedSender<Value>,
     req_id: &mut u64,
     thread_id: &str,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     input: &mut TurnInput,
     policy: &TurnPolicy,
 ) {
-    for text in std::mem::take(pending_prompts) {
-        input.submit(out_tx, req_id, thread_id, text, Delivery::Steer, policy);
+    for prompt in std::mem::take(pending_prompts) {
+        input.submit(out_tx, req_id, thread_id, prompt, Delivery::Steer, policy);
     }
 }
 
@@ -161,7 +161,7 @@ pub(super) fn handle_message_inner(
     out_tx: &mpsc::UnboundedSender<Value>,
     thread_id: &mut Option<String>,
     subscribed: &mut bool,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     req_id: &mut u64,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
@@ -343,6 +343,24 @@ pub(super) fn handle_message_inner(
     }
 
     let mut updates = translate(method, &params);
+    // What a subagent says is for its own chat, and its turns are not ours.
+    let theirs = params.get("threadId").and_then(Value::as_str);
+    if theirs.is_some_and(|theirs| thread_id.as_deref().is_some_and(|ours| ours != theirs)) {
+        updates.retain(|update| {
+            matches!(
+                update,
+                AgentUpdate::Subagent(_) | AgentUpdate::PermissionPending { .. }
+            )
+        });
+    }
+    // The rollout told of it already, when the chat was brought up to that.
+    updates.retain(|update| match update {
+        AgentUpdate::ToolUse { id, .. } => !conv.has_call(session_id, id, false),
+        AgentUpdate::ToolResult { tool_use_id, .. } => {
+            !conv.has_call(session_id, tool_use_id, true)
+        }
+        _ => true,
+    });
     // Approval cards must NOT flow through `apply_updates`: the store's pending
     // is a single slot, so a second request would overwrite the displayed card
     // while the decision channel answers FIFO — the user could approve a command

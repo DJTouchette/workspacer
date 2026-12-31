@@ -105,10 +105,6 @@ impl ProviderAdapter for ClaudePtyAdapter {
         Box::pin(source_transcript(state))
     }
 
-    fn saves_chats(&self) -> bool {
-        true
-    }
-
     fn chat_file(&self, child: bool) -> Option<Box<dyn FileReader>> {
         Some(Box::new(ClaudeFile::new(child, ApiErrorMarking::Tailer)))
     }

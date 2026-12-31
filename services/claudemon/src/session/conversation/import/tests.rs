@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::super::saving::tests::{engine, file, open, tool};
 use super::super::tests::Scratch;
-use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, ReplayedLog, Step, Subject};
+use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, Step, Subject};
 use super::*;
 
 /// A transcript as the CLI (2.1.358) writes it, row by row.
@@ -594,8 +594,8 @@ fn an_import_in_parts_places_decisions_as_if_it_held_every_item() {
         .map(|n| decision(format!("r{n}"), (n % 3 > 0).then_some(n), n))
         .collect();
     known.push(decision("no such call".into(), Some(999), 7));
-    let items = super::super::tests::chat_in(&transcript.path.to_string_lossy());
-    let want = ReplayedLog::new(Arc::new(items), Preambles::default()).with_decisions(&known);
+    let mut want = super::super::tests::chat_in(&transcript.path.to_string_lossy());
+    super::super::decisions::place(&mut want, &known);
     let conv = chat();
     let history = History {
         decisions: known,
@@ -612,7 +612,7 @@ fn an_import_in_parts_places_decisions_as_if_it_held_every_item() {
         items.iter().map(name).collect()
     };
     // One after the end is known only when nothing follows it.
-    let want = names(&want.snapshot("s").1);
+    let want = names(&want);
     assert_eq!(names(&conv.whole_chat("s").unwrap().unwrap().items), want);
 }
 

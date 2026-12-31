@@ -1402,7 +1402,6 @@ fn complete_message(
                 // As it is named while it streams.
                 item_id: format!("{id}:{index}"),
                 text: rest,
-                complete: false,
             });
             continue;
         }

@@ -889,24 +889,6 @@ fn inside_copies(db: &Db, copy: &Path) -> bool {
     copy.starts_with(root) && copy.is_file()
 }
 
-/// The readable transcript for a session: its original when present, else its
-/// copy. `None` when neither exists.
-pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
-    let row = db.history_row(id).ok()??;
-    if let Some(record) = &row.copy {
-        let original = PathBuf::from(&record.original);
-        if original.is_file() {
-            return Some((original, row));
-        }
-        let copy = PathBuf::from(&record.copy);
-        if inside_copies(db, &copy) {
-            return Some((copy, row));
-        }
-    }
-    let original = PathBuf::from(row.transcript_path.as_deref()?);
-    original.is_file().then_some((original, row))
-}
-
 /// Whether the history of `id` shows the agent answered in it: a tool call, a
 /// finished turn, or a transcript once copied. Blocking.
 pub fn went_on(db: &Db, id: &str) -> bool {
@@ -1013,7 +995,8 @@ fn whole_lines(copy: &mut std::fs::File, recorded: u64) -> std::io::Result<u64> 
 }
 
 /// A restore writes where the provider reads: Claude's projects roots, or the
-/// Codex home's `sessions` tree. Anything else recorded on a row is refused.
+/// folders a Codex home keeps rollouts in. Anything else recorded on a row is
+/// refused.
 fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -1021,8 +1004,7 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
     match provider {
         "claude" => crate::session::transcript::path_is_allowed(path),
-        "codex" => crate::providers::codex_rollout::codex_home()
-            .is_some_and(|home| path.starts_with(home.join("sessions"))),
+        "codex" => crate::providers::codex_rollout::is_rollout_path(path),
         _ => false,
     }
 }
@@ -1374,17 +1356,14 @@ mod tests {
         // Present original: nothing is restored or touched.
         assert!(restore_before_resume(&db, "resumable").unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        // The provider deleted it: reads fall back to the copy, and a resume
-        // puts the copy back where the provider looks.
+        // The provider deleted it: a resume puts the copy back where the
+        // provider looks.
         std::fs::remove_file(&original).unwrap();
-        let (readable, _) = readable_transcript(&db, "resumable").unwrap();
-        assert_eq!(readable, PathBuf::from(&second.copy));
         let restored = restore_before_resume(&db, "resumable")
             .unwrap()
             .expect("restored");
         assert_eq!(restored, original);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        assert_eq!(readable_transcript(&db, "resumable").unwrap().0, original);
     }
 
     /// A session whose transcript was copied once, for tests of what the next

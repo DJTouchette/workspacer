@@ -248,10 +248,6 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
         true
     }
 
-    fn saves_chats(&self) -> bool {
-        true
-    }
-
     fn lists_models(&self) -> bool {
         true
     }
@@ -278,7 +274,7 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
                 .await
                 .map(|replay| super::adapter::SubagentReplay {
                     seq: replay.seq,
-                    first_seq: Some(replay.first_seq),
+                    first_seq: replay.first_seq,
                     items: replay.items,
                 })
                 .map_err(|error| error.to_string())

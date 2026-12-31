@@ -10,8 +10,10 @@
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
 mod claude_file;
+mod codex_file;
 mod decisions;
 mod file;
+mod follow;
 mod idle;
 mod import;
 mod reactions;
@@ -37,20 +39,21 @@ use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
 pub use claude_file::{claude_says_anything, ClaudeFile};
+pub use codex_file::{
+    codex_row_item, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
+    CodexTurns,
+};
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
-pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
+pub use follow::{Following, News};
 pub use import::{History, Imported};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
-pub(crate) use replay::{cached_replay, remember_replay};
-pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of, ReplayedLog};
+pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
 pub use source::Step;
-/// A replayed file's (path, length, mtime).
-pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
 
@@ -66,7 +69,7 @@ const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// adopting the snapshot simply gets the most-recent window.
 const MAX_CONVERSATION_ITEMS: usize = 5000;
 /// How far back from the newest item the dedupe lookups
-/// ([`ConversationStore::has_reasoning`], [`ConversationStore::compacted_this_turn`])
+/// ([`ConversationStore::has_call`], [`ConversationStore::compacted_this_turn`])
 /// look. A completed item lands within a turn of its deltas.
 const RECENT_SCAN: usize = 200;
 
@@ -548,52 +551,34 @@ impl ConversationStore {
     /// The name of what a conversation read of `session_id` would serve now
     /// with no live log, or `None` when it has a live log or the engine
     /// cannot say. Equal to the `idle_epoch` of an earlier (or later) such
-    /// read only when the row facts and the replayed file's (path, length,
-    /// mtime) are the same, so when that read served what one now would; a
-    /// log that begins afterwards arrives as its first, `reset`, delta. See
-    /// the `idle` module.
+    /// read only when that read served what one now would; a log that begins
+    /// afterwards arrives as its first, `reset`, delta.
     ///
-    /// A saved chat is named by its revision, unless the file it was read from
-    /// has more by now (blocking: a small read). Of any other session, only
-    /// one a read has replayed a file for can be named: the memo holds that
-    /// file's path, never the choice a read would make.
-    pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
+    /// It names the saved chat's revision, unless the file that was read from
+    /// has more by now (blocking: a small read).
+    pub fn idle_epoch(&self, session_id: &str) -> Option<u64> {
         if self.logs.get(session_id).is_some_and(|log| log.begun()) {
             return None;
         }
-        if let Some(name) = self.saved_name(session_id) {
-            let read = self
-                .saved_place(session_id)
-                .is_some_and(|place| place.file.is_some());
-            let current = || {
-                let path = self.idle.path(session_id)?;
-                self.is_up_to(session_id, std::path::Path::new(&path)).ok()
-            };
-            return (!read || current() == Some(true)).then_some(name);
-        }
-        let facts = RowFacts::of(store, session_id);
-        let path = self.idle.path(session_id)?;
-        let source = idle::stamp(std::path::Path::new(&path))?;
-        // A log that began after the check above makes this name moot: the
-        // ready then reports that log, and its first fragment follows.
-        Some(idle_name(session_id, &facts, &source))
+        let name = self.saved_name(session_id)?;
+        let read = self
+            .saved_place(session_id)
+            .is_some_and(|place| place.file.is_some());
+        let current = || {
+            let path = std::path::PathBuf::from(self.idle.path(session_id)?);
+            // A Codex thread can go on in another file.
+            let thread = crate::providers::codex_rollout::thread_in(&path);
+            let goes_on = thread.is_none_or(|thread| {
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(&path)
+            });
+            Some(goes_on && self.is_up_to(session_id, &path).ok()?)
+        };
+        (!read || current() == Some(true)).then_some(name)
     }
 
     #[cfg(test)]
     pub(crate) fn idle_memo_len(&self) -> usize {
         self.idle.len()
-    }
-
-    /// A read with no live log served a replay of `source` with the row as
-    /// `facts`: remember the file for the `ready`, and name the reply.
-    pub fn note_replayed(
-        &self,
-        session_id: &str,
-        facts: &RowFacts,
-        source: &replay::ReplayKey,
-    ) -> u64 {
-        self.idle.note(session_id, &source.0);
-        idle_name(session_id, facts, source)
     }
 
     /// The saved chat of `session_id` has all of the file at `path`.
@@ -705,14 +690,20 @@ impl ConversationStore {
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
     }
 
-    /// Whether the retained log already holds reasoning for `item_id`, so a
-    /// provider's completed reasoning item does not repeat what its deltas
-    /// already streamed.
-    pub fn has_reasoning(&self, session_id: &str, item_id: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|l| {
-            l.this_life().iter().rev().take(RECENT_SCAN).any(
-                |i| matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id),
-            )
+    /// Whether the end of the log holds the call `call`, or its `result`.
+    pub fn has_call(&self, session_id: &str, call: &str, result: bool) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            log.items
+                .iter()
+                .rev()
+                .take(RECENT_SCAN)
+                .any(|item| match item {
+                    ConversationItem::ToolUse { id, .. } => !result && id == call,
+                    ConversationItem::ToolResult { tool_use_id, .. } => {
+                        result && tool_use_id == call
+                    }
+                    _ => false,
+                })
         })
     }
 

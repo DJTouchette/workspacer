@@ -269,7 +269,10 @@ impl FileReader for ClaudeFile {
                     takes_back.into_iter().for_each(|said| self.take_back(said));
                     first
                 };
-                record.took_back = back.and_then(|said| self.said_at(said));
+                record.took_back = back
+                    .and_then(|said| self.said_at(said))
+                    .into_iter()
+                    .collect();
             }
         }
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
@@ -380,7 +383,7 @@ mod tests {
         file.looked_over();
         let back: Vec<_> = lines(&rewound())
             .iter()
-            .filter_map(|(line, end)| file.read(line, *end).took_back)
+            .flat_map(|(line, end)| file.read(line, *end).took_back)
             .map(|back| back.uuid)
             .collect();
         assert_eq!(back, ["u2"]);

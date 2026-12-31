@@ -1137,6 +1137,10 @@ fn pending_summary(store: &SessionStore, session_id: &str) -> Option<String> {
     }
 }
 
+fn texts(prompts: &[Prompt]) -> Vec<&str> {
+    prompts.iter().map(|prompt| prompt.text.as_str()).collect()
+}
+
 #[test]
 fn headless_thread_start_response_bootstraps_and_flushes_prompts() {
     let store = SessionStore::new();
@@ -1146,7 +1150,7 @@ fn headless_thread_start_response_bootstraps_and_flushes_prompts() {
     let mut thread_id: Option<String> = None;
     let mut subscribed = false;
     // A prompt sent before the thread existed must flush on bootstrap.
-    let mut pending_prompts = vec!["hello".to_string()];
+    let mut pending_prompts = vec![Prompt::from("hello")];
     let mut req_id = 2u64;
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -1283,7 +1287,7 @@ fn skill_roots_response_is_consumed_without_touching_thread_discovery() {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
         let mut thread_id: Option<String> = None;
         let mut subscribed = false;
-        let mut pending_prompts = vec!["hello".to_string()];
+        let mut pending_prompts = vec![Prompt::from("hello")];
         let mut req_id = 2u64;
         let mut cur_mode = SessionMode::Input;
         let mut acc = UsageAcc::new();
@@ -1311,7 +1315,7 @@ fn skill_roots_response_is_consumed_without_touching_thread_discovery() {
         );
         assert!(thread_id.is_none());
         assert!(!subscribed);
-        assert_eq!(pending_prompts, vec!["hello".to_string()]);
+        assert_eq!(texts(&pending_prompts), ["hello"]);
         // Only the skill list is asked for again, now the roots landed.
         let ask = out_rx.try_recv().unwrap();
         assert_eq!(ask["method"], "skills/list");
@@ -1336,7 +1340,7 @@ fn thread_started_notification_bootstraps_headless_but_never_hybrid() {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
         let mut thread_id: Option<String> = None;
         let mut subscribed = false;
-        let mut pending_prompts = vec!["hi".to_string()];
+        let mut pending_prompts = vec![Prompt::from("hi")];
         let mut req_id = 2u64;
         let mut cur_mode = SessionMode::Input;
         let mut acc = UsageAcc::new();
@@ -1381,7 +1385,7 @@ fn thread_started_notification_bootstraps_headless_but_never_hybrid() {
             // path; the notification alone changes nothing.
             assert_eq!(thread_id, None, "hybrid must not adopt the thread");
             assert!(!subscribed, "hybrid is not subscribed by notification");
-            assert_eq!(pending_prompts, vec!["hi".to_string()]);
+            assert_eq!(texts(&pending_prompts), ["hi"]);
             assert!(out_rx.try_recv().is_err(), "nothing sent in hybrid");
         }
     }
@@ -1400,7 +1404,7 @@ fn headless_thread_start_error_surfaces_and_does_not_subscribe() {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     let mut thread_id: Option<String> = None;
     let mut subscribed = false;
-    let mut pending_prompts = vec!["hi".to_string()];
+    let mut pending_prompts = vec![Prompt::from("hi")];
     let mut req_id = 2u64;
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -1443,8 +1447,8 @@ fn headless_thread_start_error_surfaces_and_does_not_subscribe() {
     assert_eq!(thread_id, None);
     assert!(!subscribed);
     assert_eq!(
-        pending_prompts,
-        vec!["hi".to_string()],
+        texts(&pending_prompts),
+        ["hi"],
         "prompts are not flushed into a dead thread"
     );
     assert!(out_rx.try_recv().is_err(), "nothing emitted on the wire");
@@ -1465,7 +1469,7 @@ fn id_101_after_thread_started_is_not_treated_as_thread_start() {
     // Thread already established and subscribed — bootstrap is long done.
     let mut thread_id = Some("t-live".to_string());
     let mut subscribed = true;
-    let mut pending_prompts: Vec<String> = Vec::new();
+    let mut pending_prompts: Vec<Prompt> = Vec::new();
     // The counter has climbed to 101 across ~98 prior turns/switches.
     let mut req_id = 101u64;
     let mut cur_mode = SessionMode::Responding;
@@ -1520,7 +1524,7 @@ fn concurrent_approvals_surface_fifo_head_and_answer_it() {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     let mut thread_id = Some("t".to_string());
     let mut subscribed = true;
-    let mut pending_prompts: Vec<String> = Vec::new();
+    let mut pending_prompts: Vec<Prompt> = Vec::new();
     let mut req_id = 2u64;
     let mut cur_mode = SessionMode::Responding;
     let mut acc = UsageAcc::new();
@@ -1633,7 +1637,7 @@ fn yolo_approval_is_answered_inline_and_never_parked() {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     let mut thread_id = Some("t".to_string());
     let mut subscribed = true;
-    let mut pending_prompts: Vec<String> = Vec::new();
+    let mut pending_prompts: Vec<Prompt> = Vec::new();
     let mut req_id = 2u64;
     let mut cur_mode = SessionMode::Responding;
     let mut acc = UsageAcc::new();
@@ -1684,7 +1688,7 @@ struct Driver {
     out_rx: mpsc::UnboundedReceiver<Value>,
     thread_id: Option<String>,
     subscribed: bool,
-    pending_prompts: Vec<String>,
+    pending_prompts: Vec<Prompt>,
     req_id: u64,
     cur_mode: SessionMode,
     acc: UsageAcc,
@@ -2233,7 +2237,7 @@ fn attached_images_ride_turn_start_and_steer_as_local_image_items() {
     // A session that ends deletes whatever copies it still holds.
     let third = copy();
     d.input.held.push_back(Held {
-        text: "later".into(),
+        prompt: "later".into(),
         images: third.clone(),
         after_turn: true,
         attempts: 0,
@@ -2379,8 +2383,6 @@ fn async_questions_become_a_structured_assistant_item() {
     });
     // Only the completed item carries it (no deltas ever stream).
     assert!(translate("item/started", &json!({ "item": item })).is_empty());
-    let updates = translate("item/completed", &json!({ "item": item }));
-    assert_eq!(updates.len(), 1);
     let mut d = Driver::new(false);
     d.feed(json!({ "method": "item/completed", "params": { "item": item } }));
     // Non-blocking: nothing parked, no mode change.
@@ -2413,7 +2415,7 @@ fn async_questions_become_a_structured_assistant_item() {
     let message = json!({ "id": "m", "type": "agentMessage", "delivery": "async", "text": "FYI: tests pass" });
     assert!(matches!(
         translate("item/completed", &json!({ "item": message })).as_slice(),
-        [AgentUpdate::AssistantText(t)] if t == "FYI: tests pass"
+        [AgentUpdate::Message(id), AgentUpdate::AssistantText(t)] if id == "m" && t == "FYI: tests pass"
     ));
     // An ordinary streamed message is still not re-emitted on completion.
     let streamed = json!({ "id": "m2", "type": "agentMessage", "text": "streamed" });

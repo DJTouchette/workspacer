@@ -33,20 +33,15 @@ pub fn reattach_session(
     let access = codex_rollout::access_for(&session_id).unwrap_or_else(|| record.access());
     tokio::spawn(async move {
         let thread = crate::providers::codex_rollout::thread_for(&session_id);
-        // The fallback's tailer rebuilds its conversation from the rollout.
-        let history = if fallback {
-            Vec::new()
-        } else {
-            thread
-                .as_deref()
-                .and_then(crate::providers::codex_rollout::rollout_for_thread)
-                .map(|path| crate::providers::codex_rollout::replay_conversation(&path))
-                .unwrap_or_default()
-        };
+        // They went with the first message.
+        let said = conv.snapshot(&session_id).map(|(_, items)| items);
+        let said = said.unwrap_or_default();
         let instructions_sent = fallback
-            || history
+            || conv.history_truncated(&session_id)
+            || said
                 .iter()
                 .any(|item| matches!(item, ConversationItem::UserMessage { .. }));
+        drop(said);
         store.register_managed(&session_id, &record.cwd, Provider::Codex);
         store.set_transport(
             &session_id,
@@ -56,9 +51,6 @@ pub fn reattach_session(
                 Transport::Pty
             },
         );
-        if !history.is_empty() && !conv.has_conversation(&session_id) {
-            conv.push(&session_id, history);
-        }
         let generation = store.claim_generation(&session_id);
         let mut evidence = DriverEvidence::new(&session_id, generation);
         let result = if fallback {

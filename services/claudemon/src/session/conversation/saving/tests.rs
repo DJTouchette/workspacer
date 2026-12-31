@@ -233,14 +233,13 @@ fn a_session_with_nothing_said_has_no_chat() {
 #[test]
 fn an_idle_chat_is_named_the_same_until_it_changes() {
     let path = file();
-    let store = crate::session::SessionStore::new();
     let conv = engine(&path);
     open(&conv, "s");
     conv.push("s", vec![user("one")]);
-    assert_eq!(conv.idle_epoch(&store, "s"), None, "it has a live log");
+    assert_eq!(conv.idle_epoch("s"), None, "it has a live log");
     conv.close_chats(false, LONG);
     let conv = engine(&path);
-    let named = conv.idle_epoch(&store, "s");
+    let named = conv.idle_epoch("s");
     assert!(named.is_some());
     let read = conv.snapshot_window("s", None, None, Some(1)).unwrap();
     assert_eq!(read.idle_epoch, named);
@@ -248,10 +247,10 @@ fn an_idle_chat_is_named_the_same_until_it_changes() {
     conv.push("s", vec![says("two")]);
     conv.forget("s");
     eventually("the log goes", || !conv.has_conversation("s"));
-    let after = conv.idle_epoch(&store, "s");
+    let after = conv.idle_epoch("s");
     assert!(after.is_some());
     assert_ne!(after, named);
-    assert_eq!(engine(&path).idle_epoch(&store, "s"), after);
+    assert_eq!(engine(&path).idle_epoch("s"), after);
 }
 
 /// Every page back through a chat, newest first, as a client asks for them.

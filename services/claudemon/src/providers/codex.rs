@@ -29,10 +29,9 @@
 //! needs a real `codex` binary to validate end-to-end.
 
 mod adapter;
-#[cfg(test)]
-pub(crate) use adapter::seed_resumed_log;
 mod client;
 mod extras;
+mod messages;
 mod models;
 mod persistent;
 mod prompt;
@@ -58,10 +57,12 @@ use turns::*;
 
 pub use adapter::{CodexAdapter, ADAPTER};
 pub(super) use client::DriverEvidence;
+pub(crate) use extras::proposed_plan;
 pub use models::list_models;
 pub use reattach::reattach_session;
 pub use rpc::CodexFork;
 pub use spawn::spawn_session;
+pub(crate) use translate::async_questions;
 pub use translate::translate;
 pub(crate) use tui::thread_id_of;
 

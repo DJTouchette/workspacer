@@ -397,7 +397,10 @@ impl ConversationStore {
         };
         let tip = resume_at.map(record_id);
         let tip = tip.or_else(|| self.saved_place(from)?.tip);
-        let cursor = Cursor::of_files(Place { tip, file: None });
+        let cursor = Cursor::of_files(Place {
+            tip,
+            ..Place::default()
+        });
         let mut writer = saver.db.writer();
         writer.copy(from, to, below, Some(&cursor.to_json()))
     }
@@ -425,6 +428,11 @@ impl ConversationStore {
             held.know(&log.items);
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
+            let place = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
+            if let Some(at) = place.and_then(|cursor| cursor.files.at) {
+                let since = log.item_ids.partition_point(|id| *id <= at);
+                held.heard_since(&log.items[since.max(recent)..]);
+            }
         }
         held
     }
@@ -442,7 +450,7 @@ impl ConversationStore {
         self.set_mid_record(key, true);
         let mut new = Vec::new();
         for gain in gains {
-            if let Some(back) = &gain.took_back {
+            for back in &gain.took_back {
                 self.add(key, std::mem::take(&mut new), history, fresh);
                 self.go_back(key, back);
             }
@@ -450,7 +458,12 @@ impl ConversationStore {
         }
         self.add(key, new, history, fresh);
         self.set_mid_record(key, false);
-        let Some(place) = place else { return };
+        let Some(mut place) = place else { return };
+        if !self.is_importing(key) {
+            place.at.get_or_insert(self.seq(key));
+            // Before the log is locked: its driver locks in this order too.
+            self.reads_files(key, &place);
+        }
         let Some(mut log) = self.logs.get_mut(key) else {
             return;
         };

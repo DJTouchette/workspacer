@@ -69,15 +69,15 @@ pub(crate) async fn bring_up_as(
     if conv.is_driven(id) || conv.is_deleting(id) {
         return Ok(());
     }
-    // Nothing to look up for the usual one: a file that did not grow.
-    if let Some(path) = state.as_ref().and_then(|state| {
-        let path = state.transcript_path.as_ref()?;
-        session_adapter(state).chat_file(false)?;
-        Some(PathBuf::from(path))
-    }) {
+    // Nothing more to look up for the usual one: a file that did not grow.
+    let path = match state.as_ref().filter(|_| conv.has_saved(id)) {
+        Some(state) => session_adapter(state).source_transcript(state).await,
+        None => None,
+    };
+    if let Some(path) = path {
         let (conv, key) = (conv.clone(), id.to_owned());
         let current = tokio::task::spawn_blocking(move || {
-            let current = conv.has_saved(&key) && conv.is_up_to(&key, &path).unwrap_or(false);
+            let current = conv.is_up_to(&key, &path).unwrap_or(false);
             if current {
                 conv.note_read(&key, &path);
             }
@@ -140,11 +140,13 @@ async fn files_of(
             .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
     ];
     let mut main = None;
-    for path in recorded.into_iter().flatten().map(PathBuf::from) {
-        probe.transcript_path = Some(path.to_string_lossy().into_owned());
-        if adapter.source_transcript(&probe).await.is_some() && is_file(&path).await {
-            main = Some(path);
-            break;
+    for path in recorded.into_iter().flatten() {
+        probe.transcript_path = Some(path);
+        if let Some(path) = adapter.source_transcript(&probe).await {
+            if is_file(&path).await {
+                main = Some(path);
+                break;
+            }
         }
     }
     if main.is_none() {
@@ -246,7 +248,7 @@ async fn note(conv: &ConversationStore, id: &str, note: Option<ImportNote>) {
 pub(crate) fn start_forked(
     conv: &ConversationStore,
     db: &Db,
-    id: &str,
+    (id, provider): (&str, &Provider),
     history: &ForkedChat,
     resume_at: Option<&str>,
 ) -> Result<(), String> {
@@ -259,13 +261,13 @@ pub(crate) fn start_forked(
             conv.copy_chat(source, id, before.as_deref(), resume_at)
         }
         ForkedChat::File(path) => {
-            let adapter = adapter_for(&Provider::Claude, &Transport::Stream);
-            let reader = || adapter.chat_file(false).expect("Claude has one");
+            let adapter = adapter_for(provider, &Transport::Stream);
+            let reader = || adapter.chat_file(false).expect("only one with a file");
             let history = History {
                 preambles: db.launch_preambles(id),
                 ..History::default()
             };
-            conv.import_chat(id, "claude", path, reader, &history)
+            conv.import_chat(id, provider.as_str(), path, reader, &history)
                 .map(|_| ())
         }
     };

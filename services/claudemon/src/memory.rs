@@ -33,8 +33,6 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// The least time between two trims, and the least as a multiple of what the
 /// last one took.
 const REST: Duration = Duration::from_secs(20);
-/// A read of a transcript at least this long is worth a trim after.
-pub(crate) const LARGE_READ: u64 = 1024 * 1024;
 const REST_PER_TRIM: u32 = 200;
 /// How often the process is looked at for having gone idle.
 const IDLE_LOOK: Duration = Duration::from_secs(60);

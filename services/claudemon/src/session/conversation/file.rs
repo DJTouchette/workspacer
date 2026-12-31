@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::stored::source_of;
 use super::{ConversationItem, ConversationStore};
+use crate::session::launch_preamble::SEPARATOR;
 
 /// A provider's way of reading its file, one line at a time. The whole file
 /// is looked over first, so that `read` can know what comes after a line.
@@ -50,8 +51,12 @@ pub trait FileReader: Send + Sync {
 pub struct Record {
     pub id: Option<u64>,
     pub items: Vec<ConversationItem>,
-    /// With this record the user went back to before an earlier message.
-    pub took_back: Option<TakenBack>,
+    /// With this record the user went back to before these earlier messages, as
+    /// far as they are in the chat.
+    pub took_back: Vec<TakenBack>,
+    /// What a driver hears of it has other ids: the provider keeps none and the
+    /// reader made these up, or it is a message that was not sent under this.
+    pub unnamed: bool,
 }
 
 /// The first message a rewind took back: everything from it on goes.
@@ -80,6 +85,10 @@ pub(super) struct Place {
     /// The last record the chat holds, whichever file it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tip: Option<u64>,
+    /// How many items it had when a driver heard that one: what came after may
+    /// be in the file under other ids (see [`Record::unnamed`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) at: Option<u64>,
     /// The file it was last read from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) file: Option<FilePlace>,
@@ -150,6 +159,15 @@ pub(super) struct Held {
     /// Messages sent into a running turn (their text's id, and how often): a
     /// CLI may have written them under a uuid of its own.
     pub(super) steered: HashMap<u64, usize>,
+    /// What was said since its tip (see [`Place::at`]).
+    since: Vec<Said>,
+}
+
+/// One message or thought: its first item without its text, and its text. An
+/// agent's is as [`hear_words`] keeps it.
+struct Said {
+    item: ConversationItem,
+    text: String,
 }
 
 /// How many of a chat's last items [`Held::last_words`] are taken from.
@@ -172,6 +190,68 @@ impl Held {
                 hear_words(self.last_words.entry(id).or_default(), text);
             }
         }
+    }
+
+    /// Take in what the chat has since its tip.
+    pub(super) fn heard_since(&mut self, items: &[ConversationItem]) {
+        for item in items {
+            if let ConversationItem::UserMessage { text, .. } = item {
+                let (item, text) = (item.clone(), text.clone());
+                self.since.push(Said { item, text });
+            } else if let (Some(words), Some(id)) = (words_of(item), source_of(item)) {
+                let before = self.since.iter().position(|said| {
+                    let known = source_of(&said.item);
+                    known.as_ref() == Some(&id)
+                });
+                let at = before.unwrap_or_else(|| {
+                    let (item, text) = (item.clone(), String::new());
+                    self.since.push(Said { item, text });
+                    self.since.len() - 1
+                });
+                hear_words(&mut self.since[at].text, words);
+            }
+        }
+    }
+
+    /// Whether `item`, which has no id of the provider's, was heard since the
+    /// chat's tip. It is left with the id it has there, and what of it is not
+    /// there. Of two that say the same, each is found once.
+    fn said_since(&mut self, item: &mut ConversationItem) -> bool {
+        let found = self.since.iter_mut().enumerate().find_map(|(ix, said)| {
+            match (&mut *item, &said.item) {
+                (
+                    ConversationItem::UserMessage { text, .. },
+                    ConversationItem::UserMessage { .. },
+                ) => {
+                    // Sent behind the instructions of its session.
+                    let (sent, said) = (text.trim(), said.text.trim());
+                    let before = sent.strip_suffix(said)?;
+                    (before.is_empty() || before.ends_with(SEPARATOR)).then_some(ix)
+                }
+                (
+                    ConversationItem::AssistantText {
+                        text, message_id, ..
+                    },
+                    ConversationItem::AssistantText {
+                        message_id: known, ..
+                    },
+                ) => {
+                    *text = rest_of(&mut said.text.clone(), text)?;
+                    message_id.clone_from(known);
+                    Some(ix)
+                }
+                (
+                    ConversationItem::Reasoning { text, item_id, .. },
+                    ConversationItem::Reasoning { item_id: known, .. },
+                ) => {
+                    *text = rest_of(&mut said.text.clone(), text)?;
+                    item_id.clone_from(known);
+                    Some(ix)
+                }
+                _ => None,
+            }
+        });
+        found.map(|ix| self.since.remove(ix)).is_some()
     }
 
     /// Take in a message sent into a running turn.
@@ -309,6 +389,8 @@ pub(super) struct Joining {
     pub(super) end: u64,
     /// The record the chat's place named.
     named: Option<u64>,
+    /// [`Place::at`] then.
+    at: Option<u64>,
     /// The start of a file that is not known to be the chat's yet, up to its
     /// first item with an id: whether the chat has that one decides over those
     /// before it. With where they begin.
@@ -322,12 +404,12 @@ pub(super) struct Joining {
 #[derive(Default)]
 pub(super) struct Gain {
     pub(super) items: Vec<ConversationItem>,
-    pub(super) took_back: Option<TakenBack>,
+    pub(super) took_back: Vec<TakenBack>,
 }
 
 impl Gain {
     pub(super) fn is_nothing(&self) -> bool {
-        self.items.is_empty() && self.took_back.is_none()
+        self.items.is_empty() && self.took_back.is_empty()
     }
 }
 
@@ -370,6 +452,7 @@ impl Joining {
             last: None,
             end: from,
             named: place.tip,
+            at: place.at,
             undecided: undecided.then(|| (from, Vec::new())),
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
         })
@@ -397,22 +480,25 @@ impl Joining {
             self.tip = Tip::Elsewhere;
             self.with_known = false;
         }
-        // Where the chat has the message already, it went back then.
-        let took_back = record.took_back.filter(|_| {
-            let known = |item: &ConversationItem| {
-                source_of(item).is_some_and(|id| self.held.known.contains(&record_id(&id)))
-            };
-            !heard && !record.items.iter().any(known)
-        });
+        let known = |item: &ConversationItem| {
+            source_of(item).is_some_and(|id| self.held.known.contains(&record_id(&id)))
+        };
+        // Up to the last one the chat has, nothing of a record is new.
+        let had = record.items.iter().rposition(known).map_or(0, |ix| ix + 1);
+        let mut took_back = record.took_back;
+        // Where the chat has the message that did it, it went back then.
+        if heard || had > 0 && record.id.is_some() {
+            took_back.clear();
+        }
         let mut items = Vec::new();
-        for item in record.items {
+        for (ix, item) in record.items.into_iter().enumerate() {
             if let Some((_, first)) = &mut self.undecided {
                 if source_of(&item).is_none() {
                     first.push(item);
                     continue;
                 }
             }
-            let new = self.lacking(item, heard);
+            let new = self.lacking(item, heard || ix + 1 < had, record.unnamed);
             if let Some((_, first)) = self.undecided.take() {
                 if !self.with_known {
                     items.extend(first);
@@ -428,7 +514,7 @@ impl Joining {
         let first = self.undecided.take();
         Gain {
             items: first.map(|(_, items)| items).unwrap_or_default(),
-            took_back: None,
+            took_back: Vec::new(),
         }
     }
 
@@ -448,13 +534,19 @@ impl Joining {
         let last = self.last.filter(|_| !ahead && waiting.is_none());
         Ok(Place {
             tip: last.or(self.named),
+            at: self.at.filter(|_| !self.held.since.is_empty()),
             file: Some(FilePlace::at(path, end, seen.max(end))?),
         })
     }
 
     /// `item`, or what of it the chat lacks. `heard`: it is from before the
     /// chat's tip.
-    fn lacking(&mut self, mut item: ConversationItem, heard: bool) -> Option<ConversationItem> {
+    fn lacking(
+        &mut self,
+        mut item: ConversationItem,
+        heard: bool,
+        unnamed: bool,
+    ) -> Option<ConversationItem> {
         let Some(id) = source_of(&item) else {
             return (!self.with_known).then_some(item);
         };
@@ -479,6 +571,16 @@ impl Joining {
             // What the chat did not get of a message from before, its place is
             // not at the end.
             return (!heard && !text.trim().is_empty()).then_some(item);
+        }
+        if unnamed && heard {
+            self.with_known = true;
+            return None;
+        }
+        if unnamed && self.held.said_since(&mut item) {
+            self.with_known = true;
+            return words_of(&item)
+                .is_some_and(|rest| !rest.trim().is_empty())
+                .then_some(item);
         }
         let new = match &item {
             ConversationItem::UserMessage { text, .. } => {
