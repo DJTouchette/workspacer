@@ -4817,7 +4817,9 @@
   function approve(id, decision) {
     if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
-    call(qualify(id, 'sessions.approve'), { sessionId: id, decision })
+    // The card on screen: an answer never lands on the one behind it.
+    const card = (sessions.get(id) || {}).pendingRequestId;
+    call(qualify(id, 'sessions.approve'), { sessionId: id, decision, ...(card ? { requestId: card } : {}) })
       .then(() => toast(decision === 'no' ? 'Denied' : decision === 'always' ? 'Always allowed' : 'Approved'))
       .catch((e) => toast('Failed: ' + errText(e)));
   }

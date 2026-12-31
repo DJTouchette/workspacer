@@ -2312,6 +2312,9 @@ async fn drive<P: Preset>(
     d.leave_unsent();
     // Before its journal goes.
     crate::providers::save_chat(&d.conv, &session_id).await;
+    if d.terminated_by_us {
+        store.said_last_words(&session_id);
+    }
     let teardown = agent.shutdown(CLOSE_GRACE).await;
     if d.terminated_by_us || gone {
         return Ok(());

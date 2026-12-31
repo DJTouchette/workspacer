@@ -1015,6 +1015,7 @@ pub async fn handle_managed(
         .as_deref()
         .filter(|_| !(payload.fork && payload.outside.is_some()))
     {
+        store.last_driver_over(source).await;
         restore_history_transcript(&db, source).await;
     }
     if payload.fork {

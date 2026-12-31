@@ -1887,7 +1887,7 @@ async fn run_session(
         history.start(&text, &model, &effort, yolo, true);
         let prompt = match pending_instructions.take() {
             Some(instr) => format!("{instr}\n\n{text}"),
-            None => text,
+            None => text.clone(),
         };
         note_user_send(store, session_id, &mut cur_mode);
 
@@ -1920,6 +1920,9 @@ async fn run_session(
             None,
         )
         .await;
+        if turn.as_ref().is_ok_and(|turn| turn.unheard) {
+            queued.push_front((text, true));
+        }
         finish_turn(
             store,
             conv,
@@ -1962,6 +1965,9 @@ struct Turn {
     agent: Option<AgentProcess>,
     /// An earlier engine started it, and may have seen its end.
     picked_up: bool,
+    /// The session was ended before Copilot said a word: it did not get to
+    /// the turn's message.
+    unheard: bool,
 }
 
 /// Close out one turn: queue what arrived mid-turn, judge the outcome.
@@ -2149,6 +2155,8 @@ async fn run_turn(
     // this guard the select would spin at 100% CPU for the rest of the turn.
     let mut stderr_done = false;
     let mut stopped = false;
+    let mut ended = false;
+    let mut heard = picked_up;
 
     loop {
         tokio::select! {
@@ -2156,6 +2164,7 @@ async fn run_turn(
                 Ok(Some(line)) => {
                     said.begin(Step::Said);
                     if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                        heard = true;
                         said.happened_at(time_of(&event));
                         history.event(&event);
                         handle_event(
@@ -2189,6 +2198,7 @@ async fn run_turn(
                 }
                 None => {
                     // Session terminated mid-turn: kill the child and stop.
+                    ended = true;
                     report.interrupted = true;
                     stopped = true;
                     break;
@@ -2250,6 +2260,7 @@ async fn run_turn(
         mid_turn: queued,
         agent: Some(agent).filter(AgentProcess::is_shim),
         picked_up,
+        unheard: ended && !heard,
     })
 }
 

@@ -1007,20 +1007,18 @@ async fn join(
     })
 }
 
-/// Show the user's `text` in the chat, and have it sent when its turn comes.
-fn take_message(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    session_id: &str,
-    cur_mode: &mut SessionMode,
-    outbox: &mut Outbox,
-    text: String,
-) -> String {
-    let message = outbox.take_in(text);
-    let id = message.id.clone();
-    conv.push(session_id, vec![shown(message)]);
-    note_user_send(store, session_id, cur_mode);
-    id
+/// Messages that are not in the chat yet: the server may know of things said
+/// before them that the chat lacks, and those come first.
+#[derive(Default)]
+struct Held(Vec<Message>);
+
+impl Held {
+    /// Put them there now, those that are not. Returns their ids.
+    fn show(&mut self, conv: &ConversationStore, session_id: &str) -> Vec<String> {
+        let left = std::mem::take(&mut self.0);
+        show_left(conv, session_id, &left);
+        left.into_iter().map(|message| message.id).collect()
+    }
 }
 
 fn shown(message: Message) -> ConversationItem {
@@ -1130,13 +1128,17 @@ async fn run_session(
     let starting = life_of(earlier.as_deref().unwrap_or_default(), &life);
     let conv = &conv.from_source(session_id, &starting);
     let had_messages = conv.had_messages();
-    show_left(conv, session_id, &left);
+    let mut held = Held(left.clone());
+    if earlier.is_none() {
+        held.show(conv, session_id);
+    }
     if left_by_the_last {
         for message in left {
             outbox.put(message);
             note_user_send(store, session_id, &mut cur_mode);
         }
     } else if let Some(notice) = super::never_got("OpenCode", left.len()) {
+        held.show(conv, session_id);
         super::say(conv, session_id, notice);
         child.update_record(session_id, &record);
     }
@@ -1153,11 +1155,16 @@ async fn run_session(
                 () = child.exited() => break Err(anyhow::anyhow!("it stopped")),
                 () = &mut slow, if !is_slow => {
                     is_slow = true;
+                    held.show(conv, session_id);
                     super::say(conv, session_id, super::still_starting("OpenCode"));
                 }
                 msg = rx.recv() => match msg {
                     Some(text) => {
-                        take_message(store, conv, session_id, &mut cur_mode, &mut outbox, text);
+                        held.0.push(outbox.take_in(text));
+                        if earlier.is_none() || is_slow {
+                            held.show(conv, session_id);
+                        }
+                        note_user_send(store, session_id, &mut cur_mode);
                     }
                     None => break Ok(None), // managed input dropped → session terminated
                 },
@@ -1171,7 +1178,9 @@ async fn run_session(
     } = match joined {
         Ok(Some(joined)) => joined,
         ended => {
+            held.show(conv, session_id);
             if let Err(error) = &ended {
+                super::unless_leaving().await;
                 let why = AgentUpdate::Error(format!("OpenCode did not start: {error:#}"));
                 apply_updates(store, conv, session_id, vec![why], &mut cur_mode, &mut acc);
             }
@@ -1180,6 +1189,7 @@ async fn run_session(
             }
             leave_unread(conv, session_id, &outbox);
             super::save_chat(conv, session_id).await;
+            store.said_last_words(session_id);
             child.stop();
             return ended.map(|_| ());
         }
@@ -1190,8 +1200,11 @@ async fn run_session(
         child.update_record(session_id, &record);
     }
     let conv = &conv.from_source(session_id, &life_of(&oc_id, &life));
-    if is_new && had_messages {
-        super::say(conv, session_id, LOST_MEMORY.into());
+    if is_new {
+        held.show(conv, session_id);
+        if had_messages {
+            super::say(conv, session_id, LOST_MEMORY.into());
+        }
     }
 
     // Route approval decisions from the HTTP API to us.
@@ -1295,6 +1308,9 @@ async fn run_session(
         outbox.heard_all(&now.messages, running);
         let missed = taken.missed(&now.messages, now.busy);
         take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        for id in held.show(conv, session_id) {
+            taken.sent(&id);
+        }
         if now.busy {
             set_mode(
                 store,
@@ -1388,15 +1404,21 @@ async fn run_session(
                     }
                 }
                 Some(Err(err)) => {
+                    super::unless_leaving().await;
                     tracing::warn!(?err, session = %session_id, "opencode event stream broke");
                     break;
                 }
-                None => break,
+                None => {
+                    super::unless_leaving().await;
+                    break;
+                }
             },
             msg = rx.recv() => match msg {
                 Some(text) => {
-                    let id = take_message(store, conv, session_id, &mut cur_mode, &mut outbox, text);
-                    taken.sent(&id);
+                    let message = outbox.take_in(text);
+                    taken.sent(&message.id);
+                    conv.push(session_id, vec![shown(message)]);
+                    note_user_send(store, session_id, &mut cur_mode);
                 }
                 None => break, // managed input dropped → session terminated
             },
@@ -1476,6 +1498,7 @@ async fn run_session(
     leave_unread(conv, session_id, &outbox);
     // Before the server goes, which has it too.
     super::save_chat(conv, session_id).await;
+    store.said_last_words(session_id);
     child.stop();
     attach_pty.kill();
     Ok(())

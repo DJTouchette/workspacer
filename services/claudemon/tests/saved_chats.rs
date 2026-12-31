@@ -17,7 +17,8 @@ use claudemon::daemon::ServeConfig;
 use serde_json::{json, Value};
 
 /// An agent that answers every prompt with `WORDS` numbered words, one a
-/// message, slowly enough to be interrupted; and recites the first turn when
+/// message, slowly enough to be interrupted (and gets no further than half of
+/// turn N while there is a file `half-N`); and recites the first turn when
 /// it is asked to load the session.
 const AGENT: &str = r#"#!/bin/sh
 turn=0
@@ -40,7 +41,7 @@ while IFS= read -r line; do
       while [ $n -le $WORDS ]; do
         say agent_message_chunk "t$turn-w$n "
         [ $((n % 10)) -eq 0 ] && sleep 0.05
-        while [ -e hold ]; do sleep 0.05; done
+        while [ -e hold ] || { [ $n -gt $((WORDS / 2)) ] && [ -e "half-$turn" ]; }; do sleep 0.05; done
         n=$((n + 1))
       done
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
@@ -257,6 +258,8 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     let home = tmp.path();
 
     // Killed twice in the middle of the reply.
+    let half = home.join("half-1");
+    std::fs::write(&half, "").unwrap();
     let engine = Engine::start(home, &shim).await;
     engine.spawn(home, false, Some("count, please")).await;
     engine
@@ -272,6 +275,7 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
         "killed too late to say anything"
     );
     engine.kill();
+    std::fs::remove_file(half).unwrap();
     let engine = Engine::start(home, &shim).await;
     engine.at_its_prompt().await;
     let mut said = vec![
@@ -358,6 +362,7 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
         (daemon, engine)
     };
 
+    std::fs::write(home.join("half-2"), "").unwrap();
     let (daemon, engine) = start().await;
     engine.spawn(home, false, Some("count, please")).await;
     engine
@@ -894,12 +899,13 @@ async fn messages_while_it_starts(agent: Agent) {
     assert_eq!(turns_run(home), 2);
     engine.stop().await;
 
+    // Stopped before the chat could know what else was said: the message and
+    // its fate are in it all the same.
     engine.launch(agent, home, true, "please 3").await;
-    engine
-        .until("it is shown", async |e| asked(e).await.len() == 3)
-        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     engine.stop().await;
     shows(&engine, "stopped before it got the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2", "please 3"]);
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(turns_run(home), 2);
 }
@@ -1002,4 +1008,79 @@ async fn what_waits_for_a_stopped_pi_terminal_is_told() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waits_for_a_stopped_copilot_is_told() {
     waiting_at_a_stop(("copilot", None)).await;
+}
+
+/// Nothing of turns 1 and 2 comes after the message that the session was
+/// resumed with.
+async fn goes_on_behind_them(engine: &Engine, agent: Agent, home: &Path) {
+    engine.launch(agent, home, true, "please 3").await;
+    shows(engine, &format!("t3-b{HALF} ")).await;
+    engine.at_its_prompt().await;
+    let chat = engine.chat().await;
+    let third = of("user_message", "please 3");
+    let at = chat.iter().position(|item| *item == third).unwrap();
+    let both: Vec<_> = (1..3).flat_map(|n| turn_of(agent, n)).collect();
+    assert_eq!(sorted_out(&chat[..at]), sorted_out(&both));
+    let last = turn_of(agent, 3);
+    assert_eq!(sorted_out(&chat[at..]), sorted_out(&last));
+}
+
+/// The server knows of a turn that no engine saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_resumed_opencode_comes_after_what_the_chat_missed() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let agent = ("opencode", None);
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    comes_to(&engine, &turn_of(agent, 1)).await;
+    std::fs::write(home.join("hold"), "").unwrap();
+    sends(&engine, "please 2").await;
+    shows(&engine, "call_2 bash").await;
+    engine.kill();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    // It ends the turn alone.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    all_die(home);
+    let engine = Engine::start(home, &shim).await;
+    goes_on_behind_them(&engine, agent, home).await;
+    engine.stop().await;
+}
+
+/// The conversation is from a version that saved no chats.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_resumed_pi_terminal_comes_after_its_file() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let agent = ("pi", None);
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    sends(&engine, "please 2").await;
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    engine.kill();
+    for file in ["chats.db", "chats.db-wal", "chats.db-shm"] {
+        let _ = std::fs::remove_file(home.join("data").join(file));
+    }
+    // One that takes a while to read.
+    let ends = |path: &PathBuf| {
+        path.to_string_lossy()
+            .ends_with(&format!("_{SESSION}.jsonl"))
+    };
+    let folders = std::fs::read_dir(home.join(".pi/agent/sessions")).unwrap();
+    let mut files = folders
+        .flatten()
+        .flat_map(|folder| std::fs::read_dir(folder.path()).unwrap().flatten())
+        .map(|entry| entry.path());
+    let file = files.find(ends).unwrap();
+    let nothing = "{\"type\":\"label\"}\n".repeat(50_000);
+    let conversation = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, nothing + &conversation).unwrap();
+    let engine = Engine::start(home, &shim).await;
+    goes_on_behind_them(&engine, agent, home).await;
+    engine.stop().await;
 }

@@ -53,9 +53,9 @@ impl SessionStore {
             .map(|entry| entry.key().clone())
             .filter(|id| !(detaching && crate::agent_shim::is_shimmed(id)))
             .collect();
-        for id in managed {
-            self.note_cut(&id);
-            self.terminate_managed(&id);
+        for id in &managed {
+            self.note_cut(id);
+            self.terminate_managed(id);
         }
         let terminals: Vec<_> = self
             .pty
@@ -77,6 +77,59 @@ impl SessionStore {
             if let Err(error) = result {
                 tracing::warn!(?error, "PTY shutdown reaper failed");
             }
+        }
+        self.wait_for_last_words(&managed).await;
+    }
+
+    /// The live driver of `session_id` puts nothing into its chat any more: it
+    /// only sees its agent off, which can take seconds.
+    pub(crate) fn said_last_words(&self, session_id: &str) {
+        let generation = self.spawn_generation(session_id);
+        self.last_words.insert(session_id.to_owned(), generation);
+    }
+
+    /// The live driver of `session_id` is at its end, and reads what its agent
+    /// left before it says its last words.
+    pub(crate) fn is_ending(&self, session_id: &str) {
+        let generation = self.spawn_generation(session_id);
+        self.ending.insert(session_id.to_owned(), generation);
+    }
+
+    /// Wait for a driver of `session_id` that is at its end, so that its next
+    /// one does not take in the same again.
+    pub(crate) async fn last_driver_over(&self, session_id: &str) {
+        let Some(ending) = self.ending.get(session_id).map(|ending| *ending) else {
+            return;
+        };
+        if ending == self.spawn_generation(session_id) {
+            self.wait_for_last_words(&[session_id.to_owned()]).await;
+        }
+    }
+
+    /// Wait for the drivers of `sessions`, all told to end: a message they
+    /// were given last, and what became of it, goes into the chat first.
+    async fn wait_for_last_words(&self, sessions: &[String]) {
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+        let saves = |id: &&String| {
+            let provider = self.get(id).map(|state| state.provider);
+            { provider.and_then(|id| crate::providers::adapter::managed_adapter(&id)) }
+                .is_some_and(|adapter| adapter.saves_chats())
+        };
+        let mut waiting: Vec<&String> = sessions.iter().filter(saves).collect();
+        let until = tokio::time::Instant::now() + LIMIT;
+        loop {
+            waiting.retain(|id| {
+                let said = self.last_words.get(*id).map_or(0, |said| *said);
+                said < self.spawn_generation(id)
+            });
+            if waiting.is_empty() {
+                return;
+            }
+            if tokio::time::Instant::now() >= until {
+                tracing::warn!(sessions = ?waiting, "drivers still at work when their chats close");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     }
 
@@ -393,6 +446,7 @@ impl SessionStore {
             scope.finish();
         }
         self.with_generation(session_id, generation, || {
+            self.last_words.insert(session_id.to_owned(), generation);
             let ended = self.deregister_managed_current(session_id);
             if ended {
                 after();

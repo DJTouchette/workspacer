@@ -136,6 +136,11 @@ in between, and the messages may have been said again: they are shown with a not
 sent. When the session ends with messages the agent did not take in, the chat says how
 many (`providers::stopped_before`).
 
+A resumed session may have more to say than its chat: OpenCode's server ended a turn that no
+engine saw, or a Pi terminal's file is from before saved chats. Messages taken before that is
+in the chat are held (`Held` in `opencode.rs`, `held` in `pi.rs`; on record all the same) and
+shown behind it. If the session ends first, they are shown with their fate.
+
 OpenCode gets one message at a time, the next once it says `message.updated` for the one
 before: it stores messages that arrive together in any order.
 
@@ -160,6 +165,15 @@ as if the agent ran, against a scratch `SessionStore`; the session itself stays 
 the chat is on disk. Only for providers that leave something to read or to tell
 (`providers::leaves_words`); the others keep the conversation themselves. A shim that
 stopped its agent for want of an engine (30 minutes) leaves no folder, so that is lost.
+
+### Last words
+
+An agent gets a grace period to end, and what it says then belongs in the chat. A driver of
+a provider that saves its chats calls `SessionStore::said_last_words` once it has read all of
+it; the app's close waits for that (`wait_for_last_words`, 3 s at most) before `close_chats`.
+A driver that never calls it makes every close take 3 s. One that reads on after its session
+shows as stopped (the Pi terminal and its file) says `is_ending` first, and a resume waits for
+it (`last_driver_over`): two drivers over one source would add the same twice.
 
 ## Reading
 

@@ -12,3 +12,7 @@
   approval that an OpenCode subagent asks for is shown.
 - OpenCode gets messages in the order you sent them.
 - A Copilot session at rest goes on after an update of Workspacer.
+- An approval given in the terminal app, or on the older phone and browser pages,
+  goes to the request that was on screen and never to the next one.
+- Closing Workspacer waits for what its agents still say, so the end of a chat
+  is not lost on a busy machine.

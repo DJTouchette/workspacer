@@ -483,19 +483,28 @@ impl Driver {
         }
     }
 
-    pub async fn approve(&self, sid: &str, decision: &str, reason: Option<String>) -> Result<()> {
+    pub async fn approve(
+        &self,
+        sid: &str,
+        decision: &str,
+        reason: Option<String>,
+        request: Option<String>,
+    ) -> Result<()> {
         match (&self.bus, &self.hub) {
             (Some(b), _) => {
                 let mut params = json!({ "sessionId": sid, "decision": decision });
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
+                if let Some(id) = request {
+                    params["requestId"] = json!(id);
+                }
                 b.call(&self.method(methods::SESSIONS_APPROVE), params)
                     .await
                     .map(|_| ())
             }
             (None, Some(_)) => Err(anyhow!("remote session but no hub bus connection")),
-            (None, None) => self.claudemon.approve(sid, decision, reason).await,
+            (None, None) => self.claudemon.approve(sid, decision, reason, request).await,
         }
     }
 
@@ -1373,7 +1382,7 @@ mod tests {
         let driver = bus_driver(addr);
 
         driver
-            .approve("s1", "yes", Some("reviewed".into()))
+            .approve("s1", "yes", Some("reviewed".into()), Some("card-1".into()))
             .await
             .expect("approve ok");
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -1384,6 +1393,7 @@ mod tests {
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["decision"], json!("yes"));
         assert_eq!(params["reason"], json!("reviewed"));
+        assert_eq!(params["requestId"], json!("card-1"));
 
         driver.answer_option("s1", 2).await.expect("answer ok");
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -2171,7 +2181,9 @@ mod tests {
         let drv = remote_driver(addr);
 
         drv.message("r1", "hello").await.expect("message ok");
-        drv.approve("r1", "yes", None).await.expect("approve ok");
+        drv.approve("r1", "yes", None, None)
+            .await
+            .expect("approve ok");
         drv.signal("r1", "SIGINT").await.expect("signal ok");
 
         let (method, params) = next_call(&mut rx).await;
