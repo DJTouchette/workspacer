@@ -79,7 +79,7 @@ pub(crate) fn phase(row: &Value) -> Option<Phase> {
 
 /// What the Lookout answers when an agent's report changes nothing for the
 /// user (its doctrine and the report's tail tell it to).
-pub(crate) const NOTED: &str = "Noted.";
+pub(crate) const NOTED: &str = "Noted";
 
 /// The Lookout's turn ended with nothing for the user to read: no mark, no
 /// notification.
@@ -87,7 +87,7 @@ pub(crate) fn quiet(row: &Value) -> bool {
     row["lookout"] == true
         && TurnEnd::read(&row["lastTurn"])
             .and_then(|turn| turn.reply)
-            .is_some_and(|reply| reply == NOTED)
+            .is_some_and(|reply| reply.trim_end_matches('.').eq_ignore_ascii_case(NOTED))
 }
 
 pub struct SessionSeen {
@@ -312,7 +312,7 @@ mod tests {
             seen.observe(&json!({"sessionId":"a","mode":"input","lookout":lookout,
                 "lastTurn":{"outcome":"finished","at":1,"reply":reply}}))
         };
-        assert!(!end(true, NOTED));
+        assert!(!end(true, NOTED) && !end(true, "Noted."));
         assert_eq!(seen.get()["unseen"], json!({}));
         assert!(end(true, "Both agents are done."));
         // What the user has not read yet stays marked.
