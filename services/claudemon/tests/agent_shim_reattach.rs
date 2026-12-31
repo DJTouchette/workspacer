@@ -917,7 +917,7 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
             MessageOutcome::Sent
         ));
         assert!(
-            settles(|| agent_shim::is_shimmed(sid)).await,
+            settles(|| agent_shim::discover(&settings).len() == 1).await,
             "the turn runs under a shim"
         );
     });
@@ -1008,7 +1008,7 @@ fn write_tui_stub(dir: &Path) -> PathBuf {
     std::fs::write(
         &path,
         r#"#!/bin/sh
-printf '\033[?2004hREADY\n'
+printf '\033[?2004h\033]0;stub\007READY\n'
 while IFS= read -r line; do
   printf 'got:%s\n' "$line"
 done

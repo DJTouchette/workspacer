@@ -296,7 +296,7 @@ impl App {
     /// a machine with only claude has a one-entry picker rather than four
     /// choices that cannot launch.
     pub(in crate::app) fn spawn_provider_choices(&self) -> Vec<Provider> {
-        self.offered_providers(None)
+        self.offered_providers()
     }
 
     pub(in crate::app) fn open_spawn_inner(&mut self, initial_prompt: Option<String>) {

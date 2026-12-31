@@ -168,7 +168,7 @@ for (const old of [false, true]) {
       ['folder', 'claude', 'default,plan', 'default'], ['folder', 'codex', 'read-only,workspace', 'workspace'], ['newer', 'codex', 'read-only', 'read-only'],
       ['asks', 'codex', 'ask', 'ask'], ['free', 'codex', 'ask,yolo', 'yolo'], ['claude', 'codex', 'ask,yolo', 'yolo']]) {
       await info(id); await it.tap('.islandx [data-handoff]'); await page.waitForSelector('.sheet select[data-mode]');
-      await it.tap(`.sheet [data-target="${target}"]`);
+      await it.tap(`.sheet [data-target="${id !== 'claude' && target === 'codex' ? 'same' : 'other'}"]`);
       check(`${id} handed to ${target} offers`, await options() === want, await options());
       check(`${id} handed to ${target} starts at`, await page.inputValue('.sheet select[data-mode]') === first);
       if (id === 'folder') { await page.locator('.sheet select[data-mode]').scrollIntoViewIfNeeded(); await it.shot('handoff-to-' + target); }

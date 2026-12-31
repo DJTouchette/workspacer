@@ -267,6 +267,9 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         .map(|v| Pending::Approval {
             tool: v.get("toolName").and_then(Value::as_str).map(String::from),
             raw: v.get("toolInput").cloned().unwrap_or(Value::Null),
+            request: { v.get("requestId").or_else(|| row.get("pendingRequestId")) }
+                .and_then(Value::as_str)
+                .map(String::from),
         });
     let pending = match (&questions, approval) {
         (Some(qs), _) => Some(Pending::Question {
@@ -515,28 +518,34 @@ pub async fn seed_peer(bus: &BusClient, hub: &str, tx: &UnboundedSender<AppMsg>)
     });
 }
 
-/// Fetch a remote session's conversation over the federation link
-/// (`hub:<peer>/sessions.conversation` → `{items, seq}` — the same shape the
-/// local fold adopts), and deliver it as an ordinary transcript snapshot.
+/// Fetch the newest `limit` items of a remote session's conversation over the
+/// federation link (`hub:<peer>/sessions.conversation` → `{items, seq}` — the
+/// same shape the local fold adopts), and deliver it as an ordinary transcript
+/// snapshot.
 pub async fn fetch_remote_conversation(
     bus: BusClient,
     hub: HostName,
     session_id: String,
+    limit: usize,
     tx: UnboundedSender<AppMsg>,
 ) {
-    let Ok(v) = bus
+    let read = bus
         .call(
             &format!("hub:{hub}/{}", methods::SESSIONS_CONVERSATION),
-            json!({ "sessionId": session_id }),
+            json!({ "sessionId": session_id, "limit": limit }),
         )
-        .await
-    else {
-        return;
-    };
-    let _ = tx.send(AppMsg::Transcript {
-        session_id: session_id.into(),
-        snapshot: Box::new(v),
-        limit: None,
+        .await;
+    let _ = tx.send(match read {
+        Ok(snapshot) => AppMsg::Transcript {
+            session_id: session_id.into(),
+            snapshot: Box::new(snapshot),
+            limit,
+        },
+        Err(error) => AppMsg::TranscriptFailed {
+            session_id: session_id.into(),
+            limit,
+            error: error.to_string(),
+        },
     });
 }
 

@@ -1,0 +1,18 @@
+- OpenCode's questions for approval are shown and can be answered. Before, the
+  turn waited forever.
+- Messages waiting for an Antigravity or custom ACP agent are sent after a
+  restart of Workspacer instead of being lost.
+- A Copilot turn that was cut off while it started runs again, or the chat says
+  that it was lost.
+- The first message to a Pi terminal is sent once Pi is ready for it.
+- Messages for an OpenCode or Pi terminal that is still starting are in the chat
+  at once and are not lost by a restart. A slow or failed start says so.
+- When a session ends before the agent got your last messages, the chat says so.
+- A second click on an OpenCode approval no longer answers the next one, and an
+  approval that an OpenCode subagent asks for is shown.
+- OpenCode gets messages in the order you sent them.
+- A Copilot session at rest goes on after an update of Workspacer.
+- An approval given in the terminal app, or on the older phone and browser pages,
+  goes to the request that was on screen and never to the next one.
+- Closing Workspacer waits for what its agents still say, so the end of a chat
+  is not lost on a busy machine.

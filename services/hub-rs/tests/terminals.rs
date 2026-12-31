@@ -337,12 +337,20 @@ async fn a_saved_command_runs_in_a_terminal_of_its_own() {
     for path in [&project, &worktree, &config] {
         std::fs::create_dir(path).unwrap();
     }
+    // Not `http.server`: it looks its own name up before it listens, which can
+    // take longer than this test waits (half a minute on a Mac).
+    let listen = dir.path().join("listen.py");
+    std::fs::write(
+        &listen,
+        "import socket, time\nopen_port = socket.create_server(('127.0.0.1', 0))\ntime.sleep(300)\n",
+    )
+    .unwrap();
     std::fs::write(
         config.join("config.yaml"),
         serde_json::to_string(&json!({"scripts": {project.to_str().unwrap(): [
             {"name": "where", "command": "echo \"at=$(basename $PWD) of=$(basename $SOURCE)\""},
             {"name": "serve", "command": "sleep 300"},
-            {"name": "web", "command": "exec python3 -m http.server 0 --bind 127.0.0.1"},
+            {"name": "web", "command": format!("exec python3 {}", listen.display())},
         ]}}))
         .unwrap(),
     )
@@ -454,7 +462,7 @@ async fn a_saved_command_runs_in_a_terminal_of_its_own() {
     })
     .await
     .unwrap();
-    assert_eq!(server["program"], "http.server");
+    assert_eq!(server["program"], "listen");
     assert_eq!(server["exposed"], false);
     assert_eq!(server["host"], "localhost");
     assert_eq!(server["command"]["name"], "web");

@@ -1,5 +1,6 @@
-//! "Continue with…": hand a session's work to a new agent of the other
-//! provider, or "Start fresh from a summary" with a new agent of the same one.
+//! "Continue with…": hand a session's work, running or stopped, to a new agent
+//! of another provider, or "Start fresh from a summary" with a new agent of the
+//! same one. A session on a linked machine goes on on that machine.
 //! The owning hub writes a brief (`launch.handoffAgentBrief`, the source
 //! agent's own, with its mechanical fallback; `launch.handoffSummaryBrief`, a
 //! cheap model's summary, with the same fallback; or `launch.handoffBrief`,
@@ -19,7 +20,11 @@ use crate::kernel::{CodexAccess, Provider, SessionId};
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
-use crate::{controller::NewSession, launch::Permission, sessions::session::Session};
+use crate::{
+    controller::NewSession,
+    launch::{LaunchProvider, Permission},
+    sessions::session::Session,
+};
 
 /// Who writes the brief.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,8 +60,8 @@ impl Brief {
     }
 }
 
-/// The other provider a session can continue with, or why it cannot. Native
-/// launches admit Claude and Codex only, so each continues with the other.
+/// The provider a session continues with unless another is picked, or why it
+/// cannot: Codex after Claude, Claude after any other.
 pub fn target(session: &Session) -> Result<Provider> {
     if session.wake_target {
         bail!(
@@ -66,8 +71,7 @@ pub fn target(session: &Session) -> Result<Provider> {
     }
     let target = match session.provider {
         Provider::Claude => Provider::Codex,
-        Provider::Codex | Provider::Antigravity => Provider::Claude,
-        _ => bail!("Continue with… is available for Claude, Codex, and Antigravity sessions."),
+        _ => Provider::Claude,
     };
     ensure!(
         crate::launch::absolute_directory(session.cwd.as_str()),
@@ -76,12 +80,18 @@ pub fn target(session: &Session) -> Result<Provider> {
     Ok(target)
 }
 
-/// Every provider a session can hand off to: the other one first ("Continue
-/// with…"), then its own ("Start fresh from a summary": a new agent with an
-/// empty context, for a session too long or too cold to resume cheaply).
-pub fn targets(session: &Session) -> Result<[Provider; 2]> {
-    let other = target(session)?;
-    Ok([other, same(session)])
+/// The session's own agent as one to "Start fresh from a summary" (a new one
+/// with an empty context, for a session too long or too cold to resume
+/// cheaply): its provider, and its id when it is a custom agent. `None` where
+/// the session cannot be handed off, or native launches do not start it.
+pub fn own(session: &Session) -> Option<(Provider, String)> {
+    target(session).ok()?;
+    let agent = match session.provider {
+        Provider::Acp => session.acp_agent.trim(),
+        _ => "",
+    };
+    (session.provider.launchable() || !agent.is_empty())
+        .then(|| (session.provider.clone(), agent.to_owned()))
 }
 
 /// The session's own provider, as a launch target (Claude for one native
@@ -100,11 +110,6 @@ pub fn resume_provider(session: &Session) -> Provider {
         Provider::Acp => Provider::Acp,
         _ => same(session),
     }
-}
-
-/// Whether `provider` starts the source's own kind of agent afresh.
-pub fn fresh(session: &Session, provider: &Provider) -> bool {
-    *provider == same(session)
 }
 
 /// The mode a successor inherits from: Codex plan mode lives beside its
@@ -280,14 +285,7 @@ impl Request {
     /// project, for one whose worktree is gone), on the provider
     /// it continues with, and with no message sent on the user's behalf.
     pub fn validate(&self, source: &Session) -> Result<()> {
-        let [other, same] = targets(source)?;
-        ensure!(
-            self.successor.provider == other || self.successor.provider == same,
-            "{} sessions continue with {} or start fresh with {}",
-            same.label(),
-            other.label(),
-            same.label()
-        );
+        target(source)?;
         ensure!(
             self.successor.cwd == source.cwd
                 || !source.project_cwd.is_empty() && self.successor.cwd == source.project_cwd,
@@ -310,10 +308,9 @@ impl Request {
         );
         if self.switch {
             ensure!(
-                self.successor.provider == other,
-                "{} sessions switch to {}",
-                same.label(),
-                other.label()
+                self.successor.provider != source.provider,
+                "This session runs {} already",
+                source.provider.label()
             );
             ensure!(
                 self.successor.continues_from.as_deref() == Some(source.id.as_str()),
@@ -432,7 +429,7 @@ mod tests {
         session
     }
 
-    /// A switch goes to the other provider, continues its source, keeps its
+    /// A switch goes to another provider, continues its source, keeps its
     /// folder and name, and reads the hub's digest; a plain handoff never
     /// claims to continue the same conversation.
     #[test]
@@ -481,11 +478,17 @@ mod tests {
     }
 
     #[test]
-    fn each_provider_continues_with_the_other_and_managers_are_gated() {
+    fn every_provider_continues_with_another_and_managers_are_gated() {
         assert_eq!(target(&session("claude")).unwrap(), "codex");
         assert_eq!(target(&session("")).unwrap(), "codex");
-        assert_eq!(target(&session("codex")).unwrap(), "claude");
-        assert!(target(&session("opencode")).is_err());
+        for provider in ["codex", "antigravity", "copilot", "opencode", "pi", "acp"] {
+            let mut source = session(provider);
+            source.mode = Some("stopped".into());
+            assert_eq!(target(&source).unwrap(), "claude", "{provider}");
+            let mut handoff = request(&source, "claude");
+            handoff.brief = Brief::Summary;
+            handoff.validate(&source).unwrap();
+        }
         let mut manager = session("claude");
         manager.wake_target = true;
         assert!(
@@ -636,9 +639,14 @@ mod tests {
     fn requests_stay_in_the_source_folder_and_send_nothing() {
         let source = session("claude");
         assert!(request(&source, "codex").validate(&source).is_ok());
-        // Starting fresh keeps the provider; nothing else is admitted.
+        // Starting fresh keeps the provider; one native launches do not
+        // start is not admitted.
         assert!(request(&source, "claude").validate(&source).is_ok());
         assert!(request(&source, "opencode").validate(&source).is_err());
+        let mut custom = request(&source, "acp");
+        assert!(custom.validate(&source).is_err(), "it names no agent");
+        custom.successor.acp_agent = "gem".into();
+        custom.validate(&source).unwrap();
         let mut moved = request(&source, "codex");
         moved.successor.cwd = "/work/repo".into();
         assert!(moved.validate(&source).is_err());
@@ -663,20 +671,26 @@ mod tests {
     }
 
     #[test]
-    fn summary_brief_has_its_own_method_and_same_provider_targets() {
+    fn a_session_starts_fresh_with_its_own_agent_where_that_can_be_started() {
         assert_eq!(Brief::Summary.method(), "launch.handoffSummaryBrief");
         assert_eq!(Brief::Mechanical.method(), "launch.handoffBrief");
         assert_eq!(Brief::Agent.method(), "launch.handoffAgentBrief");
+        let own = |s: &Session| super::own(s).map(|(p, agent)| (p.to_string(), agent));
         let mut stopped = session("claude");
         stopped.mode = Some("stopped".into());
-        assert_eq!(targets(&stopped).unwrap(), ["codex", "claude"]);
-        assert_eq!(targets(&session("codex")).unwrap(), ["claude", "codex"]);
-        assert_eq!(targets(&session("")).unwrap(), ["codex", "claude"]);
-        assert!(fresh(&stopped, &Provider::Claude) && !fresh(&stopped, &Provider::Codex));
+        for provider in ["claude", "codex", "antigravity"] {
+            let named = Some((provider.to_owned(), String::new()));
+            assert_eq!(own(&session(provider)), named);
+        }
+        assert_eq!(own(&session("")), own(&stopped));
+        let mut custom = session("acp");
+        assert_eq!(own(&custom), None, "which agent it was is not known");
+        custom.acp_agent = "gem".into();
+        assert_eq!(own(&custom), Some(("acp".to_owned(), "gem".to_owned())));
+        assert_eq!(own(&session("opencode")), None);
         let mut manager = stopped.clone();
         manager.wake_target = true;
-        assert!(targets(&manager).is_err(), "managers are never handed off");
-        assert!(targets(&session("opencode")).is_err());
+        assert_eq!(own(&manager), None, "managers are never handed off");
     }
 
     #[test]

@@ -187,6 +187,12 @@ pub struct SessionStore {
     /// therefore gated on still owning the generation it was born with; a stale
     /// caller reaps only its own child and leaves the store alone.
     generations: Arc<DashMap<String, u64>>,
+    /// The generation of each session whose driver has put its last word into
+    /// the chat, see [`SessionStore::said_last_words`].
+    last_words: Arc<DashMap<String, u64>>,
+    /// The generation of each session whose driver winds down and may still
+    /// add to the chat, see [`SessionStore::is_ending`].
+    ending: Arc<DashMap<String, u64>>,
     /// Process-local, restart-distinct source for context telemetry ownership.
     context_telemetry_epochs: Arc<AtomicU64>,
     /// Sessions with a provider-status publish scheduled (see
@@ -255,6 +261,8 @@ impl SessionStore {
             flush_epochs: Arc::new(DashMap::new()),
             client_input_at: Arc::new(DashMap::new()),
             generations: Arc::new(DashMap::new()),
+            last_words: Arc::new(DashMap::new()),
+            ending: Arc::new(DashMap::new()),
             context_telemetry_epochs: Arc::new(AtomicU64::new(context_epoch_seed())),
             status_publishes: Arc::new(DashSet::new()),
             heartbeat_ids: Arc::new(DashSet::new()),

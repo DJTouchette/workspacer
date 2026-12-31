@@ -402,6 +402,7 @@ impl ReplayedLog {
         // Empty when the read above failed below the held items.
         let start = end - items.len();
         super::ConversationWindow {
+            idle_epoch: None,
             seq: len as u64,
             epoch: None,
             first_seq: if len == 0 { 0 } else { 1 },

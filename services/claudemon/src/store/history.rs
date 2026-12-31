@@ -490,9 +490,15 @@ impl Db {
             "decisions",
             "reactions",
             "execution_leases",
+            "begun_deletes",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
+        // The trigger did if there was a row; a chat can be there without one.
+        tx.execute_cached(
+            "INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (?1)",
+            [id],
+        )?;
         tx.commit()?;
         // Still under the connection's lock: no write comes in between.
         self.forgotten
@@ -500,6 +506,69 @@ impl Db {
             .expect("forgotten mutex poisoned")
             .note(id, OffsetDateTime::now_utc());
         Ok(found)
+    }
+
+    /// The saved chat of `id` goes next and its row last. Until then this
+    /// note is what finishes the delete after a crash. An error means nothing
+    /// may be deleted: the row could not be either.
+    pub fn begin_delete(&self, id: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute_cached(
+            "INSERT OR REPLACE INTO begun_deletes (session_id, last_event_at)
+             VALUES (?1, (SELECT last_event_at FROM sessions WHERE id = ?1))",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The delete of `id` was refused before anything of it was gone.
+    pub fn call_off_delete(&self, id: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute_cached("DELETE FROM begun_deletes WHERE session_id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Finish the deletes a crash cut off, before any session is listed. One
+    /// whose session was used since (by an older engine, which knows of no
+    /// such note) is called off instead.
+    pub fn finish_deletes(&self) -> Result<usize> {
+        let ids: Vec<String> = {
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            guard.execute_cached(
+                "DELETE FROM begun_deletes WHERE EXISTS (SELECT 1 FROM sessions s
+                 WHERE s.id = session_id AND s.last_event_at IS NOT begun_deletes.last_event_at)",
+                [],
+            )?;
+            let mut stmt = guard.prepare_cached("SELECT session_id FROM begun_deletes")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            self.forget_history(id)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// The sessions deleted from History whose saved chat may still be there:
+    /// by this engine, or by an older one that knows of no chats.
+    pub fn deleted_sessions(&self) -> Result<Vec<String>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare_cached("SELECT session_id FROM deleted_sessions")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Their chats are gone.
+    pub fn clear_deleted_sessions(&self, sessions: &[String]) -> Result<()> {
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        for session in sessions {
+            tx.execute_cached(
+                "DELETE FROM deleted_sessions WHERE session_id = ?1",
+                [session],
+            )?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Forget why every session stopped. Called as an engine starts, before

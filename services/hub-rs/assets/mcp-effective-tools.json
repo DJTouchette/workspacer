@@ -1263,7 +1263,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List prior Claude Code sessions for a directory that can be resumed (the resume picker), newest first.",
+      "description": "List a directory's earlier sessions, of any agent, newest first. get_conversation reads any of them; Claude, Codex, Antigravity and custom ACP agents can also be resumed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

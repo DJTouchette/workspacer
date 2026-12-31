@@ -48,6 +48,7 @@ function fakeBus(source) {
   const seqs = (items) => items.map((it, i) => ({ ...it, seq: i + 1 }));
   const chats = {
     long, short,
+    old: seqs([U('It was flaky, long ago', 1), A('Old reply ' + pad, 2)]),
     turn: seqs([U('Start the job', 1), ...times(40, (i) => T('p' + i, 2)), A('The walrus ORIGINAL ' + pad, 10), ...times(20, (i) => A(`Step ${i} ${pad}`, 11)), U('Second question', 20), A('Later walrus elsewhere ' + pad, 21), ...times(8, (i) => [U('Q' + i, 30 + i), A(`R${i} ${pad}`, 30 + i)])]),
     worker: seqs([U('[fleet] session:boss (Boss) says:\nPlease do it', 1), A('The walrus is done ' + pad, 2), A('End ' + pad, 3)]),
     twice: seqs([U('Find the walrus', 1), ...times(12, (i) => [...T('w' + i, 2 + i), A(`Step ${i} ${pad}`, 2 + i)]), A('The **walrus** root cause is [this](http://x/y). ' + pad, 20), A('Then more ' + pad, 21)]),
@@ -150,9 +151,6 @@ let hits = await found();
 check(hits.length === 3 && /^… The Flaky \*\*Test\*\* is <b>here<\/b>\.Agent · long · /.test(hits[0]) && /Old one/.test(hits[2]), 'the list’s search goes on in messages, with who said it and where', JSON.stringify(hits));
 check(await page.evaluate(() => document.querySelector('[data-hit] mark').textContent === 'Flaky' && !document.querySelector('[data-hit] b')), 'the match is marked and markup is text');
 await shot('search');
-await page.click('[data-hit="2"]');
-await page.click('[data-no]');
-check((await calls('launch.spawn')).length === 0, 'a stopped session is resumed only once asked');
 
 // ── the chat opens there ──────────────────────────────────────────────────
 await page.click('[data-hit="0"]');
@@ -308,9 +306,13 @@ await waits(() => document.querySelectorAll('[data-hit]').length === 1);
 check(true, 'a search typed while offline is asked once there is a hub');
 await page.fill('input', 'flaky');
 await waits(() => document.querySelectorAll('[data-hit]').length === 3);
-await page.click('[data-hit="2"]'); await page.click('[data-yes]');
-await waits(() => location.hash === '#/s/old');
-check(JSON.stringify((await calls('launch.spawn')).map((c) => [c.params.resumeSessionId, c.params.provider])) === '[["old","codex"]]', 'a stopped session is resumed as what it was, then opened');
+await page.click('[data-hit="2"]');
+await waits(() => location.hash === '#/s/old' && /long ago/.test(document.querySelector('[data-tx]').textContent));
+check((await calls('launch.spawn')).length === 0, 'a match in a stopped session opens it without starting its agent');
+await shot('stopped');
+await page.fill('[data-input]', 'go on'); await page.click('[data-send] button');
+await waits(() => window.__calls.some((c) => c.method === 'launch.spawn'));
+check(JSON.stringify((await calls('launch.spawn')).map((c) => [c.params.resumeSessionId, c.params.provider])) === '[["old","codex"]]', 'a message to it resumes it as what it was');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

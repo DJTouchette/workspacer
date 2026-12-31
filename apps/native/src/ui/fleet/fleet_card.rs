@@ -757,7 +757,7 @@ impl Workspace {
         let provider = self
             .selected_session()
             .filter(|_| own)
-            .map(|s| wks_native::launch::handoff::same(s).label().to_owned());
+            .map(|s| s.provider.label().to_owned());
         let overline = match provider {
             Some(provider) => format!("{provider} · usage limit"),
             None => "Usage limit".into(),

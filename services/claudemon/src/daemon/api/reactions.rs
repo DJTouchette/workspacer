@@ -43,11 +43,17 @@ pub(super) async fn post_react(
             .filter(|item| item.message_id() == Some(body.message_id.as_str()))
             .find_map(ConversationItem::message)
     };
-    let mut found = source.snapshot(&id).and_then(|(_, items)| named(&items));
+    let mut found = match source.snapshot(&id).await {
+        Ok(items) => items.and_then(|items| named(&items)),
+        Err(err) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("{err:#}")),
+    };
     if found.is_none() && source.truncated(&id) {
         // It may be in the part of a long transcript only a page reads.
         let window = source.snapshot_window(&id, None, None, None).await;
-        found = window.and_then(|window| named(&window.items));
+        found = window
+            .ok()
+            .flatten()
+            .and_then(|window| named(&window.items));
     }
     // A message no longer read (a long log let go of it) can still lose the
     // reaction it has.

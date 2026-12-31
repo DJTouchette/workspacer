@@ -19,7 +19,7 @@ supported.
 ## Design
 
 **One set of data.** The service opens the app's own data folder (`state.db`,
-`config/`, `hub/`), not the one `workspacer serve` uses. The same sessions, settings,
+`chats.db`, `config/`, `hub/`), not the one `workspacer serve` uses. The same sessions, settings,
 paired phones, linked machines, jobs and ports are there before and after, in both
 directions, and nothing is migrated. That is also why the app does not show it as a
 linked machine: it is the app's hub, run elsewhere. `Desktop`

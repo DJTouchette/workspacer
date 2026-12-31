@@ -34,8 +34,8 @@ pub fn archive_set(value: &Value) -> Result<ArchiveSet> {
 }
 
 /// A `sessionOpen` document: `{version, open: {sessionId: sinceMs},
-/// ended: {sessionId: endedAtMs}, cleanup: {suggested, ended}}`; `ended` and
-/// `cleanup` may be absent. Any other shape (an older hub's `{ok:false}`
+/// ended: {sessionId: endedAtMs}, cleanup: {suggested, ended}, chatsProblem}`;
+/// all after `open` may be absent. Any other shape (an older hub's `{ok:false}`
 /// answer) is refused, so it never reads as an empty open set that would
 /// un-pause every session.
 pub fn open_set(value: &Value) -> Result<OpenSet> {
@@ -54,6 +54,7 @@ pub fn open_set(value: &Value) -> Result<OpenSet> {
             .then(|| cleanup["ended"].as_u64())
             .flatten()
             .filter(|n| *n > 0),
+        chats_problem: value["chatsProblem"].as_str().unwrap_or("").to_owned(),
     })
 }
 

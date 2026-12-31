@@ -81,8 +81,7 @@ export function openMenu(s, { go }) {
     const tasks = tasksOf(cur), kids = childrenOf(cur);
     const model = modelName(modelOf(cur)) || 'Provider default';
     const provider = providerOf(cur);
-    const other = provider === 'codex' ? 'claude' : 'codex';
-    const handoffOk = !ro && ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn', cur) && !!cur.cwd;
+    const handoffOk = act.canHandOff(cur);
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">
@@ -107,8 +106,8 @@ export function openMenu(s, { go }) {
         ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(accessOf(cur), provider))} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
-          <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with another agent…<span class="v">${ic('chevron-right', 's14')}</span></button>
+          ${act.sameAgent(cur) ? `<button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
         ${can('sessionArchive.set', cur) ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
         ${live && !ro && can('sessions.signal', cur) && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
@@ -398,13 +397,13 @@ export async function openDiff(s, path, file, back) {
 const RANK = { 'read-only': -2, workspace: -1, default: 0, ask: 0, plan: 0, acceptEdits: 1, bypassPermissions: 2, yolo: 2 };
 
 export async function openHandoff(s, { fresh, go }) {
-  const source = providerOf(s) === 'codex' ? 'codex' : 'claude';
-  const other = source === 'codex' ? 'claude' : 'codex';
+  const source = providerOf(s), own = act.sameAgent(s);
+  let others = act.otherAgents(s);
   // Out of usage, neither the agent nor a model on its account answers.
   const limited = !!s.lastTurn && s.lastTurn.outcome === 'limit';
-  const st = { target: fresh ? source : other, brief: limited ? 'mechanical' : fresh || !isLive(s) ? 'summary' : 'agent', model: null, effort: '', mode: '', models: null, busy: false };
+  const st = { target: (fresh && own) || others[0], brief: limited ? 'mechanical' : fresh || !isLive(s) ? 'summary' : 'agent', model: null, effort: '', mode: '', models: null, busy: false };
   const sourceMode = act.accessWire(source, permissionOf(s));
-  const accessFor = (target) => {
+  const accessFor = ({ provider: target }) => {
     const modes = act.modesFor(target);
     // Never wider than the source; full access also needs this token's grant.
     // Only Codex has levels below asking: another agent asks in their place,
@@ -414,31 +413,43 @@ export async function openHandoff(s, { fresh, go }) {
   };
   const carry = (target) => {
     const ok = accessFor(target).map((m) => m.id);
-    const wanted = act.accessWire(target, sourceMode);
+    const wanted = act.accessWire(target.provider, sourceMode);
     return ok.includes(wanted) ? wanted : ok[0];
   };
   st.mode = carry(st.target);
   const loadModels = async () => {
+    const target = st.target;
     st.models = null; draw();
-    try { st.models = await act.listModels(st.target, s.cwd, s.sessionId); } catch { st.models = []; }
-    if (st.target === source) {
+    let models = [];
+    try { models = await act.listModels(target.provider, s.cwd, s.sessionId, target.acpAgent); } catch { /* the default one, then */ }
+    if (st.target !== target) return;
+    st.models = models;
+    if (target === own) {
       const cur = modelOf(s);
       st.model = st.models.find((m) => m.id === cur || m.legacy === cur) || null;
       st.effort = effortOf(s);
     }
     draw();
   };
-  const sourceName = providerName(source);
+  const sourceName = own ? own.name : providerName(source);
+  const choose = (target) => { st.target = target; st.mode = carry(target); st.model = null; st.effort = ''; loadModels(); };
+  act.agentsOf(s).then((rows) => {
+    others = act.otherAgents(s, rows);
+    if (!others.length) others = act.otherAgents(s);
+    const held = st.target === own ? own : others.find((a) => a.key === st.target.key);
+    if (held) { st.target = held; draw(); } else choose(others[0]);
+  }, () => { /* the usual two stay */ });
   const html = () => {
-    const tName = providerName(st.target);
-    const title = st.target === source ? 'Start fresh from a summary' : `Continue with ${tName}`;
+    const tName = st.target.name;
+    const title = st.target === own ? 'Start fresh from a summary' : `Continue with ${tName}`;
     const access = accessFor(st.target);
-    const efforts = act.effortsFor(st.target);
-    return `<div class="sh"><span class="ptile">${mark(st.target)}</span><h3>${esc(title)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
-    <p class="sheet-body">${st.target === source
+    const efforts = act.effortsFor(st.target.provider);
+    return `<div class="sh"><span class="ptile">${mark(st.target.provider)}</span><h3>${esc(title)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
+    <p class="sheet-body">${st.target === own
       ? `A fresh ${esc(tName)} agent starts in this session’s folder with a summary of the work so far, so it does not re-read the whole conversation. This session stays as it is.`
       : `A new ${esc(tName)} session starts in this session’s folder with a brief of the work so far. This session stays as it is.`}</p>
-    <div class="seg wide" role="tablist"><button class="${st.target === other ? 'on' : ''}" data-target="${other}">Continue with ${esc(providerName(other))}</button><button class="${st.target === source ? 'on' : ''}" data-target="${source}">Start a fresh ${esc(sourceName)}</button></div>
+    ${own ? `<div class="seg wide" role="tablist"><button class="${st.target === own ? '' : 'on'}" data-target="other">Continue with ${esc((st.target === own ? others[0] : st.target).name)}</button><button class="${st.target === own ? 'on' : ''}" data-target="same">Start a fresh ${esc(sourceName)}</button></div>` : ''}
+    ${st.target !== own && others.length > 1 ? `<label class="select"><select data-agent aria-label="Agent">${others.map((a) => `<option value="${esc(a.key)}"${st.target.key === a.key ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}</select>${ic('chevron-down', 's16 muted')}</label>` : ''}
     <div class="glabel">This session</div>
     <div class="group"><div class="gi"><span class="tx muted">Agent</span><span class="v">${mark(source)}${esc(sourceName)} · ${esc(modelName(modelOf(s)) || 'default')}</span></div>
       <div class="gi"><span class="tx muted">Folder</span><span class="v mono small">${esc(s.cwd)}</span></div></div>
@@ -447,7 +458,7 @@ export async function openHandoff(s, { fresh, go }) {
       <label class="select"><select data-model aria-label="Model">${st.models === null ? '<option>Loading…</option>' : `<option value="">Provider default</option>${st.models.map((m, i) => `<option value="${i}"${st.model === m ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}`}</select>${ic('chevron-down', 's16 muted')}</label>
       <label class="select"><select data-effort aria-label="Effort"${efforts.length ? '' : ' disabled'}><option value="">Default</option>${efforts.map((e) => `<option${st.effort === e ? ' selected' : ''}>${e}</option>`).join('')}</select>${ic('chevron-down', 's16 muted')}</label>
     </div>
-    <label class="select">${ic('shield-check', 's16 muted')}<select data-mode aria-label="Access">${access.map((m) => `<option value="${m.id}"${st.mode === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select><span class="muted small">${st.target !== source && act.sandboxed(sourceMode) ? `this session: ${esc(act.accessLabel(sourceMode))}` : st.mode === act.accessWire(st.target, sourceMode) ? 'same as this session' : 'narrower than this session'}</span></label>
+    <label class="select">${ic('shield-check', 's16 muted')}<select data-mode aria-label="Access">${access.map((m) => `<option value="${m.id}"${st.mode === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select><span class="muted small">${st.target.provider !== source && act.sandboxed(sourceMode) ? `this session: ${esc(act.accessLabel(sourceMode))}` : st.mode === act.accessWire(st.target.provider, sourceMode) ? 'same as this session' : 'narrower than this session'}</span></label>
     <div class="glabel">Brief</div>
     <div class="seg wide col" role="radiogroup">
       <button class="${st.brief === 'agent' ? 'on' : ''}" data-brief="agent"${isLive(s) ? '' : ' disabled'}>Written by ${esc(sourceName)}</button>
@@ -463,7 +474,9 @@ export async function openHandoff(s, { fresh, go }) {
   const draw = () => { if (el && el.isConnected) { el.innerHTML = '<div class="grab"></div>' + html(); bindAll(); } };
   const bindAll = () => {
     for (const b of el.querySelectorAll('[data-close]')) b.onclick = () => closeSheet();
-    for (const b of el.querySelectorAll('[data-target]')) b.onclick = () => { st.target = b.dataset.target; st.mode = carry(st.target); st.model = null; st.effort = ''; loadModels(); };
+    for (const b of el.querySelectorAll('[data-target]')) b.onclick = () => choose(b.dataset.target === 'same' ? own : st.target === own ? others[0] : st.target);
+    const ag = el.querySelector('[data-agent]');
+    if (ag) ag.onchange = () => choose(others.find((a) => a.key === ag.value));
     for (const b of el.querySelectorAll('[data-brief]')) b.onclick = () => { st.brief = b.dataset.brief; draw(); };
     const sel = el.querySelector('[data-model]');
     sel.onchange = () => { st.model = sel.value === '' ? null : st.models[Number(sel.value)]; };
@@ -476,7 +489,7 @@ export async function openHandoff(s, { fresh, go }) {
       st.busy = true; draw();
       const from = location.hash;
       const r = await act.handoff(s.sessionId, {
-        provider: st.target, brief: st.brief, model: st.model && st.model.legacy, contextWindow: st.model && st.model.contextWindow,
+        provider: st.target.provider, acpAgent: st.target.acpAgent, brief: st.brief, model: st.model && st.model.legacy, contextWindow: st.model && st.model.contextWindow,
         effort: st.effort, mode: st.mode,
       });
       st.busy = false;

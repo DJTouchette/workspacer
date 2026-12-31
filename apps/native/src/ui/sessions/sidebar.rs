@@ -1498,6 +1498,7 @@ impl Workspace {
                 ),
             )
             .children(self.render_overload_banner(cx))
+            .children(self.render_chats_problem(cx))
             .children(self.render_cleanup_banner(cx))
             .when(self.view.shell.power_paused, |d| {
                 d.child(

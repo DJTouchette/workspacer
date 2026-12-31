@@ -827,6 +827,9 @@ async fn opening_a_remote_agent_is_transcript_only_and_gates_local_ops() {
         "remote model switches are hub-qualified"
     );
     app.picker = None;
+    app.open_handoff_picker();
+    assert!(app.picker.is_some(), "a handoff goes on over there");
+    app.picker = None;
     app.open_rename();
     assert!(app.rename.is_none());
     app.respawn();
@@ -1585,7 +1588,7 @@ async fn handoff_picker_lists_target_providers() {
     // Derived from ALL_PROVIDERS rather than a literal: a handoff can target
     // any harness this TUI can spawn, so adding a provider is supposed to widen
     // this list — a hardcoded count only ever means "someone added a backend".
-    // With no detection answer (this app has no bus) every harness is offered.
+    // Until the hub answers what it can start, every harness is offered.
     assert_eq!(p.items.len(), crate::providers::ALL_PROVIDERS.len());
     for want in crate::providers::ALL_PROVIDERS {
         assert!(
@@ -1658,8 +1661,14 @@ async fn handoff_picker_keeps_the_source_harness_when_it_is_not_detected() {
     // Detection knows only claude, but this session is demonstrably running on
     // opencode — dropping it would leave the picker unable to offer the
     // same-harness handoff that is its most common use.
-    app.apply_msg(AppMsg::InstalledProviders(vec![Provider::Claude]));
     app.open_handoff_picker();
+    app.apply_msg(AppMsg::Successors {
+        session_id: "s1".into(),
+        rows: serde_json::json!([
+            { "provider": "claude", "found": true },
+            { "provider": "opencode", "found": false },
+        ]),
+    });
     let ids: Vec<String> = app
         .picker
         .as_ref()
@@ -1701,6 +1710,49 @@ async fn stream_sessions_open_transcript_only_without_warming_a_pty() {
     assert_eq!(app.toast(), Some("headless session — no terminal"));
 }
 
+/// It has no terminal, only its chat, whatever it ran on.
+#[tokio::test]
+async fn a_stopped_session_opens_on_its_chat_and_a_resumed_one_on_its_terminal() {
+    let mut app = test_app();
+    app.show_all_sessions = true;
+    app.set_agents(vec![agent_cwd("s1", "/repo", "stopped")]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    app.toggle_chat_mode();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    assert_eq!(app.toast(), Some("stopped session — no terminal"));
+    assert!(app.terms.is_empty() && app.no_terminal.is_empty());
+
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.close_chat();
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Terminal);
+    assert!(app.terms.contains_key("s1"));
+}
+
+/// Its last screen may say why it ended, which its chat does not.
+#[tokio::test]
+async fn a_session_that_stops_keeps_its_last_screen_until_it_is_opened_again() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "stopped")]);
+    assert_eq!(app.chat_mode, ChatMode::Terminal);
+    // There is nothing left to type into: writing goes to its chat.
+    app.dispatch_action(crate::keys::Action::Attach);
+    assert!(!app.term_attached());
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    assert!(app.insert_mode);
+
+    app.close_chat();
+    app.open_agent();
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+    app.toggle_chat_mode();
+    assert_eq!(app.chat_mode, ChatMode::Terminal, "the last screen");
+}
+
 #[tokio::test]
 async fn ensure_terminal_never_streams_a_headless_session() {
     let mut app = test_app();
@@ -1728,7 +1780,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert_eq!(app.pending_echo.as_deref(), Some("hello there"));
 
@@ -1736,7 +1788,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message", "hello there"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(app.pending_echo.is_none());
 }
@@ -1756,7 +1808,7 @@ async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&[&delivered]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(app.pending_echo.is_none(), "the delivered turn retires it");
     assert_eq!(app.turns().len(), 1);
@@ -1844,7 +1896,7 @@ async fn a_transcript_refold_invalidates_the_memoized_render() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(
         app.transcript_cache.is_none(),
@@ -1944,7 +1996,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(!app.resyncing.contains_key("s1"));
     assert!(app.begin_resync("s1"), "a later gap can resync again");
@@ -2249,7 +2301,7 @@ async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newer"], 40),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(app.chat_has_older());
     app.chat_follow = false;
@@ -2286,7 +2338,7 @@ async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 2),
+        limit: CONVERSATION_PAGE * 2,
     });
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
     assert_eq!(app.chat_restore, Some(20));
@@ -2311,7 +2363,7 @@ async fn a_whole_read_or_an_old_daemon_offers_no_older_page() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["all of it"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(!app.chat_has_older());
     app.chat_follow = false;
@@ -2341,14 +2393,14 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     let held = app.commits();
 
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert_eq!(app.commits(), held, "the same position re-folds nothing");
 
@@ -2356,14 +2408,14 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one", "two"], 2, 7),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     let grown = app.commits();
     assert!(grown > held);
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["other", "log"], 2, 8),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     let rebuilt = app.commits();
     assert!(
@@ -2374,7 +2426,7 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["other", "log"]),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(
         app.commits() > rebuilt,
@@ -2393,7 +2445,7 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
         session_id: "s1".into(),
@@ -2406,7 +2458,7 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(
         app.commits() > held,
@@ -2841,7 +2893,7 @@ fn app_paging_up() -> App {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newer"], 40),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     app.resyncing.clear();
     app.chat_follow = false;
@@ -2865,7 +2917,7 @@ async fn a_scroll_up_read_anchors_on_the_transcript_as_it_is_when_it_lands() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 2),
+        limit: CONVERSATION_PAGE * 2,
     });
     assert_eq!(app.chat_restore, Some(24));
 }
@@ -2878,7 +2930,7 @@ async fn a_narrower_read_neither_ends_paging_nor_replaces_a_wider_window() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newer", "newest"], 40),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(
         app.older_loading.is_some(),
@@ -2889,7 +2941,7 @@ async fn a_narrower_read_neither_ends_paging_nor_replaces_a_wider_window() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer", "newest"], 1),
-        limit: Some(CONVERSATION_PAGE * 2),
+        limit: CONVERSATION_PAGE * 2,
     });
     assert!(app.older_loading.is_none());
     assert!(!app.chat_has_older());
@@ -2898,7 +2950,7 @@ async fn a_narrower_read_neither_ends_paging_nor_replaces_a_wider_window() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newest"], 42),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert_eq!(app.commits(), held, "the narrower snapshot is dropped");
     assert!(
@@ -2998,7 +3050,7 @@ async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s2".into(),
         snapshot: window(&["b"], 40),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     app.chat_follow = false;
     app.chat_scroll = 0;
@@ -3011,7 +3063,7 @@ async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 2),
+        limit: CONVERSATION_PAGE * 2,
     });
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
     // A later read of s1, at its limit, is adopted and frees its slot.
@@ -3020,7 +3072,7 @@ async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer", "newest"], 1),
-        limit: Some(app.conv_limit("s1")),
+        limit: app.conv_limit("s1"),
     });
     assert!(!app.resyncing.contains_key("s1"));
     assert!(
@@ -3032,7 +3084,7 @@ async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newest"], 3),
-        limit: Some(CONVERSATION_PAGE),
+        limit: CONVERSATION_PAGE,
     });
     assert!(!app.resyncing.contains_key("s1"));
 }
@@ -3045,7 +3097,7 @@ async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 2),
+        limit: CONVERSATION_PAGE * 2,
     });
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
     app.close_chat();
@@ -3059,7 +3111,7 @@ async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 4),
+        limit: CONVERSATION_PAGE * 4,
     });
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 4);
     app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
@@ -3071,6 +3123,39 @@ async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
     })));
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
     assert!(!app.read_limits.contains_key("s1"));
+}
+
+/// A saved chat picked up again arrives as its end only: the frame says how
+/// much was said, and a read says where the chat starts, so scrolling up still
+/// reaches the rest.
+#[tokio::test]
+async fn the_end_of_a_saved_chat_is_read_again_to_page_back_from() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+        limit: CONVERSATION_PAGE,
+    });
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 900,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "go on" })],
+        epoch: Some(9),
+    })));
+    assert!(app.resyncing.contains_key("s1"), "the chat is read again");
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: Box::new(serde_json::json!({
+            "seq": 900, "first_seq": 1, "window_first_seq": 900, "epoch": 9,
+            "items": [{ "kind": "user_message", "text": "go on" }],
+        })),
+        limit: CONVERSATION_PAGE,
+    });
+    assert!(app.chat_has_older());
 }
 
 /// A wide read asked before the chat was closed (or its log rebuilt) that
@@ -3095,7 +3180,7 @@ async fn a_wide_read_from_before_a_reset_is_dropped() {
         app.apply_msg(AppMsg::Transcript {
             session_id: "s1".into(),
             snapshot: window(&["older", "newer"], 1),
-            limit: Some(CONVERSATION_PAGE * 2),
+            limit: CONVERSATION_PAGE * 2,
         });
         assert_eq!(
             app.conv_limit("s1"),
@@ -3957,7 +4042,7 @@ async fn only_the_asked_wide_read_is_adopted_and_a_reset_frees_the_slot() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
-        limit: Some(CONVERSATION_PAGE * 4),
+        limit: CONVERSATION_PAGE * 4,
     });
     assert_eq!(app.folds.get("s1").map(|f| f.commits()), held);
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);

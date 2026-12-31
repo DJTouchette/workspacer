@@ -216,23 +216,35 @@ fn row_title(row: &crate::store::history::HistoryRow) -> Option<String> {
         .find(|t| !t.is_empty())
 }
 
-/// What a session said: its live log, else its transcript (cached). `None`
-/// when that is nothing, or nothing `prefilter`'s query matches.
+/// What a session said: its live log, else its saved chat, else its transcript
+/// (both cached). `None` when that is nothing, or nothing `prefilter`'s query
+/// matches.
 async fn entries_for(
     conv: &ConversationStore,
     db: &Db,
     c: &Candidate,
     prefilter: Option<&Arc<Prefilter>>,
 ) -> Option<Arc<Vec<Entry>>> {
-    if let Some((_, items)) = conv.snapshot(&c.id).filter(|(_, items)| !items.is_empty()) {
-        return Some(Arc::new(extract(&items)));
+    if conv.has_conversation(&c.id) {
+        let chat = whole_chat(conv, &c.id).await.ok()??;
+        return Some(Arc::new(extract(&chat.items)));
+    }
+    if let Some(name) = conv.saved_name(&c.id) {
+        let key = CacheKey::Chat(name);
+        if let Some(hit) = cached(&c.id, &key) {
+            return Some(hit);
+        }
+        let chat = whole_chat(conv, &c.id).await.ok()??;
+        let entries = Arc::new(extract(&chat.items));
+        remember(&c.id, key, entries.clone());
+        return Some(entries);
     }
     if !valid_session_id(&c.id) {
         return None;
     }
     let source = locate(c).await?;
     let meta = tokio::fs::metadata(&source.path).await.ok()?;
-    let key = (source.path.clone(), meta.len(), meta.modified().ok()?);
+    let key = CacheKey::File(source.path.clone(), meta.len(), meta.modified().ok()?);
     if let Some(hit) = cached(&c.id, &key) {
         return Some(hit);
     }
@@ -267,7 +279,7 @@ async fn entries_for(
         .map(|(_, items)| items)
         .unwrap_or_default();
     let entries = Arc::new(extract(&items));
-    if key.1 >= crate::memory::LARGE_READ {
+    if meta.len() >= crate::memory::LARGE_READ {
         crate::memory::release_soon();
     }
     remember(&c.id, key, entries.clone());
@@ -498,7 +510,14 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-type CacheKey = (PathBuf, u64, std::time::SystemTime);
+/// What the text was read from, as it was then.
+#[derive(PartialEq)]
+enum CacheKey {
+    /// A transcript's path, length and mtime.
+    File(PathBuf, u64, std::time::SystemTime),
+    /// A saved chat's [`ConversationStore::saved_name`].
+    Chat(u64),
+}
 
 #[derive(Default)]
 struct TextCache {
@@ -631,7 +650,7 @@ mod tests {
         assert!(cached("resumable", &{
             let path = scratch.0.join(".claude/projects/-work/resumable.jsonl");
             let meta = std::fs::metadata(&path).unwrap();
-            (
+            CacheKey::File(
                 std::fs::canonicalize(&path).unwrap(),
                 meta.len(),
                 meta.modified().unwrap(),

@@ -10,7 +10,7 @@ related_paths:
   - "services/claudemon/src/session/store/registry.rs"
   - "services/claudemon/src/session/state.rs"
 owner: Damien Touchette
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-31
 ---
 
 # Claudemon SQLite persistence and boot hydration
@@ -21,6 +21,7 @@ last_reviewed: 2026-12-26
 SQLite connection. The schema stores hook events, session history/spawn facts,
 keep-warm heartbeat records, and execution leases. PTY buffers, live processes,
 channels, and pending runtime operations are not restored by reopening this DB.
+Chats are not in it either: see `claudemon-chat-store`.
 
 `default_db_path` prefers XDG_DATA_HOME/claudemon/state.db, then the user’s
 .claudemon/state.db, with a relative fallback if no home can be resolved. A
@@ -144,7 +145,9 @@ connection.
 The only way a row leaves SQLite is `POST /sessions/:id/forget` (refused for a
 live session). It also deletes the transcript copy, launch preambles, decisions,
 reactions, the execution lease, the usage fold (`usage-cache/`), the ACP or
-Antigravity session record and the conversation still in memory. The Codex
+Antigravity session record, the saved chat (`deleted_sessions`, filled by a
+trigger, is the list of those still to be deleted) and the conversation still in
+memory. The Codex
 thread record (`~/.workspacer/codex-threads`) stays: `outside.rs` uses it to tell
 our rollouts from conversations started elsewhere.
 

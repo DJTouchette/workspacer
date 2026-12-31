@@ -404,6 +404,12 @@ impl Driver {
         }
     }
 
+    /// The `launch.providers` rows of the driver's hub, if it answers.
+    pub async fn providers(&self) -> Option<Value> {
+        let method = self.method(methods::LAUNCH_PROVIDERS);
+        self.bus.as_ref()?.call(&method, json!({})).await.ok()
+    }
+
     pub async fn message(&self, sid: &str, text: &str) -> Result<()> {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
@@ -477,19 +483,28 @@ impl Driver {
         }
     }
 
-    pub async fn approve(&self, sid: &str, decision: &str, reason: Option<String>) -> Result<()> {
+    pub async fn approve(
+        &self,
+        sid: &str,
+        decision: &str,
+        reason: Option<String>,
+        request: Option<String>,
+    ) -> Result<()> {
         match (&self.bus, &self.hub) {
             (Some(b), _) => {
                 let mut params = json!({ "sessionId": sid, "decision": decision });
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
+                if let Some(id) = request {
+                    params["requestId"] = json!(id);
+                }
                 b.call(&self.method(methods::SESSIONS_APPROVE), params)
                     .await
                     .map(|_| ())
             }
             (None, Some(_)) => Err(anyhow!("remote session but no hub bus connection")),
-            (None, None) => self.claudemon.approve(sid, decision, reason).await,
+            (None, None) => self.claudemon.approve(sid, decision, reason, request).await,
         }
     }
 
@@ -546,7 +561,7 @@ impl Driver {
         if let Some(model) = crate::profiles::profile_model(&profile) {
             add_model(&mut params, "claude", model);
         }
-        launched_id(call_proposing(bus, params, None).await?)
+        launched_id(call_proposing(bus, methods::LAUNCH_SPAWN, params, None).await?)
     }
 
     /// [`Self::spawn`], with the id the caller already shows the new agent
@@ -579,7 +594,7 @@ impl Driver {
                     add_model(&mut params, "claude", model);
                 }
                 self.ask_worktree(&mut params);
-                let res = call_proposing(b, params, proposed.as_deref())
+                let res = call_proposing(b, methods::LAUNCH_SPAWN, params, proposed.as_deref())
                     .await
                     .map_err(|err| self.explain(err))?;
                 let worktree = self.got_worktree(&res).await?;
@@ -786,8 +801,11 @@ impl Driver {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
-                    b.call(methods::LAUNCH_HANDOFF_BRIEF, json!({ "sessionId": sid }))
-                        .await?,
+                    b.call(
+                        &self.method(methods::LAUNCH_HANDOFF_BRIEF),
+                        json!({ "sessionId": sid }),
+                    )
+                    .await?,
                 )?;
                 Ok(crate::claudemon::HandoffBrief {
                     markdown: v
@@ -834,6 +852,9 @@ impl Driver {
     ///
     /// `access` names what the agent may do (another provider than Codex is
     /// only ever given `ask`); without it the launch's own defaults decide.
+    ///
+    /// `provider` is `acp:<id>` for a custom agent of the hub's settings. The
+    /// agent starts on the driver's own hub, a peer included.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_managed_as(
         &self,
@@ -850,6 +871,10 @@ impl Driver {
         match &self.bus {
             Some(b) => {
                 let mut params = json!({ "provider": provider, "cwd": cwd });
+                if let Some(agent) = provider.strip_prefix("acp:") {
+                    params["provider"] = json!("acp");
+                    params["acpAgent"] = json!(agent);
+                }
                 if let Some(text) = message {
                     params["message"] = json!(text);
                 }
@@ -860,11 +885,14 @@ impl Driver {
                     params["effort"] = json!(e);
                 }
                 if let Some(level) = access {
-                    params["permissionMode"] = json!(level.as_str());
+                    params["permissionMode"] = json!(match (provider, level) {
+                        ("claude", CodexAccess::Ask) => "default",
+                        _ => level.as_str(),
+                    });
                     params["skipPermissions"] = json!(level == CodexAccess::Full);
                 }
                 self.ask_worktree(&mut params);
-                let res = call_proposing(b, params, proposed)
+                let res = call_proposing(b, &self.method(methods::LAUNCH_SPAWN), params, proposed)
                     .await
                     .and_then(check_ok)
                     .map_err(|err| self.explain(err))?;
@@ -1069,17 +1097,18 @@ pub const LAUNCH_DEADLINE: Duration = Duration::from_secs(360);
 /// stands. A hub that predates the key ignores it and answers with its own id.
 async fn call_proposing(
     bus: &BusClient,
+    method: &str,
     mut params: Value,
     proposed: Option<&str>,
 ) -> Result<Value> {
     let Some(id) = proposed else {
-        return bus.call(methods::LAUNCH_SPAWN, params).await;
+        return bus.call(method, params).await;
     };
     let plain = params.clone();
     params["sessionId"] = json!(id);
     let refused = |text: &str| text.contains("sessionId") || text.contains("already in use");
-    match bus.call(methods::LAUNCH_SPAWN, params).await {
-        Err(err) if refused(&err.to_string()) => bus.call(methods::LAUNCH_SPAWN, plain).await,
+    match bus.call(method, params).await {
+        Err(err) if refused(&err.to_string()) => bus.call(method, plain).await,
         Ok(reply)
             if reply.get("ok").and_then(Value::as_bool) == Some(false)
                 && reply
@@ -1087,7 +1116,7 @@ async fn call_proposing(
                     .and_then(Value::as_str)
                     .is_some_and(refused) =>
         {
-            bus.call(methods::LAUNCH_SPAWN, plain).await
+            bus.call(method, plain).await
         }
         other => other,
     }
@@ -1353,7 +1382,7 @@ mod tests {
         let driver = bus_driver(addr);
 
         driver
-            .approve("s1", "yes", Some("reviewed".into()))
+            .approve("s1", "yes", Some("reviewed".into()), Some("card-1".into()))
             .await
             .expect("approve ok");
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -1364,6 +1393,7 @@ mod tests {
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["decision"], json!("yes"));
         assert_eq!(params["reason"], json!("reviewed"));
+        assert_eq!(params["requestId"], json!("card-1"));
 
         driver.answer_option("s1", 2).await.expect("answer ok");
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -2010,6 +2040,43 @@ mod tests {
         assert_eq!(params["sessionId"], json!("s1"));
     }
 
+    /// Brief and successor are asked of the machine the session is on.
+    #[tokio::test]
+    async fn a_peers_session_is_handed_off_on_the_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = recording_hub(
+            listener,
+            json!({ "ok": true, "path": "/h/x.md", "sessionId": "n", "messageQueued": true }),
+        );
+        let drv = remote_driver(addr);
+        drv.handoff("s1").await.unwrap();
+        for provider in ["claude", "acp:gem"] {
+            drv.spawn_managed_as(
+                provider,
+                "/w",
+                None,
+                None,
+                false,
+                Some(CodexAccess::Ask),
+                None,
+                Some("go"),
+            )
+            .await
+            .unwrap();
+        }
+        let (brief, _) = rx.recv().await.unwrap();
+        assert_eq!(brief, "hub:work/launch.handoffBrief");
+        let (method, claude) = rx.recv().await.unwrap();
+        assert_eq!(method, "hub:work/launch.spawn");
+        assert_eq!(claude["provider"], "claude");
+        assert_eq!(claude["permissionMode"], "default");
+        assert_eq!(claude["message"], "go");
+        let (_, custom) = rx.recv().await.unwrap();
+        assert_eq!(custom["provider"], "acp");
+        assert_eq!(custom["acpAgent"], "gem");
+    }
+
     #[tokio::test]
     async fn driver_spawn_managed_uses_agents_spawn_with_provider() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2114,7 +2181,9 @@ mod tests {
         let drv = remote_driver(addr);
 
         drv.message("r1", "hello").await.expect("message ok");
-        drv.approve("r1", "yes", None).await.expect("approve ok");
+        drv.approve("r1", "yes", None, None)
+            .await
+            .expect("approve ok");
         drv.signal("r1", "SIGINT").await.expect("signal ok");
 
         let (method, params) = next_call(&mut rx).await;

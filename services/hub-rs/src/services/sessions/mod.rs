@@ -167,6 +167,9 @@ pub(crate) async fn install(
         // The sidebar cleanup prompt's threshold (`sessions.cleanupThreshold`).
         if let Some(open) = services.session_open() {
             open.set_config(config.clone());
+            if let Some(engine) = host.engine.clone() {
+                open.set_chats(Arc::new(move || engine.chats_problem().ok().flatten()));
+            }
         }
         // Idle shutdown (`sessions.idleShutdownMinutes`): the embedded engine
         // reads it live on each idle sweep. See `idle_shutdown_after`.
@@ -199,7 +202,7 @@ pub(crate) async fn install(
             }
         }
         if let Some(home) = host.home_dir.clone() {
-            discovery::install(registrar, home);
+            discovery::install(registrar, home, host.engine.clone());
         }
         if let Some(outside) = services.outside.clone() {
             outside::install(registrar, outside);

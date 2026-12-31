@@ -84,7 +84,7 @@ pub struct Settings {
 
 static SETTINGS: RwLock<Option<Arc<Settings>>> = RwLock::new(None);
 static DETACH: AtomicBool = AtomicBool::new(false);
-/// Sessions currently driven through a shim in this engine.
+/// Sessions currently driven through a shim in this engine, or [`Dormant`].
 static LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The active settings, or `None` when shims are off.
@@ -103,7 +103,13 @@ pub fn set_detach_on_shutdown(detach: bool) {
     DETACH.store(detach, Ordering::Release);
 }
 
-/// Whether this session's agent is running under a shim in this engine.
+/// How long a shim waits for an engine before it stops its agent and goes.
+pub(crate) fn orphan_limit() -> Duration {
+    settings().map_or(DEFAULT_ORPHAN, |settings| settings.orphan)
+}
+
+/// Whether an orderly shutdown that detaches leaves this session to the next
+/// engine: its agent runs under a shim, or it is a [`Dormant`] one.
 pub fn is_shimmed(session_id: &str) -> bool {
     LIVE.lock().unwrap().iter().any(|id| id == session_id)
 }
@@ -312,6 +318,11 @@ pub struct AgentIo {
 pub enum AgentProcess {
     Group(ProviderGroup),
     Shim(shim::ShimProcess),
+    /// One that died with its shim. Only its journal is left, for its driver
+    /// to replay; it says no more, and what is written to it goes nowhere.
+    Gone {
+        dir: PathBuf,
+    },
 }
 
 impl AgentProcess {
@@ -344,11 +355,48 @@ impl AgentProcess {
         match self {
             AgentProcess::Group(group) => group.id(),
             AgentProcess::Shim(shim) => shim.id(),
+            AgentProcess::Gone { .. } => 0,
         }
     }
 
     pub fn is_shim(&self) -> bool {
         !matches!(self, AgentProcess::Group(_))
+    }
+
+    /// Whether only its journal is left ([`Self::Gone`]).
+    pub fn is_gone(&self) -> bool {
+        matches!(self, AgentProcess::Gone { .. })
+    }
+
+    /// A name for this process that no other has, the same for every engine
+    /// that connects to it: what a driver counts its records under
+    /// (`session::conversation::source`). Take it once, as an agent that only
+    /// this engine can know gets a new one each time.
+    pub fn life(&self) -> String {
+        match self {
+            AgentProcess::Group(_) => uuid::Uuid::new_v4().to_string(),
+            AgentProcess::Shim(shim) => shim.life(),
+            AgentProcess::Gone { dir } => shim::life_of(dir),
+        }
+    }
+
+    /// This engine's time with the agent, by name: what it leaves for the next
+    /// engine carries it.
+    pub fn stint(&self) -> String {
+        match self {
+            AgentProcess::Shim(shim) => shim.stint(),
+            _ => self.life(),
+        }
+    }
+
+    /// The [`Self::stint`] just before this one. Something left in any other
+    /// is out of date: another engine drove the agent since (an older version,
+    /// which does not know of it). `None` when that cannot be told.
+    pub fn stint_before(&self) -> Option<String> {
+        match self {
+            AgentProcess::Shim(shim) => shim.stint_before(),
+            _ => None,
+        }
     }
 
     /// Whether the shim this agent was reattached through reported a write
@@ -358,8 +406,8 @@ impl AgentProcess {
     /// agent not under a shim, and from a shim that predates the report.
     pub fn stdin_unjournaled(&self) -> bool {
         match self {
-            AgentProcess::Group(_) => false,
             AgentProcess::Shim(shim) => shim.stdin_unjournaled(),
+            _ => false,
         }
     }
 
@@ -371,8 +419,8 @@ impl AgentProcess {
     /// answered. False for an agent not under a shim.
     pub fn stdout_incomplete(&self) -> bool {
         match self {
-            AgentProcess::Group(_) => false,
             AgentProcess::Shim(shim) => shim.stdout_incomplete(),
+            _ => false,
         }
     }
 
@@ -382,8 +430,8 @@ impl AgentProcess {
     /// False for an agent not under a shim.
     pub fn stdout_unjournaled(&self) -> bool {
         match self {
-            AgentProcess::Group(_) => false,
             AgentProcess::Shim(shim) => shim.stdout_unjournaled(),
+            _ => false,
         }
     }
 
@@ -396,6 +444,7 @@ impl AgentProcess {
             // Dropping the group SIGKILLs it before its pipes close.
             AgentProcess::Group(group) => drop(group),
             AgentProcess::Shim(mut shim) => shim.kill_now(),
+            AgentProcess::Gone { .. } => {}
         }
     }
 
@@ -407,7 +456,7 @@ impl AgentProcess {
     pub fn adopt_prewarm(&self, record: &EngineRecord) -> std::io::Result<()> {
         match self {
             AgentProcess::Shim(shim) => shim.adopt_prewarm(record),
-            AgentProcess::Group(_) => Ok(()),
+            _ => Ok(()),
         }
     }
 
@@ -417,7 +466,7 @@ impl AgentProcess {
     pub fn shim_kills_prewarm(&self) -> bool {
         match self {
             AgentProcess::Shim(shim) => shim.kills_prewarm(),
-            AgentProcess::Group(_) => false,
+            _ => false,
         }
     }
 
@@ -425,7 +474,7 @@ impl AgentProcess {
     pub fn into_shim(self) -> Option<shim::ShimProcess> {
         match self {
             AgentProcess::Shim(shim) => Some(shim),
-            AgentProcess::Group(_) => None,
+            _ => None,
         }
     }
 
@@ -449,6 +498,11 @@ impl AgentProcess {
                 })
             }
             AgentProcess::Shim(shim) => shim.take_io().ok_or_else(|| missing("pipes")),
+            AgentProcess::Gone { .. } => Ok(AgentIo {
+                stdin: Box::new(tokio::io::sink()),
+                stdout: Box::new(tokio::io::empty()),
+                stderr: None,
+            }),
         }
     }
 
@@ -457,6 +511,7 @@ impl AgentProcess {
         match self {
             AgentProcess::Group(group) => group.exited().await,
             AgentProcess::Shim(shim) => shim.exited().await,
+            AgentProcess::Gone { .. } => {}
         }
     }
 
@@ -466,6 +521,7 @@ impl AgentProcess {
         match self {
             AgentProcess::Group(group) => group.exit_code(),
             AgentProcess::Shim(shim) => shim.exit_status().and_then(|exit| exit.code),
+            AgentProcess::Gone { .. } => None,
         }
     }
 
@@ -479,6 +535,7 @@ impl AgentProcess {
                 Some(exit) if exit.lost => return None,
                 exit => (exit.and_then(|e| e.code), exit.and_then(|e| e.signal)),
             },
+            AgentProcess::Gone { .. } => return None,
         };
         Some(match (code, signal) {
             (_, Some(signal)) => format!("it was stopped by signal {signal}"),
@@ -488,11 +545,16 @@ impl AgentProcess {
     }
 
     /// Stop the agent and everything it started; see
-    /// [`ProviderGroup::shutdown`]. A shim does the same steps itself.
+    /// [`ProviderGroup::shutdown`]. A shim does the same steps itself. The
+    /// journal goes with it, so what the chat takes from it must be saved.
     pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
         match self {
             AgentProcess::Group(group) => group.shutdown(grace).await,
             AgentProcess::Shim(shim) => shim.shutdown(grace).await,
+            AgentProcess::Gone { dir } => {
+                let _ = std::fs::remove_dir_all(dir);
+                Teardown::Graceful
+            }
         }
     }
 }
@@ -590,6 +652,7 @@ const DORMANT_PREFIX: &str = "dormant.";
 /// same rule as a shim's agent: an orderly shutdown removes it unless the
 /// engine is detaching, a crash leaves it for the next engine.
 pub struct Dormant {
+    session_id: String,
     dir: PathBuf,
     released: bool,
 }
@@ -617,10 +680,7 @@ impl Dormant {
             )
         });
         match created {
-            Ok(()) => Some(Dormant {
-                dir,
-                released: false,
-            }),
+            Ok(()) => Some(Dormant::at(dir, record)),
             Err(error) => {
                 tracing::warn!(session = %record.session_id, %error, "could not record a dormant session");
                 let _ = std::fs::remove_dir_all(&dir);
@@ -631,8 +691,15 @@ impl Dormant {
 
     /// Take over a dormant session a previous engine left.
     pub fn adopt(found: &FoundDormant) -> Dormant {
+        Dormant::at(found.dir.clone(), &found.record)
+    }
+
+    /// Its session goes on in the next engine as one with a shim does.
+    fn at(dir: PathBuf, record: &EngineRecord) -> Dormant {
+        note_live(&record.session_id, true);
         Dormant {
-            dir: found.dir.clone(),
+            session_id: record.session_id.clone(),
+            dir,
             released: false,
         }
     }
@@ -657,6 +724,7 @@ impl Dormant {
 
 impl Drop for Dormant {
     fn drop(&mut self) {
+        note_live(&self.session_id, false);
         if !self.released && !detaching() {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -774,12 +842,32 @@ pub struct Found {
     /// The engine that ran it had told it to stop
     /// ([`workspacer_shim::STOPPING_FILE`]): on its way out, not left running.
     pub stopping: bool,
+    /// The shim is gone and its agent with it; the journal is still there.
+    pub dead: bool,
+}
+
+impl Found {
+    /// See [`AgentProcess::life`].
+    pub fn life(&self) -> String {
+        shim::life_of(&self.dir)
+    }
+
+    /// Remove the state of a dead shim.
+    pub fn discard(&self) {
+        tracing::info!(dir = %self.dir.display(), "removing a dead agent shim's state");
+        let _ = std::fs::remove_file(&self.info.socket);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// Shims a previous engine left running under `settings.state_root`. State
 /// whose shim is gone is removed on the way.
 pub fn discover(settings: &Settings) -> Vec<Found> {
-    shim::discover(settings)
+    let (dead, found): (Vec<_>, Vec<_>) = shim::discover(settings, false)
+        .into_iter()
+        .partition(|s| s.dead);
+    dead.iter().for_each(Found::discard);
+    found
 }
 
 /// [`discover`], killing the unadopted pre-warms among the shims found
@@ -787,11 +875,15 @@ pub fn discover(settings: &Settings) -> Vec<Found> {
 /// task of its own (it took no turn, and nothing would ever drive it). The
 /// shim kills such an agent itself once its engine goes; this covers a shim
 /// that missed that (one that predates the mark, or a mark it could not
-/// see). Must run inside a runtime. Returns the other shims.
+/// see). Must run inside a runtime. Returns the other shims, and of the dead
+/// ones those whose journal may hold words of the agent that nobody read.
 pub fn discover_killing_prewarms(settings: &Settings) -> Vec<Found> {
-    let (prewarms, found): (Vec<_>, Vec<_>) = discover(settings)
+    let (over, found): (Vec<_>, Vec<_>) = shim::discover(settings, true)
         .into_iter()
-        .partition(|shim| shim.record.is_prewarm());
+        .partition(|shim| shim.dead && (shim.stopping || shim.record.is_prewarm()));
+    over.iter().for_each(Found::discard);
+    let (prewarms, found): (Vec<_>, Vec<_>) =
+        found.into_iter().partition(|shim| shim.record.is_prewarm());
     for prewarm in prewarms {
         tracing::info!(session = %prewarm.record.session_id, "killing a pre-warm a previous engine left");
         tokio::spawn(async move {
@@ -850,7 +942,15 @@ pub async fn last_agent_gone(session_id: &str) {
 /// Reconnect to `found` and read its whole journal. Returns the agent and the
 /// replay (stdout trimmed to whole lines: a partial last line is delivered
 /// through the agent's stdout instead, ahead of live output).
+/// Of a dead one this is what its journal holds.
 pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)> {
+    if found.dead {
+        let journal = found.dir.join(workspacer_shim::JOURNAL_FILE);
+        let mut records = Vec::new();
+        shim::read_journal(&journal, &mut records)?;
+        let dir = found.dir.clone();
+        return Ok((AgentProcess::Gone { dir }, records));
+    }
     let (shim, replay) = shim::attach(found).await?;
     Ok((AgentProcess::Shim(shim), replay))
 }
@@ -862,6 +962,17 @@ pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)
 pub trait Condense: Default + Send + 'static {
     fn push(&mut self, record: Record);
     fn finish(self) -> Vec<Record>;
+}
+
+/// All of it.
+impl Condense for Vec<Record> {
+    fn push(&mut self, record: Record) {
+        Vec::push(self, record);
+    }
+
+    fn finish(self) -> Vec<Record> {
+        self
+    }
 }
 
 /// [`attach`], reading the journal straight from its file and through `C`.
@@ -922,6 +1033,11 @@ pub mod shim {
     /// seconds the stream driver gives a CLI to flush its transcript.
     const DROP_GRACE: Duration = Duration::from_secs(3);
 
+    pub(super) fn life_of(dir: &Path) -> String {
+        let name = dir.file_name().unwrap_or(dir.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
     pub struct ShimProcess {
         session_id: String,
         /// The shim's state directory (its engine record lives there).
@@ -936,6 +1052,9 @@ pub mod shim {
         stdout_incomplete: bool,
         /// See [`super::AgentProcess::stdout_unjournaled`].
         stdout_unjournaled: bool,
+        /// How many engines have connected to the shim, this one included;
+        /// 0 from a shim that does not say.
+        engines: u64,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -953,6 +1072,22 @@ pub mod shim {
 
         pub fn take_io(&mut self) -> Option<AgentIo> {
             self.io.take()
+        }
+
+        /// The name of the shim's directory: a new one for every launch.
+        pub fn life(&self) -> String {
+            life_of(&self.dir)
+        }
+
+        /// See [`super::AgentProcess::stint`].
+        pub fn stint(&self) -> String {
+            format!("{}#{}", self.life(), self.engines)
+        }
+
+        /// See [`super::AgentProcess::stint_before`].
+        pub fn stint_before(&self) -> Option<String> {
+            let before = self.engines.checked_sub(1).filter(|nth| *nth > 0)?;
+            Some(format!("{}#{before}", self.life()))
         }
 
         /// A terminal agent's window size as of connecting.
@@ -1060,7 +1195,10 @@ pub mod shim {
         }
 
         pub async fn exited(&mut self) {
-            let _ = self.exit.wait_for(Option::is_some).await;
+            if self.exit.wait_for(Option::is_some).await.is_err() {
+                // The runtime goes away; the agent may not.
+                std::future::pending::<()>().await;
+            }
         }
 
         pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
@@ -1290,10 +1428,13 @@ pub mod shim {
             info,
             record: record.clone(),
             stopping: false,
+            dead: false,
         })
     }
 
-    pub(super) fn discover(settings: &Settings) -> Vec<Found> {
+    /// Every shim there is state of, dead ones first. `settle`: also decide
+    /// what became of those that never said they were ready.
+    pub(super) fn discover(settings: &Settings, settle: bool) -> Vec<Found> {
         let Ok(entries) = std::fs::read_dir(&settings.state_root) else {
             return Vec::new();
         };
@@ -1305,27 +1446,25 @@ pub mod shim {
             {
                 continue;
             }
-            let info = std::fs::read(dir.join(SHIM_FILE))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<ShimInfo>(&bytes).ok());
             let record = std::fs::read(dir.join(ENGINE_FILE))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<EngineRecord>(&bytes).ok());
+            let unready = settle && record.is_some();
+            let info = read_info(&dir).or_else(|| unready.then(|| settle_start(&dir)).flatten());
             match (info, record) {
-                (Some(info), Some(record)) if process_alive(info.shim_pid) => {
+                (Some(info), Some(record)) => {
                     let stopping = dir.join(workspacer_shim::STOPPING_FILE).exists();
                     found.push(Found {
+                        dead: !(process_alive(info.shim_pid) && listens(&info)),
                         dir,
                         info,
                         record,
                         stopping,
                     })
                 }
-                (Some(info), _) => {
-                    // The shim is gone (or its records are unreadable and it
-                    // cannot be driven): its agent died with it.
+                // Its records are unreadable and it cannot be driven.
+                (Some(info), None) => {
                     if !process_alive(info.shim_pid) {
-                        tracing::info!(dir = %dir.display(), "removing a dead agent shim's state");
                         let _ = std::fs::remove_file(&info.socket);
                         let _ = std::fs::remove_dir_all(&dir);
                     }
@@ -1345,8 +1484,57 @@ pub mod shim {
                 }
             }
         }
-        found.sort_by_key(|f| f.info.started_at_ms);
+        found.sort_by_key(|f| (!f.dead, f.info.started_at_ms));
         found
+    }
+
+    fn read_info(dir: &Path) -> Option<ShimInfo> {
+        let bytes = std::fs::read(dir.join(SHIM_FILE)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// How long a shim may take from its journal to being ready.
+    const START_LIMIT: Duration = Duration::from_secs(3);
+
+    /// The engine died while it was starting the shim of `dir`. A shim makes
+    /// its journal before it starts the agent, and never without: where there
+    /// is none yet, one put there keeps the agent from starting behind this
+    /// engine's back, and there is nothing to find. Where there is one the
+    /// agent may run: this waits until the shim says so, and takes one that
+    /// does not for dead.
+    fn settle_start(dir: &Path) -> Option<ShimInfo> {
+        let journal = dir.join(JOURNAL_FILE);
+        let mut options = std::fs::OpenOptions::new();
+        match options.create_new(true).write(true).open(&journal) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            _ => return None,
+        }
+        let made = std::fs::metadata(&journal).and_then(|m| m.modified());
+        while made
+            .as_ref()
+            .is_ok_and(|made| made.elapsed().is_ok_and(|age| age < START_LIMIT))
+        {
+            if let Some(info) = read_info(dir) {
+                return Some(info);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        read_info(dir).or(Some(ShimInfo {
+            proto: PROTOCOL,
+            shim_pid: 0,
+            child_pid: 0,
+            socket: dir.join("none"),
+            started_at_ms: 0,
+            token: None,
+            prewarm: false,
+        }))
+    }
+
+    /// Whether anything listens where the shim did: its pid may be another
+    /// process by now.
+    fn listens(info: &ShimInfo) -> bool {
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+        !open(info).is_err_and(|err| matches!(err.kind(), ConnectionRefused | NotFound))
     }
 
     #[cfg(windows)]
@@ -1460,6 +1648,7 @@ pub mod shim {
         size: Option<(u16, u16)>,
         stdin_unjournaled: bool,
         stdout_unjournaled: bool,
+        engines: u64,
         replay: Vec<Record>,
         stream: SyncStream,
         /// Bytes read past the end of the replay: the first live frames.
@@ -1527,23 +1716,26 @@ pub mod shim {
             }
             Ok(Some(serde_json::from_str(line.trim())?))
         };
-        let (child_pid, size, mut stdin_unjournaled, mut stdout_unjournaled) = match next()? {
-            Some(FromShim::Welcome {
-                proto,
-                child_pid,
-                size,
-                stdin_unjournaled,
-                stdout_unjournaled,
-                ..
-            }) if proto == PROTOCOL => (
-                child_pid,
-                size.map(|[cols, rows]| (cols, rows)),
-                stdin_unjournaled,
-                stdout_unjournaled,
-            ),
-            Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
-            other => bail!("unexpected first message from the agent shim: {other:?}"),
-        };
+        let (child_pid, size, mut stdin_unjournaled, mut stdout_unjournaled, engines) =
+            match next()? {
+                Some(FromShim::Welcome {
+                    proto,
+                    child_pid,
+                    size,
+                    stdin_unjournaled,
+                    stdout_unjournaled,
+                    engines,
+                    ..
+                }) if proto == PROTOCOL => (
+                    child_pid,
+                    size.map(|[cols, rows]| (cols, rows)),
+                    stdin_unjournaled,
+                    stdout_unjournaled,
+                    engines,
+                ),
+                Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
+                other => bail!("unexpected first message from the agent shim: {other:?}"),
+            };
         let mut expected = from;
         let in_step = |at: u64, expected: u64| {
             anyhow::ensure!(
@@ -1583,6 +1775,7 @@ pub mod shim {
             size,
             stdin_unjournaled,
             stdout_unjournaled,
+            engines,
             replay: Vec::new(),
             stream,
             leftover,
@@ -1621,6 +1814,7 @@ pub mod shim {
             size,
             stdin_unjournaled,
             stdout_unjournaled,
+            engines,
             mut replay,
             stream,
             leftover,
@@ -1665,6 +1859,7 @@ pub mod shim {
                 stdin_unjournaled,
                 stdout_incomplete,
                 stdout_unjournaled,
+                engines,
                 commands,
                 exit,
                 io: Some(AgentIo {
@@ -1730,6 +1925,31 @@ pub mod shim {
         }
     }
 
+    /// The engine's end of the agent's output. A runtime that goes away drops
+    /// its tasks in any order: were this one's end the end of the output, a
+    /// driver that is still there would take the agent for gone, and stop it.
+    /// So the output ends only by [`Self::end`].
+    struct Output(Option<DuplexStream>);
+
+    impl Output {
+        /// A driver that stopped reading has dropped its end.
+        async fn write(&mut self, data: &[u8]) {
+            if let Some(stream) = self.0.as_mut() {
+                let _ = stream.write_all(data).await;
+            }
+        }
+
+        fn end(mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            std::mem::forget(self.0.take());
+        }
+    }
+
     async fn write_loop(
         socket: OwnedWriteHalf,
         mut commands: mpsc::UnboundedReceiver<ToShim>,
@@ -1777,12 +1997,13 @@ pub mod shim {
     async fn read_loop(
         mut lines: Lines,
         carry: Vec<u8>,
-        mut stdout: DuplexStream,
-        mut stderr: DuplexStream,
+        stdout: DuplexStream,
+        stderr: DuplexStream,
         exit: watch::Sender<Option<ShimExit>>,
     ) {
-        if !carry.is_empty() && stdout.write_all(&carry).await.is_err() {
-            return;
+        let (mut stdout, mut stderr) = (Output(Some(stdout)), Output(Some(stderr)));
+        if !carry.is_empty() {
+            stdout.write(&carry).await;
         }
         let outcome = loop {
             match next(&mut lines).await {
@@ -1793,8 +2014,7 @@ pub mod shim {
                         Stream::Stderr => &mut stderr,
                         Stream::Stdin => continue,
                     };
-                    // A driver that stopped reading has dropped its end.
-                    let _ = target.write_all(&data).await;
+                    target.write(&data).await;
                 }
                 Ok(Some(FromShim::Exited { code, signal })) => {
                     break ShimExit {
@@ -1814,8 +2034,8 @@ pub mod shim {
             }
         };
         // EOF on the agent's output before the exit is visible, like a pipe.
-        drop(stdout);
-        drop(stderr);
+        stdout.end();
+        stderr.end();
         let _ = exit.send(Some(outcome));
     }
 
@@ -1912,6 +2132,7 @@ pub mod shim {
                     prewarm: true,
                 },
                 stopping: false,
+                dead: false,
                 record: EngineRecord {
                     session_id: format!("fake-{}", uuid::Uuid::new_v4()),
                     provider: "acp".into(),
@@ -1931,6 +2152,7 @@ pub mod shim {
                 size: None,
                 stdin_unjournaled: false,
                 stdout_unjournaled,
+                engines: 2,
             }
         }
 
@@ -2047,6 +2269,51 @@ pub mod shim {
             }
             std::fs::remove_file(&path).unwrap();
             assert!(read_journal(&path, &mut Everything::default()).is_err());
+        }
+
+        /// What two launches left that no shim says anything of: one whose
+        /// shim never made its journal, and one whose did and then died.
+        #[tokio::test]
+        async fn a_shim_that_died_young_is_found_dead_or_cannot_start_any_more() {
+            let root = tempfile::tempdir().unwrap();
+            let settings = Settings {
+                bin: "no-shim".into(),
+                state_root: root.path().join("state"),
+                socket_root: root.path().join("sockets"),
+                orphan: Duration::from_secs(60),
+            };
+            let dir = |session: &str| {
+                let dir = settings.state_root.join(format!("{session}.0"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let record = EngineRecord {
+                    session_id: session.into(),
+                    provider: "copilot".into(),
+                    transport: "turn".into(),
+                    config: serde_json::Value::Null,
+                };
+                let record = serde_json::to_vec(&record).unwrap();
+                std::fs::write(dir.join(ENGINE_FILE), record).unwrap();
+                dir
+            };
+            let (never, died) = (dir("never"), dir("died"));
+            std::fs::write(died.join(JOURNAL_FILE), journal_of(&sample())).unwrap();
+
+            let found = discover_killing_prewarms(&settings);
+            let sessions: Vec<&str> = found
+                .iter()
+                .map(|shim| shim.record.session_id.as_str())
+                .collect();
+            assert_eq!(sessions, ["died"]);
+            // A shim makes its journal itself, before it starts the agent.
+            assert!(never.join(JOURNAL_FILE).exists());
+
+            let (mut agent, records) = crate::agent_shim::attach(&found[0]).await.unwrap();
+            assert_eq!(records, sample());
+            assert!(agent.is_gone());
+            agent.exited().await;
+            assert!(died.exists(), "until it is taken in");
+            let _ = agent.shutdown(Duration::ZERO).await;
+            assert!(!died.exists());
         }
 
         /// A [`fake_shim`] that has `file` as its journal file, answers its

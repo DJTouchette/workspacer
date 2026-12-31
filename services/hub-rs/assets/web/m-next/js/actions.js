@@ -7,7 +7,7 @@ import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
   permissionOf, isPaused, canResume, isLive, hubDown, setArchived, restoreOnSend, noteReaction, cardId,
 } from './store.js';
-import { errText, plainError, shortModel } from './util.js';
+import { errText, plainError, providerName, shortModel } from './util.js';
 
 /** Refuse (and say why) a control the session's hub cannot take: its link
  *  is down, or it is a linked machine's assistant, which is read-only here. */
@@ -255,8 +255,10 @@ export async function resumeWith(id, text, said = {}) {
   if (why) { notice(why, 'warning'); return false; }
   const provider = providerOf(s);
   const mode = accessWire(provider, permissionOf(s));
-  const params = { provider, cwd: s.cwd, transport: 'stream', resumeSessionId: id, permissionMode: mode, skipPermissions: fullAccess(mode) };
-  const model = modelOf(s);
+  const params = { provider, cwd: s.cwd, transport: 'stream', resumeSessionId: id };
+  // The history does not say its access, and the hub keeps what it had.
+  if (!s.past) Object.assign(params, { permissionMode: mode, skipPermissions: fullAccess(mode) });
+  const model = !s.past && modelOf(s);
   if (model) params.model = model;
   const effort = effortOf(s);
   if (effort) params.effort = effort;
@@ -405,8 +407,9 @@ export function claudeModelWire(model, contextWindow) {
   return { id: identity, legacy: window === 1000000 && !native1m ? identity + '[1m]' : identity, contextWindow: window };
 }
 
-/** A provider's model catalog as [{id, legacy, contextWindow, label}]. */
-export async function listModels(provider, cwd, sessionId) {
+/** A provider's model catalog as [{id, legacy, contextWindow, label}].
+ *  `acpAgent`: which custom agent, where the provider is `acp`. */
+export async function listModels(provider, cwd, sessionId, acpAgent) {
   const method = (m) => (sessionId ? qualify(sessionId, m) : m);
   if (provider === 'claude') {
     // The list is the account's: a session's own, else the default one.
@@ -431,7 +434,7 @@ export async function listModels(provider, cwd, sessionId) {
     }
     return out;
   }
-  const list = await call(method('launch.models'), { provider, cwd });
+  const list = await call(method('launch.models'), { provider, cwd, ...(acpAgent && { acpAgent }) });
   return (Array.isArray(list) ? list : []).filter((m) => m && typeof m.id === 'string')
     .map((m) => ({ id: m.id, legacy: m.id, contextWindow: m.contextWindow ?? null, label: m.label || m.id }));
 }
@@ -444,10 +447,33 @@ export const successorPrompt = (path) =>
   'summary of the state and your next step.';
 export const BRIEF_METHOD = { agent: 'launch.handoffAgentBrief', summary: 'launch.handoffSummaryBrief', mechanical: 'launch.handoffBrief' };
 
+/** Whether another agent may take `s` over, running or stopped. */
+export const canHandOff = (s) => !readOnlyLookout(s) && !s.isWakeTarget && can('launch.spawn', s) && !!s.cwd;
+const STARTS = ['claude', 'codex', 'antigravity', 'copilot'];
+const acpAgentOf = (s) => (s.settings && s.settings.acpAgent) || '';
+/** The agent `s` itself runs, as one to start again; null where the hub
+ *  cannot, or does not know which custom agent it was. */
+export function sameAgent(s) {
+  const provider = providerOf(s), acpAgent = acpAgentOf(s);
+  if (provider === 'acp' ? !acpAgent : !STARTS.includes(provider)) return null;
+  return { key: provider + ':' + acpAgent, provider, acpAgent, name: (provider === 'acp' && s.settings.acpAgentName) || providerName(provider) };
+}
+/** The agents that can take `s` over, its own left out: those its machine has
+ *  (`rows`, its `launch.providers`), Codex first, or Claude after Codex. */
+export function otherAgents(s, rows) {
+  const own = sameAgent(s), first = providerOf(s) === 'codex' ? 'claude' : 'codex';
+  const agent = (provider, acpAgent = '', name = '') => ({ key: provider + ':' + acpAgent, provider, acpAgent, name: name || providerName(provider) });
+  const found = (Array.isArray(rows) ? rows : []).filter((r) => r && r.found && (r.provider === 'acp' ? r.acpAgent : STARTS.includes(r.provider)))
+    .map((r) => agent(r.provider, r.provider === 'acp' ? r.acpAgent : '', r.provider === 'acp' ? r.name || r.acpAgent : ''));
+  const all = (found.length ? found : [agent('claude'), agent('codex')]).filter((a) => !own || a.key !== own.key);
+  return all.sort((a, b) => (b.provider === first) - (a.provider === first));
+}
+export const agentsOf = (s) => call(qualify(s.sessionId, 'launch.providers'), {});
+
 /** Write a brief on the source's hub, then start the successor in the
  *  source's exact folder with no message sent. Resolves {sessionId, prompt}
  *  or null; reports honestly about fallbacks and orphaned briefs. */
-export async function handoff(sourceId, { provider, brief, model, contextWindow, effort, mode }) {
+export async function handoff(sourceId, { provider, acpAgent, brief, model, contextWindow, effort, mode }) {
   const s = sessions.get(sourceId);
   if (!s || offline(sourceId)) return null;
   let reply;
@@ -459,6 +485,7 @@ export async function handoff(sourceId, { provider, brief, model, contextWindow,
   }
   const wire = accessWire(provider, mode);
   const params = { provider, cwd: s.cwd, transport: 'stream', permissionMode: wire, skipPermissions: fullAccess(wire), autoTitle: true, accountFrom: sourceId };
+  if (acpAgent) params.acpAgent = acpAgent;
   if (model) params.model = model;
   if (contextWindow != null) params.contextWindow = contextWindow;
   if (effort) params.effort = effort;

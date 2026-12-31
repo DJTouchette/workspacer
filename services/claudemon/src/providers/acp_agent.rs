@@ -455,6 +455,10 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
 
     /// Served by `/providers/acp/models?agent=<id>`, which resolves the agent
     /// through the host (the plain `list_models` has no agent to run).
+    fn saves_chats(&self) -> bool {
+        true
+    }
+
     fn lists_models(&self) -> bool {
         true
     }

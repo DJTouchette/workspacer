@@ -24,6 +24,8 @@ pub(in crate::ui) struct CleanupUi {
     /// Ids the last cleanup hid, offered back until `until` (ms).
     pub(in crate::ui) undo: Option<Undo>,
     expiry: Option<gpui::Task<()>>,
+    /// The reason chats are not saved that was read here already.
+    chats_read: String,
 }
 
 pub(in crate::ui) struct Undo {
@@ -57,6 +59,9 @@ impl Workspace {
     /// Settle cleanup and undo replies: a cleanup that hid something offers
     /// its Undo; a failure says so.
     pub(in crate::ui) fn sync_cleanup(&mut self, view: &View, cx: &mut Context<Self>) {
+        if (view.sessions.open_set()).is_some_and(|set| set.chats_problem.is_empty()) {
+            self.cleanup.chats_read.clear();
+        }
         let state = &view.sessions.cleanup;
         if state.request.is_some() && !state.loading && state.number > self.cleanup.seen_cleanup {
             self.cleanup.seen_cleanup = state.number;
@@ -156,23 +161,59 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The hub's engine cannot save chats: told until it was read, and again
+    /// when the reason is another or comes back.
+    pub(in crate::ui) fn chats_problem(&self) -> Option<&str> {
+        let why = self.view.sessions.open_set()?.chats_problem.as_str();
+        (!why.is_empty() && why != self.cleanup.chats_read).then_some(why)
+    }
+
+    /// Below the sidebar search, where the machine's other troubles are.
+    pub(in crate::ui) fn render_chats_problem(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette();
+        let why = self.chats_problem()?;
+        let read = why.to_owned();
+        Some(
+            self.sidebar_card()
+                .debug_selector(|| "chats-problem".into())
+                .child(chrome::notice_line(
+                    format!("There is a problem with your saved chats: {why}"),
+                    chrome::Tone::Warning,
+                    p,
+                ))
+                .child(
+                    div().flex().child(
+                        self.quiet_button("chats-problem-read", "OK", IconName::Check, true)
+                            .debug_selector(|| "chats-problem-read".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cleanup.chats_read = read.clone();
+                                cx.notify();
+                            })),
+                    ),
+                ),
+        )
+    }
+
+    fn sidebar_card(&self) -> Div {
+        let p = self.palette();
+        div()
+            .mx_3()
+            .mb_2()
+            .px_3()
+            .py_2()
+            .rounded(px(p.control_radius))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.surface))
+            .flex()
+            .flex_col()
+            .gap_1()
+    }
+
     /// The prompt, or the Undo after a cleanup, below the sidebar search.
     pub(in crate::ui) fn render_cleanup_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette();
-        let card = || {
-            div()
-                .mx_3()
-                .mb_2()
-                .px_3()
-                .py_2()
-                .rounded(px(p.control_radius))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface))
-                .flex()
-                .flex_col()
-                .gap_1()
-        };
+        let card = || self.sidebar_card();
         if let Some(undo) = self.cleanup_undo() {
             let n = undo.ids.len();
             let text = if n == 1 {

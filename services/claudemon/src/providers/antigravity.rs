@@ -248,6 +248,10 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
         true
     }
 
+    fn saves_chats(&self) -> bool {
+        true
+    }
+
     fn lists_models(&self) -> bool {
         true
     }

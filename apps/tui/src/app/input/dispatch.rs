@@ -296,7 +296,12 @@ impl App {
                 // go to an id the daemon may not know, or may confirm under
                 // another.
                 if let Some(sid) = self.open_session_id() {
-                    if !self.blocked_by_launch(&sid) {
+                    if self.open_shell_tab().is_none() && self.is_stopped_session(&sid) {
+                        // Nothing takes its keys: a message to it, written in
+                        // its chat, resumes it.
+                        self.toggle_chat_mode();
+                        self.dispatch_action(InsertMode);
+                    } else if !self.blocked_by_launch(&sid) {
                         self.term_attached = true;
                     }
                 }
@@ -658,6 +663,7 @@ impl App {
                                 bus,
                                 hub,
                                 sid.into_string(),
+                                limit,
                                 tx,
                             )
                             .await;

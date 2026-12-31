@@ -183,11 +183,17 @@ tier exists now; older comments describing it as desktop-only are obsolete.
 ## Native successor flow
 
 The GPUI client's header arrow (`open-handoff`) and Session details offer
-"Continue with Codex…" on Claude sessions and "Continue with Claude…" on Codex
-sessions; native launches admit only those two. Session details also offer
+"Continue with…" on every session, running or stopped: Codex after Claude, Claude
+after any other (`handoff::target`), and on the page any other agent native
+launches start, configured ACP agents included (`Workspace::handoff_others`).
+A linked machine's session goes on on that machine: `federation::route` sends
+the brief and the `launch.spawn` that names it (`accountFrom`,
+`continuesFrom`) there. Its custom agents are not known here, so only the
+built-in ones are offered. Session details also offer
 "Start fresh from a summary…" (`Workspace::start_summary_handoff(&Session)`,
 the entry other UI wires buttons to): the same page with a SAME-provider
-successor (`handoff::targets` = [other, same], `extras.handoff_fresh`) and
+successor (`handoff::own`, `extras.handoff_fresh`; none for a provider native
+does not launch) and
 `Brief::Summary` preselected; it selects an unselected session first and
 opens when the selection lands (`extras.summary_pending`). The page toggles
 between the two successors; Summary is the default brief for stopped sources
@@ -214,8 +220,8 @@ brief left behind and never sets the New Agent form's spawn error. Success copy
 leads with `Handoff ready:` (green via `notice_tone`) or `Handoff ready with a
 fallback brief:` (deliberately a warning). The source is never signalled, but
 the agent tier does submit one instruction turn to it, so copy says the source
-"stays available with its history", never "unchanged". Native lists local-hub rows only, so the brief path and the
-successor are on the same host. Tests: `src/launch/handoff.rs` units,
+"stays available with its history", never "unchanged". The brief and the successor
+are always on the source's own machine. Tests: `src/launch/handoff.rs` units,
 `src/ui/launch/handoff.rs` UI, and `tests/protocol.rs` `handoff_*` against a fake bus.
 `native-harness serve --rich-transcript` answers both brief methods with a
 fixture path (its spawn is fake), so the whole flow can be captured in a private
@@ -225,8 +231,7 @@ normal one. No live Claude/Codex handoff was run for this flow.
 ## Provider switch inside one conversation (native)
 
 The title chip's model menu offers the session's own harness and, when
-`handoff::target` allows (Claude ↔ Codex, live, not a Fleet Manager), the
-other one. A pick there builds `handoff::switch(source, successor)`: a
+`handoff::target` allows (live, not a Fleet Manager), the usual other one. A pick there builds `handoff::switch(source, successor)`: a
 `Request` with `switch: true`, `Brief::Mechanical` (instant, no model call),
 the source's cwd and label, carried access, and
 `NewSession.continues_from = source`. After the brief, the controller puts

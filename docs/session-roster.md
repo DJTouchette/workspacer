@@ -226,13 +226,19 @@ seen, including hidden (archived) ones, which are labelled as such.
   records the original path. Before a resume, if the provider's original
   file is missing, claudemon restores the copy to the original path. History
   conversation reads fall back to the copy. Copies are deleted only by an
-  explicit delete from History.
+  explicit delete from History. This is for Claude and Codex, whose chats are
+  read from their files.
+- **Saved chats.** The chats of every other provider are saved as they happen in
+  `chats.db`, beside claudemon's `state.db`, and read from there once the session
+  has stopped. They too go only with a delete from History. When that file cannot
+  be opened, the session goes, the delete says that the text of its chat is left,
+  and claudemon removes that at the first start that can.
 - **Delete from History**: `sessions.forget {sessionId}` first counts once more
   what the session used (the analytics pass may be a minute behind; when that
   fails, nothing is deleted), notes the delete in `session-deletes.json`, and
   asks claudemon: `POST /sessions/{id}/forget`, 409 for a live session, and
-  then nothing is touched. claudemon removes the row, events, transcript copy
-  and its handoff briefs. Then the hub clears what it keeps: the sidebar,
+  then nothing is touched. claudemon removes the row, events, transcript copy,
+  saved chat and its handoff briefs. Then the hub clears what it keeps: the sidebar,
   archive, triage and reading marks, queued and sent messages, attached tickets
   and links, the handoff briefs written here (one an agent wrote for an older
   version does not say whose it is, and stays), and the records of finished
@@ -269,6 +275,8 @@ the sidebar needs a cleanup. Each client renders the same prompt.
   `suggested = threshold > 0 && ended >= max(threshold, snoozedAt + 10)`.
   `threshold` comes from hub config (`sessions.cleanupThreshold`, default
   **20**, 0 disables).
+- `chatsProblem: string` is derived the same way: why the engine cannot save
+  chats, there only while that lasts. Clients say it once.
 - `sessionOpen.snoozeCleanup {}` → document. It sets `snoozedAt = ended`, so
   the prompt returns only after 10 more sessions have ended. A cleanup or a
   manual hide that brings `ended` back under the threshold clears `snoozedAt`.

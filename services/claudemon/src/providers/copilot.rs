@@ -89,7 +89,7 @@
 use crate::agent_shim::{AgentProcess, Dormant, EngineRecord, Found, FoundDormant, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -104,7 +104,7 @@ use directories::BaseDirs;
 
 use super::SpawnExtras;
 use super::{apply_updates, note_user_send, AgentUpdate, Facade, ModelInfo, UsageAcc};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{
     Plan, PlanStatus, PlanStep, SessionMode, SubagentStatus, SubagentUpdate,
 };
@@ -251,6 +251,7 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
             if let Some(text) = data.get("deltaContent").and_then(Value::as_str) {
                 if !text.is_empty() {
                     out.push(AgentUpdate::Busy);
+                    out.extend(message_id(&data));
                     out.push(AgentUpdate::AssistantText(text.to_string()));
                 }
             }
@@ -356,6 +357,13 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
     }
 
     out
+}
+
+/// The message a frame's text is of. Two can follow each other with nothing
+/// between them.
+fn message_id(data: &Value) -> Option<AgentUpdate> {
+    let id = data.get("messageId").and_then(Value::as_str)?;
+    (!id.is_empty()).then(|| AgentUpdate::Message(id.to_owned()))
 }
 
 /// The sub-agent a frame belongs to, when it is a sub-agent's *own* activity
@@ -1077,6 +1085,35 @@ fn failed_mcp_server(expected: &[String], event_data: &Value) -> Option<String> 
     (!attaching(status) && expected.iter().any(|want| want == name)).then(|| name.to_owned())
 }
 
+/// Whether a `session.mcp_servers_loaded` or `…_status_changed` event says
+/// that Copilot tried to connect to the server `name` and failed.
+fn could_not_connect(name: &str, event_data: &Value) -> bool {
+    let servers = event_data.get("servers").and_then(Value::as_array);
+    let of = |server: &&Value| server["name"] == name || server["serverName"] == name;
+    let server = match servers {
+        Some(servers) => servers.iter().find(of),
+        None => Some(event_data).filter(of),
+    };
+    server.is_some_and(|server| server["status"] == "failed")
+}
+
+/// What the chat says of registered servers that did not attach.
+fn missing_servers_text(names: &[String], failed: bool) -> String {
+    let names = names.join(", ");
+    if failed {
+        return format!(
+            "Copilot could not connect to Workspacer's tools ({names}). It works without them \
+             until a later message connects."
+        );
+    }
+    format!(
+        "workspacer MCP server(s) did not attach to this Copilot session: {names}. \
+         GitHub Copilot's org policy can disable third-party MCP servers; \
+         without them this agent has no workspacer tools (no supervisor \
+         dispatch, no structured questions)."
+    )
+}
+
 // ── Provider port ───────────────────────────────────────────────────────────
 
 /// Copilot's [`ProviderAdapter`](super::adapter::ProviderAdapter): one
@@ -1125,6 +1162,10 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
     }
 
     fn honours_spawn_env(&self) -> bool {
+        true
+    }
+
+    fn saves_chats(&self) -> bool {
         true
     }
 
@@ -1266,21 +1307,30 @@ impl SessionRecord {
     }
 }
 
-/// The session's turns, kept beside its [`Dormant`] record so a later engine
-/// can show them again (the process of each turn is gone; Copilot keeps the
-/// conversation itself under `--session-id`). One JSON object per line:
-/// `{"u": text}` a message shown in the pane, `{"s": text}` a turn started
-/// with it, `{"e": event}` one of the turn's events, `{"x": true}` it ended.
+/// Where the session stands, kept beside its [`Dormant`] record for a later
+/// engine: what waits to be sent, whether a turn runs, and what the turns so
+/// far used (their processes are gone; Copilot keeps the conversation itself
+/// under `--session-id`). One JSON object per line: `{"u": text, "id", "at"}`
+/// a message of the user's, `{"s": text}` a turn about to start with it,
+/// `{"r": true}` its process runs, `{"n": true}` it never did and the message
+/// waits again, `{"e": event}` one of the turn's events, `{"x": true}` it
+/// ended.
+///
+/// What was said is in the saved chat. Only where chats cannot be saved are
+/// all events here, and the pane is filled from them; so it is for a session
+/// an engine without saved chats left.
 const HISTORY_FILE: &str = "history.jsonl";
 
 struct History {
     session: SessionRecord,
     dormant: Option<Dormant>,
     file: Option<std::fs::File>,
+    /// The chat is saved: what only it shows is not written here.
+    chat_saved: bool,
 }
 
 impl History {
-    fn new(session: SessionRecord, dormant: Option<Dormant>) -> Self {
+    fn new(session: SessionRecord, dormant: Option<Dormant>, chat_saved: bool) -> Self {
         let file = dormant.as_ref().and_then(|dormant| {
             let mut options = std::fs::OpenOptions::new();
             options.create(true).append(true);
@@ -1292,6 +1342,7 @@ impl History {
             session,
             dormant,
             file,
+            chat_saved,
         }
     }
 
@@ -1306,12 +1357,19 @@ impl History {
         }
     }
 
-    fn user(&mut self, text: &str) {
-        self.line(serde_json::json!({ "u": text }));
+    /// The user's message `text`, for the chat. Noted before it is shown: one
+    /// that the chat lacks when the engine dies is put there from here.
+    fn user(&mut self, text: &str) -> ConversationItem {
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = crate::providers::updates::now_rfc3339();
+        self.line(serde_json::json!({ "u": text, "id": id, "at": at }));
+        user_message(text, Some(id), at)
     }
 
     fn event(&mut self, event: &Value) {
-        self.line(serde_json::json!({ "e": event }));
+        if !self.chat_saved || is_more_than_chat(event) {
+            self.line(serde_json::json!({ "e": event }));
+        }
     }
 
     /// A turn starts: remember the settings it runs with, then mark it.
@@ -1337,7 +1395,19 @@ impl History {
                 dormant.update(&session.engine_record());
             }
         }
-        self.line(serde_json::json!({ "s": text }));
+        // An engine that did not write `r` lines leaves this one out.
+        let at = crate::session::prompt_cache::now_ms();
+        self.line(serde_json::json!({ "s": text, "r": false, "at": at }));
+    }
+
+    /// The turn's process is up.
+    fn runs(&mut self) {
+        self.line(serde_json::json!({ "r": true }));
+    }
+
+    /// The turn's process never was: its message is the next to be sent.
+    fn never_ran(&mut self) {
+        self.line(serde_json::json!({ "n": true }));
     }
 
     fn end(&mut self) {
@@ -1353,6 +1423,37 @@ impl History {
     }
 }
 
+fn user_message(text: &str, id: Option<String>, at: Option<String>) -> ConversationItem {
+    ConversationItem::UserMessage {
+        text: text.to_owned(),
+        uuid: None,
+        receipt_uuid: None,
+        message_id: id,
+        timestamp: at,
+    }
+}
+
+/// Whether `event` says something about the session that its chat does not.
+fn is_more_than_chat(event: &Value) -> bool {
+    matches!(
+        event.get("type").and_then(Value::as_str),
+        Some("session.todos_changed" | "result")
+    ) || translate(event).iter().any(|update| {
+        matches!(
+            update,
+            AgentUpdate::Usage { .. } | AgentUpdate::Subagent(_) | AgentUpdate::Plan(_)
+        )
+    })
+}
+
+/// When `event` happened.
+fn time_of(event: &Value) -> Option<String> {
+    event
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// What a revived session's history says about where it stood.
 #[derive(Default)]
 struct Replayed {
@@ -1360,11 +1461,65 @@ struct Replayed {
     queued: VecDeque<String>,
     /// A turn was started and never ended.
     in_flight: bool,
+    /// Its message, if its process was not seen to run.
+    unseen: Option<String>,
+    /// A turn before that one ran, and so got the role instructions.
+    briefed: bool,
 }
 
-/// Show a revived session's history again. With `skip_in_flight` the events
-/// of an unfinished last turn are left out of the pane (its shim's journal
-/// replays them) and out of the file (they are written again as replayed).
+/// The turns in a history that an engine without saved chats ran after `last`,
+/// the time of the chat's end: only it keeps what was said here. The lines of
+/// their starts and of the user's messages, and when the first began.
+///
+/// A turn that such an engine only finished is not one of them: the chat has
+/// its beginning.
+fn turns_the_chat_lacks(
+    lines: &[Value],
+    last: Option<time::OffsetDateTime>,
+) -> Option<(String, HashSet<usize>)> {
+    use time::format_description::well_known::Rfc3339;
+    let mut found: Option<(String, HashSet<usize>)> = None;
+    let mut waiting = VecDeque::new();
+    let mut said = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.get("u").is_some() {
+            waiting.push_back(index);
+        } else if line.get("n").is_some() {
+            if let Some(said) = said.take() {
+                waiting.push_front(said);
+            }
+        } else if line.get("s").is_some() {
+            said = waiting.pop_front();
+            let rest = lines[index + 1..].iter();
+            let events: Vec<&Value> = rest
+                .take_while(|line| line.get("s").is_none())
+                .filter_map(|line| line.get("e"))
+                .collect();
+            let began = events.iter().find_map(|event| time_of(event));
+            let after = began
+                .as_deref()
+                .is_some_and(|began| time::OffsetDateTime::parse(began, &Rfc3339).ok() > last);
+            if after && events.iter().any(|event| !is_more_than_chat(event)) {
+                let began = began.unwrap_or_default();
+                let (_, lines) = found.get_or_insert_with(|| (began, HashSet::new()));
+                lines.extend(said);
+                lines.insert(index);
+            }
+        }
+    }
+    // What still waits came after them.
+    if let Some((_, lines)) = &mut found {
+        lines.extend(waiting);
+    }
+    found
+}
+
+/// Take in a revived session's history: its usage, plan and subagents, and
+/// what the chat lacks. That is the user's last message, when the engine died
+/// before it was saved; the turns an older engine ran in between; and of a
+/// session with no chat it is everything. With
+/// `skip_in_flight` the events of an unfinished last turn are left to its
+/// shim's journal, and out of the file (they are written again as replayed).
 #[allow(clippy::too_many_arguments)]
 fn replay_history(
     path: &std::path::Path,
@@ -1382,8 +1537,10 @@ fn replay_history(
         .filter_map(|line| serde_json::from_slice(line).ok())
         .collect();
     let last_start = lines.iter().rposition(|line| line.get("s").is_some());
-    let in_flight =
-        last_start.is_some_and(|start| !lines[start..].iter().any(|l| l.get("x").is_some()));
+    let in_flight = last_start.is_some_and(|start| {
+        let ends = |line: &Value| line.get("x").is_some() || line.get("n").is_some();
+        !lines[start..].iter().any(ends)
+    });
     let skip_from = if in_flight && skip_in_flight {
         last_start
     } else {
@@ -1393,35 +1550,70 @@ fn replay_history(
         in_flight,
         ..Replayed::default()
     };
+    let show_all = !conv.has_conversation(session_id);
+    // All of it is one record: saved whole, or shown again by the next engine.
+    let events = if show_all {
+        conv.from_source(session_id, HISTORY_FILE)
+    } else {
+        conv.silent(session_id)
+    };
+    if show_all {
+        events.begin(Step::Said);
+    }
+    let lacking = if show_all {
+        None
+    } else {
+        turns_the_chat_lacks(&lines, conv.last_time(session_id))
+    };
+    // One record as well.
+    let late = lacking.as_ref().map(|(began, _)| {
+        let late = conv.from_source(session_id, &format!("{HISTORY_FILE} {began}"));
+        late.begin(Step::Said);
+        late
+    });
+    let lacks = |index: usize| {
+        let lacking = lacking.as_ref();
+        lacking.is_some_and(|(_, lines)| lines.contains(&index))
+    };
+    let mut events_to = &events;
     let mut report = TurnReport::default();
     let mut text = TextReconciler::default();
     let mut kept = Vec::new();
+    let mut started: Option<String> = None;
     for (index, line) in lines.into_iter().enumerate() {
         let skipped = skip_from.is_some_and(|from| index > from) && line.get("e").is_some();
         if skipped {
             continue;
         }
-        if let Some(message) = line.get("u").and_then(Value::as_str) {
-            conv.push(
-                session_id,
-                vec![ConversationItem::UserMessage {
-                    text: message.to_owned(),
-                    uuid: None,
-                    receipt_uuid: None,
-                    message_id: None,
-                    timestamp: None,
-                }],
-            );
-            replayed.queued.push_back(message.to_owned());
+        if let Some(shown) = line.get("u").and_then(Value::as_str) {
+            let of = |key: &str| line.get(key).and_then(Value::as_str).map(str::to_owned);
+            let message = user_message(shown, of("id"), of("at"));
+            if show_all || lacks(index) || conv.stops_before(session_id, &message) {
+                conv.push(session_id, vec![message]);
+            }
+            replayed.queued.push_back(shown.to_owned());
         } else if line.get("s").is_some() {
             replayed.queued.pop_front();
+            replayed.briefed |= started.is_some();
+            started = line["s"].as_str().map(str::to_owned);
+            // A shim that waited its time for an engine is gone without a
+            // trace, so an old line proves nothing.
+            let at = line["at"].as_i64().filter(|_| line["r"] == false);
+            let limit = crate::agent_shim::orphan_limit().as_millis();
+            let recent = at.is_some_and(|at| {
+                let since = crate::session::prompt_cache::now_ms() - at;
+                u128::try_from(since).is_ok_and(|since| since < limit)
+            });
+            replayed.unseen = started.clone().filter(|_| recent);
+            events_to = late.as_ref().filter(|_| lacks(index)).unwrap_or(&events);
             report = TurnReport::default();
             text = TextReconciler::default();
             note_user_send(store, session_id, cur_mode);
         } else if let Some(event) = line.get("e") {
+            events_to.happened_at(time_of(event));
             handle_event(
                 store,
-                conv,
+                events_to,
                 session_id,
                 event,
                 expected_servers,
@@ -1430,6 +1622,12 @@ fn replay_history(
                 &mut report,
                 &mut text,
             );
+        } else if line.get("r").is_some() {
+            replayed.unseen = None;
+        } else if line.get("n").is_some() {
+            if let Some(text) = started.take() {
+                replayed.queued.push_front(text);
+            }
         } else if line.get("x").is_some() {
             apply_updates(
                 store,
@@ -1441,6 +1639,10 @@ fn replay_history(
             );
         }
         kept.push(line);
+    }
+    events.end();
+    if let Some(late) = late {
+        late.end();
     }
     if skip_from.is_some() {
         let mut bytes = Vec::new();
@@ -1549,23 +1751,36 @@ async fn run_session(
                 revive.turn.is_some(),
             );
             queued.extend(replayed.queued.into_iter().map(|text| (text, true)));
-            let mut history = History::new(revive.session, Some(dormant));
+            let saved = conv.is_saved(session_id);
+            let mut history = History::new(revive.session, Some(dormant), saved);
             match revive.turn {
                 Some(turn) if replayed.in_flight => {
                     resumed_turn = Some((turn, revive.replayed));
                 }
                 turn => {
-                    if replayed.in_flight {
-                        // Its process went with the previous engine.
-                        history.end();
-                        apply_updates(
-                            store,
-                            conv,
-                            session_id,
-                            vec![AgentUpdate::Idle],
-                            &mut cur_mode,
-                            &mut acc,
-                        );
+                    match replayed.unseen {
+                        // The previous engine died before the process was up,
+                        // and no shim of it is there: it never ran.
+                        Some(text) if replayed.in_flight => {
+                            history.never_ran();
+                            queued.push_front((text, true));
+                            if !replayed.briefed {
+                                pending_instructions = config.facade.instructions.clone();
+                            }
+                        }
+                        // Its process is gone, and what it said with it.
+                        None if replayed.in_flight => {
+                            history.end();
+                            apply_updates(
+                                store,
+                                conv,
+                                session_id,
+                                vec![AgentUpdate::Error(LOST_TURN.into()), AgentUpdate::Idle],
+                                &mut cur_mode,
+                                &mut acc,
+                            );
+                        }
+                        _ => {}
                     }
                     if let Some(stray) = turn {
                         if let Ok((mut agent, _)) = crate::agent_shim::attach(&stray).await {
@@ -1579,7 +1794,7 @@ async fn run_session(
         }
         None => {
             let dormant = Dormant::create(&session.engine_record());
-            History::new(session, dormant)
+            History::new(session, dormant, conv.is_saved(session_id))
         }
     };
 
@@ -1615,9 +1830,8 @@ async fn run_session(
                     )
                     .await
                 }
-                None => Ok((TurnReport::default(), Vec::new())),
+                None => Ok(Turn::default()),
             };
-            history.end();
             finish_turn(
                 store,
                 conv,
@@ -1626,7 +1840,9 @@ async fn run_session(
                 &mut queued,
                 &mut cur_mode,
                 &mut acc,
-            );
+                &mut history,
+            )
+            .await;
             continue;
         }
 
@@ -1659,24 +1875,19 @@ async fn run_session(
         // Echo the user's message verbatim, but prepend the role instructions
         // (once) to what is actually sent to the agent.
         if !already_echoed {
-            conv.push(
-                session_id,
-                vec![ConversationItem::UserMessage {
-                    text: text.clone(),
-                    uuid: None,
-                    receipt_uuid: None,
-                    message_id: None,
-                    timestamp: crate::providers::updates::now_rfc3339(),
-                }],
-            );
-            history.user(&text);
+            conv.push(session_id, vec![history.user(&text)]);
+        }
+        // The session was ended: nothing starts any more.
+        if rx.is_closed() {
+            queued.push_front((text, true));
+            break;
         }
         let yolo = yolo_live.load(Ordering::Relaxed);
         // From this turn on the role brief has gone out (or there is none).
         history.start(&text, &model, &effort, yolo, true);
         let prompt = match pending_instructions.take() {
             Some(instr) => format!("{instr}\n\n{text}"),
-            None => text,
+            None => text.clone(),
         };
         note_user_send(store, session_id, &mut cur_mode);
 
@@ -1709,7 +1920,9 @@ async fn run_session(
             None,
         )
         .await;
-        history.end();
+        if turn.as_ref().is_ok_and(|turn| turn.unheard) {
+            queued.push_front((text, true));
+        }
         finish_turn(
             store,
             conv,
@@ -1718,9 +1931,19 @@ async fn run_session(
             &mut queued,
             &mut cur_mode,
             &mut acc,
-        );
+            &mut history,
+        )
+        .await;
     }
 
+    for text in super::left_in(&mut rx) {
+        conv.push(session_id, vec![history.user(&text)]);
+        queued.push_back((text, true));
+    }
+    if let Some(notice) = super::stopped_before("Copilot", queued.len()) {
+        super::say(conv, session_id, notice);
+        super::save_chat(conv, session_id).await;
+    }
     history.release();
     if let Some(path) = &mcp_path {
         let _ = std::fs::remove_file(path);
@@ -1728,27 +1951,60 @@ async fn run_session(
     Ok(())
 }
 
+/// What the chat says of a turn whose end nobody can tell any more.
+const LOST_TURN: &str = "Workspacer stopped while Copilot worked on this message, and the rest of \
+     its answer is lost. Send the message again if you still need it.";
+
+/// One turn that is over.
+#[derive(Default)]
+struct Turn {
+    report: TurnReport,
+    /// Messages that arrived while it ran, to be sent next.
+    mid_turn: Vec<String>,
+    /// Its process, whose shim keeps the journal until it is let go of.
+    agent: Option<AgentProcess>,
+    /// An earlier engine started it, and may have seen its end.
+    picked_up: bool,
+    /// The session was ended before Copilot said a word: it did not get to
+    /// the turn's message.
+    unheard: bool,
+}
+
 /// Close out one turn: queue what arrived mid-turn, judge the outcome.
-fn finish_turn(
+#[allow(clippy::too_many_arguments)]
+async fn finish_turn(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
-    turn: anyhow::Result<(TurnReport, Vec<String>)>,
+    turn: anyhow::Result<Turn>,
     queued: &mut VecDeque<(String, bool)>,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
+    history: &mut History,
 ) {
     match turn {
-        Ok((report, mid_turn)) => {
-            queued.extend(mid_turn.into_iter().map(|text| (text, true)));
-            apply_updates(
-                store,
-                conv,
-                session_id,
-                turn_outcome(&report),
-                cur_mode,
-                acc,
-            );
+        Ok(turn) => {
+            queued.extend(turn.mid_turn.into_iter().map(|text| (text, true)));
+            let mut outcome = turn_outcome(&turn.report);
+            if turn.picked_up {
+                outcome.retain(|update| {
+                    !matches!(update, AgentUpdate::Error(why) if conv.ends_in_error(session_id, why))
+                });
+            }
+            if turn.report.result_exit_code.is_none()
+                && turn.agent.as_ref().is_some_and(AgentProcess::is_gone)
+            {
+                let cut_off = AgentUpdate::Notice(super::CUT_OFF.into());
+                outcome = vec![cut_off, AgentUpdate::Idle];
+            }
+            apply_updates(store, conv, session_id, outcome, cur_mode, acc);
+            super::save_chat(conv, session_id).await;
+            // Before the journal goes: a turn that is over with its journal
+            // there is dropped, one that is not without it is lost.
+            history.end();
+            if let Some(mut agent) = turn.agent {
+                let _ = agent.shutdown(TURN_STOP_GRACE).await;
+            }
         }
         Err(err) => {
             // Couldn't even start the process (missing binary, bad cwd).
@@ -1761,6 +2017,7 @@ fn finish_turn(
                 cur_mode,
                 acc,
             );
+            history.end();
         }
     }
 }
@@ -1797,8 +2054,9 @@ async fn run_turn(
     effort: &mut Option<String>,
     history: &mut History,
     attached: Option<(AgentProcess, Vec<Record>, tokio::sync::oneshot::Sender<()>)>,
-) -> anyhow::Result<(TurnReport, Vec<String>)> {
+) -> anyhow::Result<Turn> {
     let session_id = config.session_id.as_str();
+    let picked_up = attached.is_some();
     let (mut agent, replay) = match attached {
         Some((agent, records, replayed)) => (agent, Some((records, replayed))),
         None => {
@@ -1828,9 +2086,12 @@ async fn run_turn(
             let agent = AgentProcess::spawn(&mut command, Some(&record))
                 .await
                 .with_context(|| format!("spawning `{} -p`", config.bin))?;
+            history.runs();
             (agent, None)
         }
     };
+    // Every turn is a process of its own, and a source of its own.
+    let said = conv.from_source(session_id, &agent.life());
     let io = agent.take_io().context("copilot pipes")?;
     // `-p` reads nothing: its stdin closes at once (a shim's stdin is a pipe).
     drop(io.stdin);
@@ -1864,22 +2125,25 @@ async fn run_turn(
             if stream != Stream::Stdout {
                 continue;
             }
-            let Ok(event) = serde_json::from_slice::<Value>(&line) else {
-                continue;
-            };
-            history.event(&event);
-            handle_event(
-                store,
-                conv,
-                session_id,
-                &event,
-                expected_servers,
-                cur_mode,
-                acc,
-                &mut report,
-                &mut text,
-            );
+            said.begin(Step::Said);
+            if let Ok(event) = serde_json::from_slice::<Value>(&line) {
+                said.happened_at(time_of(&event));
+                history.event(&event);
+                handle_event(
+                    store,
+                    &said,
+                    session_id,
+                    &event,
+                    expected_servers,
+                    cur_mode,
+                    acc,
+                    &mut report,
+                    &mut text,
+                );
+            }
+            said.end();
         }
+        said.caught_up();
         tracing::info!(session = %session_id, "copilot: reattached to the running turn");
         let _ = replayed.send(());
     }
@@ -1891,19 +2155,24 @@ async fn run_turn(
     // this guard the select would spin at 100% CPU for the rest of the turn.
     let mut stderr_done = false;
     let mut stopped = false;
+    let mut ended = false;
+    let mut heard = picked_up;
 
     loop {
         tokio::select! {
             line = stdout.next_line() => match line {
                 Ok(Some(line)) => {
-                    let line = line.trim();
-                    if line.is_empty() { continue }
-                    let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
-                    history.event(&event);
-                    handle_event(
-                        store, conv, session_id, &event, expected_servers,
-                        cur_mode, acc, &mut report, &mut text,
-                    );
+                    said.begin(Step::Said);
+                    if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                        heard = true;
+                        said.happened_at(time_of(&event));
+                        history.event(&event);
+                        handle_event(
+                            store, &said, session_id, &event, expected_servers,
+                            cur_mode, acc, &mut report, &mut text,
+                        );
+                    }
+                    said.end();
                 }
                 // stdout EOF (or a read failure): the process is ending.
                 Ok(None) => break,
@@ -1924,12 +2193,12 @@ async fn run_turn(
                 Some(text) => {
                     // Echo immediately so the user sees their message land, but
                     // hold the text for the next turn.
-                    conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: crate::providers::updates::now_rfc3339() }]);
-                    history.user(&text);
+                    conv.push(session_id, vec![history.user(&text)]);
                     queued.push(text);
                 }
                 None => {
                     // Session terminated mid-turn: kill the child and stop.
+                    ended = true;
                     report.interrupted = true;
                     stopped = true;
                     break;
@@ -1965,6 +2234,7 @@ async fn run_turn(
     }
 
     if stopped {
+        super::save_chat(conv, session_id).await;
         let _ = agent.shutdown(TURN_STOP_GRACE).await;
     } else {
         agent.exited().await;
@@ -1979,11 +2249,19 @@ async fn run_turn(
             }
         }
     }
-    // Reaps the process (and releases its shim).
-    let _ = agent.shutdown(TURN_STOP_GRACE).await;
+    // Reaps the process, which tells its exit code; a shim knows it already.
+    if !agent.is_shim() {
+        let _ = agent.shutdown(TURN_STOP_GRACE).await;
+    }
     report.stderr = stderr_lines.join("\n");
     report.process_exit_code = agent.exit_code();
-    Ok((report, queued))
+    Ok(Turn {
+        report,
+        mid_turn: queued,
+        agent: Some(agent).filter(AgentProcess::is_shim),
+        picked_up,
+        unheard: ended && !heard,
+    })
 }
 
 /// Apply one stdout event: translate it, plus the two things translation can't
@@ -2006,6 +2284,7 @@ fn handle_event(
 
     // Reconcile a message whose deltas didn't cover it (non-streaming path).
     if let Some(tail) = text.observe(event) {
+        updates.extend(message_id(&data));
         updates.push(AgentUpdate::AssistantText(tail));
     }
 
@@ -2024,14 +2303,16 @@ fn handle_event(
             };
             missing.retain(|name| !report.missing_servers.contains(name));
             report.missing_servers.extend(missing.iter().cloned());
-            if !missing.is_empty() {
-                updates.push(AgentUpdate::Error(format!(
-                    "workspacer MCP server(s) did not attach to this Copilot session: {}. \
-                     GitHub Copilot's org policy can disable third-party MCP servers; \
-                     without them this agent has no workspacer tools (no supervisor \
-                     dispatch, no structured questions).",
-                    missing.join(", ")
-                )));
+            let (failed, blocked): (Vec<_>, Vec<_>) = missing
+                .into_iter()
+                .partition(|name| could_not_connect(name, &data));
+            for (names, failed) in [(failed, true), (blocked, false)] {
+                let text = missing_servers_text(&names, failed);
+                // Every message is a process that connects anew: once is
+                // enough for the chat.
+                if !names.is_empty() && !says(conv, session_id, &text) {
+                    updates.push(AgentUpdate::Error(text));
+                }
             }
         }
         // The plan changed. The event says only that (`data` is empty — see
@@ -2073,6 +2354,14 @@ fn handle_event(
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
     }
+}
+
+/// Whether the chat holds `text` among the agent's words.
+fn says(conv: &ConversationStore, session_id: &str, text: &str) -> bool {
+    let (_, items) = conv.snapshot(session_id).unwrap_or_default();
+    items.iter().any(
+        |item| matches!(item, ConversationItem::AssistantText { text: said, .. } if said.contains(text)),
+    )
 }
 
 /// Answer an approval decision loudly.
@@ -2160,6 +2449,213 @@ fn apply_switch(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An engine with the chats in `chats` takes in the history `file` of the
+    /// session `s`. The chat it then has, and what is still to be sent.
+    fn revive(chats: &std::path::Path, file: &std::path::Path) -> (Value, Vec<String>) {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        let state = crate::store::Db::open(chats.with_extension("state")).unwrap();
+        conv.save_chats_in(chats, &state);
+        conv.open_chat("s", "copilot", None, conv.load_chat("s"));
+        store.register_managed("s", "/tmp", "copilot");
+        let mut mode = SessionMode::Input;
+        let mut acc = UsageAcc::new();
+        let replayed = replay_history(file, &store, &conv, "s", &[], &mut mode, &mut acc, false);
+        assert!(conv.flush_chats(std::time::Duration::from_secs(20)));
+        (
+            serde_json::to_value(conv.snapshot("s").unwrap().1).unwrap(),
+            replayed.queued.into(),
+        )
+    }
+
+    fn history(lines: &[Value]) -> std::path::PathBuf {
+        let path = crate::testtmp::db_path("history");
+        let lines: Vec<String> = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, lines.concat()).unwrap();
+        path
+    }
+
+    fn turn(at: &str) -> Vec<Value> {
+        let event = |kind: &str, data: Value| json!({ "e": { "type": kind, "timestamp": at, "data": data } });
+        vec![
+            json!({ "s": "look" }),
+            event(
+                "assistant.message_delta",
+                json!({ "messageId": "m1", "deltaContent": "One. " }),
+            ),
+            event(
+                "assistant.message",
+                json!({ "messageId": "m1", "content": "One. " }),
+            ),
+            event(
+                "assistant.message",
+                json!({ "messageId": "m2", "content": "Two." }),
+            ),
+            json!({ "x": true }),
+        ]
+    }
+
+    #[test]
+    fn a_session_of_an_engine_without_saved_chats_brings_its_history_once() {
+        let mut lines = vec![json!({ "u": "look" })];
+        lines.extend(turn("2026-12-31T10:00:00.000Z"));
+        lines.push(json!({ "u": "and then" }));
+        let file = history(&lines);
+        let chats = crate::testtmp::db_path("chats");
+        let (chat, queued) = revive(&chats, &file);
+        let texts: Vec<&str> = chat
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["look", "One. ", "Two.", "and then"]);
+        assert_eq!(chat[1]["timestamp"], "2026-12-31T10:00:00.000Z");
+        assert_eq!(queued, ["and then"]);
+        assert_eq!(revive(&chats, &file).0, chat);
+    }
+
+    #[test]
+    fn a_failed_connection_is_told_once_in_a_chat_and_blames_no_policy() {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "copilot");
+        let failed = json!({ "type": "session.mcp_servers_loaded", "data": { "servers": [
+            { "name": "workspacer", "status": "failed", "error": "transport failure" }
+        ] } });
+        // Three turns, a process each.
+        for _ in 0..3 {
+            handle_event(
+                &store,
+                &conv,
+                "s",
+                &failed,
+                &["workspacer".to_owned()],
+                &mut SessionMode::Responding,
+                &mut UsageAcc::new(),
+                &mut TurnReport::default(),
+                &mut TextReconciler::default(),
+            );
+        }
+        let chat = serde_json::to_string(&conv.snapshot("s").unwrap().1).unwrap();
+        assert_eq!(chat.matches("could not connect to").count(), 1, "{chat}");
+        assert!(!chat.contains("policy"), "{chat}");
+    }
+
+    #[test]
+    fn only_a_turn_whose_process_was_never_seen_is_one_that_never_ran() {
+        let replay = |lines: &[Value]| {
+            let (store, conv) = (SessionStore::new(), ConversationStore::new());
+            store.register_managed("s", "/tmp", "copilot");
+            let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+            let file = history(lines);
+            replay_history(&file, &store, &conv, "s", &[], &mut mode, &mut acc, false)
+        };
+        let now = crate::session::prompt_cache::now_ms();
+        let begin = |at: i64| json!({ "s": "look", "r": false, "at": at });
+        let sent = json!({ "u": "look" });
+        assert_eq!(
+            replay(&[sent.clone(), begin(now)]).unseen.as_deref(),
+            Some("look")
+        );
+        // It ran; an engine that kept no account of that wrote the line; a
+        // shim would have given up waiting by now.
+        for lines in [
+            [begin(now), json!({ "r": true })],
+            [sent.clone(), json!({ "s": "look" })],
+            [sent.clone(), begin(now - 86_400_000)],
+        ] {
+            let replayed = replay(&lines);
+            assert!(replayed.in_flight);
+            assert_eq!(replayed.unseen, None, "{lines:?}");
+        }
+        // Put back, it waits before what was sent after it.
+        let later = json!({ "u": "and then" });
+        let replayed = replay(&[sent, later, begin(now), json!({ "n": true })]);
+        assert!(!replayed.in_flight);
+        assert_eq!(replayed.queued, ["look", "and then"]);
+    }
+
+    #[test]
+    fn the_turns_of_an_older_engine_run_in_between_are_put_in_the_chat_once() {
+        let said = |text: &str, id: &str, at: &str| json!({ "u": text, "id": id, "at": at });
+        let mut lines = vec![said("look", "u1", "2026-12-31T09:59:59Z")];
+        lines.extend(turn("2026-12-31T10:00:00.000Z"));
+        let chats = crate::testtmp::db_path("chats");
+        let (before, ..) = revive(&chats, &history(&lines));
+
+        // As the older engine writes them: messages without an id or a time.
+        for (text, at) in [("again", "11"), ("once more", "12")] {
+            lines.push(json!({ "u": text }));
+            lines.extend(turn(&format!("2026-12-31T{at}:00:00.000Z")));
+        }
+        // Of a turn of this engine only what the chat does not say is there.
+        lines.push(said("later", "u4", "2026-12-31T10:30:00Z"));
+        lines.push(json!({ "s": "later" }));
+        lines.push(
+            json!({ "e": { "type": "result", "timestamp": "2026-12-31T13:00:00Z",
+                                  "exitCode": 0 } }),
+        );
+        lines.push(json!({ "x": true }));
+        lines.push(json!({ "u": "and then" }));
+        let file = history(&lines);
+        for _ in 0..2 {
+            let (chat, queued) = revive(&chats, &file);
+            let chat = chat.as_array().unwrap();
+            assert_eq!(chat[..3], before.as_array().unwrap()[..]);
+            let texts: Vec<&str> = chat[3..]
+                .iter()
+                .map(|item| item["text"].as_str().unwrap())
+                .collect();
+            let turns = ["again", "One. ", "Two.", "once more", "One. ", "Two."];
+            assert_eq!(texts, [&turns[..], &["and then"]].concat());
+            assert_eq!(chat[4]["timestamp"], "2026-12-31T11:00:00.000Z");
+            assert_eq!(queued, ["and then"]);
+        }
+    }
+
+    #[test]
+    fn only_what_the_chat_does_not_say_is_kept_beside_a_saved_chat() {
+        let capture = include_str!("testdata/copilot-wire-capture.jsonl");
+        let events = capture
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let kept: std::collections::BTreeSet<String> = events
+            .filter(is_more_than_chat)
+            .map(|event| event["type"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            Vec::from_iter(kept),
+            ["model.model_call_success", "model.turn_started", "result"]
+        );
+        assert!(is_more_than_chat(
+            &json!({ "type": "session.todos_changed" })
+        ));
+    }
+
+    #[test]
+    fn a_message_the_engine_died_with_is_put_in_the_chat_once() {
+        let said = |text: &str, id: &str, at: &str| json!({ "u": text, "id": id, "at": at });
+        let first = said("look", "u1", "2026-12-31T09:59:59Z");
+        let mut lines = vec![first];
+        lines.extend(turn("2026-12-31T10:00:00.000Z"));
+        let chats = crate::testtmp::db_path("chats");
+        let (before, ..) = revive(&chats, &history(&lines));
+
+        // One that is not in what the engine holds of a long chat, and one
+        // that nobody saved.
+        lines.insert(0, said("long ago", "u0", "2026-12-31T08:00:00Z"));
+        lines.push(said("and then", "u2", "2026-12-31T10:00:05Z"));
+        let file = history(&lines);
+        for _ in 0..2 {
+            let (chat, queued) = revive(&chats, &file);
+            let chat = chat.as_array().unwrap();
+            assert_eq!(chat[..3], before.as_array().unwrap()[..]);
+            assert_eq!(chat.len(), 4);
+            assert_eq!(chat[3]["text"], "and then");
+            assert_eq!(chat[3]["message_id"], "u2");
+            assert_eq!(queued.last().unwrap(), "and then");
+        }
+    }
 
     // Every fixture below is a verbatim line (or a faithful trim of one) from
     // .workspacer/reports/2026-08-28-copilot-wire-capture.jsonl — a real
@@ -2500,7 +2996,11 @@ mod tests {
         });
         assert_eq!(
             translate(&ev),
-            vec![AgentUpdate::Busy, AgentUpdate::AssistantText("4".into())]
+            vec![
+                AgentUpdate::Busy,
+                AgentUpdate::Message("17717801".into()),
+                AgentUpdate::AssistantText("4".into())
+            ]
         );
     }
 
@@ -3367,6 +3867,16 @@ mod tests {
             { "name": "workspacer_ask", "status": "pending" }
         ] });
         assert!(missing_mcp_servers(&expected, &connecting).is_empty());
+        // One it tried and could not reach is no policy.
+        assert!(could_not_connect("workspacer", &half));
+        assert!(!could_not_connect("workspacer", &json!({ "servers": [] })));
+        let refused = json!({
+            "serverName": "workspacer_ask", "status": "failed",
+            "error": "transport failure", "errorClassification": "os_connection_refused",
+        });
+        assert!(could_not_connect("workspacer_ask", &refused));
+        assert!(!could_not_connect("workspacer", &refused));
+
         let settled = |name: &str, status: &str| {
             failed_mcp_server(&expected, &json!({"serverName": name, "status": status}))
         };

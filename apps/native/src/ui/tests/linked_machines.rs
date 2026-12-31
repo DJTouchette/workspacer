@@ -215,12 +215,10 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     // Shortcuts and features refuse with a reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            for screen in [Screen::Handoff, Screen::PullRequest] {
-                this.extras.notice.clear();
-                this.open_feature(screen, window, cx);
-                assert_eq!(this.screen, Screen::Conversation);
-                assert_eq!(this.extras.notice, fed::REMOTE_ONLY_THERE);
-            }
+            this.extras.notice.clear();
+            this.open_feature(Screen::PullRequest, window, cx);
+            assert_eq!(this.screen, Screen::Conversation);
+            assert_eq!(this.extras.notice, fed::REMOTE_ONLY_THERE);
         })
     });
     assert!(requests(&mut commands).is_empty());
@@ -904,6 +902,49 @@ fn the_composer_does_not_promise_a_resume_the_link_refuses(cx: &mut TestAppConte
             "Stopped · resume it on studio: this hub may not send work there"
         );
     }
+}
+
+/// A stopped session of a linked machine is handed to a new agent there,
+/// unless this hub may not send it work.
+#[gpui::test]
+fn a_stopped_session_there_continues_there_with_another_agent(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    let mut view = linked(REMOTE, true);
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[1];
+    session.mode = Some("stopped".into());
+    session.provider = Provider::Copilot;
+    show(&workspace, &mut visual, view.clone());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.open_feature(Screen::Handoff, window, cx);
+            assert_eq!(this.screen, Screen::Handoff);
+            assert_eq!(this.handoff_title(), "Continue with Claude");
+        })
+    });
+    visual.run_until_parked();
+    effects(&mut commands);
+    let at = bounds_of(&mut visual, "handoff-continue").center();
+    visual.simulate_click(at, gpui::Modifiers::default());
+    visual.run_until_parked();
+    let request = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Handoff(request) => Some(request),
+            _ => None,
+        })
+        .expect("the handoff is asked for");
+    assert_eq!(request.source, REMOTE);
+    let params = request.successor.params().unwrap();
+    let spawn = fed::route(wks_native::kernel::methods::LAUNCH_SPAWN, params).unwrap();
+    assert_eq!(spawn.method, "hub:studio/launch.spawn");
+    assert_eq!(spawn.params["cwd"], "/studio/repo");
+
+    let link = view.topology.peers.links.get_mut("studio").unwrap();
+    link.no_work = true;
+    show(&workspace, &mut visual, view);
+    visual.debug_bounds("handoff-unavailable").unwrap();
 }
 
 /// Both machines have the repository at the same path: neither's status,

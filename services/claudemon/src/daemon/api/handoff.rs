@@ -17,12 +17,18 @@ pub(super) struct HandoffPayload {
     pub(super) earlier: Vec<String>,
 }
 
-/// One session's conversation, empty when nothing of it is left.
-async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str) -> handoff::Part {
+/// One session's conversation, empty when nothing of it is left. An error is
+/// a saved chat that cannot be read.
+async fn part(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> anyhow::Result<handoff::Part> {
     // A paused/stopped session hands off from what its transcript retains:
     // all of it, where a view would read only the end.
     let source = whole_conversation(store, conv, db, id).await;
-    let (_, items) = source.snapshot(id).unwrap_or((0, Vec::new()));
+    let items = source.snapshot(id).await?.unwrap_or_default();
     let provider = match store.get(id) {
         Some(state) => Some(state.provider.to_string()),
         None => db
@@ -31,12 +37,12 @@ async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str)
             .flatten()
             .map(|row| row.provider().to_string()),
     };
-    handoff::Part {
+    Ok(handoff::Part {
         session_id: id.to_owned(),
         provider,
         truncated: source.truncated(id),
         items,
-    }
+    })
 }
 
 /// Build a cross-provider handoff brief from the session's conversation —
@@ -56,7 +62,10 @@ pub(super) async fn post_handoff(
     if !valid_session_id(&id) || !payload.earlier.iter().all(|e| valid_session_id(e)) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    let mut own = part(&store, &conv, &db, &id).await;
+    let mut own = match part(&store, &conv, &db, &id).await {
+        Ok(own) => own,
+        Err(err) => return unreadable(&err),
+    };
     if own.items.is_empty() {
         // A session that is still starting has not recorded the message it was
         // launched with: its driver does, once it is up.
@@ -74,7 +83,10 @@ pub(super) async fn post_handoff(
     }
     let mut parts = Vec::with_capacity(payload.earlier.len() + 1);
     for earlier in &payload.earlier {
-        parts.push(part(&store, &conv, &db, earlier).await);
+        match part(&store, &conv, &db, earlier).await {
+            Ok(part) => parts.push(part),
+            Err(err) => return unreadable(&err),
+        }
     }
     parts.push(own);
     if parts.iter().all(|part| part.items.is_empty()) {

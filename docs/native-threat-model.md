@@ -360,6 +360,26 @@ Known limits:
 - macOS builds are ad-hoc signed and not notarized. Users are told to clear the
   quarantine flag, which removes Gatekeeper's check for that copy.
 
+## Saved chats
+
+`services/claudemon/src/store/chats.rs`.
+
+Claude and Codex keep files of their own. The chats of every other agent
+(Copilot, OpenCode, Pi, Antigravity, custom ACP agents) are saved in `chats.db`,
+beside `state.db`: messages, reasoning, and what tools were given and answered,
+which can hold file contents, command output and secrets an agent met.
+
+- It is **plain text on disk, not encrypted**. On Unix the file and its journals
+  (`-wal`, `-shm`) have mode `0600`. On Windows no ACL is set beyond the
+  folder's own. Anything that runs as the user can read it, and so can whatever
+  reads a backup of the data folder.
+- Chats are kept until the session is deleted from History, which blanks the
+  text in the file and empties the journal. Copies made elsewhere are not
+  reached: a backup, a disk snapshot, or the folder an Electron import set
+  aside.
+- Diagnose reports are made of the notice, screen or task log the user is
+  looking at (`apps/native/src/shell/diagnose.rs`) and read no chat.
+
 ## Electron import
 
 `apps/native/src/embedded/electron_import.rs`.
@@ -378,10 +398,11 @@ Known limits:
   import the native hub accepts the same pairing links and host token the
   Electron app did.
 - Files are staged in a sibling directory and moved into place only when
-  staging succeeded. An import over existing data first moves `config`, `hub`
-  and `state.db*` into a `…before-electron-import-<time>` directory beside the
+  staging succeeded. An import over existing data first moves `config`, `hub`,
+  `state.db*` and `chats.db*` into a `…before-electron-import-<time>` directory beside the
   store. If placing the import fails, those are moved back. The backup
-  directory is never deleted by the app.
+  directory is never deleted by the app, so chats in it stay readable there,
+  also those deleted from History later.
 - Usage history is merged from a snapshot of Electron's `workspacer.db` into
   `config/headless-analytics.sqlite`. Table and column names come from the two
   schemas and are restricted to plain identifiers before they are put into SQL.

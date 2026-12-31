@@ -1,7 +1,8 @@
 //! Which ACP session backs a Workspacer session, so a resume can ask the
 //! agent for the same one (`session/load` or `session/resume`), and the
-//! session's live approval handling, so an engine that reattaches to a
-//! running agent restores it instead of guessing it from the launch.
+//! session's live approval handling and the messages that wait for its turn
+//! to end, so an engine that reattaches to a running agent restores them
+//! instead of guessing the one from the launch and losing the other.
 //!
 //! One small JSON file per Workspacer session under `~/.workspacer/<dir>/`:
 //! Antigravity's live in `antigravity-sessions` (where every earlier release
@@ -31,6 +32,17 @@ pub struct PermissionState {
 }
 
 /// One provider's sidecar directory.
+/// The messages that wait for the agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Queue {
+    /// Whose it is ([`crate::agent_shim::AgentProcess::stint`]).
+    #[serde(default)]
+    pub stint: String,
+    /// How many messages the agent had been sent.
+    pub sent: u64,
+    pub waiting: Vec<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sidecar {
     dir: &'static str,
@@ -125,6 +137,23 @@ impl Sidecar {
             live: body.get("permission").and_then(target_from),
             switching: body.get("switching").and_then(target_from),
         }
+    }
+
+    /// Persist the messages that wait to be sent.
+    pub fn record_queue(&self, session_id: &str, queue: &Queue) {
+        self.update(session_id, |body| {
+            if queue.waiting.is_empty() {
+                body.remove("queue");
+            } else {
+                body.insert("queue".into(), json!(queue));
+            }
+        });
+    }
+
+    /// What [`Self::record_queue`] last wrote.
+    pub fn queue(&self, session_id: &str) -> Option<Queue> {
+        let queue = self.read(session_id)?.remove("queue")?;
+        serde_json::from_value(queue).ok()
     }
 
     fn path(&self, session_id: &str) -> Option<PathBuf> {
@@ -333,6 +362,22 @@ mod tests {
         car.record_switching("s-1", &target(Some("yolo"), true, "bypassPermissions"));
         car.clear_switching("s-1");
         assert_eq!(car.permission("s-1").switching, None);
+        assert_eq!(car.lookup("s-1").as_deref(), Some("acp-1"));
+    }
+
+    #[test]
+    fn the_queue_rides_beside_the_session_id() {
+        let home = tempfile::tempdir().unwrap();
+        let car = under(Sidecar::agent("fake"), home.path());
+        car.record("s-1", "acp-1");
+        assert_eq!(car.queue("s-1"), None);
+        let queue = Queue {
+            stint: "s-1.abc#2".into(),
+            sent: 3,
+            waiting: vec![serde_json::json!({ "text": "and then" })],
+        };
+        car.record_queue("s-1", &queue);
+        assert_eq!(car.queue("s-1"), Some(queue));
         assert_eq!(car.lookup("s-1").as_deref(), Some("acp-1"));
     }
 

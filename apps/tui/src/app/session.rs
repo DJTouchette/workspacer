@@ -23,12 +23,17 @@ impl App {
             // reads start again from one page.
             self.reset_read_limits(sid.as_str());
         }
-        if !sequenced {
+        // More was said than these items hold: the frame does not say how far
+        // back the chat goes, a read's `first_seq` does.
+        let partial = delta.reset && delta.seq > delta.items.len() as u64;
+        if !sequenced || partial {
             // At most one resync in flight per session — see `resyncing`.
             if self.begin_resync(sid.as_str()) {
-                self.load_transcript(sid.into_string());
+                self.load_transcript(sid.to_string());
             }
-            return;
+            if !sequenced {
+                return;
+            }
         }
         if self.chat_session_id().as_deref() == Some(sid.as_str()) {
             self.retire_echo();
@@ -182,6 +187,14 @@ impl App {
             .is_some_and(|a| a.is_stream())
     }
 
+    /// A session whose agent has ended: it has no terminal, only its chat.
+    pub fn is_stopped_session(&self, sid: &str) -> bool {
+        self.all_agents
+            .iter()
+            .find(|a| a.session_id == sid)
+            .is_some_and(|a| a.is_stopped())
+    }
+
     /// Pull a full snapshot for a session's fold. Needed on open and after a
     /// delta gap; the delta feed covers everything in between. A remote
     /// session's conversation comes over its federation link
@@ -203,7 +216,7 @@ impl App {
             let Some(bus) = self.bus.clone() else { return };
             let tx = self.tx.clone();
             tokio::spawn(crate::federation::fetch_remote_conversation(
-                bus, hub, session_id, tx,
+                bus, hub, session_id, limit, tx,
             ));
             return;
         }
@@ -781,11 +794,7 @@ impl App {
         let Some(sid) = self.chat_session_id() else {
             return;
         };
-        // A peer's conversation arrives whole over its federation link.
-        if self.chat_mode != ChatMode::Transcript
-            || self.is_remote_session(&sid)
-            || !self.chat_has_older()
-        {
+        if self.chat_mode != ChatMode::Transcript || !self.chat_has_older() {
             return;
         }
         let held = self.conv_limit(&sid);

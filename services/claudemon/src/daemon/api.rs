@@ -156,6 +156,20 @@ fn is_loopback_origin(origin: &HeaderValue) -> bool {
     host_is_loopback(host)
 }
 
+/// `GET /health`: always `ok`, whose body older callers compare. Headers say
+/// the rest: `x-workspacer-chats` is there while chats are not being saved, and
+/// says why.
+async fn health(State(conv): State<ConversationStore>) -> Response {
+    let mut response = ([("x-workspacer-maintenance", "1")], "ok").into_response();
+    if let Some(why) = conv.chats_problem() {
+        let why = why.replace(|c: char| !(' '..='~').contains(&c), " ");
+        if let Ok(value) = HeaderValue::from_str(&why) {
+            response.headers_mut().insert("x-workspacer-chats", value);
+        }
+    }
+    response
+}
+
 /// CORS for the local API. No legitimate browser context calls this daemon
 /// directly (the native app and the phone client reach it through the hub) —
 /// non-browser clients (the hub, wks-tui) send no `Origin` and are unaffected
@@ -400,10 +414,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/mcp/ask/:session_id", post(crate::daemon::mcp_ask::handle))
         // Older daemons have no spawn/cleanup admission fence. Keep the health
         // body stable; artifact cleaners must require this opt-in header.
-        .route(
-            "/health",
-            get(|| async { ([("x-workspacer-maintenance", "1")], "ok") }),
-        )
+        .route("/health", get(health))
         // Bound request bodies (tool inputs, messages) so a hostile or buggy
         // local client can't push an unbounded payload through the fanout + DB.
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
@@ -422,6 +433,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
 
 #[cfg(test)]
 mod prewarm_tests;
+#[cfg(test)]
+mod saved_chats_tests;
 #[cfg(test)]
 mod test_support;
 
@@ -1016,6 +1029,18 @@ done
         let (status, _body) = request(test_state(), req).await;
         assert!(status.is_client_error(), "got {status}");
         assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn health_says_when_chats_cannot_be_saved() {
+        let state = test_state();
+        let path = crate::testtmp::db_path("health-chats");
+        std::fs::write(&path, b"not a database, but somebody's file").unwrap();
+        state.conv.save_chats_in(&path, &state.db);
+        let response = response(state, get("/health")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let why = response.headers()["x-workspacer-chats"].to_str().unwrap();
+        assert!(why.contains("could not be opened"), "{why}");
     }
 
     #[tokio::test]

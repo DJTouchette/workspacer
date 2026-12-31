@@ -187,10 +187,14 @@ impl Claudemon {
         session_id: &str,
         decision: &str,
         reason: Option<String>,
+        request: Option<String>,
     ) -> Result<()> {
         let mut body = json!({ "decision": decision });
         if let Some(r) = reason {
             body["reason"] = json!(r);
+        }
+        if let Some(id) = request {
+            body["requestId"] = json!(id);
         }
         self.post_ok(&format!("/sessions/{session_id}/approve"), &body)
             .await
@@ -1821,7 +1825,12 @@ mod tests {
     async fn approve_posts_decision_and_reason() {
         let (base, srv) = mock_server(200, "OK", r#"{"ok":true}"#).await;
         Claudemon::new(base)
-            .approve("s1", "always", Some("trusted command".into()))
+            .approve(
+                "s1",
+                "always",
+                Some("trusted command".into()),
+                Some("card-1".into()),
+            )
             .await
             .expect("ok");
         let (method, path, body) = srv.await.unwrap();
@@ -1829,5 +1838,6 @@ mod tests {
         assert_eq!(path, "/sessions/s1/approve");
         assert_eq!(body["decision"], json!("always"));
         assert_eq!(body["reason"], json!("trusted command"));
+        assert_eq!(body["requestId"], json!("card-1"));
     }
 }

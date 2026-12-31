@@ -12,6 +12,9 @@
 //   - a session in a worktree is shown under its project
 //   - a new agent starts with an installed provider while nobody chose one
 //   - a session's model list is its account's; a handoff names its source's
+//   - any agent the machine has can take a chat over, running or stopped
+//   - a stopped session in no list opens from the history
+//   - chats that cannot be saved are told of once
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -136,6 +139,59 @@ check('a session’s models are its account’s', last('launch.models').sessionI
 await A.listModels('claude', '');
 check('a new one’s the default account’s', !('sessionId' in last('launch.models')));
 
+// Any agent can take over from any other, running or stopped.
+const names = (list) => list.map((a) => a.name).join();
+const had = [{ provider: 'claude', found: true }, { provider: 'codex', found: true }, { provider: 'opencode', found: true }, { provider: 'pi', found: true },
+  { provider: 'antigravity', found: true }, { provider: 'copilot', found: false }, { provider: 'acp', acpAgent: 'gem', name: 'Gemini', found: true }];
+const gem = { sessionId: 'g', cwd: '/w/app', provider: 'acp', mode: 'stopped', settings: { acpAgent: 'gem', acpAgentName: 'Gemini' } };
+check('every kind of session is offered a handoff', ['auto', 'edits', 'acp', 'pi', 'kept', 'live'].every((id) => A.canHandOff(S.sessions.get(id))));
+check('but not one without a folder, or a manager', !A.canHandOff({ sessionId: 'x', provider: 'pi' }) && !A.canHandOff({ ...gem, isWakeTarget: true }));
+check('to what its machine can start', names(A.otherAgents(S.sessions.get('pi'), had)) === 'Codex,Claude,Antigravity,Gemini', names(A.otherAgents(S.sessions.get('pi'), had)));
+check('its own agent is the fresh start', names(A.otherAgents(gem, had)) === 'Codex,Claude,Antigravity' && A.sameAgent(gem).name === 'Gemini'
+  && names(A.otherAgents(S.sessions.get('kept'), had)) === 'Claude,Antigravity,Gemini');
+check('which one that cannot be started again has not', A.sameAgent(S.sessions.get('pi')) === null && A.sameAgent(S.sessions.get('acp')) === null);
+check('until the hub has said, Claude and Codex', names(A.otherAgents(S.sessions.get('pi'))) === 'Codex,Claude');
+replies.set('launch.handoffSummaryBrief', () => ({ ok: true, path: '/tmp/brief.md' }));
+const took = await A.handoff('pi', { ...A.otherAgents(S.sessions.get('pi'), had).at(-1), brief: 'summary', mode: 'default' });
+check('a stopped Pi chat goes on with a custom agent', took?.sessionId === 'new' && /\/tmp\/brief\.md/.test(took.prompt)
+  && last('launch.handoffSummaryBrief').sessionId === 'pi' && last('launch.spawn').provider === 'acp' && last('launch.spawn').acpAgent === 'gem', JSON.stringify(last('launch.spawn')));
+
+// A session in no list is read from the history for as long as it is open.
+const past = (id) => ({ sessionId: id, cwd: '/w/old', provider: 'acp', transport: 'stream', mode: 'stopped', title: 'Long ago', updatedAt: now - 9e8 });
+replies.set('sessions.history', (p) => ({ sessions: p.query === 'old' ? [past('old')] : [], next: null }));
+replies.set('sessions.conversation', (p) => (p.sessionId === 'old' ? { seq: 2, first_seq: 1, window_first_seq: 1, items: [{ kind: 'user_message', text: 'Hello' }, { kind: 'assistant_text', text: 'Hi' }] } : { seq: 0, items: [] }));
+S.watchConversation('old');
+await wait(() => S.turnsOf(S.sessions.get('old')).length === 2);
+check('a stopped session in no list can be read', S.turnsOf(S.sessions.get('old')).length === 2 && S.titleOf(S.sessions.get('old')) === 'Long ago');
+await S.seed();
+check('and stays while it is read', S.sessions.has('old'));
+calls.length = 0;
+await A.resumeWith('old', 'go on');
+check('resumed, it keeps the access the hub knows', last('launch.spawn').resumeSessionId === 'old' && last('launch.spawn').provider === 'acp' && !('permissionMode' in last('launch.spawn')), JSON.stringify(last('launch.spawn')));
+S.watchConversation('');
+check('and is in no list after', !S.sessions.has('old'));
+check('a stopped Copilot chat goes on with a message too, a Pi one cannot', S.canResume({ sessionId: 'c', cwd: '/w', provider: 'copilot', mode: 'stopped' })
+  && !S.canResume({ sessionId: 'p', cwd: '/w', provider: 'pi', mode: 'stopped' }));
+
+// Deleted, though something of it is still to be said.
+S.recents.push(past('left'), past('stays'));
+replies.set('sessions.forget', () => { throw new Error('This session is deleted from History, but the text of its chat is still on this computer: damaged.'); });
+check('a session deleted with a remark leaves the list', /still on this computer/.test(await S.forgetSession('left')) && !S.recents.some((r) => r.sessionId === 'left'));
+replies.set('sessions.forget', () => { throw new Error('This session could not be deleted now.'); });
+check('one that was not deleted stays', /could not/.test(await S.forgetSession('stays')) && S.recents.some((r) => r.sessionId === 'stays'));
+S.watchConversation('never');
+await wait(() => S.pastMissing === 'never');
+check('one nobody knows is said to be gone', S.pastMissing === 'never' && !S.sessions.has('never'));
+S.watchConversation('');
+
+// What the hub cannot save is told once, and again when it comes back.
+let version = 1;
+const problem = async (chatsProblem) => { replies.set('sessionOpen.get', () => ({ version: ++version, open: {}, ended: {}, ...(chatsProblem && { chatsProblem }) })); await S.seed(); return S.chatsProblem(); };
+check('a chat that cannot be saved is told', await problem('disk full') === 'disk full');
+S.chatsProblemRead();
+check('once', await problem('disk full') === '');
+check('until it was well in between', await problem('') === '' && await problem('disk full') === 'disk full');
+
 const codexOnly = [{ provider: 'claude', found: false }, { provider: 'codex', found: true }];
 check('with only Codex installed a new agent is Codex', A.startProvider(undefined, codexOnly) === 'codex');
 check('the hub’s chosen provider stays', A.startProvider('claude', codexOnly) === 'claude');
@@ -143,5 +199,5 @@ check('nothing known, or nothing installed, is Claude', A.startProvider(undefine
   && A.startProvider(undefined, codexOnly.map((r) => ({ ...r, found: false }))) === 'claude');
 
 if (failures.length) { console.error('test-mobile-next-starting:\n  ' + failures.join('\n  ')); process.exit(1); }
-console.log('test-mobile-next-starting: resume access and providers, archive ends the agent, kept task, project of a worktree, account model lists');
+console.log('test-mobile-next-starting: resume access and providers, archive ends the agent, kept task, project of a worktree, account model lists, handoffs, a stopped chat, unsaved chats');
 process.exit(0);

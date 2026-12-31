@@ -19,10 +19,13 @@ pub(super) fn render_terminal(f: &mut Frame, area: Rect, app: &mut App) {
             Style::default().fg(accent),
         ))
     } else {
-        Line::from(Span::styled(
-            " i/enter to attach · t transcript ",
-            Style::default().fg(dim),
-        ))
+        let stopped = app.chat_agent().is_some_and(|a| a.is_stopped());
+        let keys = if stopped && app.open_shell_tab().is_none() {
+            " stopped · i/enter to write · t transcript "
+        } else {
+            " i/enter to attach · t transcript "
+        };
+        Line::from(Span::styled(keys, Style::default().fg(dim)))
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -126,7 +129,7 @@ pub(super) fn render_watch_pane(f: &mut Frame, area: Rect, app: &mut App, sid: &
             f.render_widget(pty, area);
         }
         None => {
-            let msg = if app.no_terminal.contains(sid) {
+            let msg = if app.no_terminal.contains(sid) || app.is_stopped_session(sid) {
                 "transcript only — Ctrl-w w to read"
             } else {
                 "starting terminal…"

@@ -142,6 +142,21 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         UNIQUE (session_id, message_id, reactor)
     )",
     )?;
+    // Every session deleted from History, until its saved chat is deleted too
+    // (`chats.db`, see `store::chats`): a crash in between is finished at the
+    // next start. A trigger, so an older engine, which knows neither the table
+    // nor the chats, notes its deletes as well. Unversioned like the above.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deleted_sessions (session_id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS note_deleted_session AFTER DELETE ON sessions
+        BEGIN INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (OLD.id); END",
+    )?;
+    // A delete that takes the saved chat first: what a crash before the row
+    // went leaves here, the next start finishes (`Db::finish_deletes`).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS begun_deletes (
+        session_id TEXT PRIMARY KEY, last_event_at INTEGER)",
+    )?;
     // History pages order by (last_event_at, id) with a keyset cursor; the
     // v2 index has no id tiebreak. An index is invisible to an older binary.
     conn.execute_batch(

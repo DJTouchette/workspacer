@@ -96,6 +96,33 @@ impl PtyHandle {
         })
     }
 
+    /// See [`crate::agent_shim::AgentProcess::stint`]. Empty for a terminal
+    /// this engine owns.
+    #[cfg(not(pty_standalone))]
+    pub fn stint(&self) -> String {
+        match &self.backend {
+            Backend::Local(_) => String::new(),
+            Backend::Shim(shim) => shim.lock().stint(),
+        }
+    }
+
+    /// See [`crate::agent_shim::AgentProcess::stint_before`].
+    #[cfg(not(pty_standalone))]
+    pub fn stint_before(&self) -> Option<String> {
+        match &self.backend {
+            Backend::Local(_) => None,
+            Backend::Shim(shim) => shim.lock().stint_before(),
+        }
+    }
+
+    /// Replace what a later engine reads to drive this agent.
+    #[cfg(not(pty_standalone))]
+    pub fn update_record(&self, record: &crate::agent_shim::EngineRecord) {
+        if let Backend::Shim(shim) = &self.backend {
+            shim.lock().update_record(record);
+        }
+    }
+
     /// The window size a shim reported when connected.
     pub fn shim_size(&self) -> Option<(u16, u16)> {
         match &self.backend {

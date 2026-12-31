@@ -272,3 +272,27 @@ fn a_failed_cleanup_says_so_and_keeps_the_prompt(cx: &mut TestAppContext) {
         assert_eq!(this.cleanup_prompt(), Some(23));
     });
 }
+
+/// The engine cannot save chats: told once, with its reason, and again when
+/// it was well in between.
+#[gpui::test]
+fn chats_that_cannot_be_saved_are_told_until_read(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut version = 3;
+    let mut hear = |visual: &mut VisualTestContext, why: Option<&str>| {
+        version += 1;
+        let doc = serde_json::json!({"version":version,"open":{},"chatsProblem":why});
+        let mut view = base(None);
+        let set = wks_native::wire::dto::session_sets::open_set(&doc).unwrap();
+        view.sessions.set_open(Some(set));
+        show(&workspace, visual, view);
+        workspace.read_with(visual, |this, _| this.chats_problem().map(str::to_owned))
+    };
+    assert_eq!(hear(&mut visual, None), None);
+    let full = Some("the disk is full");
+    assert_eq!(hear(&mut visual, full).as_deref(), full);
+    click(&mut visual, "chats-problem-read");
+    assert_eq!(hear(&mut visual, full), None);
+    assert_eq!(hear(&mut visual, None), None);
+    assert_eq!(hear(&mut visual, full).as_deref(), full);
+}

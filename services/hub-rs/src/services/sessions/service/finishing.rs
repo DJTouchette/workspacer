@@ -195,7 +195,8 @@ impl Sessions {
 
     /// The user wrote in `session` since `at`, wherever they did (its
     /// terminal too), as its conversation says. A `worker`'s first message is
-    /// its task, from the agent that started it.
+    /// its task, from the agent that started it. True when it cannot be told:
+    /// the session then stays in view.
     async fn user_wrote_since(&self, session: &str, worker: bool, at: i64) -> Result<bool> {
         let (mut before, mut wrote) = (None, 0);
         for _ in 0..PAGES {
@@ -204,6 +205,10 @@ impl Sessions {
                 "/sessions/{session}/conversation?limit={PAGE}&result_chars=1&input_chars=1{from}"
             );
             let page = self.request("GET", path, None).await?;
+            // No chat to read is not a chat the user wrote nothing in.
+            if page["seq"].as_u64().unwrap_or(0) == 0 {
+                return Ok(page["never_written"] != true);
+            }
             let items = page["items"].as_array().map_or(&[][..], Vec::as_slice);
             let (more, reached) = read_page(items, at);
             wrote += more;
@@ -217,7 +222,7 @@ impl Sessions {
             }
             before = Some(first);
         }
-        // Too much happened since to tell: it stays in view.
+        // Too much happened since to tell.
         Ok(true)
     }
 }
@@ -259,7 +264,8 @@ mod tests {
     }
 
     impl Merged {
-        /// "a" is idle; its pull request was merged an hour ago, and it knows.
+        /// "a" is idle after some work; its pull request was merged an hour
+        /// ago, and it knows.
         async fn new() -> Result<Self> {
             let mut rig = Rig::new(&["a"], "").await?;
             let triage = Arc::new(SessionTriage::open(None, None));
@@ -268,12 +274,13 @@ mod tests {
             let sessions = Arc::get_mut(&mut rig.sessions).unwrap();
             sessions.finishing = Finishing::new(Some((triage.clone(), archive.clone())));
             sessions.pull_requests = Some(service.clone());
-            let merged = Self {
+            let mut merged = Self {
                 rig,
                 triage,
                 archive,
                 service,
             };
+            said(&mut merged, "a", &[("fix it", now() - 2 * HOUR)]).await?;
             merged.row(json!({"sessionId": "a", "mode": "input"}));
             merged.merge()?;
             Ok(merged)
@@ -319,7 +326,8 @@ mod tests {
 
     #[tokio::test]
     async fn it_waits_while_anything_under_it_goes_on() -> Result<()> {
-        let m = Merged::new().await?;
+        let mut m = Merged::new().await?;
+        said(&mut m, "w", &[("clean up", now() - 2 * HOUR)]).await?;
         let at = now() - 60_000;
         let ended = |outcome: &str| {
             json!({"sessionId": "a", "mode": "input", "compacting": false,
@@ -421,6 +429,15 @@ mod tests {
             m.rig.close().await?;
         }
         Ok(())
+    }
+
+    /// Nothing says what was written in a session whose chat is not known.
+    #[tokio::test]
+    async fn a_session_without_a_chat_to_read_stays_in_view() -> Result<()> {
+        let m = Merged::new().await?;
+        m.row(json!({"sessionId": "w", "parentSessionId": "a", "mode": "input"}));
+        assert!(!m.pass().await && !m.pending());
+        m.rig.close().await
     }
 
     #[tokio::test]

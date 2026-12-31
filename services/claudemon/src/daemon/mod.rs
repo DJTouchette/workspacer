@@ -201,6 +201,11 @@ async fn run_controlled(
     if let Err(err) = db.forget_stop_reasons() {
         tracing::warn!(?err, "forgetting the last run's stop reasons failed");
     }
+    match db.finish_deletes() {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "finished deletes that were cut off"),
+        Err(err) => tracing::warn!(?err, "finishing the deletes that were cut off failed"),
+    }
     crate::session::images::keep_uploads_beside(&cfg.db_path);
     // Usage folds beside the database, so a restart reads only what each
     // transcript gained instead of every transcript from its first line.
@@ -245,6 +250,14 @@ async fn run_controlled(
     conv.restore_reactions(db.reactions());
     let kept = db.clone();
     conv.set_decision_store(move |id, decision| kept.record_decision(id, decision));
+    {
+        let (conv, db) = (conv.clone(), db.clone());
+        let chats = crate::store::chats::beside(&cfg.db_path);
+        tokio::task::spawn_blocking(move || {
+            conv.save_chats_in(&chats, &db);
+        })
+        .await?;
+    }
     if let Some(control) = &control {
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }
@@ -368,6 +381,7 @@ async fn run_controlled(
     // Retained past the `store` move into ApiState so shutdown can kill the PTY
     // children the daemon spawned (they have no kill-on-drop).
     let store_for_shutdown = store.clone();
+    let conv_for_shutdown = conv.clone();
     let api_app = api::router_with_host(
         api::ApiState { store, db, conv },
         // Accept the daemon's own bind address as a valid Host (loopback is
@@ -447,11 +461,18 @@ async fn run_controlled(
     store_for_shutdown.shutdown_children().await;
     // Let managed drivers observe closed input channels and run their teardown.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        conv_for_shutdown.close_chats(crate::agent_shim::detaching(), CHATS_LIMIT)
+    })
+    .await;
     admission_result?;
     result?;
 
     Ok(())
 }
+
+/// How long an engine that stops waits for its chats to be written.
+const CHATS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long boot waits to learn which restored sessions were never used.
 const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -465,6 +486,29 @@ const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How many of a reattached terminal agent's latest hooks rebuild its state.
 const REATTACH_HOOKS: usize = 2000;
 
+/// Open the log of a session whose agent an earlier engine left running,
+/// before its driver replays anything into it.
+async fn open_picked_up(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    provider: &str,
+) {
+    let id = crate::session::state::Provider::from(provider);
+    let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
+        return;
+    };
+    if !adapter.saves_chats() {
+        return;
+    }
+    let (owner, owned) = (conv.clone(), session_id.to_owned());
+    let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
+        .await
+        .unwrap_or_default();
+    let cwd = store.get(session_id).and_then(|state| state.cwd);
+    conv.open_chat(session_id, provider, cwd.as_deref(), chat);
+}
+
 async fn reattach_shims(
     settings: &crate::agent_shim::Settings,
     db: &Db,
@@ -476,12 +520,19 @@ async fn reattach_shims(
     // Nor is an agent the previous engine told to stop: its app closed, so
     // its session is over (it reads Paused), however long the agent takes.
     let found = crate::agent_shim::see_off_stopping(found);
+    // One that died with its shim has nothing left, unless its last words are
+    // only there.
+    let (found, over): (Vec<_>, Vec<_>) = found.into_iter().partition(|shim| {
+        !shim.dead || crate::providers::leaves_words(&shim.record.provider, &shim.record.transport)
+    });
+    over.iter().for_each(crate::agent_shim::Found::discard);
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;
     }
-    // `discover` sorts oldest first, so the newest per session wins (per
-    // role: a Codex session has its app-server and the TUI attached to it).
+    // They are sorted, the dead first and then oldest first, so the newest
+    // that runs wins per session (and per role: a Codex session has its
+    // app-server and the TUI attached to it).
     let mut newest: std::collections::HashMap<(String, String, String), crate::agent_shim::Found> =
         std::collections::HashMap::new();
     let mut superseded = Vec::new();
@@ -543,6 +594,7 @@ async fn reattach_shims(
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        open_picked_up(store, conv, &session_id, &provider).await;
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -560,6 +612,23 @@ async fn reattach_shims(
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        open_picked_up(store, conv, &session_id, &provider).await;
+        if shim.dead {
+            // Its session is over, whatever its driver makes of it: only the
+            // chat takes in what the agent said.
+            let journal = shim.clone();
+            match crate::providers::reattach_session(SessionStore::new(), conv.clone(), shim, None)
+            {
+                Some(read) => {
+                    tracing::info!(session = %session_id, %provider, "reading the last words of an agent that is gone");
+                    replays.push(tokio::spawn(async move {
+                        let _ = read.await;
+                    }));
+                }
+                None => journal.discard(),
+            }
+            continue;
+        }
         let companion = companions.remove(&session_id);
         let replay = store.replaying(&session_id);
         store.note_found_running(&session_id);

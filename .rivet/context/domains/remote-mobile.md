@@ -258,7 +258,8 @@ every such client still reads:
 - `rows=parts`: only a hub's own link to a peer asks (with `z=deflate`); see
   "What a link carries" in [hub-federation](../modules/hub-federation.md).
 
-`sessions.transcript` takes `view: "chat"` (no raw rows, tool results or long
+`sessions.transcript` answers for every agent: a Claude session's file, else the
+chat (`sessions.conversation`) as the messages of such a file. It takes `view: "chat"` (no raw rows, tool results or long
 inputs) and `known` (`{same: true}` when the held copy is current); no shipped
 client asks yet. `/m` and `/remote` ask for none of this: they are to be
 deprecated in favour of `/m-next`. The hub reads and writes a socket side by side, so a large
@@ -459,6 +460,12 @@ dialling a spare only if it goes unanswered. History (`sessions.history`, 200
 rows) is read only while History or the New agent picker shows it. Settings →
 the hub row (Refresh) and the session menu's Refresh conversation reread
 everything from scratch.
+
+A chat opened for a session in no list (History, a search hit) is a row with
+`past: true`, made from `sessions.history` by `store.js` `findPast` and dropped
+when another chat is opened. The list never shows it; the first snapshot of a
+resumed one takes its place. A resume of it names no access or model: the hub
+knows them, the history row does not.
 
 Tests: `scripts/test-mobile-next-list.mjs` (the Sessions list in Chromium,
 needs Playwright, not in make), `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`,

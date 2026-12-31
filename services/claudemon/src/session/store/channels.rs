@@ -349,9 +349,10 @@ impl SessionStore {
     }
 
     pub(super) fn register_managed_channel(&self, session_id: &str, tx: ManagedInput) {
-        self.channels
-            .inputs
-            .insert(session_id.to_string(), tx.clone());
+        // Held until the queue is drained: a message sent meanwhile must not
+        // overtake it.
+        let slot = self.channels.inputs.entry(session_id.to_string());
+        let tx = slot.insert(tx);
         // Drain anything queued BEFORE this channel existed — in practice the
         // spawn payload's `first_message` (see `queue_first_message`).
         //

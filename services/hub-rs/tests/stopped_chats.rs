@@ -1,0 +1,137 @@
+#![cfg(unix)]
+//! What a stopped session of a custom ACP agent said, through the real bus and
+//! the embedded engine: every read, find and handoff a running one has.
+use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
+use serde_json::{Value, json};
+use std::{os::unix::fs::PermissionsExt, time::Duration};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
+
+/// Answers every prompt with one message.
+const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The walrus is fixed"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {
+    let met = async {
+        while !condition().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(30), met)
+        .await
+        .is_err()
+    {
+        panic!("timed out: {phase}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for folder in ["home", "config", "project"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    let project = root.join("project");
+    let agent = root.join("agent");
+    std::fs::write(&agent, AGENT).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Config::open(root.join("config/config.yaml"))
+        .save(
+            json!({"acp":{"agents":[{"id":"walrus","name":"Walrus","command":agent}]}}),
+            true,
+        )
+        .unwrap();
+    let mut options = Options::default();
+    options.token = "owner".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.scoped_tokens = Some(root.join("config/tokens.json"));
+    options.config_dir = Some(root.join("config"));
+    options.data_dir = Some(root.join("data"));
+    options.home_dir = Some(root.join("home"));
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    until("the hub launches", async || {
+        let health = backend.handle().health().await;
+        health.is_ok_and(|health| health["launchReady"] == true)
+    })
+    .await;
+    let address = backend.handle().ready().await.unwrap().unwrap();
+    let client = Client::connect_remote(&format!("ws://{address}/bus"), "owner")
+        .await
+        .unwrap();
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+
+    let started = call(
+        "launch.spawn",
+        json!({"cwd":project,"provider":"acp","acpAgent":"walrus","message":"fix the walrus"}),
+    )
+    .await;
+    let id = started["sessionId"].as_str().unwrap();
+    let named = json!({"sessionId":id});
+    until("the agent answers", async || {
+        let chat = call("sessions.conversation", named.clone()).await;
+        chat.to_string().contains("The walrus is fixed")
+    })
+    .await;
+    call(
+        "sessions.signal",
+        json!({"sessionId":id,"signal":"SIGTERM"}),
+    )
+    .await;
+    until("it has stopped", async || {
+        let row = client.call("sessions.snapshot", named.clone()).await;
+        row.is_ok_and(|row| row["mode"] == "stopped" || row["status"] == "ended")
+    })
+    .await;
+
+    let chat = call("sessions.conversation", named.clone()).await;
+    assert!(chat.to_string().contains("The walrus is fixed"), "{chat}");
+    let transcript = call("sessions.transcript", named.clone()).await;
+    // The engine's own notice comes first.
+    let said = transcript["messages"].as_array().unwrap()[1..]
+        .iter()
+        .map(|m| (m["role"].as_str(), m["content"][0]["text"].as_str()));
+    assert_eq!(
+        said.collect::<Vec<_>>(),
+        [
+            (Some("user"), Some("fix the walrus")),
+            (Some("assistant"), Some("The walrus is fixed")),
+        ]
+    );
+    let listed = call("sessions.forDirectory", json!({"cwd":project})).await;
+    assert!(listed.to_string().contains(id), "{listed}");
+    let found = call("sessions.search", json!({"query":"walrus is fixed"})).await;
+    assert_eq!(found["results"][0]["session_id"], id, "{found}");
+    let brief = call("launch.handoffBrief", named).await;
+    let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
+    assert!(brief.contains("The walrus is fixed"), "{brief}");
+
+    drop(client);
+    backend.shutdown().await.unwrap();
+}

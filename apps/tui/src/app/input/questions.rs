@@ -96,6 +96,7 @@ impl App {
         if agent.approval().is_none() {
             return;
         }
+        let request = agent.approval_id().map(str::to_owned);
         let sid = agent.session_id.clone();
         if self.blocked(sid.as_str()) {
             return;
@@ -105,7 +106,7 @@ impl App {
         let drv = self.driver_for(sid.as_str());
         let decision = decision.to_string();
         self.dispatch(ok, async move {
-            drv.approve(sid.as_str(), &decision, note).await
+            drv.approve(sid.as_str(), &decision, note, request).await
         });
     }
 

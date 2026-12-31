@@ -1,21 +1,16 @@
 //! Which harnesses this machine can actually launch — the app half of
 //! [`crate::providers`].
 //!
-//! The spawn modal and the handoff picker used to cycle a hardcoded list of all
-//! five harnesses whether or not their CLI existed, so four of the five choices
-//! were spawn failures waiting to happen. The hub answers this
-//! (`launch.providers`), and the desktop pickers already filter on it; this
-//! is the same rule for the TUI.
+//! The spawn modal and the handoff picker offer what the hub says is installed
+//! (`launch.providers`), as the desktop's pickers do.
 
 use super::*;
 
 impl App {
-    /// The harnesses a provider picker should offer right now: the installed
-    /// ones, plus `keep` (the form's current pick, or a handoff's source
-    /// harness) so a picker can never render with its own value missing. With
-    /// no detection answer this is every harness — see [`crate::providers`].
-    pub fn offered_providers(&self, keep: Option<&Provider>) -> Vec<Provider> {
-        crate::providers::offered(self.installed_providers.as_deref(), keep)
+    /// The installed harnesses, for the spawn modal. With no detection answer
+    /// this is every harness: see [`crate::providers`].
+    pub fn offered_providers(&self) -> Vec<Provider> {
+        crate::providers::offered(self.installed_providers.as_deref(), None)
     }
 
     /// Re-probe `launch.providers`. Fired when a provider picker opens, so

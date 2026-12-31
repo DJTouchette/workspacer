@@ -303,10 +303,12 @@ pub fn qualify_row(host: &str, mut row: Value) -> Option<Value> {
 }
 
 /// The request keys that name a session; [`route`] reads these.
-pub const SESSION_KEYS: [&str; 5] = [
+pub const SESSION_KEYS: [&str; 7] = [
     "sessionId",
     "parentSessionId",
     "resumeSessionId",
+    "accountFrom",
+    "continuesFrom",
     "sessionIds",
     "ownerId",
 ];
@@ -367,13 +369,20 @@ fn explain_browser(host: &str, error: &str) -> Option<String> {
     (said.is_some() || link).then(|| format!("From {host}: {error}"))
 }
 
-/// Whether `method` continues the peer's stopped session that `params` names.
-/// Its own hub starts it again; every other launch runs on this machine.
-fn resumes_there(method: &str, params: &Value) -> bool {
-    method == methods::LAUNCH_SPAWN
-        && params["resumeSessionId"]
-            .as_str()
-            .is_some_and(|id| host_of(id).is_some())
+/// Whether `method` goes on with the peer's session that `params` names:
+/// resumes it, writes the brief of its handoff, or starts the agent that takes
+/// it over in its folder. Its own hub does; every other launch runs on this
+/// machine.
+fn goes_on_there(method: &str, params: &Value) -> bool {
+    matches!(
+        method,
+        methods::LAUNCH_HANDOFF_BRIEF
+            | methods::LAUNCH_HANDOFF_AGENT_BRIEF
+            | methods::LAUNCH_HANDOFF_SUMMARY_BRIEF
+    ) || method == methods::LAUNCH_SPAWN
+        && ["resumeSessionId", "accountFrom", "continuesFrom"]
+            .iter()
+            .any(|key| params[*key].as_str().and_then(host_of).is_some())
 }
 
 /// A call as it goes on the wire.
@@ -428,7 +437,7 @@ impl Routed {
 /// goes to `hub:<peer>/<method>` with their bare ids; one naming none is sent
 /// as it is. Refused: sessions of two machines in one call, a call already
 /// addressed to a peer that names a key, and a method a peer's session cannot
-/// take (see [`remote_method`]; resuming it is the one launch it can).
+/// take (see [`remote_method`], and [`goes_on_there`] for the launches it can).
 ///
 /// One naming a peer's place goes to that peer with the bare path, and only to
 /// read it or to open a shell there: anything else that would write there, or run on this machine with a
@@ -476,7 +485,7 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
     if method.starts_with(PREFIX) {
         bail!("A call to another hub cannot also name a session key; nothing was sent");
     }
-    if !remote_method(method) && !resumes_there(method, &params) {
+    if !remote_method(method) && !goes_on_there(method, &params) {
         return Err(anyhow!(
             "Not available for a session on another machine ({host}): {method} runs on this machine"
         ));
@@ -887,6 +896,17 @@ mod tests {
         .unwrap();
         assert_eq!(resumed.method, "hub:box/launch.spawn");
         assert_eq!(resumed.params, json!({"resumeSessionId":"s-1","cwd":"/w"}));
+
+        // A handoff goes on where the session is: its brief and who takes over.
+        let brief = json!({"sessionId":"hub:box/s-1"});
+        let brief = route(methods::LAUNCH_HANDOFF_SUMMARY_BRIEF, brief).unwrap();
+        assert_eq!(brief.method, "hub:box/launch.handoffSummaryBrief");
+        for key in ["accountFrom", "continuesFrom"] {
+            let next = json!({"provider":"codex","cwd":"/w",key:"hub:box/s-1"});
+            let next = route(methods::LAUNCH_SPAWN, next).unwrap();
+            assert_eq!(next.method, "hub:box/launch.spawn");
+            assert_eq!(next.params[key], "s-1");
+        }
 
         let local = route(methods::SESSIONS_SIGNAL, json!({"sessionId":"s-1"})).unwrap();
         assert_eq!(local.method, "sessions.signal");

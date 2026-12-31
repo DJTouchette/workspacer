@@ -54,6 +54,8 @@ pub enum AgentUpdate {
     },
     /// A user message echoed back by the server.
     UserText(String),
+    /// A user message the driver did not send, under the provider's id for it.
+    UserMessage { id: String, text: String },
     /// A fragment of the model's reasoning for the block `item_id` — lands as
     /// a [`ConversationItem::Reasoning`] fragment (never assistant text).
     /// `complete` marks the provider's finished copy of a block (Codex's
@@ -267,6 +269,14 @@ pub(crate) fn now_rfc3339() -> Option<String> {
         .ok()
 }
 
+/// [`now_rfc3339`] of a provider's time in milliseconds.
+pub(crate) fn rfc3339_of_ms(ms: i64) -> Option<String> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
 pub fn conversation_item(update: &AgentUpdate) -> Option<ConversationItem> {
     // Managed adapters have no transcript rows to inherit timestamps from, so
     // stamp arrival time. Clients derive tool durations from the gap between a
@@ -306,6 +316,13 @@ pub(crate) fn conversation_item_at(
             uuid: None,
             receipt_uuid: None,
             message_id: None,
+            timestamp: now,
+        }),
+        AgentUpdate::UserMessage { id, text } => Some(ConversationItem::UserMessage {
+            text: text.clone(),
+            uuid: None,
+            receipt_uuid: None,
+            message_id: Some(id.clone()),
             timestamp: now,
         }),
         AgentUpdate::ToolUse { id, name, input } => Some(ConversationItem::ToolUse {
@@ -722,6 +739,7 @@ fn apply_updates_current(
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)
             | AgentUpdate::UserText(_)
+            | AgentUpdate::UserMessage { .. }
             | AgentUpdate::ToolUse { .. }
             | AgentUpdate::ToolResult { .. } => {
                 if matches!(

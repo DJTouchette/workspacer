@@ -123,6 +123,10 @@ rest of the shim is shared.
   2 s, SIGKILL. Once the agent is gone the shim deletes its state and exits.
   The engine sends `Stop` both to stop an agent and to release one that has
   already exited.
+- A shim killed with its agent leaves its state. At start the engine reads the journal
+  of a dead one before it removes it (`claudemon-chat-store`). A folder without
+  `shim.json` is a launch the engine died in: no journal means the agent never started,
+  and the engine makes the file itself so that it cannot any more (`settle_start`).
 - With no engine connected for the orphan timeout, the shim stops its agent
   and cleans up.
 - A newer connection takes over from an older one, which is closed.
@@ -242,6 +246,10 @@ A driver dropping its end of the agent's stdin while the engine detaches must
 not reach the agent as EOF: `write_loop` sends `CloseStdin` only when not
 detaching. Without that check an update restart ended every agent that treats
 stdin EOF as "quit" (most do), and the portable reattach test caught it.
+The same holds the other way: the runtime may drop the reading task before the
+driver, which must not read that as the agent's end and stop it. So the reading
+task holds its pipe in `Output`, which is `forget`ed unless the agent really
+ended, and `ShimProcess::exited` waits forever once nobody watches any more.
 
 ## Gotchas
 
@@ -254,9 +262,10 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
 - A stream agent's shim keeps the whole journal on disk for the agent's life,
   so its replay time grows with session length. A terminal's is trimmed (see
   above), and the engine replays the last 512 KiB of its output.
-- Codex app-server and OpenCode approvals that were pending when the engine
-  went away are lost (the server's request went to the old connection).
-  OpenCode events emitted during the gap are not replayed; history is re-read.
+- Codex app-server approvals that were pending when the engine went away are
+  lost (the server's request went to the old connection). OpenCode is asked
+  for its open ones (`GET /permission`). Its events emitted during the gap are
+  not replayed; history is re-read.
 - A Codex fallback (TUI) session assumes its instructions were already sent.
 - A Windows engine in a job that forbids breakaway still starts shims, but
   closing that job kills them.

@@ -14,11 +14,10 @@ pub enum AppMsg {
     Transcript {
         session_id: SessionId,
         snapshot: Box<serde_json::Value>,
-        /// The item limit the read asked for; `None` for a whole read (a
-        /// peer's conversation over its federation link).
-        limit: Option<usize>,
+        /// The item limit the read asked for.
+        limit: usize,
     },
-    /// A local transcript read failed: frees the session's read slot, and a
+    /// A transcript read failed: frees the session's read slot, and a
     /// scroll-up read says why nothing older came.
     TranscriptFailed {
         session_id: SessionId,
@@ -142,6 +141,12 @@ pub enum AppMsg {
     /// (`launch.providers`). Sets the app's list, which starts as `None` =
     /// "no answer, offer everything". See [`crate::providers`].
     InstalledProviders(Vec<Provider>),
+    /// The `launch.providers` rows of the hub `session_id` lives on, for the
+    /// handoff picker open on it.
+    Successors {
+        session_id: SessionId,
+        rows: serde_json::Value,
+    },
     /// The outcome of a confirmed `nodes.wake`. `node` is the hub's answer
     /// (normally `waking`) and arrives BEFORE the machine is up — the rest
     /// follows on `node.state_changed`. `error` is a rendered sentence, and a

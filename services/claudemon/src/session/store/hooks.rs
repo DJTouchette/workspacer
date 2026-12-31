@@ -318,16 +318,17 @@ impl SessionStore {
         session_id: &str,
         plan: Plan,
     ) -> Option<SessionState> {
-        let item = ConversationItem::Plan {
+        // A plan read again as it was says nothing new.
+        let item = (!conv.shows_plan(session_id, &plan.steps)).then(|| ConversationItem::Plan {
             steps: plan.steps.clone(),
             updated_at: plan.updated_at.clone(),
-        };
+        });
         let state = self.states.get_mut(session_id).map(|mut entry| {
             entry.plan = Some(plan);
             entry.updated_at = OffsetDateTime::now_utc();
             entry.clone()
         });
-        conv.push(session_id, vec![item]);
+        conv.push(session_id, item.into_iter().collect());
         if let Some(state) = &state {
             let _ = self.update_tx.send(SessionUpdate {
                 session_id: session_id.to_string(),

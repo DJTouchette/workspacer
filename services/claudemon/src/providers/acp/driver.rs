@@ -23,13 +23,13 @@ use super::protocol::{
     self as p, AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel, ParkedPermission,
     TranslateState, UpdateMeta,
 };
-use super::sidecar::{PermissionState, Sidecar};
+use super::sidecar::{PermissionState, Queue, Sidecar};
 use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::providers::adapter::BoxFuture;
 use crate::providers::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, UsageAcc};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{PendingOwner, PendingWrite, Provider, SessionMode, Transport};
 use crate::session::store::{
     ConfirmedModelSwitch, Delivery, ManagedDecision, ManagedPermissionSwitch, ManagedPrompt,
@@ -286,7 +286,9 @@ pub fn spawn<P: Preset>(store: SessionStore, conv: ConversationStore, preset: Ar
             tracing::warn!(session = %session_id, ?err, agent = preset.label(), "ACP driver failed");
             report_failure(&store, &conv, &session_id, preset.label(), &err);
         }
-        let _ = store.deregister_managed(&session_id, generation);
+        if store.deregister_managed(&session_id, generation) && conv.is_saved(&session_id) {
+            conv.forget(&session_id);
+        }
     });
 }
 
@@ -385,7 +387,10 @@ pub fn reattach<P: Preset>(
                 )
                 .await
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                tracing::warn!(?error, session = %session_id, agent = preset.label(), "ACP: a running agent could not be reached");
+                Err(anyhow::anyhow!(crate::providers::OUT_OF_REACH))
+            }
         };
         if let Err(err) = result {
             tracing::warn!(?err, session = %session_id, agent = preset.label(), "ACP reattach ended with error");
@@ -393,7 +398,9 @@ pub fn reattach<P: Preset>(
             // that ends without a word leaves a row that looks merely idle.
             report_failure(&store, &conv, &session_id, preset.label(), &err);
         }
-        let _ = store.deregister_managed(&session_id, generation);
+        if store.deregister_managed(&session_id, generation) && conv.is_saved(&session_id) {
+            conv.forget(&session_id);
+        }
     });
     done
 }
@@ -437,6 +444,64 @@ impl<T> From<oneshot::Sender<T>> for Reply<T> {
 struct QueuedPrompt {
     prompt: ManagedPrompt,
     is_compact: bool,
+}
+
+impl QueuedPrompt {
+    /// Words to send as the user's.
+    fn text(text: String) -> Self {
+        QueuedPrompt {
+            prompt: ManagedPrompt {
+                text,
+                delivery: Delivery::Steer,
+                sender: MessageSender::Human,
+                uuid: None,
+                images: Vec::new(),
+            },
+            is_compact: false,
+        }
+    }
+
+    /// What the chat shows for it.
+    fn display(&self) -> String {
+        let prompt = &self.prompt;
+        if prompt.text.is_empty() && !prompt.images.is_empty() {
+            crate::session::images::with_markers(String::new(), &prompt.images)
+        } else {
+            prompt.text.clone()
+        }
+    }
+
+    /// For the engine after this one. Images by their upload.
+    fn to_json(&self) -> Value {
+        let images = &self.prompt.images;
+        json!({
+            "text": self.prompt.text,
+            "images": images.iter().map(|image| &image.source).collect::<Vec<_>>(),
+            "inline": images.iter().any(|image| !image.data.is_empty()),
+            "compact": self.is_compact,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        use crate::session::images::{prepare, with_path_markers, ImageUse};
+        let mut queued = Self::text(value.get("text")?.as_str()?.to_owned());
+        queued.is_compact = value["compact"] == true;
+        let paths: Vec<String> = serde_json::from_value(value["images"].clone()).ok()?;
+        let how = if value["inline"] == true {
+            ImageUse::Inline
+        } else {
+            ImageUse::Markers
+        };
+        match prepare(&paths, how) {
+            Ok(images) => queued.prompt.images = images,
+            // An upload that is gone since: the agent is told of it.
+            Err(_) => {
+                let paths: Vec<_> = paths.iter().map(std::path::Path::new).collect();
+                queued.prompt.text = with_path_markers(queued.prompt.text, &paths);
+            }
+        }
+        Some(queued)
+    }
 }
 
 enum PendingRpc {
@@ -533,6 +598,17 @@ struct Driver<P: Preset> {
     suppress_replay: bool,
     terminated_by_us: bool,
     pending_prompts: VecDeque<QueuedPrompt>,
+    /// The one this engine sent last, while the agent works on it.
+    prompt_at_work: Option<Value>,
+    /// How many messages the agent was sent.
+    prompts_sent: u64,
+    /// Those among them that earlier engines sent.
+    replayed_prompts: Vec<String>,
+    /// The queue as recorded for a later engine: its length, and how many
+    /// were sent before it.
+    queue_kept: (usize, u64),
+    /// Whose queue that is.
+    stint: String,
     parked: VecDeque<ParkedPermission>,
     caps: AgentCaps,
     channels: Channels,
@@ -774,7 +850,7 @@ impl<P: Preset> Driver<P> {
                 let replays = method == "session/load";
                 if replays {
                     self.replaying = true;
-                    self.suppress_replay = self.conv.has_conversation(&self.session_id);
+                    self.suppress_replay = self.conv.had_messages();
                 }
                 let params = json!({
                     "sessionId": acp_id,
@@ -962,21 +1038,21 @@ impl<P: Preset> Driver<P> {
         let Some(sid) = self.acp_session.clone() else {
             return Ok(());
         };
-        let Some(QueuedPrompt { prompt, is_compact }) = self.pending_prompts.pop_front() else {
+        let Some(queued) = self.pending_prompts.pop_front() else {
             return Ok(());
         };
+        // Shown and sent as one: a message is saved once the agent has it.
+        self.conv.begin(Step::Sent);
         note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
-        if is_compact {
-            self.apply(vec![AgentUpdate::Compacting(true)]);
+        let update = if queued.is_compact {
+            AgentUpdate::Compacting(true)
         } else {
-            let display = if prompt.text.is_empty() && !prompt.images.is_empty() {
-                crate::session::images::with_markers(String::new(), &prompt.images)
-            } else {
-                prompt.text.clone()
-            };
-            self.apply(vec![AgentUpdate::UserText(display)]);
-        }
-        self.ts.close_thought_block();
+            AgentUpdate::UserText(queued.display())
+        };
+        self.apply(vec![update]);
+        self.prompt_at_work = Some(queued.to_json());
+        let QueuedPrompt { prompt, is_compact } = queued;
+        self.ts.begin_turn();
         set_mode(
             &self.store,
             &self.session_id,
@@ -996,6 +1072,7 @@ impl<P: Preset> Driver<P> {
         let blocks = p::build_prompt_blocks(&prompt, &text, inline);
         let pre_tokens = self.ts.last_context_tokens;
         self.in_flight_prompt = true;
+        self.prompts_sent += 1;
         self.send(
             out,
             "session/prompt",
@@ -1005,7 +1082,91 @@ impl<P: Preset> Driver<P> {
                 pre_tokens,
             },
         )
-        .await
+        .await?;
+        self.conv.end();
+        Ok(())
+    }
+
+    /// Record the queue for a later engine, if it is another than the one
+    /// recorded. The prompt at work leads it: what is written to the agent may
+    /// still be in this process, and the journal says whether it got out.
+    fn keep_queue(&mut self) {
+        let at_work = self.prompt_at_work.iter();
+        let sent = self.prompts_sent - at_work.len() as u64;
+        let now = (at_work.len() + self.pending_prompts.len(), sent);
+        if now == self.queue_kept || (now.0 == 0 && self.queue_kept.0 == 0) {
+            return;
+        }
+        let queue = Queue {
+            stint: self.stint.clone(),
+            sent,
+            waiting: at_work
+                .cloned()
+                .chain(self.pending_prompts.iter().map(QueuedPrompt::to_json))
+                .collect(),
+        };
+        let sidecar = self.preset.sidecar();
+        sidecar.record_queue(&self.session_id, &queue);
+        self.queue_kept = now;
+    }
+
+    /// The queue left by the engine of the stint `before` this one is ours
+    /// from here on.
+    fn adopt_queue(&self, before: Option<String>) {
+        let sidecar = self.preset.sidecar();
+        if let Some(mut queue) = sidecar.queue(&self.session_id) {
+            if Some(&queue.stint) == before.as_ref() {
+                queue.stint = self.stint.clone();
+                sidecar.record_queue(&self.session_id, &queue);
+            }
+        }
+    }
+
+    /// Take up the queue the previous engine left, but for what it sent after
+    /// it last recorded it. One of an earlier engine is only told of: what
+    /// was said to the agent since, it does not know. `is_over`: so is all of
+    /// it, as the agent gets nothing more.
+    fn take_up_queue(&mut self, is_over: bool) {
+        let Some(queue) = self.preset.sidecar().queue(&self.session_id) else {
+            return;
+        };
+        self.queue_kept = (queue.waiting.len(), queue.sent);
+        let gone = self.prompts_sent.saturating_sub(queue.sent) as usize;
+        let mut left = queue.waiting.iter().filter_map(QueuedPrompt::from_json);
+        if is_over || queue.stint == self.stint {
+            self.pending_prompts.extend(left.skip(gone));
+            return;
+        }
+        let since = self.replayed_prompts.iter().skip(queue.sent as usize);
+        let since: HashSet<&String> = since.collect();
+        let left: Vec<_> = left
+            .by_ref()
+            .filter(|q| !since.contains(&q.prompt.text))
+            .collect();
+        self.show_unsent(left, crate::providers::never_got);
+    }
+
+    /// The agent stopped before it got what is still queued: the chat keeps
+    /// it, and says so.
+    fn leave_unsent(&mut self) {
+        let left = std::mem::take(&mut self.pending_prompts);
+        self.prompt_at_work = None;
+        self.keep_queue();
+        self.show_unsent(left.into(), crate::providers::stopped_before);
+    }
+
+    fn show_unsent(
+        &mut self,
+        left: Vec<QueuedPrompt>,
+        why: impl Fn(&str, usize) -> Option<String>,
+    ) {
+        let texts = left.iter().filter(|queued| !queued.is_compact);
+        let mut updates: Vec<_> = texts
+            .map(|queued| AgentUpdate::UserText(queued.display()))
+            .collect();
+        let notice = why(&self.label(), updates.len());
+        updates.extend(notice.map(AgentUpdate::Notice));
+        self.apply(updates);
     }
 
     // ── Lines from the agent ─────────────────────────────────────────────
@@ -1026,7 +1187,10 @@ impl<P: Preset> Driver<P> {
         {
             if method == "session/request_permission" {
                 let params = msg.get("params").unwrap_or(&Value::Null);
-                let perm = p::parse_permission_request(req_id.clone(), params);
+                let mut perm = p::parse_permission_request(req_id.clone(), params);
+                if let Some(call) = perm.raw["tool_use_id"].as_str() {
+                    perm.raw["tool_use_id"] = self.ts.call_asking(call).into();
+                }
                 if self.yolo() && !self.journal_replay {
                     let outcome = self.outcome(&perm, &ManagedDecision::from(true));
                     write_json_line(out, &p::permission_reply(&perm, outcome)).await?;
@@ -1195,6 +1359,7 @@ impl<P: Preset> Driver<P> {
                 pre_tokens,
             } => {
                 self.in_flight_prompt = false;
+                self.prompt_at_work = None;
                 self.ts.close_thought_block();
                 // Requests the agent left parked at turn end are moot.
                 if self.cancel_parked(out).await {
@@ -1354,21 +1519,20 @@ impl<P: Preset> Driver<P> {
     // ── Controls ─────────────────────────────────────────────────────────
 
     async fn on_prompt(&mut self, out: &mut Out, prompt: ManagedPrompt) {
-        if self.in_flight_prompt && prompt.delivery == Delivery::Now {
+        let now = self.in_flight_prompt && prompt.delivery == Delivery::Now;
+        let queued = QueuedPrompt {
+            prompt,
+            is_compact: false,
+        };
+        if now {
             // Send now: stop this turn and run the message next. A parked
             // approval is cancelled with it, so its card goes too.
             if self.cancel_turn(out).await {
                 self.resolve_card();
             }
-            self.pending_prompts.push_front(QueuedPrompt {
-                prompt,
-                is_compact: false,
-            });
+            self.pending_prompts.push_front(queued);
         } else {
-            self.pending_prompts.push_back(QueuedPrompt {
-                prompt,
-                is_compact: false,
-            });
+            self.pending_prompts.push_back(queued);
         }
     }
 
@@ -1409,16 +1573,8 @@ impl<P: Preset> Driver<P> {
                     .as_deref()
                     .or(head.summary.as_deref())
                     .unwrap_or("tool");
-                self.pending_prompts.push_back(QueuedPrompt {
-                    prompt: ManagedPrompt {
-                        text: format!("Denied {tool_name}: {note}"),
-                        delivery: Delivery::Steer,
-                        sender: MessageSender::Human,
-                        uuid: None,
-                        images: Vec::new(),
-                    },
-                    is_compact: false,
-                });
+                let note = format!("Denied {tool_name}: {note}");
+                self.pending_prompts.push_back(QueuedPrompt::text(note));
             }
         }
         self.advance_cards();
@@ -1569,14 +1725,8 @@ impl<P: Preset> Driver<P> {
                     }],
                 );
                 self.pending_prompts.push_back(QueuedPrompt {
-                    prompt: ManagedPrompt {
-                        text,
-                        delivery: Delivery::Steer,
-                        sender: MessageSender::Human,
-                        uuid: None,
-                        images: Vec::new(),
-                    },
                     is_compact: true,
+                    ..QueuedPrompt::text(text)
                 });
                 let _ = reply.send(Ok(json!({ "queued": true })));
             }
@@ -1668,13 +1818,17 @@ impl<P: Preset> Driver<P> {
                     None => text,
                 };
                 let is_compact = text == "/compact" || text.starts_with("/compact ");
+                self.replayed_prompts.push(text.clone());
                 note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
                 let update = if is_compact {
                     AgentUpdate::Compacting(true)
                 } else {
                     AgentUpdate::UserText(text)
                 };
+                self.conv.begin(Step::Sent);
                 self.apply(vec![update]);
+                self.conv.end();
+                self.ts.begin_turn();
                 set_mode(
                     &self.store,
                     &self.session_id,
@@ -1683,6 +1837,7 @@ impl<P: Preset> Driver<P> {
                     &mut self.cur_mode,
                 );
                 self.in_flight_prompt = true;
+                self.prompts_sent += 1;
                 PendingRpc::Prompt {
                     is_compact,
                     pre_tokens: self.ts.last_context_tokens,
@@ -1765,6 +1920,7 @@ async fn drive<P: Preset>(
     let run = preset.run().clone();
     let session_id = run.session_id.clone();
     let label = preset.label().to_owned();
+    let conv = conv.from_source(&session_id, &agent.life());
     let io = agent.take_io()?;
 
     // Drain stderr so the child never blocks on a full pipe; keep a bounded
@@ -1823,7 +1979,15 @@ async fn drive<P: Preset>(
     // or may have, holds a session this engine cannot place (no request of
     // ours is on record), and replaying it would leave the session silent
     // for good, never ready and never timed out: it is ended, and said so.
+    let unheard = reattach.as_ref().map_or(0, |found| {
+        let lines = crate::agent_shim::journal_lines(found.records.clone());
+        let said = lines.iter().filter(|(stream, _)| *stream == Stream::Stdout);
+        said.count()
+    });
+    let gone = agent.is_gone();
     let (reattach, mut untold) = match reattach {
+        // Nobody to start a session with.
+        Some(found) if gone => (Some(found), None),
         Some(found)
             if never_told(&found.records)
                 && found.stdin_unjournaled
@@ -1849,11 +2013,16 @@ async fn drive<P: Preset>(
         }
         other => (other, None),
     };
+    if reattach.is_none() {
+        // Nothing is replayed. What it wrote before anyone spoke to it counts.
+        conv.skip(unheard);
+        conv.caught_up();
+    }
 
     let mut d = Driver {
         preset: preset.clone(),
         store: store.clone(),
-        conv: conv.clone(),
+        conv,
         session_id: session_id.clone(),
         cur_mode: SessionMode::Input,
         acc,
@@ -1868,6 +2037,11 @@ async fn drive<P: Preset>(
         suppress_replay: false,
         terminated_by_us: false,
         pending_prompts: VecDeque::new(),
+        prompt_at_work: None,
+        prompts_sent: 0,
+        replayed_prompts: Vec::new(),
+        queue_kept: (0, 0),
+        stint: agent.stint(),
         parked: VecDeque::new(),
         caps: AgentCaps::default(),
         channels: Channels::default(),
@@ -1901,6 +2075,13 @@ async fn drive<P: Preset>(
     // are still unanswered once it is done may never be answered.
     let mut output_unsure = false;
     let mut out: Out;
+    let picked_up = reattach.is_some() || untold.is_some();
+    d.adopt_queue(agent.stint_before());
+    if !picked_up {
+        // Of an earlier life of the session, whose end no engine saw.
+        d.take_up_queue(true);
+        d.leave_unsent();
+    }
     if let Some(Reattach {
         records,
         replayed: waiter,
@@ -1923,6 +2104,7 @@ async fn drive<P: Preset>(
         )
         .await?;
         if let Some(waiter) = untold.take() {
+            d.take_up_queue(false);
             let _ = waiter.send(());
         }
     }
@@ -1949,6 +2131,10 @@ async fn drive<P: Preset>(
 
     loop {
         if replay.is_empty() {
+            if gone {
+                d.conv.caught_up();
+                break;
+            }
             if let Some(mut real) = live_stdin.take() {
                 for line in capture.lines() {
                     let Ok(value) = serde_json::from_slice::<Value>(&line) else {
@@ -1960,7 +2146,9 @@ async fn drive<P: Preset>(
                     }
                 }
                 out = real;
+                d.conv.caught_up();
                 d.finish_replay(&mut out).await;
+                d.take_up_queue(false);
                 if output_unsure {
                     unanswered = d
                         .inflight
@@ -1990,6 +2178,10 @@ async fn drive<P: Preset>(
             answer_deadline = Some(tokio::time::Instant::now() + load_idle);
         }
         awaited_user = awaiting_user;
+        if live {
+            // Also one that is sent at once.
+            d.keep_queue();
+        }
         d.dispatch_next_prompt(&mut out).await?;
 
         tokio::select! {
@@ -1998,7 +2190,9 @@ async fn drive<P: Preset>(
                     None => break,
                     Some(Incoming::Received(line)) => {
                         let was_loading = d.loading.is_some();
+                        d.conv.begin(Step::Said);
                         d.on_line(&mut out, &line).await?;
+                        d.conv.end();
                         if live && answer_deadline.is_some() {
                             unanswered.retain(|id| d.inflight.contains_key(id));
                             answer_deadline = (!unanswered.is_empty())
@@ -2109,8 +2303,20 @@ async fn drive<P: Preset>(
     // its own within the grace; one that does not is terminated, then killed.
     drop(out);
     drop(live_stdin);
-    let teardown = agent.shutdown(CLOSE_GRACE).await;
+    if gone {
+        d.take_up_queue(true);
+        if d.in_flight_prompt {
+            d.apply(vec![AgentUpdate::Notice(crate::providers::CUT_OFF.into())]);
+        }
+    }
+    d.leave_unsent();
+    // Before its journal goes.
+    crate::providers::save_chat(&d.conv, &session_id).await;
     if d.terminated_by_us {
+        store.said_last_words(&session_id);
+    }
+    let teardown = agent.shutdown(CLOSE_GRACE).await;
+    if d.terminated_by_us || gone {
         return Ok(());
     }
     // The agent went away by itself: report it, with its last words.
