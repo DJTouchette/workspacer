@@ -72,3 +72,8 @@ Only (1) regressions against c27 and (2) history lost or given to the wrong sess
 
 - Group 1 and 2: `error_twice.py`, `branch_rewind.py`, `two_terminals.py c27|d86 first` (a coin toss: run it a few times). Group 1, order only: `text_behind.py pty`.
 - Walks on p4, seeds 2000-2061 and 2100-2133: 86 of 96 held. B1: 2047, 2056, 2128. B2: 2032, 2104, 2116. Two terminals mixed up under c27 or d86: 2005, 2023, 2053. The script's own: 2013.
+
+## p5 (10068077d)
+
+- 3 rounds: what was left is `upgrade.py pty` (session dd; `cleared_close.py` is the short form) and `error_twice.py once branch`. `many_rewinds.py`: right, but slow.
+- Walks, seeds 3000-3079 and 3100-3139: 113 of 120 held. The other 7 were the script's own (w3004, w3035, w3109, w3129, w3134), a told refusal (w3020, `fork_gone.py`) and a fork of a conversation that an older version had not got to run (w3033); replayed with the corrected script they hold.

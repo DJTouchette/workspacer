@@ -8,4 +8,4 @@ for n in $(seq $N); do sed "s/|/-$n|/" $H/repro.txt $H/more.txt; done | T=600 /h
 [ $W -gt 0 ] && $H/walks.sh ${SEED:-1000} $((${SEED:-1000} + W - 1)) $J $D/walks | tee $D/walks.out
 echo "== runs: $(grep -c ' FAIL=0 ' $D/runs.out) without a FAIL of $(wc -l < $D/runs.out); walks: $(grep -c 'all held' $D/walks.out 2>/dev/null) held of $W. Left to look at (not in known.txt):"
 grep -H '^FAIL\|^Traceback\|SCRIPT' $D/runs/*.log $D/walks/*.log 2>/dev/null | sed "s#^$D/##" | grep -v -f $H/known.txt | cut -c1-400
-echo "== known: $(grep -h '^FAIL' $D/runs/*.log $D/walks/*.log 2>/dev/null | grep -c -f $H/known.txt) lines"
+echo "== known: $(grep -H "^FAIL" $D/runs/*.log $D/walks/*.log 2>/dev/null | sed "s#^$D/##" | grep -c -f $H/known.txt) lines"

@@ -10,7 +10,7 @@ OLD = {'timestamp', 'seq', 'ts', 'at', 'time'}
 
 
 class HistRig(CodyRig):
-    def __init__(self, name, t, ids='unique', **k): self.t = t; super().__init__('h-%s-%s' % (name, t), ids, **k)
+    def __init__(self, name, t, ids='unique', **k): self.t = t; super().__init__('h-%s-%s' % (name, t), ids, **k); c = self.home + '/.codex/config.toml'; x = open(c).read(); open(c, 'w').write(x + ('' if 'migrations' in x else '[notice.model_migrations]\n"gpt-5.4" = "gpt-5.6-terra"\n'))   # an older Codex asks first
 
     def start(self, *a, **k):
         if not self.fake or self.fake.poll() is not None:
@@ -131,3 +131,12 @@ def lost(before, after):
         except ValueError: gone.append(x)
     twice = [x for x in set(after) if after.count(x) > max(1, before.count(x)) and x[0] != 'compaction']
     return '\n'.join('      gone or moved: %s' % (str(x)[:200]) for x in gone) + ('\n' if gone and twice else '') + '\n'.join('      more often than before: %s' % str(x)[:200] for x in twice)
+
+
+def forget_place(r, ids=None):
+    """Takes the place out of the chats' rows, with the engine off: the next reading settles all of the chat against all of the file."""
+    import sqlite3
+    d = sqlite3.connect(r.root + '/data/chats.db')
+    for n, sid, c in d.execute('select rowid, session_id, cursor from chats').fetchall():
+        if c and (not ids or sid in ids): c = json.loads(c); c.pop('files', None); d.execute('update chats set cursor = ? where rowid = ?', (json.dumps(c), n))
+    d.commit(); d.close()

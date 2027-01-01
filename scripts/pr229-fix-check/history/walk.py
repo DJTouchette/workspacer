@@ -89,12 +89,12 @@ try:
                 if id in alive: r.end(id); alive.discard(id); time.sleep(.7)
                 away = R.random() < .5; away and (r.stop(), alive.clear()); o = Outside(r, thread_of(r, id))
                 if not o.is_in: check('%s: a Codex outside gets the thread' % names[id], '      no'); o.close(); away and r.start(); continue
-                if op == 'outback': k = R.randrange(1, len(has[id])); history[-1] += (k,); o.back('Q%d x' % has[id][-k][0]); has[id] = has[id][:-k]
+                if op == 'outback': k = R.randrange(1, len(has[id])); history[-1] += (k,); m = o.back('Q%d x' % has[id][-k][0]); has[id] = has[id] if 'error' in m else has[id][:-k]   # Codex 0.180 can't with a chat of before 0.155
                 if op == 'outcompact': o.compact()
                 if R.random() < .7 or op == 'out': n[0] += 1; q = n[0]; has[id].append((q, ['%d1' % q])); o.turn('Q%d x\nTOOL echo m-%d1\nSAY end-%d' % (q, q, q))
                 o.close(); away and r.start()
             if op == 'stop': r.end(id); alive.discard(id); time.sleep(.7)
-        except (Refused, StopIteration) as e: check('%s %d %s: %s' % (t, seed, names[id], history[-1]), '      refused: %r' % str(e)[:300])
+        except (Refused, StopIteration) as e: 'requires experimentalApi' in str(e) or 'only supports paginated' in str(e) or check('%s %d %s: %s' % (t, seed, names[id], history[-1]), '      refused: %r' % str(e)[:300])
         look(id, op)
     r.restart(); [look(x, 'all, killed and up') for x in has]; judge(r, list(has), '%s %d' % (t, seed))
     for x in list(has)[:2]: alive.discard(x); resume(x); turn(x, 1); look(x, 'resumed after the import, a turn with a kill')

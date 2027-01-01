@@ -10,6 +10,7 @@ try:
     if what == 'exec': p = subprocess.run([rig_module.CLIS + '/codex', 'exec', 'resume', th, '--yolo', 'Q8 z\nTOOL echo m-8\nSAY end-8'], env=r.env(), cwd=r.project, capture_output=True, timeout=60, text=True, stdin=subprocess.DEVNULL); print((p.stdout + p.stderr)[-200:])
     else:
         o = Outside(r, th)
+        if not o.is_in: o.close(); print('a second Codex is refused'); sys.exit()
         if what in ('back', 'away'): o.back('Q3 c')
         print('turn', str(o.turn('Q8 z\nTOOL echo m-8\nSAY end-8'))[:150]); o.close()
     if what == 'away': r.start()

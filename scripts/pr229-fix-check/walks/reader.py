@@ -14,8 +14,8 @@ for run in range(runs):
         for m in range(mb): r.say(id, 'SAY big-%d\n' % m + 'lorem ipsum ' * 80000); r.has(id, 'big-%d' % m, 60); r.settled(id); time.sleep(.3)
         rd = Reader(r, id); states = []; look = rd.look
         def watch():
-            look(); a = [i for i in rd.items if i['kind'] == 'assistant_text' and re.match(r'\s*w\d', i['text'])]
-            after = [i['kind'] for i in rd.items[rd.items.index(a[0]) + 1:] if i not in a] if a else []
+            look(); items = joined(rd.items); a = [i for i in items if i['kind'] == 'assistant_text' and re.match(r'\s*w\d', i['text'])]
+            after = [i['kind'] for i in items[items.index(a[0]) + 1:] if i not in a] if a else []
             states.append((time.time(), len(a), ' '.join(i['text'].strip() for i in a).split(), after))
         rd.look = watch; rd.start(); time.sleep(.5)
         began = time.time(); r.say(id, '\n'.join('CALL exec_command {"cmd": "sleep %.1f; echo m-%d", "yield_time_ms": 250}' % (x, i) for i, x in enumerate((5, 5.3, 6, 7, 8, 9, 11, 13))) + '\nSLOW 9\nSAY ' + words)
@@ -25,7 +25,6 @@ for run in range(runs):
         r.has(id, 'w79', 40); r.settled(id); time.sleep(6)
         seen, notes = [], []
         for when, n, w, after in states:
-            if w == seen[-1:] : continue
             if n > 1: notes.append('%.1f in %d pieces' % (when - began, n))
             if w != words.split()[:len(w)] and w[:-1] != words.split()[:len(w) - 1]: notes.append('%.1f not in order: %s..%s' % (when - began, ' '.join(w[:3]), ' '.join(w[-3:])))
             if seen and len(w) < len(seen[-1]): notes.append('%.1f shrinks from %d to %d words' % (when - began, len(seen[-1]), len(w)))
@@ -35,7 +34,7 @@ for run in range(runs):
         why = '' if chat == want else Walk.show(None, chat, want)
         if got != chat: why += '\n      the reader has:\n' + Walk.show(None, got, chat, 'chat', 'reader')
         check('reader %s %s %d MB run %d: the end is right' % (t, how, mb, run), why)
-        out = []
+        print('      in the end:', line(whole(r, id))[-330:]); out = []
         for x in notes:
             k = x.split(' ', 1)
             if out and out[-1][1] == k[1]: out[-1][2] = k[0]

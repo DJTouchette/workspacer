@@ -18,6 +18,10 @@ try:
     if what == 'forget': r.end(id); time.sleep(1); print('forget', r.bus('sessions.forget', {'sessionId': id})); print('files left', [os.path.exists(p) for p in src])
     if what.startswith('gone'): r.end(id); [os.remove(p) for p in src]
     if what == 'cut': r.end(id); [open(p, 'wb').write(keep[p][:len(keep[p]) // 3]) for p in src]
+    if what in ('gone', 'cut', 'gone-again'):   # Codex can't go back here
+        r.end(f); r.stop(); forget_place(r); r.start(); time.sleep(1); check('%s: the whole chat is settled' % what, lost(a, look())); print('fork  ', show(look(), 40)); r.restart(); check('%s: again' % what, lost(a, look()))
+        if what == 'gone-again': [open(p, 'wb').write(keep[p]) for p in src]; r.restart(); time.sleep(1); print(r.bus('sessions.importChats', {})); time.sleep(4); check('the file is back', lost(a, look())); w = plain(whole(r, f)); print('fork  ', show(w, 40)); check('once', lost([], x(w)))
+        print([l[:260] for l in open(r.root + '/serve.log') if 'WARN' in l and 'hat' in l][:4]); done(r); sys.exit()
     # a turn taken back, and a kill in the next: the place is no good any more
     r.turn(f, 'Q6 d\nSAY end-6', 'end-6'); print('back', str(r.bus('sessions.revert', {'sessionId': f, 'userMessageId': r.mid(f, 'Q6')}))[:60]); time.sleep(1.5); check('%s: gone back' % what, lost(a, look())); print('fork  ', show(look(), 40))
     r.say(f, 'Q7 e\nTOOL echo m-7\nWAIT 3\n%sSAY end-7' % (FO % 7)); time.sleep(1.2); r.restart(); r.has(f, 'end-7', 30); r.settled(f); time.sleep(.5); check('%s: a turn with a kill' % what, lost(a, look())); print('fork  ', show(look(), 40))
