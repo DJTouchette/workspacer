@@ -12,6 +12,10 @@ pub(crate) const STOPPED_BY_USER: &str = "stopped by the user: do not restart it
 /// Said of a child that was working when the app, or the hub, went away.
 pub(crate) const INTERRUPTED: &str = "interrupted when the app closed";
 
+/// A dispatched worker whose user moved it to another agent; the new session's
+/// id follows.
+pub(crate) const SWITCHED: &str = "its user switched it to another agent there: ";
+
 const PROCESS_ENDED: &str = "its process ended: ";
 
 /// Most children kept, and for how long: a parent nobody returns to.
@@ -120,7 +124,7 @@ pub(super) fn trim(children: &mut Children, now: i64) {
 
 /// Whether `words` say how a session ended, rather than what it reached.
 pub(super) fn is_ending(words: &str) -> bool {
-    [STOPPED_BY_USER, INTERRUPTED, PROCESS_ENDED]
+    [STOPPED_BY_USER, INTERRUPTED, SWITCHED, PROCESS_ENDED]
         .iter()
         .any(|ending| words.starts_with(ending))
 }

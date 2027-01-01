@@ -1087,6 +1087,9 @@ impl Sessions {
             crate::services::sessions::agent_ops::validate_close(&row)?;
             was_live = !crate::services::sessions::agent_ops::ended(&row);
             label = row.get("label").cloned();
+            if let Some(wakes) = &self.wakes {
+                wakes.report_leaving(id, None).await;
+            }
             self.dismissals
                 .dismiss(id, generation.clone(), self.enrich(known));
             self.rows.write().unwrap().remove(id);

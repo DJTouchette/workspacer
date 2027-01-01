@@ -195,6 +195,18 @@ impl From<bool> for Lineage {
         }
     }
 }
+/// Why no agent of `provider` is started, on this machine or another.
+pub(crate) fn unsupported(provider: &str) -> Option<&'static str> {
+    match provider {
+        "pi" => Some(
+            "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools",
+        ),
+        "opencode" => Some(
+            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider",
+        ),
+        _ => None,
+    }
+}
 
 pub fn resolve(
     params: &Value,
@@ -262,15 +274,8 @@ pub fn resolve(
     let manager = params["manager"] == true;
     let resume = text(params, "resumeSessionId");
     let provider = launch_provider(params, config);
-    if provider == "pi" {
-        bail!(
-            "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
-        );
-    }
-    if provider == "opencode" {
-        bail!(
-            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider"
-        );
+    if let Some(why) = unsupported(&provider) {
+        bail!(why);
     }
     if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider.as_str()) {
         bail!("unknown provider");
