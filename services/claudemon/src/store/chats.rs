@@ -1048,6 +1048,41 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_of_an_earlier_engine_is_counted_by_what_it_holds() {
+        let path = crate::testtmp::db_path("chats");
+        let mut said = batch("a", 1..=3, "a");
+        said.rows[0].kind = "user_message".into();
+        said.rows[1].kind = "tool_use".into();
+        {
+            let db = ChatDb::open(&path).unwrap();
+            db.writer().save(&[said]).unwrap();
+            let before = "ALTER TABLE chats DROP COLUMN prompts;
+                          ALTER TABLE chats DROP COLUMN tool_calls;";
+            db.writer().connection().execute_batch(before).unwrap();
+        }
+        // Opened twice: the columns are added once.
+        drop(ChatDb::open(&path).unwrap());
+        let db = ChatDb::open(&path).unwrap();
+        let counts = |db: &ChatDb| {
+            let about = db.about("a").unwrap().unwrap();
+            (about.prompts, about.tool_calls)
+        };
+        assert_eq!(counts(&db), (1, 1));
+        // What was cut is counted still, and a total never falls.
+        for used in [(4, 7), (2, 8)] {
+            let more = Batch {
+                session_id: "a".into(),
+                seq: 3,
+                cut: Some(2),
+                used: Some(used),
+                ..Batch::default()
+            };
+            db.writer().save(&[more]).unwrap();
+        }
+        assert_eq!(counts(&db), (4, 8));
+    }
+
+    #[test]
     fn a_write_that_adds_only_the_cursor_does_not_change_what_the_chat_is() {
         let db = ChatDb::open(&crate::testtmp::db_path("chats")).unwrap();
         db.writer().save(&[batch("a", 1..=2, "a")]).unwrap();

@@ -6,6 +6,10 @@ related_paths:
   - "services/claudemon/src/session/conversation/mod.rs"
   - "services/claudemon/src/session/conversation/saving.rs"
   - "services/claudemon/src/session/conversation/source.rs"
+  - "services/claudemon/src/session/conversation/children.rs"
+  - "services/claudemon/src/session/conversation/counts.rs"
+  - "services/claudemon/src/providers/opencode/children.rs"
+  - "services/claudemon/src/providers/copilot/children.rs"
   - "services/claudemon/src/session/conversation/stored.rs"
   - "services/claudemon/src/session/conversation/file.rs"
   - "services/claudemon/src/session/conversation/claude_file.rs"
@@ -35,6 +39,8 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/stored.rs` | how an item is a row: kind, body, size cap |
 | `conversation/saving.rs` | who writes when; open, forget, delete, every read |
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
+| `conversation/children.rs` | chats of subagents whose driver hears them |
+| `conversation/counts.rs` | prompts, tool calls and the first prompt of a session |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
 | `conversation/import.rs` | adding that to a chat nobody runs |
@@ -112,6 +118,39 @@ rules are at the top of `source.rs`. Easy to get wrong:
 - `tool_running`, `has_reasoning` and `last_reply` look at the agent's present life only.
 - Records that carry their own time give it with `happened_at`, so a replay does not
   date them to the restart.
+
+## Subagents a driver hears
+
+Claude, Codex and Antigravity keep a file of each subagent, and its chat is brought up from
+that ("Subagents" below). Copilot and OpenCode tell everything on the wire of the
+parent, so their drivers push it under the child's key (`child_chat`): `open_child`, push,
+`close_child`. Nobody is told of these items, a client reads the chat when it looks at it.
+`get_subagent_conversation` reads what is there and asks for a file only where there is one.
+
+- **Copilot** (1.0.129): every frame of a subagent has its `agentId` at the top level, the
+  task it was given (`user.message`) included. `copilot/children.rs` reads them as a session
+  of its own, each child a source with its own count in the life of the turn's process. In the
+  background a child goes on after the parent's first answer, in the same turn.
+- **OpenCode** (1.19.6): a subagent is a session with a `parentID`, and `/event` tells of every
+  session on the server. `opencode/children.rs` keeps the family and one `Taken` per child.
+  After a join it asks for `/session/:id/children` and the messages of those that work, or
+  that nobody listened to. The row is the child's session; the `task` call names it in
+  `state.metadata.sessionId` only once it runs, and only then there is a row.
+- **ACP** has no such thing: a subagent is a tool call like any other. `opencode acp` 1.19.6
+  names the child only in the `rawOutput` of the finished call and never tells its steps. Nothing
+  is listed rather than guessed.
+
+## How much a session was used
+
+`counts.rs` counts user messages and tool calls as they enter the log (`save_soon`, which every
+way in passes), so a replay or a resume counts nothing twice. The totals are in `chats.prompts` and
+`chats.tool_calls`, written with the items, never fall, and go on over a cut. A chat from before
+those columns counts what it holds. They reach the session's row (`set_use_store`, `raise_use`) and,
+when there is none, `state.db`. At start, History rows without a first prompt get it from their chat
+(`count_earlier`). Claude's driver counts for itself (`UseTally`), and a subagent's words are not
+its parent's. A fork counts the part of its source that it begins with.
+
+## Chats with a file
 
 Claude and Codex keep a file that says more than the wire, so their drivers count nothing: a
 kill or a missed record is made good from the file, by id (next sections).
@@ -267,8 +306,8 @@ Session history shows it. Outside conversations are in no History, so none is re
 one is continued.
 
 **Subagents.** The chat of a subagent has the key `session\0agent` (`child_chat`), a row of
-its own with `agent_id`, and goes with its parent when that is deleted. It is brought up
-from its file when it is read, and with its parent. Which ones a session had is in its History
+its own with `agent_id`, and goes with its parent when that is deleted. Where the provider has
+a file of it, it is brought up from that when it is read, and with its parent. Which ones a session had is in its History
 row (`sessions.subagents`), so they are listed after a restart.
 
 **What transcripts are still for:** resuming and forking (`claude --resume` and Codex read

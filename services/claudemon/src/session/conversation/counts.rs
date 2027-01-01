@@ -76,3 +76,6 @@ impl ConversationStore {
         self.use_store.get().is_none_or(|keep| keep(key, used))
     }
 }
+
+#[cfg(test)]
+mod tests;

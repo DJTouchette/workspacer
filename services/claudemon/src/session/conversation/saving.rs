@@ -1191,12 +1191,16 @@ impl ConversationStore {
     /// down after its session ended goes on with the saved chat; only the store
     /// has the rest, and the log goes again once this is written.
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
-        let head = self.saver().and_then(|saver| saver.head(session_id));
-        let Some(head) = head else {
+        let saved = self.saver().and_then(|saver| {
+            let used = saver.used(session_id).unwrap_or_default();
+            Some((saver.head(session_id)?, used))
+        });
+        let Some((head, used)) = saved else {
             return TailLog::default();
         };
         TailLog {
             seq: head.seq,
+            used,
             opened: true,
             sealed: true,
             saved: Some(Saved {

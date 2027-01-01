@@ -2520,12 +2520,13 @@ mod tests {
             json!({ "status": "running", "title": "explore the adapter", "input": {
                 "subagent_type": "explore",
                 "description": "Map the opencode adapter",
-            }}),
+            }, "metadata": { "parentSessionId": "ses_parent", "sessionId": "ses_child" }}),
         );
         let updates = translate(&running);
         let subs = subagent_updates(&updates);
         assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].id, "call_task_1");
+        // The id its own events go by, so it is listed once.
+        assert_eq!(subs[0].id, "ses_child");
         assert_eq!(subs[0].status, SubagentStatus::Running);
         assert_eq!(subs[0].agent_type.as_deref(), Some("explore"));
         assert_eq!(
@@ -2547,7 +2548,6 @@ mod tests {
         // that never closes holds its parent busy forever, so anything that is
         // not one of the two live states must close it.
         for (state, expected) in [
-            ("pending", SubagentStatus::Running),
             ("running", SubagentStatus::Running),
             ("completed", SubagentStatus::Complete),
             ("error", SubagentStatus::Complete),
@@ -2556,12 +2556,19 @@ mod tests {
                 "ses_parent",
                 "call_task_1",
                 "task",
-                json!({ "status": state, "input": { "subagent_type": "explore" } }),
+                json!({ "status": state, "input": { "subagent_type": "explore" },
+                    "metadata": { "sessionId": "ses_child" } }),
             );
             let subs = translate(&ev);
             let subs = subagent_updates(&subs);
             assert_eq!(subs.len(), 1, "state {state} must still move the row");
             assert_eq!(subs[0].status, expected, "state {state}");
+        }
+        // Waiting, or refused before it ran: there is no subagent.
+        for state in ["pending", "error"] {
+            let call = json!({ "status": state, "input": { "subagent_type": "explore" } });
+            let updates = translate(&tool_part("ses_parent", "call_task_1", "task", call));
+            assert!(subagent_updates(&updates).is_empty(), "state {state}");
         }
     }
 

@@ -890,7 +890,7 @@ async fn a_subagent_is_saved(agent: Agent) {
     let engine = Engine::start(home, &shim).await;
     says(&engine, "call_1 bash").await;
     let running = work_of_subagent(1)[..3].to_vec();
-    has_subagents(&engine, &[running.clone()]).await;
+    has_subagents(&engine, &[running]).await;
     let row = engine.get(&format!("/sessions/{SESSION}")).await;
     assert_eq!(row["subagents"][0]["status"], "running");
     engine.kill();

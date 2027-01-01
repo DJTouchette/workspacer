@@ -1,1 +1,109 @@
+use serde_json::json;
 
+use super::*;
+use crate::session::conversation::ConversationItem;
+use crate::session::state::SubagentStatus;
+
+fn created(id: &str, parent: Option<&str>) -> Value {
+    json!({ "type": "session.created", "properties": { "sessionID": id, "info": {
+        "id": id, "parentID": parent, "agent": "general", "title": "look (@general subagent)",
+    }}})
+}
+
+/// A message of one text part, as v1.19.6 tells of it.
+fn message(session: &str, role: &str, id: &str, text: &str) -> [Value; 2] {
+    [
+        json!({ "type": "message.updated", "properties": { "sessionID": session,
+            "info": { "id": id, "sessionID": session, "role": role } } }),
+        json!({ "type": "message.part.updated", "properties": { "sessionID": session, "part": {
+            "id": format!("prt_{id}"), "messageID": id, "sessionID": session,
+            "type": "text", "text": text } } }),
+    ]
+}
+
+fn texts(conv: &ConversationStore, id: &str) -> Vec<String> {
+    let items = conv.snapshot(&child_chat("s1", id)).unwrap_or_default().1;
+    let text = |item: &ConversationItem| match item {
+        ConversationItem::UserMessage { text, .. } => format!("user: {text}"),
+        ConversationItem::AssistantText { text, .. } => format!("agent: {text}"),
+        other => format!("{other:?}"),
+    };
+    items.iter().map(text).collect()
+}
+
+fn listed(rows: &[AgentUpdate]) -> Vec<(&str, SubagentStatus)> {
+    rows.iter()
+        .filter_map(|row| match row {
+            AgentUpdate::Subagent(sub) => Some((sub.id.as_str(), sub.status)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn only_what_descends_from_the_session_is_its_subagent() {
+    let conv = ConversationStore::new();
+    let mut children = Children::new("s1", "ses_me");
+    let rows = children
+        .event(&conv, &created("ses_a", Some("ses_me")), "ses_a")
+        .await;
+    assert_eq!(listed(&rows), [("ses_a", SubagentStatus::Running)]);
+    let AgentUpdate::Subagent(row) = &rows[0] else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(row.agent_type.as_deref(), Some("general"));
+    assert_eq!(row.description.as_deref(), Some("look"));
+    let rows = children
+        .event(&conv, &created("ses_b", Some("ses_a")), "ses_b")
+        .await;
+    assert_eq!(listed(&rows), [("ses_b", SubagentStatus::Running)]);
+    // Begun in the attached terminal.
+    let rows = children
+        .event(&conv, &created("ses_other", None), "ses_other")
+        .await;
+    assert!(rows.is_empty(), "{rows:?}");
+
+    for id in ["ses_a", "ses_b", "ses_other"] {
+        let said = [
+            message(id, "user", &format!("msg_1{id}"), "look"),
+            message(id, "assistant", &format!("msg_2{id}"), "seen"),
+        ];
+        // The server tells a part again whenever it changes.
+        for event in said.iter().chain(&said).flatten() {
+            children.event(&conv, event, id).await;
+        }
+    }
+    assert_eq!(texts(&conv, "ses_a"), ["user: look", "agent: seen"]);
+    assert_eq!(texts(&conv, "ses_b"), ["user: look", "agent: seen"]);
+    assert!(texts(&conv, "ses_other").is_empty());
+    assert!(!conv.has_conversation("s1"));
+
+    let idle = json!({ "type": "session.idle", "properties": { "sessionID": "ses_a" } });
+    let rows = children.event(&conv, &idle, "ses_a").await;
+    assert_eq!(listed(&rows), [("ses_a", SubagentStatus::Complete)]);
+    // Given more to do, it goes on in the same chat.
+    for event in message("ses_a", "assistant", "msg_3", "more") {
+        children.event(&conv, &event, "ses_a").await;
+    }
+    assert_eq!(
+        texts(&conv, "ses_a"),
+        ["user: look", "agent: seen", "agent: more"]
+    );
+}
+
+#[tokio::test]
+async fn a_permission_is_asked_whoever_needs_it() {
+    let conv = ConversationStore::new();
+    let mut children = Children::new("s1", "ses_me");
+    children
+        .event(&conv, &created("ses_a", Some("ses_me")), "ses_a")
+        .await;
+    for id in ["ses_a", "ses_other"] {
+        let asks = json!({ "type": "permission.asked", "properties": {
+            "id": "per_1", "sessionID": id, "permission": "bash", "patterns": ["ls"],
+        }});
+        let rows = children.event(&conv, &asks, id).await;
+        let asked = |row: &&AgentUpdate| matches!(row, AgentUpdate::PermissionPending { .. });
+        assert_eq!(rows.iter().filter(asked).count(), 1, "{id}: {rows:?}");
+    }
+}
