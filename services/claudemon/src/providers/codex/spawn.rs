@@ -6,7 +6,7 @@ use std::process::Stdio;
 use anyhow::Context;
 use serde_json::Value;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use workspacer_kernel::CodexAccess;
 
@@ -388,9 +388,9 @@ pub(super) async fn run_rollout_fallback(
     // terminal, and one has just appeared, which is the part they need told.
     from_headless: bool,
     evidence: &mut DriverEvidence,
-    // The fallback TUI an earlier engine left under a shim, and the end of
-    // its earlier output.
-    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>)>,
+    // The fallback TUI an earlier engine left under a shim, the end of its
+    // earlier output, and who waits for its rollout to be read.
+    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>, oneshot::Sender<()>)>,
 ) -> anyhow::Result<()> {
     let record = ServerRecord {
         cwd: cwd.to_string(),
@@ -426,8 +426,10 @@ pub(super) async fn run_rollout_fallback(
         store.set_transport(session_id, crate::session::state::Transport::Pty);
         store.set_observed_permission_mode(session_id, access.as_str());
         evidence.reason = DriverExit::FallbackSpawnFailed;
+        let mut replayed = None;
         let tui = match reattached {
-            Some((tui, replay)) => {
+            Some((tui, replay, waiter)) => {
+                replayed = Some(waiter);
                 crate::providers::wire_attach_pty(
                     store,
                     session_id,
@@ -482,6 +484,7 @@ pub(super) async fn run_rollout_fallback(
             cwd.to_string(),
             evidence.generation,
             !is_reattach,
+            replayed,
         );
 
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no

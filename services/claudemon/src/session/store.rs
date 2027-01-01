@@ -143,12 +143,8 @@ pub struct SessionStore {
     /// Currently-parked decision for a session, keyed by session_id.
     /// At most one is outstanding because Claude Code is blocked on it.
     decisions: Arc<DashMap<String, oneshot::Sender<Value>>>,
-    /// Pending in-daemon spawns indexed by cwd: when claude's `SessionStart`
-    /// hook arrives with a matching cwd, we rewrite the hook's session_id to
-    /// the spawn's pre-assigned UUID and stash an alias so subsequent hook
-    /// events resolve to the same entry.
-    pending_spawns_by_cwd: Arc<DashMap<String, String>>,
-    /// Alias map: claude's hook session_id → our canonical (spawn) session_id.
+    /// Alias map: claude's hook session_id → our canonical (spawn) session_id,
+    /// for hooks that do not say their terminal (see `left_for`).
     aliases: Arc<DashMap<String, String>>,
     /// Chat messages received via `/message` while the session wasn't yet in
     /// `Input` mode — cold-start `Unknown`, or mid-turn `Responding`. Flushed
@@ -254,7 +250,6 @@ impl SessionStore {
             status_tx,
             gates: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
-            pending_spawns_by_cwd: Arc::new(DashMap::new()),
             aliases: Arc::new(DashMap::new()),
             pending_messages: Arc::new(DashMap::new()),
             first_messages: Arc::new(DashMap::new()),

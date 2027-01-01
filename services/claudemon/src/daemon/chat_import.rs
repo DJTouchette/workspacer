@@ -50,6 +50,8 @@ struct Files {
     cwd: Option<String>,
     provider: Provider,
     main: Option<PathBuf>,
+    /// Those before that one, oldest first.
+    earlier: Vec<PathBuf>,
     /// Something was said in it.
     used: bool,
     unpacks: Option<Unpacking>,
@@ -185,6 +187,7 @@ async fn files_of(
             probe.provider = Provider::from(row.provider());
             probe.transport = Transport::from(row.transport());
             probe.config_root = row.config_root.clone();
+            probe.earlier_transcripts = row.earlier_transcripts.clone();
             probe.mode = SessionMode::Stopped;
             probe
         }
@@ -210,7 +213,14 @@ async fn files_of(
             }
         }
     }
-    if main.is_none() {
+    let mut earlier = Vec::new();
+    for path in std::mem::take(&mut probe.earlier_transcripts) {
+        let path = PathBuf::from(path);
+        if crate::session::transcript::path_is_allowed(&path) && is_file(&path).await {
+            earlier.push(path);
+        }
+    }
+    if main.is_none() && earlier.is_empty() {
         // Not recorded, or moved: with its folder, or to another account's.
         probe.transcript_path = None;
         main = adapter.find_transcript(&probe, everywhere).await;
@@ -229,7 +239,8 @@ async fn files_of(
         adapter,
         cwd: probe.cwd,
         provider: probe.provider,
-        main,
+        main: main.or_else(|| earlier.pop()),
+        earlier,
         used,
         unpacks,
         problem,
@@ -259,10 +270,14 @@ async fn import(
         }
         return Ok(());
     };
-    let children = files.adapter.child_chat_files(&main).await;
+    let mut children = files.adapter.child_chat_files(&main).await;
+    for path in &files.earlier {
+        children.extend(files.adapter.child_chat_files(path).await);
+    }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
     let _unpacks = files.unpacks;
+    let mut earlier = files.earlier;
     let result = tokio::task::spawn_blocking(move || {
         let history = History {
             preambles: db.launch_preambles(&key),
@@ -272,7 +287,17 @@ async fn import(
             hold,
         };
         let reader = || adapter.chat_file(false).expect("asked above");
-        let done = owner.import_chat(&key, provider.as_str(), &main, reader, &history)?;
+        let read = |path: &Path| owner.import_chat(&key, provider.as_str(), path, reader, &history);
+        // What the chat lacks of the ones before comes first.
+        if !earlier.is_empty() && !owner.is_up_to(&key, &main).unwrap_or(false) {
+            earlier.push(main.clone());
+            let from = owner.behind_from(&key, &earlier);
+            earlier.pop();
+            for path in earlier.iter().skip(from) {
+                read(path)?;
+            }
+        }
+        let done = read(&main)?;
         owner.note_read(&key, &main);
         import_children(&owner, adapter, &key, cwd, children, slowly);
         anyhow::Ok(done)
