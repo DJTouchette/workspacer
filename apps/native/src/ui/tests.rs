@@ -83,6 +83,7 @@ mod question_sets;
 mod quoting;
 mod reactions;
 mod resumed_messages;
+mod row_focus;
 mod same_marks;
 mod scrolling;
 mod servers;

@@ -24,6 +24,7 @@ pub(super) mod outside;
 pub(super) mod project_commands;
 pub(super) mod questions;
 pub(super) mod references;
+pub(super) mod row_focus;
 pub(super) mod sent;
 pub(super) mod servers;
 pub(super) mod session_mentions;

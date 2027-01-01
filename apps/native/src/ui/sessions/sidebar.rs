@@ -1311,6 +1311,7 @@ impl Workspace {
                     "session-rail",
                     rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        let first = range.start;
                         range
                             .map(|ix| {
                                 let (index, depth) = match &rows[ix] {
@@ -1415,6 +1416,10 @@ impl Workspace {
                                     )),
                                 )
                             })
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(at, row)| this.focusable_row(first + at, true, row, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -1745,11 +1750,12 @@ impl Workspace {
                 self.sync_sidebar_list(&visible_sessions);
                 let entity = cx.entity().downgrade();
                 let visible_sessions = std::rc::Rc::new(visible_sessions.clone());
-                let rows = list(self.sidebar_list.clone(), move |ix, _, cx| {
+                let rows = list(self.sidebar_list.clone(), move |at, _, cx| {
                     let visible_sessions = visible_sessions.clone();
                     entity
                         .update(cx, |this, cx| {
                             let row = (|| -> Div {
+                                let ix = at;
                                 let row = &visible_sessions[ix];
                                 match row {
                                     SidebarRow::Header { section, count, collapsed } => {
@@ -2166,7 +2172,7 @@ impl Workspace {
                                         ),
                                     )
                             })();
-                            row.into_any_element()
+                            this.focusable_row(at, false, row, cx).into_any_element()
                         })
                         .unwrap_or_else(|_| div().into_any_element())
                 })
@@ -2253,12 +2259,10 @@ impl Workspace {
                             .child(div().flex_1())
                             .when_some(self.cli_release_pill(), |d, (provider, label, tip)| {
                                 d.child(
-                                    div()
-                                        .id("cli-update-pill")
+                                    chrome::interactive_control(div().id("cli-update-pill"), p, true)
                                         .debug_selector(|| "cli-update-pill".into())
                                         .flex_shrink_0()
-                                        .px_2()
-                                        .py(px(2.))
+                                        .px(px(6.))
                                         .rounded_full()
                                         .bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.15))
                                         .text_size(px(chrome::scale::CAPTION))
@@ -2279,12 +2283,10 @@ impl Workspace {
                             })
                             .when(self.update_available(), |d| {
                                 d.child(
-                                    div()
-                                        .id("update-pill")
+                                    chrome::interactive_control(div().id("update-pill"), p, true)
                                         .debug_selector(|| "update-pill".into())
                                         .flex_shrink_0()
-                                        .px_2()
-                                        .py(px(2.))
+                                        .px(px(6.))
                                         .rounded_full()
                                         .bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.15))
                                         .text_size(px(chrome::scale::CAPTION))

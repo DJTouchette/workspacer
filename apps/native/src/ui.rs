@@ -896,6 +896,7 @@ pub struct Workspace {
     /// A sidebar session's right-click menu, while it is open.
     session_menu: Option<sessions::session_menu::SessionMenu>,
     menu_keys: sessions::menu_keys::MenuKeys,
+    row_focus: sessions::row_focus::RowFocus,
     /// Session details to open once this session is the selected one (a
     /// menu's Rename on a session not yet shown).
     details_pending: Option<wks_native::kernel::SessionId>,
@@ -1540,6 +1541,7 @@ impl Workspace {
             nav_menu: None,
             session_menu: None,
             menu_keys: Default::default(),
+            row_focus: Default::default(),
             details_pending: None,
             sidebar_drag: None,
             layout: Default::default(),
@@ -3575,6 +3577,7 @@ impl Render for Workspace {
         self.hold_move_focus(window, cx);
         self.hold_cover_focus(window, cx);
         self.hold_menu_focus(window, cx);
+        self.follow_row_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);
