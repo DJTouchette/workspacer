@@ -1,0 +1,5 @@
+57101 calls [('statx', 36725), ('pread64', 14153), ('futex', 1915), ('fcntl', 856), ('fstat', 601), ('lseek', 600), ('read', 600), ('epoll_wait', 433), ('openat', 421), ('write', 380), ('close', 301), ('mprotect', 81)]
+statx [('.codex/sessions', 36300), ('', 300), ('.codex', 121), ('/tmp/claude-0/s/685939380405/scratchpad/path/agy', 1), ('/usr/local/bin/agy', 1), ('/usr/bin/agy', 1)]
+of these on Codex folders 36421
+bytes read [('chats.db', 42520576), ('state.db', 163840), ('rollout-*.jsonl', 115712), ('state.db-wal', 4096), ('1ac4fee5-*.jsonl', 1024), ('825637de-*.jsonl', 1024)]
+files opened [('.jsonl', 300), ('.json', 121)]

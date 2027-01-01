@@ -1,0 +1,37 @@
+--- services/claudemon/tests/support/agents.py	2027-01-01 09:55:57.543825677 +0000
++++ standin/claude	2027-01-01 09:57:36.235412300 +0000
+@@ -269,6 +269,18 @@
+ 
++        # Review kit: 'SAY x' lines are the whole answer, 'SLOW s' its time, 'TOOL x' calls a tool first.
++        asked = prompt if isinstance(prompt, str) else ''
++        orders = re.findall(r'^\s*(SAY|SLOW|TOOL) (.*)$', asked, re.M)
++        say = '\n'.join(v for k, v in orders if k == 'SAY') or 'echo: ' + asked[:400]
++        slow = sum(float(v) for k, v in orders if k == 'SLOW')
++
++        def steered(turn, part):
++            bits = re.findall(r'\s*\S+\s*', say) or [say]
++            for bit in bits:
++                yield bit
++                time.sleep(slow / len(bits) if slow else 0.002)
++
+         def text(part):
+             of = 'msg_%s_%d%s' % (self.session[:8], turn, part)
+-            said = whole(turn, part).rstrip()
+-            for word in words(turn, part):
++            said = say.rstrip()
++            for word in steered(turn, part):
+                 delta(of, word if said.find(word) >= 0 else word.rstrip())
+@@ -277,7 +289,8 @@
+ 
+-        of, call = text('a'), 'call_%d' % turn
+-        frame(self.block(of, {'type': 'tool_use', 'id': call, 'name': 'bash', 'input': {'command': 'ls'}}))
+-        work()
+-        frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out-%d' % turn, 'is_error': False}],
+-                        toolUseResult={'stdout': 'out-%d' % turn}))
++        of, call = 'msg_%s_%da' % (self.session[:8], turn), 'call_%d' % turn
++        for command in [v for k, v in orders if k == 'TOOL']:
++            frame(self.block(of, {'type': 'tool_use', 'id': call, 'name': 'bash', 'input': {'command': command}}))
++            work()
++            frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out-%d' % turn, 'is_error': False}],
++                            toolUseResult={'stdout': 'out-%d' % turn}))
+         text('b')

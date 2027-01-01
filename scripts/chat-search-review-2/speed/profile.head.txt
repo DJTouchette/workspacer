@@ -1,0 +1,26 @@
+look 338 ms look 355 ms look 315 ms look 364 ms cpu ms a look 478
+1788 samples
+ 32.7% rollout_of
+ 31.8% files_with_name
+ 20.6% is_up_to
+ 15.5% statx
+ 14.4% replayed
+ 14.2% unnamed
+ 13.4% futex
+  9.7% chat_import6import
+  6.6% finish_task_switch
+  5.1% saved_place
+  4.3% child_rollouts
+  4.3% 6search
+  3.3% bring_up_one
+  2.5% source_transcript
+  2.4% pread
+  2.3% is_all_of
+  1.8% files_of
+  1.8% child_files
+  1.4% allowed_roots
+  1.2% path_is_allowed
+  0.8% note_read
+  0.6% history_rows
+  0.6% readlink
+  0.1% chat_import4pass

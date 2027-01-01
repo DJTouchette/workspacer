@@ -1,0 +1,47 @@
+--- /tmp/claude-0/s/685939380405/scratchpad/kit/standin/claude	2027-01-01 09:57:36.235412300 +0000
++++ x-claude	2027-01-01 11:54:27.242968680 +0000
+@@ -295,0 +296,13 @@
++        # providers review: CHILD <id> <secs> <words> a subagent the turn waits for; CHILDBG one it does not.
++        for n, (bg, aid, secs, words_) in enumerate(re.findall(r'^\s*CHILD(BG)? (\S+) (\S+) (.*)$', asked, re.M)):
++            tool = '%s_agent%d' % (call, n)
++            frame(self.block(of, {'type': 'tool_use', 'id': tool, 'name': 'Agent', 'input': {'description': 'look ' + aid, 'prompt': 'childask ' + aid, 'subagent_type': 'general-purpose'}}))
++            job = threading.Thread(target=self.child, args=(aid, float(secs), words_, tool), daemon=True)
++            job.start()
++            if not bg: job.join()
++            frame(self.user([{'type': 'tool_result', 'tool_use_id': tool, 'content': [{'type': 'text', 'text': 'child ended'}], 'is_error': False}],
++                            toolUseResult={'status': 'async_launched' if bg else 'completed', 'agentId': aid}))
++        if 'ASKPERM' in asked and '--input-format' in args:
++            self.permit = threading.Event()
++            line({'type': 'control_request', 'request_id': 'perm-%d' % turn, 'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash', 'input': {'command': 'rm x'}, 'tool_use_id': call}})
++            self.permit.wait(120)
+@@ -300,0 +314,15 @@
++    def child(self, aid, secs, said, tool):
++        folder = self.path[:-6] + '/subagents'
++        os.makedirs(folder, exist_ok=True)
++        path, tip = '%s/agent-%s.jsonl' % (folder, aid), [None]
++        with open(path[:-6] + '.meta.json', 'w') as f: json.dump({'agentType': 'general-purpose', 'description': 'look ' + aid, 'toolUseId': tool}, f)
++        def put(kind, message):
++            id = str(uuid.uuid4())
++            with open(path, 'a') as f:
++                f.write(json.dumps({'parentUuid': tip[0], 'isSidechain': True, 'agentId': aid, 'type': kind, 'uuid': id, 'timestamp': now(), 'sessionId': self.session, 'cwd': os.getcwd(), 'version': '2.1.358', 'message': message}) + '\n')
++            tip[0] = id
++        put('user', {'role': 'user', 'content': 'childask ' + aid})
++        for n, part in enumerate(said.split('|')):  # one row for each part, `secs` apart
++            time.sleep(secs)
++            put('assistant', {'id': 'msg_%s_%d' % (aid, n), 'type': 'message', 'role': 'assistant', 'model': 'claude-stand-in', 'content': [{'type': 'text', 'text': part}], 'usage': {'input_tokens': 9, 'output_tokens': 9}})
++
+@@ -353,0 +382,7 @@
++            elif text == '/compact':
++                line({'type': 'system', 'subtype': 'status', 'status': 'compacting', 'session_id': chat.session})
++                time.sleep(4)
++                chat.compact()
++                line({'type': 'system', 'subtype': 'status', 'status': None, 'session_id': chat.session})
++                line({'type': 'system', 'subtype': 'compact_boundary', 'session_id': chat.session, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 9000}})
++                line({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '', 'session_id': chat.session, 'duration_ms': 9, 'total_cost_usd': 0, 'usage': {}})
+@@ -361,0 +397,2 @@
++        elif request['type'] == 'control_response':
++            getattr(chat, 'permit', threading.Event()).set()
+@@ -879,0 +917 @@
++    starts()
+@@ -881,0 +920 @@
++    starts()

@@ -1,0 +1,32 @@
+--- scripts/chat-coverage/rig.py	2027-01-01 09:55:59.075269770 +0000
++++ rig.py	2027-01-01 09:57:36.240171563 +0000
+@@ -17,13 +17,13 @@
+ from websockets.sync.client import connect
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+-S = '/tmp/claude-0/s/925860408139/scratchpad'
+-TREE = os.environ.get('COV_TREE', '/home/user/ws225')
+-BIN = os.environ.get('COV_BIN', '/home/user/covbin/225')
++S = '/tmp/claude-0/s/685939380405/scratchpad'
++TREE = os.environ.get('COV_TREE', S + '/w/head')
++BIN = os.environ.get('COV_BIN', S + '/bin/head/dev')
+ CLIS = os.environ.get('COV_CLIS', S + '/cli/node_modules/.bin')
+-SHIM = os.environ.get('COV_SHIM')
++SHIM = os.environ.get('COV_SHIM', S + '/bin/head/release/wks-shim')
+ STANDIN = bool(os.environ.get('COV_STANDIN'))
+-ROOTS = os.environ.get('COV_ROOTS', '/home/user/cov')
++ROOTS = os.environ.get('COV_ROOTS', S + '/roots')
+ # Which providers' chats #225 saves; claude and codex read their files until PR 3.
+ PROVIDERS = ['claude', 'codex', 'copilot', 'opencode', 'pi', 'antigravity', 'acp']
+ 
+@@ -77,8 +77,9 @@
+     def env(self):
+         clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
+         if STANDIN or os.environ.get('COV_NO_CLAUDE'): clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
++        else: clean['WKS_CLAUDE_BIN'] = HERE + '/standin/claude'  # a stand-in, never a real one
+         if STANDIN: clean.update({'WKS_%s_BIN' % c.upper(): self.root + '/bin/' + c for c in ('copilot', 'opencode', 'pi')})
+-        return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s' % (self.root, CLIS, os.environ['PATH']), SHELL='/bin/bash',
++        return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s/path:/usr/local/bin:/usr/bin:/bin' % (self.root, CLIS, S), SHELL='/bin/bash',
+                     WORKSPACER_SHIM_BIN=SHIM or BIN + '/wks-shim', WORKSPACER_USAGE_POLL_ON_BOOT='0', DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                     ANTHROPIC_BASE_URL=self.model_url, ANTHROPIC_API_KEY='sk-ant-fake', IS_SANDBOX='1',
+                     COPILOT_PROVIDER_BASE_URL=self.model_url + '/v1', COPILOT_PROVIDER_API_KEY='sk-fake-0123456789abcdef', COPILOT_MODEL='fake-model', COPILOT_OFFLINE='true',

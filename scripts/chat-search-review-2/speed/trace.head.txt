@@ -1,0 +1,5 @@
+48306 calls [('statx', 36721), ('pread64', 5286), ('futex', 1788), ('fcntl', 1108), ('fstat', 601), ('lseek', 600), ('read', 600), ('epoll_wait', 443), ('openat', 421), ('write', 392), ('close', 301), ('madvise', 30)]
+statx [('.codex/sessions', 36300), ('', 300), ('.codex', 121)]
+of these on Codex folders 36421
+bytes read [('chats.db', 8720384), ('rollout-*.jsonl', 114688), ('1ac4fee5-*.jsonl', 1024), ('825637de-*.jsonl', 1024), ('ad979c2d-*.jsonl', 1024), ('2e570db3-*.jsonl', 1024)]
+files opened [('.jsonl', 300), ('.json', 121)]
