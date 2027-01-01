@@ -146,17 +146,7 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
         // The whole agent loop finished → ready for the next prompt. (A
         // `turn_end` is only *one* round within the loop; more turns may follow,
         // so it must NOT flip us back to Input — we only pull its usage below.)
-        "agent_end" => {
-            let messages = event.get("messages").and_then(Value::as_array);
-            let last = messages.and_then(|messages| {
-                let mut newest = messages.iter().rev();
-                newest.find(|message| message["role"] == "assistant")
-            });
-            if event["willRetry"] != true {
-                out.extend(last.and_then(fell_short));
-            }
-            out.push(AgentUpdate::Idle);
-        }
+        "agent_end" => out.push(AgentUpdate::Idle),
 
         "turn_end" => {
             if let Some(u) = event.get("message").and_then(usage_from) {
@@ -224,19 +214,6 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
     }
 
     out
-}
-
-/// What Pi's last message of a turn says went wrong with the turn, by its
-/// `stopReason`. A refusal is an error to it.
-fn fell_short(message: &Value) -> Option<AgentUpdate> {
-    let reason = message["stopReason"].as_str()?;
-    if reason == "error" {
-        let why = message["errorMessage"]
-            .as_str()
-            .unwrap_or("its turn failed");
-        return Some(AgentUpdate::Error(why.to_owned()));
-    }
-    super::cut_short("Pi", reason)
 }
 
 /// Extract a `Usage` update from a Pi message object (`usage` + `model`). Pi's
@@ -715,7 +692,6 @@ pub fn translate_session_entry(entry: &Value) -> Vec<AgentUpdate> {
                     if stop.to_ascii_lowercase().contains("tool") {
                         out.push(AgentUpdate::Busy); // tool round — more coming
                     } else {
-                        out.extend(fell_short(message));
                         out.push(AgentUpdate::Idle);
                     }
                 }
@@ -2390,27 +2366,6 @@ mod tests {
             translate(&json!({ "type": "agent_end" })),
             vec![AgentUpdate::Idle]
         );
-    }
-
-    #[test]
-    fn a_turn_pi_gives_up_on_says_why() {
-        let ends = |stop: &str| json!({ "role": "assistant", "stopReason": stop, "errorMessage": "overloaded" });
-        let long = super::super::cut_short("Pi", "length").unwrap();
-        let failed = AgentUpdate::Error("overloaded".into());
-        for (stop, why) in [
-            ("stop", None),
-            ("aborted", None),
-            ("length", Some(long)),
-            ("error", Some(failed)),
-        ] {
-            let said: Vec<_> = why.into_iter().chain([AgentUpdate::Idle]).collect();
-            let over = |retries: bool| json!({ "type": "agent_end", "willRetry": retries, "messages": [{ "role": "user" }, ends(stop)] });
-            assert_eq!(translate(&over(false)), said, "{stop}");
-            assert_eq!(translate(&over(true)), [AgentUpdate::Idle], "{stop}");
-            let mut typed = translate_session_entry(&msg_entry(ends(stop)));
-            typed.retain(|update| !matches!(update, AgentUpdate::Usage { .. }));
-            assert_eq!(typed, said, "{stop}");
-        }
     }
 
     #[test]

@@ -394,27 +394,6 @@ fn a_plan_and_an_error_are_met_again_without_doubling() {
 }
 
 #[test]
-fn a_turn_that_was_cut_short_is_told_once() {
-    let mut last = step("msg_2", "prt_3");
-    last["properties"]["part"]["reason"] = "length".into();
-    let events = [
-        message("msg_1", "user"),
-        text("msg_1", "prt_1", "go"),
-        message("msg_2", "assistant"),
-        text("msg_2", "prt_2", "half"),
-        last,
-    ];
-    let mut chat = Vec::new();
-    for told in [1, 0] {
-        let missed = Taken::in_chat(&chat).missed(&list(&events), false);
-        let missed: Vec<_> = missed.into_iter().map(|(update, _)| update).collect();
-        let cut = |update: &&AgentUpdate| matches!(update, AgentUpdate::CutShort(_));
-        assert_eq!(missed.iter().filter(cut).count(), told);
-        show(&mut chat, missed);
-    }
-}
-
-#[test]
 fn what_the_server_adds_after_a_turn_is_no_work() {
     let mut taken = Taken::default();
     assert_eq!(taken.event(&message("msg_1", "user")), []);

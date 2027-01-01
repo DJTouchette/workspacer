@@ -284,7 +284,7 @@ pub(crate) async fn failed_to_start(
 pub(crate) fn cut_short(label: &str, reason: &str) -> Option<AgentUpdate> {
     Some(AgentUpdate::CutShort(match reason {
         "refusal" => format!("{label} refused to continue this turn."),
-        "max_tokens" | "length" => {
+        "max_tokens" => {
             format!("{label} stopped: the turn reached its token limit.")
         }
         "max_turn_requests" => {

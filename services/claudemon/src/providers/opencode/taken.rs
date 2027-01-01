@@ -72,8 +72,7 @@ impl Taken {
                     message_id: Some(id),
                     ..
                 } => held.texts.entry(id.clone()).or_default().taken += text.len(),
-                ConversationItem::AssistantText { text, .. }
-                | ConversationItem::AssistantNotice { text, .. } => held.errors.push(text.clone()),
+                ConversationItem::AssistantText { text, .. } => held.errors.push(text.clone()),
                 ConversationItem::ToolUse { id, .. } => {
                     held.tools.entry(id.clone()).or_default();
                 }
@@ -298,10 +297,6 @@ impl Taken {
                 }
                 let mut updates = self.take(&event);
                 self.leave_out_known_plan(&mut updates);
-                updates.retain(|update| match update {
-                    AgentUpdate::CutShort(why) => !self.told(why),
-                    _ => true,
-                });
                 let at = ["/time/start", "/state/time/start"]
                     .iter()
                     .find_map(|p| part.pointer(p))
@@ -339,7 +334,8 @@ impl Taken {
                     let AgentUpdate::Error(why) = failure else {
                         return false;
                     };
-                    !self.told(why) && !before
+                    let held = self.errors.iter().position(|text| text.contains(why));
+                    held.map(|ix| self.errors.remove(ix)).is_none() && !before
                 }));
             }
             missed.extend(updates.into_iter().map(|update| (update, None)));
@@ -348,12 +344,6 @@ impl Taken {
         self.plans.clear();
         self.errors.clear();
         missed
-    }
-
-    /// Whether the chat says already that a turn went wrong, and `why`.
-    fn told(&mut self, why: &str) -> bool {
-        let held = self.errors.iter().position(|text| text.contains(why));
-        held.map(|ix| self.errors.remove(ix)).is_some()
     }
 
     fn knows(&self, message: &Value) -> bool {
