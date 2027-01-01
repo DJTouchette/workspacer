@@ -240,7 +240,7 @@ transcript.
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it. Only an error is known by the
    message it came after and by being one of the API's, else by its text (`Held::failed`): a
-   driver hears of it apart from its record.
+   driver hears of it apart from its record, and two in a row are one item.
 
 What is new goes to the end, but a result that comes late in front of the next message of the
 user (`amend.rs`, which also takes back only what a rewind took back in its own file, and no
@@ -265,10 +265,14 @@ at random. Subagents' files are beside each of them (`claude_subagents::artifact
 usage is one fold over all, as `/branch` copies messages with their ids.
 
 An earlier engine gave what a `/clear` began to the terminal of the folder that was started
-last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. One
-that is in another session's transcript, or in one that its hooks do not show to be its own, is
-taken back to the last that is known to be; any other is listed with the session's first. What
-else such a session went through is not looked for.
+last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. A
+row is believed unless something speaks against it: the transcript is another session's, or
+another Claude of that folder began it (it alone had just ended a conversation there, the
+session's own went on, or a `startup` shows one that was begun by hand). Such a row is taken
+back to the last that is known to be its own, and the one that began the transcript gets it;
+any other is listed with the session's first. Where it cannot be told who began it the row is
+believed, so words of another can be in the chat, as in that engine's. A terminal alone in its
+folder is never taken back: hooks get lost, and Claude has new reasons with time. What else such a session went through is not looked for.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the

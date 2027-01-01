@@ -206,12 +206,12 @@ async fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
                 engine = terminal(&chats);
             }
         }
-        let chat = tail(&engine, &file).await.concat();
-        assert_eq!(
-            chat,
-            format!("> onefirst> twosecond{error}{error}"),
-            "{stops}"
-        );
+        // A `/branch` copies them.
+        for file in [&file, &file.copied("branch.jsonl")] {
+            let chat = tail(&engine, file).await.concat();
+            let whole = format!("> onefirst> twosecond{error}{error}");
+            assert_eq!(chat, whole, "{stops}");
+        }
     }
 }
 

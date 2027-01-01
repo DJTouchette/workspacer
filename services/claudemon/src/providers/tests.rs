@@ -752,6 +752,27 @@ fn a_notice_that_the_chat_ends_in_is_not_said_again() {
     assert_eq!(texts(), ["it stopped", "one is lost", "it stopped"]);
 }
 
+/// Reports of background agents each begin a turn, and nobody says anything in
+/// between.
+#[test]
+fn turns_that_fail_in_the_same_words_are_each_in_the_chat() {
+    for busy in [vec![AgentUpdate::Busy], vec![]] {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s", "/tmp/proj", "claude");
+        let mut mode = SessionMode::Input;
+        let mut acc = UsageAcc::new();
+        for _ in 0..3 {
+            let end = vec![AgentUpdate::Error("400 no".into()), AgentUpdate::Idle];
+            for updates in [busy.clone(), end] {
+                apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+            }
+        }
+        let chat = serde_json::to_string(&conv.snapshot("s").unwrap().1).unwrap();
+        assert_eq!(chat.matches("400 no").count(), 3, "{chat}");
+    }
+}
+
 #[test]
 fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     use crate::session::state::TurnOutcome;
