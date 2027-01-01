@@ -31,10 +31,6 @@ pub(super) struct TurnTracker {
     /// notification). Bounds how long a message may wait on a turn that may
     /// have ended unseen — see [`TurnInput::watchdog`].
     pub(super) last_activity: Option<std::time::Instant>,
-    /// The chat was brought up to the rollout in the middle of this turn: its
-    /// calls may be told of again. Those of the next are new, whatever their
-    /// ids: a model may count from `call_0` in every turn.
-    pub(super) told_by_rollout: bool,
 }
 
 impl TurnTracker {
@@ -55,7 +51,6 @@ impl TurnTracker {
         if let Some(id) = self.active.take() {
             self.finished = Some(id);
         }
-        self.told_by_rollout = false;
         self.starting = false;
         self.interrupt_wanted = false;
     }
@@ -100,7 +95,6 @@ impl TurnTracker {
                     })
                     .or_else(|| self.active.clone());
                 self.active = None;
-                self.told_by_rollout = false;
                 self.finished = id;
                 self.starting = false;
                 self.interrupt_wanted = false;
@@ -119,8 +113,6 @@ impl TurnTracker {
 
     pub(super) fn started(&mut self, id: String) -> Option<String> {
         self.starting = false;
-        // The end of the one before was not heard of.
-        self.told_by_rollout &= self.active.as_ref().is_none_or(|active| *active == id);
         self.active = Some(id.clone());
         std::mem::take(&mut self.interrupt_wanted).then_some(id)
     }
@@ -571,6 +563,7 @@ pub(super) struct TurnInput {
     /// A model/effort switch the next `turn/start` carries, on a session
     /// without `settings_update`.
     pub(super) next_switch: Option<crate::session::ModelSwitch>,
+    pub(super) settling: super::settling::Settling,
 }
 
 /// The access level one request states, until codex answers it.

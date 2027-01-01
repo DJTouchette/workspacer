@@ -952,7 +952,9 @@ pub(super) async fn drive(
         }
     }
 
+    let mut turns = crate::providers::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {

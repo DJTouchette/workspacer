@@ -502,6 +502,10 @@ pub(super) async fn tail_one(
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
+    let left = state.as_ref().filter(|state| !state.may_be_anothers);
+    let anothers = left.and_then(|state| state.anothers_transcript.clone());
+    let its = state.iter().flat_map(|state| state.transcripts());
+    let its: Vec<_> = its.map(PathBuf::from).collect();
     let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
     let (owner, id, file) = (conv.clone(), session_id.to_owned(), file.to_owned());
     let current = file.clone();
@@ -510,6 +514,11 @@ pub(super) async fn tail_one(
         if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
+        }
+        if let Some(path) = anothers {
+            if let Err(err) = owner.leave(&id, Path::new(&path), &its) {
+                tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
+            }
         }
         let begin = |path: &Path| {
             let place = owner.saved_place(&id).unwrap_or_default();

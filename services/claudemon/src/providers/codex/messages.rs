@@ -95,6 +95,8 @@ impl Messages {
         if rest.trim().is_empty() {
             return Vec::new();
         }
+        // So that it stays one.
+        conv.push_before(session_id, id, Vec::new());
         if !is_text {
             return vec![AgentUpdate::Reasoning {
                 item_id: id.to_owned(),

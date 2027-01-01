@@ -441,6 +441,16 @@ impl ChatDb {
         Ok(sources.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the chat has the item `id`.
+    pub fn has_item(&self, session_id: &str, agent_id: &str, id: u64) -> Result<bool> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT 1 FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id = ?3",
+        )?;
+        Ok(found.exists(params![session_id, agent_id, number(id)])?)
+    }
+
     /// The chat's messages, by their ids, and the bodies of what is said there
     /// without one, in order.
     pub fn turns(&self, session_id: &str, agent_id: &str) -> Result<Vec<Turn>> {

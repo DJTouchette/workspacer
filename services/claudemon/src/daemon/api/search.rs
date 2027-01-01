@@ -554,6 +554,7 @@ mod tests {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),

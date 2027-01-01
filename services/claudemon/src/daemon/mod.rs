@@ -225,7 +225,7 @@ async fn run_controlled(
     // (a driver removes its own on exit).
     tokio::task::spawn_blocking(crate::providers::codex_terminal_logs::sweep_stale);
 
-    if let Err(err) = db.settle_transcripts() {
+    if let Err(err) = db.list_transcripts() {
         tracing::warn!(
             ?err,
             "looking where an earlier engine left its sessions failed"
@@ -723,6 +723,15 @@ async fn reattach_shims(
         } else {
             crate::providers::reattach_session(store.clone(), conv.clone(), shim, companion)
         };
+        // Its next hook may show that it is not in there.
+        let in_doubt = store.get(&session_id).filter(|state| state.may_be_anothers);
+        if let Some(path) = in_doubt.and_then(|state| state.transcript_path) {
+            match db.is_anothers(&session_id, &path) {
+                Ok(true) => store.is_in_anothers(&session_id),
+                Ok(false) => {}
+                Err(err) => tracing::warn!(?err, "looking whose a transcript is failed"),
+            }
+        }
         let limit = if crate::providers::must_answer(&provider, &transport) {
             ANSWER_LIMIT
         } else {

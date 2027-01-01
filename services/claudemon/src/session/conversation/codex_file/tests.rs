@@ -27,11 +27,7 @@ pub(in crate::session::conversation) fn records(path: &Path, child: bool) -> Vec
     .unwrap();
     file.looked_over();
     for_each_line(path, 0, len, |line, end| {
-        let mut record = file.read(line, end);
-        let rest = record.rest.take().into_iter().flatten();
-        let rest = rest.flatten().flatten();
-        record.items.extend(rest.flat_map(|record| record.items));
-        records.push(record);
+        records.push(file.read(line, end));
         true
     })
     .unwrap();
@@ -53,7 +49,21 @@ pub(in crate::session::conversation) fn shown(items: &[ConversationItem]) -> Vec
         .collect()
 }
 
+/// The turns of the thread at `path`, with those it went back on.
+fn turns(path: &Path) -> Vec<Turn> {
+    let mut all = Conversation::of(path, None).unwrap();
+    let turns = std::iter::from_fn(|| all.next(usize::MAX).unwrap());
+    turns.collect()
+}
+
 pub(in crate::session::conversation) fn items(path: &Path, child: bool) -> Vec<ConversationItem> {
+    if !child {
+        let turns = turns(path).into_iter().filter(|turn| turn.gone.is_none());
+        return turns
+            .flat_map(|turn| turn.items)
+            .map(|(item, _)| item)
+            .collect();
+    }
     let records = records(path, child).into_iter();
     records.flat_map(|record| record.items).collect()
 }
@@ -116,15 +126,21 @@ fn a_thread_that_went_back_reads_on_from_the_file_it_builds_on() {
 }
 
 #[test]
-fn a_thread_that_went_back_names_the_first_message_it_dropped() {
+fn a_thread_that_went_back_says_which_turns_are_gone() {
     let _home = home("0.180");
     let newest = rollout_for_thread("01a2cc97-58bf-7bd1-854f-653d2e1a9207").unwrap();
-    let back: Vec<_> = records(&newest, false)
+    let gone = turns(&newest)
         .into_iter()
-        .flat_map(|record| record.took_back)
-        .map(|back| back.uuid)
+        .filter(|turn| turn.gone.is_some());
+    let gone = gone.flat_map(|turn| {
+        assert!(turn.gone.flatten().is_some(), "and when");
+        turn.items.into_iter().map(|(item, _)| item)
+    });
+    let sent: Vec<_> = shown(&gone.collect::<Vec<_>>())
+        .into_iter()
+        .filter(|item| item.starts_with('>'))
         .collect();
-    assert_eq!(back, ["our-three"]);
+    assert_eq!(sent, ["> three", "> four"]);
 }
 
 #[test]
@@ -777,5 +793,6 @@ fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
     assert_eq!(back.sum::<usize>(), 20_000);
     let items = records.iter().map(|record| record.items.len());
     assert_eq!(items.sum::<usize>(), 20_000);
+    assert_eq!(super::tests::items(file.path(), false).len(), 20_000);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }

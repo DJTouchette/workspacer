@@ -1142,23 +1142,18 @@ fn apply_updates_compaction_flag_and_single_boundary() {
     store.register_managed("s-c", "/tmp/proj", "codex");
     let mut mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
-    let boundary = |legacy| AgentUpdate::Compacted {
+    let boundary = AgentUpdate::Compacted {
         trigger: None,
         pre_tokens: None,
         post_tokens: None,
-        legacy,
     };
     let mut apply = |updates| apply_updates(&store, &conv, "s-c", updates, &mut mode, &mut acc);
     apply(vec![AgentUpdate::Compacting(true)]);
     assert!(store.get("s-c").unwrap().compacting);
-    apply(vec![boundary(false)]);
-    apply(vec![boundary(true)]);
+    apply(vec![boundary]);
     let row = store.get("s-c").unwrap();
     assert!(!row.compacting);
-    assert_eq!(
-        row.compaction_count, 1,
-        "the deprecated duplicate is not a second compaction"
-    );
+    assert_eq!(row.compaction_count, 1);
     assert!(row.last_compact_at.is_some());
     let boundaries = conv
         .snapshot("s-c")
@@ -1168,18 +1163,6 @@ fn apply_updates_compaction_flag_and_single_boundary() {
         .filter(|i| matches!(i, ConversationItem::Compaction { .. }))
         .count();
     assert_eq!(boundaries, 1);
-    // An old server that only sends the deprecated notification still
-    // gets its boundary.
-    let conv = ConversationStore::new();
-    apply_updates(
-        &store,
-        &conv,
-        "s-c",
-        vec![boundary(true)],
-        &mut mode,
-        &mut acc,
-    );
-    assert_eq!(store.get("s-c").unwrap().compaction_count, 2);
     // A failed compaction only clears the flag.
     apply_updates(
         &store,
@@ -1199,7 +1182,7 @@ fn apply_updates_compaction_flag_and_single_boundary() {
     );
     let row = store.get("s-c").unwrap();
     assert!(!row.compacting);
-    assert_eq!(row.compaction_count, 2);
+    assert_eq!(row.compaction_count, 1);
 }
 
 /// An interrupted compaction never sends its closing status: the turn's
@@ -1246,7 +1229,6 @@ fn an_interrupted_compaction_does_not_leave_compacting_up() {
                 trigger: Some("manual".into()),
                 pre_tokens: None,
                 post_tokens: None,
-                legacy: false,
             },
             AgentUpdate::Idle,
         ],

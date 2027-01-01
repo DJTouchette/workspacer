@@ -269,6 +269,8 @@ mod tests {
             "turn",
             "first_prompt",
             "earlier_transcripts",
+            "may_be_anothers",
+            "anothers_transcript",
             "conversation_on_record",
             "looked_at",
             "live_subagents",

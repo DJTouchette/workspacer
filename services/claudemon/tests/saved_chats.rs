@@ -1970,9 +1970,9 @@ async fn a_terminal_goes_on_where_it_was_under_an_older_engine() {
 }
 
 /// Such an engine, started again meanwhile, made a session of it and left the
-/// terminal there as well.
+/// terminal there as well. Its chat has both until it goes on, as there.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_an_older_engine_gave_to_two_sessions_is_in_one_chat() {
+async fn a_terminal_that_may_be_in_anothers_transcript_goes_on_in_its_first() {
     let Some((shim, tmp)) = agents() else { return };
     let home = tmp.path();
     let engine = Engine::start(home, &shim).await;
@@ -1993,24 +1993,23 @@ async fn what_an_older_engine_gave_to_two_sessions_is_in_one_chat() {
     db.execute(made, [&id, other.to_str().unwrap()]).unwrap();
     drop(db);
 
-    let mut wanted = vec!["ask 1", "said 1"];
-    for resumes in [false, true] {
-        let engine = Engine::start(home, &shim).await;
-        shows(&engine, "said 1").await;
-        let there = engine.get(&format!("/sessions/{id}/conversation")).await;
-        assert!(there.to_string().contains("said 2"), "{there}");
-        if resumes {
-            engine.launch(TERMINAL, home, true, "ask 3").await;
-            wanted.extend(["ask 3", "said 3"]);
-            shows(&engine, "said 3 after 1").await;
-        }
-        has_asked(&engine, &wanted).await;
-        if resumes {
-            engine.stop().await;
-            has_asked(&engine, &wanted).await;
-        }
-        engine.kill();
-    }
+    let engine = Engine::start(home, &shim).await;
+    has_asked(&engine, &["ask 1", "said 1", "ask 2", "said 2"]).await;
+    engine.launch(TERMINAL, home, true, "ask 3").await;
+    let mut wanted = vec!["ask 1", "said 1", "ask 3", "said 3"];
+    shows(&engine, "said 3 after 1").await;
+    has_asked(&engine, &wanted).await;
+    engine.stop().await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_asked(&engine, &wanted).await;
+    engine.launch(TERMINAL, home, true, "ask 4").await;
+    wanted.extend(["ask 4", "said 4"]);
+    shows(&engine, "said 4 after 1 3").await;
+    has_asked(&engine, &wanted).await;
+    let there = engine.get(&format!("/sessions/{id}/conversation")).await;
+    assert!(there.to_string().contains("said 2"), "{there}");
+    engine.kill();
 }
 
 /// The conversation a subagent had is kept with its session's, also of one

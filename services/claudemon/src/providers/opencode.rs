@@ -1391,7 +1391,9 @@ async fn run_session(
         let _ = replayed.send(());
     }
 
+    let mut turns = super::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         let next = outbox.next();
         // Off the record first: what is on it was never sent.
         record.keep(session_id, &child, &outbox);

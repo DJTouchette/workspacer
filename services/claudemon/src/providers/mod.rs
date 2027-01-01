@@ -39,6 +39,7 @@ mod spawn;
 mod tests;
 mod updates;
 mod usage_acc;
+mod yielding;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
 /// URL to register with the provider, and the launch's role instructions (a

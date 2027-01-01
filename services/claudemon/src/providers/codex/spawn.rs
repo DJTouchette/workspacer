@@ -491,7 +491,7 @@ pub(super) async fn run_rollout_fallback(
                         DEGRADED_NOTICE.to_string()
                     },
                     message_id: None,
-                    timestamp: None,
+                    timestamp: crate::providers::updates::now_rfc3339(),
                 }],
             );
         }
