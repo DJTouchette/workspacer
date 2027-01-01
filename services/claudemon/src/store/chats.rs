@@ -723,7 +723,8 @@ impl Writer<'_> {
         let chat: i64 = tx.query_row(
             "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
              SELECT ?2, provider, cwd, ?3, 1, ?4, ?5, ?5 FROM chats WHERE rowid = ?1 RETURNING rowid",
-            params![source.chat, to, last, cursor, now_ms()],
+            params![
+ source.chat, to, last, cursor, now_ms().max(self.db.at_least)],
             |r| r.get(0),
         )?;
         tx.execute(

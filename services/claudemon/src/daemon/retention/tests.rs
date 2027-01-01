@@ -46,6 +46,13 @@ fn said(n: usize, id: &str) -> Vec<ConversationItem> {
     ]
 }
 
+fn seen(policy: Policy) -> Agreement {
+    Agreement {
+        policy,
+        confirmed: true,
+    }
+}
+
 impl Engine {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -135,7 +142,12 @@ impl Engine {
     }
 
     async fn agree(&self, policy: Policy) {
-        let response = post_agree(State(self.me.clone()), Json(policy)).await;
+        self.agree_as(policy, true).await;
+    }
+
+    async fn agree_as(&self, policy: Policy, confirmed: bool) {
+        let agreement = Agreement { policy, confirmed };
+        let response = post_agree(State(self.me.clone()), Json(agreement)).await;
         assert!(response.status().is_success());
     }
 
@@ -573,15 +585,15 @@ async fn a_shorter_period_waits_for_the_import_of_earlier_chats() {
     me.conv.set_importing_all(true);
     let asked = post_preview(State(me.clone()), Json(keep(30))).await;
     assert_eq!(asked.status(), StatusCode::CONFLICT);
-    let asked = post_agree(State(me.clone()), Json(keep(30))).await;
+    let asked = post_agree(State(me.clone()), Json(seen(keep(30)))).await;
     assert_eq!(asked.status(), StatusCode::CONFLICT);
     // Longer is no question.
     let asked = post_agree(
         State(me.clone()),
-        Json(Policy {
+        Json(seen(Policy {
             tool_output_days: None,
             ..Policy::default()
-        }),
+        })),
     )
     .await;
     assert!(asked.status().is_success());
@@ -673,6 +685,47 @@ async fn half_a_deleted_chat_is_never_shown() {
 }
 
 #[tokio::test]
+async fn a_small_chat_that_is_half_deleted_is_not_shown_empty() {
+    let engine = Engine::new();
+    engine.chat("s", Provider::Pi, 99);
+    let chats = engine.sql("chats.db");
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON chats
+                  BEGIN SELECT RAISE(ABORT, 'no'); END";
+    chats.execute_batch(refuse).unwrap();
+    let deletion = engine.me.conv.delete_chat("s");
+    let came = tokio::task::spawn_blocking(move || deletion.finish());
+    let came = came.await.unwrap().unwrap();
+    assert!(
+        matches!(came, crate::session::conversation::Deleted::Later(_)),
+        "{came:?}"
+    );
+    assert!(!engine.me.conv.has_saved("s"));
+}
+
+#[tokio::test]
+async fn what_is_held_goes_only_when_the_user_saw_it() {
+    let engine = Engine::new();
+    for n in 0..8 {
+        engine.chat(&format!("c{n}"), Provider::Pi, 1);
+    }
+    engine.agree(keep(30)).await;
+    for n in 0..6 {
+        engine.set_back(&format!("c{n}"), 40);
+    }
+    // Chats that age all at once: that is what a wrong clock looks like.
+    let passed = |kept: &mut Settings, now: i64| kept.went(&keep(30), now - 20 * DAY_MS);
+    engine.me.conv.change_retention(passed).unwrap();
+    engine.me.pass(true).await.unwrap();
+    assert_eq!(engine.me.conv.keeper().told().held.chats, 6);
+    engine.agree_as(keep(35), false).await;
+    engine.me.pass(true).await.unwrap();
+    assert_eq!(engine.saved().len(), 8);
+    engine.agree_as(keep(35), true).await;
+    engine.me.pass(true).await.unwrap();
+    assert_eq!(engine.saved().len(), 2);
+}
+
+#[tokio::test]
 async fn a_chat_of_a_computer_with_an_old_clock_is_not_dated_back() {
     // To this engine the last pass was in the future, as its clock is behind.
     let told = now_ms() + 40 * DAY_MS;
@@ -685,7 +738,7 @@ async fn a_chat_of_a_computer_with_an_old_clock_is_not_dated_back() {
     engine.say("s", Provider::Pi);
     let of = "SELECT MIN(created_at, updated_at) FROM chats";
     let at: i64 = other.query_row(of, [], |r| r.get(0)).unwrap();
-    assert_eq!(at, told);
+    assert_eq!(at, told + 1);
 }
 
 #[tokio::test]

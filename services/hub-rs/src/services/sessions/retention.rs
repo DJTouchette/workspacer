@@ -319,7 +319,8 @@ impl Service {
             Ok(())
         })
         .await??;
-        if self.is_less(&keeping).await {
+        let confirmed = self.is_less(&keeping).await;
+        if confirmed {
             let found = self.preview(&keeping).await?;
             let (now, trimmed) = (
                 found["chats"].as_u64().unwrap_or(u64::MAX),
@@ -343,8 +344,10 @@ impl Service {
             Ok(())
         })
         .await??;
-        let agreed = Some(json!(policy(&keeping)));
-        let status = self.ask("POST", "/chats/retention", agreed).await;
+        let mut agreed = json!(policy(&keeping));
+        // What is held back meanwhile was not shown to anybody.
+        agreed["confirmed"] = json!(confirmed);
+        let status = (self.ask("POST", "/chats/retention", Some(agreed))).await;
         let status = status.context("The settings are saved but not in effect yet")?;
         Ok(self.reply(&status))
     }

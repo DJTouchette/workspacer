@@ -245,7 +245,9 @@ async fn a_shorter_time_is_saved_only_when_no_more_goes_than_the_user_was_shown(
     assert_eq!(reply["keepDays"], 30);
     assert_eq!(
         agreed(),
-        [json!({"keep_days": 30, "tool_output_days": null, "backup_to": folder})]
+        [
+            json!({"keep_days": 30, "tool_output_days": null, "backup_to": folder, "confirmed": true})
+        ]
     );
     let stored = Config::open(world.path.clone()).read().unwrap();
     assert_eq!(

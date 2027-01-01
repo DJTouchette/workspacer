@@ -139,7 +139,8 @@ pub(super) fn known_time(conn: &Connection) -> Result<i64> {
     let of = "SELECT CASE WHEN json_valid(value) THEN json_extract(value, '$.chats_at') END
                 FROM retention WHERE key = 'passed'";
     let at = conn.query_row(of, [], |r| r.get::<_, Option<i64>>(0));
-    Ok(at.optional()?.flatten().unwrap_or(0))
+    // Later than that, so nobody counts as told of what comes in now.
+    Ok(at.optional()?.flatten().unwrap_or(0).saturating_add(1))
 }
 
 impl Looker {

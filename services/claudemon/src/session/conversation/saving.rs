@@ -397,39 +397,44 @@ impl Saver {
     /// `between`: what is done meanwhile.
     fn delete_with(&self, session: &str, between: impl Fn()) -> anyhow::Result<bool> {
         let mut began = false;
-        let done = loop {
+        loop {
             let mut writer = self.db.writer();
             if !self.db.is_hidden(session) {
                 // It was replaced by a new one, or somebody was faster.
                 return Ok(true);
             }
-            match writer.delete_part(session, DELETE_BYTES) {
-                Ok(true) => began = true,
-                Ok(false) => break writer.delete(session).map(|()| writer.empty_log()),
-                Err(err) => break Err(err),
+            let done = match writer.delete_part(session, DELETE_BYTES) {
+                Ok(true) => None,
+                Ok(false) => {
+                    began = true;
+                    Some(writer.delete(session))
+                }
+                Err(err) => Some(Err(err)),
+            };
+            match done {
+                None => began = true,
+                Some(Ok(())) => {
+                    if !writer.empty_log() {
+                        self.tidy_in(TIDY_AGAIN);
+                    }
+                    return Ok(true);
+                }
+                Some(Err(err)) if began && !is_damage(&err) => {
+                    tracing::warn!(%session, ?err, "the rest of a deleted chat goes later");
+                    // With the writer, or a new chat may have taken its place.
+                    self.db.hide(session, true);
+                    self.tidy_in(TIDY_AGAIN);
+                    return Ok(false);
+                }
+                Some(Err(err)) => return Err(err),
             }
-            drop(writer);
             if self.is_closed() {
                 self.db.hide(session, true);
                 return Ok(false);
             }
+            drop(writer);
             between();
             std::thread::sleep(DELETE_REST);
-        };
-        match done {
-            Ok(emptied) => {
-                if !emptied {
-                    self.tidy_in(TIDY_AGAIN);
-                }
-                Ok(true)
-            }
-            Err(err) if began && !is_damage(&err) => {
-                tracing::warn!(%session, ?err, "the rest of a deleted chat goes later");
-                self.db.hide(session, true);
-                self.tidy_in(TIDY_AGAIN);
-                Ok(false)
-            }
-            Err(err) => Err(err),
         }
     }
 

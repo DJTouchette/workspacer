@@ -1017,10 +1017,20 @@ pub(super) async fn post_preview(
     }
 }
 
+/// What the user agrees to. `confirmed`: they saw how much goes by it, what is
+/// held included.
+#[derive(Deserialize)]
+pub(super) struct Agreement {
+    #[serde(flatten)]
+    policy: Policy,
+    #[serde(default)]
+    confirmed: bool,
+}
+
 /// `POST /chats/retention`: the user agrees to this, having been told what goes.
 pub(super) async fn post_agree(
     State(me): State<Retention>,
-    Json(policy): Json<Policy>,
+    Json(Agreement { policy, confirmed }): Json<Agreement>,
 ) -> Response {
     if let Err(err) = policy.check() {
         return wrong(err);
@@ -1030,7 +1040,11 @@ pub(super) async fn post_agree(
         Ok(true) => return too_early(),
         Err(err) => return refused(err),
     }
-    let held = me.conv.keeper().told().held;
+    let held = match confirmed {
+        true => me.conv.keeper().told().held,
+        // Held since the user looked, or not shown to them.
+        false => Default::default(),
+    };
     let was = me.run(|me| me.conv.agreed()).await.unwrap_or_default();
     *me.conv.keeper().pending() = match policy.releases(&was, held) {
         (true, _) => Some("expiry"),
