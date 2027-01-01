@@ -154,3 +154,51 @@ fn the_overload_card_is_short_in_a_low_window(cx: &mut TestAppContext) {
     let footer = visual.debug_bounds("nav-menu").unwrap();
     assert!(second.bottom() < footer.top(), "{second:?} {footer:?}");
 }
+
+fn inside(outer: gpui::Bounds<gpui::Pixels>, inner: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.left() >= outer.left() && inner.right() <= outer.right()
+}
+
+/// At its narrowest the sidebar keeps a row's state and every count whole.
+#[gpui::test]
+fn the_narrowest_sidebar_shows_states_and_counts(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    workspace.update(&mut visual, |this, _| this.settings.sidebar_width = 200.);
+    let mut view = state("idle");
+    let roster = ["asks", "fails", "works", "done", "idle"].map(|id| Session {
+        id: id.into(),
+        label: id.into(),
+        provider: "claude".into(),
+        model: "claude-opus-4-5".into(),
+        cwd: "/work/a-project-with-a-long-name".into(),
+        mode: Some(if id == "works" { "responding" } else { "input" }.into()),
+        ..Default::default()
+    });
+    view.sessions.roster = Arc::new(roster.to_vec());
+    let sessions = Arc::make_mut(&mut view.sessions.roster);
+    sessions[0].mode = Some("question".into());
+    sessions[0].questions = Some(wks_native::wire::dto::session::question_set(
+        &serde_json::json!([{"question": "Which?"}]),
+    ));
+    sessions[1].last_turn = Some(wks_native::kernel::turn::TurnEnd {
+        outcome: wks_native::kernel::turn::TurnOutcome::Failed,
+        at: 1,
+        reason: None,
+        reply: None,
+    });
+    sessions[3].last_turn =
+        super::same_marks::ended(wks_native::kernel::turn::TurnOutcome::Finished);
+    view.sessions
+        .set_unseen(super::finished_turns::unseen(1, &["done"]));
+    show(&workspace, &mut visual, view);
+    let heading = visual.debug_bounds("sidebar-sessions-heading").unwrap();
+    for mark in ["waiting", "failed", "finished", "working"] {
+        let chip = bounds_of(&mut visual, &format!("sidebar-count-{mark}"));
+        assert!(inside(heading, chip), "{mark}: {heading:?} {chip:?}");
+    }
+    for ix in 0..4 {
+        let row = bounds_of(&mut visual, &format!("sidebar-session-{ix}"));
+        let status = bounds_of(&mut visual, &format!("sidebar-status-{ix}"));
+        assert!(inside(row, status), "{ix}: {row:?} {status:?}");
+    }
+}

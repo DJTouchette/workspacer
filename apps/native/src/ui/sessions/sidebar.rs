@@ -1693,17 +1693,19 @@ impl Workspace {
             })
             .children(self.render_split_rows(window, cx))
             .child(
+                // In a narrow sidebar the counts take a line of their own.
                 div()
+                    .debug_selector(|| "sidebar-sessions-heading".into())
                     .px_4()
                     .pb_2()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.))
                     .text_size(px(chrome::scale::OVERLINE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
-                    .child("SESSIONS")
-                    .child(div().flex_1())
+                    .child(div().flex_1().child("SESSIONS"))
                     // The counts stand in for the total, except where a
                     // filter hides some of it.
                     .when(filtered || counts.is_empty(), |d| d.child(if filtered {
@@ -2169,7 +2171,9 @@ impl Workspace {
                                                         .debug_selector(move || {
                                                             format!("sidebar-model-{ix}")
                                                         })
-                                                        .flex_shrink_0()
+                                                        // Gives way to the state, down
+                                                        // to its provider's mark.
+                                                        .min_w(px(icon_size::XS))
                                                         .max_w(gpui::relative(0.55))
                                                         .child(badge),
                                                 )
