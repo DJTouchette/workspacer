@@ -902,6 +902,15 @@ impl ConversationStore {
         })
     }
 
+    /// What the user said last.
+    pub fn last_user_message(&self, session_id: &str) -> Option<String> {
+        let log = self.logs.get(session_id)?;
+        log.items.iter().rev().find_map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     /// Cut a managed session's log just before the user message whose `uuid`
     /// is given — the provider dropped that turn and everything after it
     /// (Codex `thread/revert`). The rebuilt log goes out as a `reset` delta,

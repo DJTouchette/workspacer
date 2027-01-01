@@ -900,6 +900,76 @@ async fn agents_that_are_gone_hold_up_no_start_while_another_program_keeps_the_c
     assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
+/// Nothing is left of the agent but the record of what it was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_an_agent_was_at_work_on_is_not_shown_again_when_it_resumes() {
+    let Some(shim) = shim() else { return };
+    let tmp = home_with(AGENT);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    std::fs::write(home.join("half-1"), "").unwrap();
+    engine.spawn(home, false, Some("one")).await;
+    shows(&engine, "t1-w100 ").await;
+    sends(&engine, "two").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    engine.kill();
+    all_die(home);
+    std::fs::remove_dir_all(home.join("data/agent-shims")).unwrap();
+    std::fs::remove_file(home.join("half-1")).unwrap();
+
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, true, Some("three")).await;
+    shows(&engine, "t1-w200 ").await;
+    let chat = engine.chat().await;
+    assert_eq!(asked(&engine).await, ["one", "two", "three"]);
+    let cut = chat.iter().position(|item| item.1 == CUT_OFF).unwrap();
+    let two = chat.iter().position(|item| item.1 == "two").unwrap();
+    assert!(cut < two, "{chat:?}");
+    assert!(chat[two + 1].1.contains("before it got"), "{chat:?}");
+    engine.stop().await;
+}
+
+/// The journal of an agent that is gone is read only when the session was
+/// started again long since: the message in hand is the new agent's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_journal_does_not_take_the_message_of_the_agent_after_it() {
+    let Some(shim) = shim() else { return };
+    let tmp = home_with(AGENT);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    std::fs::write(home.join("half-1"), "").unwrap();
+    engine.spawn(home, false, Some("one")).await;
+    shows(&engine, "t1-w100 ").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    engine.kill();
+    all_die(home);
+    let states = std::fs::read_dir(home.join("data/agent-shims")).unwrap();
+    let mut states = states.flatten().map(|state| state.path().join("journal"));
+    let journal = states.find(|journal| journal.exists()).unwrap();
+    let said = std::fs::read(&journal).unwrap();
+    std::fs::remove_file(&journal).unwrap();
+    let made = Command::new("mkfifo").arg(&journal).status().unwrap();
+    assert!(made.success());
+
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, true, Some("two")).await;
+    engine
+        .until("it is at work", async |e| asked(e).await.len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let state = journal.parent().unwrap().to_owned();
+    tokio::task::spawn_blocking(move || std::fs::write(&journal, said).unwrap())
+        .await
+        .unwrap();
+    engine
+        .until("the journal is done with", async |_| !state.exists())
+        .await;
+    std::fs::remove_file(home.join("half-1")).unwrap();
+    shows(&engine, "t1-w200 ").await;
+    assert_eq!(asked(&engine).await, ["one", "two"]);
+    engine.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_copilot_said_before_a_power_cut_is_in_the_chat() {
     a_power_cut(("copilot", None)).await;
