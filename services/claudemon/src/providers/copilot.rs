@@ -2160,7 +2160,9 @@ async fn run_turn(
     let mut ended = false;
     let mut heard = picked_up;
 
+    let mut turns = super::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         tokio::select! {
             line = stdout.next_line() => match line {
                 Ok(Some(line)) => {

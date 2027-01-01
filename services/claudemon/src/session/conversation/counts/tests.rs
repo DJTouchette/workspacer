@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::session::conversation::child_chat;
+use crate::session::conversation::file::TakenBack;
 use crate::session::conversation::saving::tests::{engine, file, open, says, tool, user, LONG};
 use crate::session::state::{Provider, SessionMode};
 use crate::session::{SessionState, SessionStore};
@@ -54,6 +55,50 @@ fn a_chat_is_counted_on_through_lives_and_what_was_taken_back() {
     // Told as it is opened, before the agent says anything.
     assert_eq!(last(&told), ((3, 1), Some("first".into())));
     conv.push("s", vec![tool("c2")]);
+    assert_eq!(last(&told), ((3, 2), Some("first".into())));
+}
+
+#[test]
+fn what_is_put_before_an_answer_is_counted_and_the_answer_is_not_again() {
+    let conv = engine(&file());
+    let told = listening(&conv);
+    open(&conv, "s");
+    let answer = ConversationItem::AssistantText {
+        text: "half".into(),
+        message_id: Some("m1".into()),
+        timestamp: None,
+    };
+    conv.push("s", vec![user("first"), answer, user("waits")]);
+    assert!(conv.push_before("s", "m1", vec![tool("c1")]));
+    assert_eq!(last(&told), ((2, 1), Some("first".into())));
+}
+
+#[test]
+fn a_rewind_in_the_file_leaves_the_totals() {
+    let conv = engine(&file());
+    let told = listening(&conv);
+    open(&conv, "s");
+    let sent = |id: &str| ConversationItem::UserMessage {
+        text: id.into(),
+        uuid: Some(id.into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    };
+    conv.push(
+        "s",
+        vec![sent("first"), tool("c1"), sent("second"), tool("c2")],
+    );
+    for id in ["second", "first"] {
+        let back = TakenBack {
+            uuid: id.into(),
+            at: None,
+            with: None,
+        };
+        conv.go_back("s", &back, &Default::default());
+    }
+    assert!(conv.snapshot("s").unwrap().1.is_empty());
+    conv.push("s", vec![sent("other")]);
     assert_eq!(last(&told), ((3, 2), Some("first".into())));
 }
 

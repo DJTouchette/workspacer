@@ -119,7 +119,6 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
             trigger: None,
             pre_tokens: None,
             post_tokens: None,
-            legacy: true,
         }),
         "thread/started" => {
             if let Some(update) = subagent_from_thread(params) {
@@ -335,7 +334,6 @@ pub(crate) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpda
                 trigger: None,
                 pre_tokens: None,
                 post_tokens: None,
-                legacy: false,
             },
         });
         return;
@@ -1095,22 +1093,21 @@ mod tests {
             ),
             vec![AgentUpdate::Compacting(true)]
         );
-        let boundary = |legacy| AgentUpdate::Compacted {
+        let boundary = || AgentUpdate::Compacted {
             trigger: None,
             pre_tokens: None,
             post_tokens: None,
-            legacy,
         };
         assert_eq!(
             translate(
                 "item/completed",
                 &json!({"item":{"type":"contextCompaction","id":"c1"}})
             ),
-            vec![boundary(false)]
+            vec![boundary()]
         );
         assert_eq!(
             translate("thread/compacted", &json!({"threadId":"t","turnId":"u"})),
-            vec![boundary(true)]
+            vec![boundary()]
         );
     }
 

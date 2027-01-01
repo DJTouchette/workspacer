@@ -343,8 +343,10 @@ impl ConversationItem {
 
 /// Put `known` decisions back among replayed `items`: after the tool call each
 /// settled, else before the first item later than it. One the items do not
-/// reach (its call is in a part that was not read) is left out.
-pub(super) fn place(items: &mut Vec<ConversationItem>, known: &[Decision]) {
+/// reach (its call is in a part that was not read) is left out. Where each
+/// was put, one after the other.
+pub(super) fn place(items: &mut Vec<ConversationItem>, known: &[Decision]) -> Vec<usize> {
+    let mut placed = Vec::new();
     for decision in known {
         let held = items
             .iter()
@@ -371,8 +373,10 @@ pub(super) fn place(items: &mut Vec<ConversationItem>, known: &[Decision]) {
         };
         if let Some(spot) = spot {
             items.insert(spot, ConversationItem::Decision(decision.clone()));
+            placed.push(spot);
         }
     }
+    placed
 }
 
 impl ConversationStore {

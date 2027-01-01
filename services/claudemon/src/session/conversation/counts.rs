@@ -44,6 +44,15 @@ pub(super) fn of_chat(about: &About) -> SessionUse {
     }
 }
 
+impl SessionUse {
+    /// What was taken back was used all the same.
+    pub(super) fn at_least(&mut self, before: SessionUse) {
+        self.prompts = self.prompts.max(before.prompts);
+        self.tool_calls = self.tool_calls.max(before.tool_calls);
+        self.first_prompt = self.first_prompt.take().or(before.first_prompt);
+    }
+}
+
 impl TailLog {
     pub(super) fn count(&mut self, items: &[ConversationItem]) {
         for item in items {
