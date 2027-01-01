@@ -573,7 +573,18 @@ impl Workspace {
                 this.pick_session(id.clone(), false, window, cx);
                 if let Some(session) = this.resumes_by_name(&id).cloned() {
                     let sent = SentDraft::new(String::new(), "continue".into()).cleared();
-                    this.resume_with(&session, sent, cx);
+                    // Its own chat resumes it: this window would open it.
+                    let chat = this
+                        .chat_in_window(id.as_str())
+                        .or_else(|| this.side_showing(id.as_str()));
+                    match chat.cloned() {
+                        Some(chat) => chat.update(cx, |chat, cx| {
+                            if chat.resuming.is_none() {
+                                chat.resume_with(&session, sent, cx);
+                            }
+                        }),
+                        None => this.resume_with(&session, sent, cx),
+                    }
                     return;
                 }
                 let action = Action::Continue;

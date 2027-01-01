@@ -1292,6 +1292,11 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|old| old.id == s.id)?;
+                // Kept since an earlier run, it says nothing of what is new.
+                let host = wks_native::topology::federation::host_of(s.id.as_str());
+                if host.is_some_and(|host| self.view.sessions.kept_hosts.contains(host)) {
+                    return None;
+                }
                 let wants = |kind| self.alerts(kind, s.id.as_str());
                 let (kind, title) = attention_transition(old, s, wants)?;
                 // It is in front of the user, in a window of its own.

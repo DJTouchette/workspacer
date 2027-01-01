@@ -1,7 +1,7 @@
 //! Linked machines' sessions as last seen, kept on this device: only the
 //! machine itself can list them, so a client started while it is away would
-//! show none of its chats. What a sidebar row shows is kept and nothing of
-//! the chat itself; a machine that answers replaces all of its rows.
+//! show none of its chats. What a sidebar row shows is kept, its title too,
+//! and none of the chat's messages; a machine that answers replaces all of its rows.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,17 +102,20 @@ fn latest(row: &Value) -> i64 {
         .unwrap_or(0)
 }
 
+fn stored(path: &Path) -> Machines {
+    let bytes = std::fs::read(path).ok();
+    let file = bytes.and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok());
+    file.unwrap_or_default().machines
+}
+
 impl ControllerLoop {
     /// Keep linked machines' rows at `path`, and show what it has of those
     /// that are away.
     pub(crate) fn keep_linked(&mut self, path: PathBuf) {
-        let file: File = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let machines = stored(&path);
         self.linked_rows = Some(LinkedRows {
             path,
-            machines: file.machines,
+            machines,
             read: BTreeSet::new(),
             looked: Instant::now(),
         });
@@ -141,7 +144,9 @@ impl ControllerLoop {
             .collect();
         for row in rows {
             // One heard of since is newer.
-            if Session::id_of(&row).is_some_and(|id| !self.sessions.contains_key(id)) {
+            if let Some(id) = Session::id_of(&row).filter(|id| !self.sessions.contains_key(*id)) {
+                let host = federation::host_of(id).unwrap_or_default().to_owned();
+                self.view.sessions.kept_hosts.insert(host);
                 self.upsert(&row);
             }
         }
@@ -149,7 +154,8 @@ impl ControllerLoop {
 
     /// Write the rows of the machines read since the start, when one changed.
     /// A machine still away keeps what it had; one no longer linked is
-    /// forgotten.
+    /// forgotten. Another copy of the app may have read a machine this one
+    /// has not: what the file has of those stays.
     pub(crate) fn save_linked(&mut self) {
         let Some(kept) = &mut self.linked_rows else {
             return;
@@ -178,15 +184,18 @@ impl ControllerLoop {
         if machines == kept.machines {
             return;
         }
-        kept.machines = machines;
-        let file = File {
-            machines: kept.machines.clone(),
-        };
+        for (host, rows) in stored(&kept.path) {
+            if peers.links.contains_key(&host) && !kept.read.contains(&host) {
+                machines.insert(host, rows);
+            }
+        }
+        let file = File { machines };
         let written = serde_json::to_vec(&file)
             .map_err(Into::into)
             .and_then(|bytes| crate::sessions::kept_drafts::write_private(&kept.path, &bytes));
-        if let Err(error) = written {
-            eprintln!("Could not keep linked machines' sessions: {error}");
+        match written {
+            Ok(()) => kept.machines = file.machines,
+            Err(error) => eprintln!("Could not keep linked machines' sessions: {error}"),
         }
     }
 }
@@ -286,6 +295,33 @@ mod tests {
         assert!(ctl.peers_read(Ok(json!([]))));
         save(&mut ctl);
         assert!(client(&file).linked_rows.unwrap().machines.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two copies of the app: what one read of a machine stays when the other,
+    /// which could not reach it, writes its own.
+    #[tokio::test]
+    async fn another_copys_rows_are_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("wks-linked-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = path(&dir.join("native-settings.json"), "here");
+        let links =
+            |studio| json!([{"name":"studio","connected":studio},{"name":"box","connected":true}]);
+        let (mut one, mut two) = (client(&file), client(&file));
+        assert!(one.peers_read(Ok(links(true))));
+        assert!(two.peers_read(Ok(links(false))));
+        one.peer_fleet_read("studio".into(), Ok(json!([{"sessionId":"s1"}])));
+        save(&mut one);
+        two.peer_fleet_read("box".into(), Ok(json!([{"sessionId":"s2"}])));
+        save(&mut two);
+        let kept = stored(&file);
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["box", "studio"]);
+
+        let mut next = client(&file);
+        assert!(next.peers_read(Ok(links(false))));
+        assert!(next.view.sessions.kept_hosts.contains("studio"));
+        next.peer_fleet_read("studio".into(), Ok(json!([])));
+        assert!(next.view.sessions.kept_hosts.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

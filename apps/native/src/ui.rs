@@ -2681,6 +2681,10 @@ impl Workspace {
         let Some(at) = self.view.sessions.unseen_since(id.as_str()) else {
             return;
         };
+        // What finished there may not be on screen.
+        if self.away_notice().is_some() {
+            return;
+        }
         if self.seen_sent.as_ref() == Some(&(id.to_string(), at)) {
             return;
         }

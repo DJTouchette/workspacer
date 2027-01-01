@@ -1023,7 +1023,8 @@ impl Workspace {
     /// After every view of the window's own connection: open again the chat
     /// that was open by itself last time, and from then on keep which one
     /// that is. Nothing else opens by itself: a chat on screen counts as read.
-    /// One on a linked machine is waited for until something else is opened.
+    /// One on a linked machine is waited for until it can be reached, or
+    /// something else is opened.
     pub(in crate::ui) fn sync_last_chat(&mut self, cx: &mut Context<Self>) {
         if !self.owns_window() || self.requested_session.is_some() || !self.sessions_listed() {
             return;
@@ -1042,7 +1043,8 @@ impl Workspace {
         }
         let opened = self.navigation_selected.is_some() || self.open_split().is_some();
         let last = self.split.saved.alone.clone().filter(|_| !opened);
-        let listed = |id: &String| self.view.sessions.roster.iter().any(|s| s.id == *id);
+        let roster = &self.view.sessions.roster;
+        let listed = |id: &String| roster.iter().any(|s| s.id == *id && !self.unreachable(s));
         match last {
             Some(id) if !listed(&id) => {}
             Some(id) if !self.archived(&id) => {

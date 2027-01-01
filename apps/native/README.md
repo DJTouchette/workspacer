@@ -767,7 +767,7 @@ connected hub's own, keyed `hub:<peer>/<id>` so the same id on two machines
 stays two rows. Each carries its machine's name; a filter above the list shows
 All hosts, This machine, or one linked machine; a machine that goes offline
 keeps its rows, greyed as Unreachable, also when the app starts meanwhile (they
-are kept beside the settings, without any words of the chats). Their controls (conversation, reply,
+are kept beside the settings: the rows with their titles, no messages). Their controls (conversation, reply,
 approve/deny, interrupt, stop, model) are sent as `hub:<peer>/…` with that
 machine's own id; anything that would run on this machine's files (Changes,
 editor, terminal, attachments, archive, handoff) is off with a tooltip.

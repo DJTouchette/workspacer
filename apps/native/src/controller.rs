@@ -1326,7 +1326,14 @@ impl ControllerLoop {
             }
             FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::MovesChanged => self.read_moves(),
-            FollowUp::LookoutClosed => self.fetch_fleet_fresh(),
+            FollowUp::LookoutClosed => {
+                // A read keeps the open chat's row, and this one is over.
+                let open = self.view.sessions.selected.as_ref();
+                if open.is_some_and(|id| self.sessions.get(id).is_some_and(|s| s.lookout)) {
+                    self.select(None).await;
+                }
+                self.fetch_fleet_fresh();
+            }
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {

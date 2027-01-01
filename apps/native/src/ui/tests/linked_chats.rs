@@ -278,3 +278,74 @@ fn a_queued_agent_that_starts_at_once_opens_its_chat(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// In a split, the chat beside resumes itself: the window resuming it would
+/// open it there, which ends the split.
+#[gpui::test]
+fn continue_on_a_row_leaves_its_split_together(cx: &mut TestAppContext) {
+    let mut f = super::split::Fixture::new(cx, 1700., None);
+    let view = || {
+        let there = serde_json::json!({
+            "sessionId": REMOTE, "provider": "claude", "mode": "stopped", "paused": true,
+            "lastTurn": {"outcome": "interrupted", "at": 5},
+        });
+        linked("s1", true, there)
+    };
+    let window = f.window.clone();
+    f.show_view(&window, view());
+    f.open(REMOTE);
+    f.show_view(&window, view());
+    let beside = f.chat(REMOTE);
+    f.selects();
+    let row = ["sidebar-continue-0", "sidebar-continue-1"]
+        .into_iter()
+        .find(|s| f.drawn(s))
+        .expect("its row offers Continue");
+    click(&mut f.visual, row);
+    let resuming = |f: &super::split::Fixture, chat: &Entity<Workspace>| {
+        chat.read_with(&f.visual, |this, _| this.resuming.clone())
+    };
+    assert_eq!(resuming(&f, &beside).as_deref(), Some(REMOTE));
+    assert_eq!(resuming(&f, &window), None);
+    assert_eq!(f.split().unwrap().chats, ["s1", REMOTE]);
+}
+
+/// Its finish may not be on screen: the machine cannot be read.
+#[gpui::test]
+fn a_chat_that_cannot_be_reached_is_not_marked_read(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, _| window.activate_window());
+    for (reachable, read) in [(false, false), (true, true)] {
+        let mut view = linked(REMOTE, reachable, serde_json::json!({"sessionId": REMOTE}));
+        view.sessions
+            .set_unseen(super::finished_turns::unseen(1, &[REMOTE]));
+        effects(&mut commands);
+        show(&workspace, &mut visual, view);
+        let marked = effects(&mut commands).iter().any(|c| {
+            matches!(c, Command::Request(wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::MarkSeen { session },
+            )) if session == REMOTE)
+        });
+        assert_eq!(marked, read, "reachable: {reachable}");
+    }
+}
+
+/// What a machine's kept rows said is from an earlier run: what it lists at
+/// last is no news.
+#[gpui::test]
+fn a_machine_that_answers_first_raises_no_alert(cx: &mut TestAppContext) {
+    features::POSTED_ALERTS.take();
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    for (kept, alerts) in [(true, 0), (false, 1)] {
+        let working = serde_json::json!({"sessionId": REMOTE, "mode": "responding"});
+        let mut before = linked("s1", !kept, working);
+        if kept {
+            before.sessions.kept_hosts.insert("studio".into());
+        }
+        show(&workspace, &mut visual, before);
+        features::POSTED_ALERTS.take();
+        let done = serde_json::json!({"sessionId": REMOTE, "mode": "input"});
+        show(&workspace, &mut visual, linked("s1", true, done));
+        assert_eq!(features::POSTED_ALERTS.take().len(), alerts, "kept: {kept}");
+    }
+}

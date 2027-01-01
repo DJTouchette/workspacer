@@ -116,6 +116,7 @@ impl ControllerLoop {
         self.sessions.retain(|id, _| {
             federation::host_of(id.as_str()) != Some(host.as_str()) || selected.as_ref() == Some(id)
         });
+        self.view.sessions.kept_hosts.remove(&host);
         if let Some(kept) = &mut self.linked_rows {
             kept.read.insert(host.clone());
         }

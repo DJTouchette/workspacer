@@ -152,6 +152,9 @@ impl Workspace {
         let Some(session) = session.filter(|_| self.view.shell.connected) else {
             return p.disabled;
         };
+        if self.unreachable(session) {
+            return p.disabled;
+        }
         if let Some(mark) = self.row_mark(session).filter(|m| *m != Mark::Working) {
             return tone_color(mark.tone(), p);
         }
