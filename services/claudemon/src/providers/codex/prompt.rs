@@ -87,6 +87,13 @@ pub(super) struct Reattached {
 /// brought up to its rollout without it. Shorter than the engine's start waits.
 const ANSWERS_SLOWLY: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Whether the chat has something behind the last turn that is over in the rollout.
+async fn is_unsettled(conv: &ConversationStore, session_id: &str) -> bool {
+    let (conv, session) = (conv.clone(), session_id.to_owned());
+    let unsettled = tokio::task::spawn_blocking(move || conv.is_unsettled(&session));
+    unsettled.await.unwrap_or(true)
+}
+
 /// Bring the chat in order with its thread's rollout. What a frame still to be
 /// read says too is then known by its id.
 async fn settle(
@@ -555,11 +562,7 @@ pub(super) async fn run_session(
     // The thread may be in the middle of a turn when we join it, or about to
     // begin one. What we do not hear of that is only in its rollout, like what
     // the source of a fork did after its chat was copied.
-    let is_unsettled = {
-        let (conv, session) = (conv.clone(), session_id.to_owned());
-        tokio::task::spawn_blocking(move || conv.is_unsettled(&session))
-    };
-    if joins_running || fork.is_some() || is_unsettled.await.unwrap_or(true) {
+    if joins_running || fork.is_some() || is_unsettled(conv, session_id).await {
         input.settling.missed();
     }
     let mut asks_of_turn = joins_running;
@@ -694,16 +697,19 @@ pub(super) async fn run_session(
                         rejoin.take_if(|_| subscribed);
                         let refused = rejoin.as_mut().and_then(|it| it.refused(&value, std::time::Instant::now()));
                         if let Some(why) = refused {
-                            // The chat is to have what the files still say.
-                            if is_behind {
+                            // Nobody tells how its turn goes on, but its file does.
+                            if is_behind || was_working {
                                 settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
                                 is_behind = false;
+                                was_working &= is_unsettled(conv, session_id).await;
                             }
                             if store.with_generation(session_id, evidence.generation, || {
                                 if !input.held.is_empty() {
                                     crate::providers::say(conv, session_id, cannot_go_on(&why));
                                 }
-                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                                if !was_working {
+                                    apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                                }
                             }).is_none() { break 'driver DriverExit::Superseded; }
                         }
                         let joined = joins_running && subscribed && !was_subscribed;
@@ -831,7 +837,7 @@ pub(super) async fn run_session(
                     expire_parked(store, session_id, &out_tx, &mut requests, &mut cur_mode, now, input.turns.running());
                     if let Some(tid) = thread_id.as_deref() {
                         input.watchdog(now, &out_tx, &mut req_id, tid, &policy);
-                        let waits = !input.held.is_empty();
+                        let waits = was_working || !input.held.is_empty();
                         if rejoin.as_mut().is_some_and(|it| it.asks_now(false, waits, now)) {
                             let _ = out_tx.send(thread_resume_request(tid, headless, policy.access.get(), policy.access.stated()));
                         }
@@ -1003,7 +1009,10 @@ pub(super) async fn run_session(
                         &policy,
                     );
                     let now = std::time::Instant::now();
-                    if rejoin.as_mut().is_some_and(|it| it.asks_now(true, true, now)) {
+                    if rejoin
+                        .as_mut()
+                        .is_some_and(|it| it.asks_now(true, true, now))
+                    {
                         let _ = out_tx.send(thread_resume_request(
                             tid,
                             headless,

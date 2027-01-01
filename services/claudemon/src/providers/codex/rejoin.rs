@@ -11,7 +11,7 @@ const ASKS_AGAIN: Duration = Duration::from_secs(5);
 const ASKS_AT_LEAST: Duration = Duration::from_secs(60);
 
 /// Until Codex goes on with the thread, messages wait and it is asked again:
-/// with the next one, and now and then while any waits.
+/// with the next one, and now and then while one waits or its turn runs.
 #[derive(Debug)]
 pub(super) struct Rejoin {
     /// Its answer is still to come.
@@ -39,8 +39,8 @@ impl Rejoin {
         Some(error_message(Some(err)).unwrap_or_else(|| err.to_string()))
     }
 
-    /// Whether to ask now: `is_sent` for a new message, else `waits` says
-    /// whether there is one.
+    /// Whether to ask now: `is_sent` for a new message, `waits` while something
+    /// waits for Codex.
     pub(super) fn asks_now(&mut self, is_sent: bool, waits: bool, now: Instant) -> bool {
         if is_sent {
             self.wait = ASKS_AGAIN;

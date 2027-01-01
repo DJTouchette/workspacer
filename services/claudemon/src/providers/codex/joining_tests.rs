@@ -1081,6 +1081,11 @@ impl<'a> Session<'a> {
             let late = self.want.iter().enumerate();
             let mut late = late.filter(|(_, want)| want.steered && heard(want));
             let late = late.find(|(at, want)| is_it(&want.item, item) && !steered.contains(at));
+            // Not one that Codex never took, if it says the same.
+            let is_id = |of: &Shown| (of.0, &of.1) == (item.0, &item.1);
+            let is_extra = self.extras.iter().any(|extra| is_id(&extra.item))
+                && !self.want.iter().any(|want| is_id(&want.item));
+            let late = late.filter(|_| !is_extra);
             // Of two that say the same the one of the earlier turn.
             let is_earlier = |want: &Want| late.is_some_and(|(_, late)| late.turn < want.turn);
             if let Some((at, want)) = found.filter(|(_, want)| !is_earlier(want)) {

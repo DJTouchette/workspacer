@@ -197,7 +197,10 @@ mod tests {
         let conv = ConversationStore::new();
         let over = json!({ "turnId": "t", "item": { "type": "commandExecution", "id": "c" } });
         for (agent, is_due) in [
-            ("workspacer/0.149.0 (Ubuntu 24.4.0; x86_64) unknown (workspacer; 0.1)", true),
+            (
+                "workspacer/0.149.0 (Ubuntu 24.4.0; x86_64) unknown (workspacer; 0.1)",
+                true,
+            ),
             ("workspacer/0.159.3-alpha.1 (Mac OS 15; arm64)", true),
             ("workspacer/0.160.0 (Ubuntu 24.4.0; x86_64)", false),
             ("workspacer/1.2.0 (Ubuntu 24.4.0; x86_64)", false),

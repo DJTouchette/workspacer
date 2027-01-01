@@ -147,7 +147,8 @@ impl ConversationStore {
         let others = known.settled_with.as_ref();
         let may_be_more =
             || others.is_some_and(|others| !others.were_whole() || !others.are_as_they_were(path));
-        let from = from.filter(|_| !importing || !known.lacks && !known.is_outdated() && !may_be_more());
+        let from =
+            from.filter(|_| !importing || !known.lacks && !known.is_outdated() && !may_be_more());
         let len = std::fs::metadata(path)?.len();
         let Some(mut file) = reader.conversation(path, from.and(known.tip))? else {
             return Ok(None);

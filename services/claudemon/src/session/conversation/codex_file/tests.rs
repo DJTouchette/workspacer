@@ -769,7 +769,9 @@ fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
                    Output:\none\n";
     let run = |id: &str| call(id, "exec_command", json!({"cmd": id}));
     let poll = |id: &str| call(id, "write_stdin", json!({"session_id": 7, "chars": ""}));
+    let hi = json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "hi"}]});
     let rows = [
+        row("event_msg", json!({"type": "item_completed", "item": hi})),
         run("item first"),
         ran("item first", "two\n", "completed"),
         output("item first", &exited("one\ntwo\n")),

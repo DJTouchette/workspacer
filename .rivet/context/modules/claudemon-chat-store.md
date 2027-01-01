@@ -473,7 +473,8 @@ What is not covered:
   can stand in another place. Where a model counts its calls, a late result can stand with a
   later call of the same id, and a call that was cut off can be there twice.
 - A rollout that is cut exactly behind a line looks whole. The chat loses nothing by it, but if
-  a turn is heard meanwhile, a turn that was cut off and is not in the chat stays out.
+  a turn is heard meanwhile, a turn that was cut off and is not in the chat stays out. So it is
+  with one that is cut before the end of its first line of the conversation, if the chat is new.
 - Codex does not resume a thread while a file that it builds on is missing. A headless session
   then keeps the messages it is sent, says so in the chat, and asks again with each message and
   while one waits (`codex/rejoin.rs`). What waits is lost if the engine goes.

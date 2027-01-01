@@ -244,12 +244,7 @@ impl Tools {
 
     /// Take in the output, a JSON value on the line ending at `end`, of a call
     /// of `turn`.
-    pub(super) fn output(
-        &mut self,
-        (turn, id): (&str, &str),
-        output: &str,
-        end: u64,
-    ) -> Answer {
+    pub(super) fn output(&mut self, (turn, id): (&str, &str), output: &str, end: u64) -> Answer {
         let text = || serde_json::from_str::<String>(output).unwrap_or_default();
         let goes_on = || {
             let goes_on = memchr::memmem::find(output.as_bytes(), RUNNING.as_bytes()).is_some();

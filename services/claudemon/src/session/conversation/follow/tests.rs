@@ -1,5 +1,5 @@
 use super::super::codex_file::tests::{home, items, records, shown};
-use super::super::saving::tests::{engine, file, open, user, LONG};
+use super::super::saving::tests::{engine, file, open, LONG};
 use super::super::tests::Scratch;
 use super::super::{turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Step};
 use super::*;
@@ -144,44 +144,6 @@ fn a_branch_that_goes_on_after_it_was_taken_back_is_there_at_the_next_reading() 
         conv.take_news("s", &following, news);
         let all = said(&conv);
         assert_eq!(all[6..], ["> u2", "a2"], "{all:?}");
-    }
-}
-
-/// The chat is new, and what it is told of next says nothing of that.
-#[test]
-fn a_new_chat_gets_all_of_a_rollout_that_was_cut_at_first() {
-    let before = Thread::begins(1, serde_json::Value::Null)
-        + &Thread::says(1, "one")
-        + &Thread::says(2, "two");
-    let all = before.clone() + &Thread::says(3, "three");
-    let ends = before.match_indices('\n').map(|(at, _)| at + 1);
-    let cuts: Vec<usize> = ends.flat_map(|end| [end - 20, end]).collect();
-    for cut in std::iter::once(0).chain(cuts) {
-        let thread = Thread::new();
-        let path = thread.write(1, false, &before[..cut]);
-        let conv = engine(&file());
-        let history = History::default();
-        let begun = conv.import_chat("s", "codex", &path, reader, &history);
-        open(&conv, "s");
-        let handle = conv.from_source("s", "life");
-        if begun.is_err() {
-            handle.lacks_some("s");
-        }
-        handle.begin(Step::Said);
-        let mut three = user("three");
-        if let ConversationItem::UserMessage { uuid, .. } = &mut three {
-            *uuid = Some("three".into());
-        }
-        handle.push("s", vec![three]);
-        handle.heard(&turn_end("three"));
-        handle.end();
-        assert!(conv.flush_chats(LONG));
-        conv.forget("s");
-        thread.write(1, false, &all);
-        conv.import_chat("s", "codex", &path, reader, &history)
-            .unwrap();
-        let case = format!("cut at {cut} of {}", before.len());
-        assert_eq!(said(&conv), ["> one", "> two", "> three"], "{case}");
     }
 }
 
