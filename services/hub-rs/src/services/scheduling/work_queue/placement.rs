@@ -6,7 +6,7 @@
 //! A peer's cwd is the submitter's local cwd translated by
 //! [`project_links::resolve`]; local candidates never translate.
 use super::project_links::{self, Resolution};
-use crate::services::topology::remote_dispatch::Directory;
+use crate::services::topology::remote_dispatch::{Directory, login_suffices};
 use serde_json::{Value, json};
 
 /// What the item needs.
@@ -196,13 +196,13 @@ impl Room {
 }
 
 fn ready(provider: &ProviderReady, local: bool) -> bool {
-    // A peer must confirm its login (the same bar remote dispatch admission
-    // sets); locally an unconfirmed login is still worth trying.
+    // The bar remote dispatch admission sets for a peer; locally an
+    // unconfirmed login is always worth trying.
     provider.found
         && if local {
             provider.authenticated != Some(false)
         } else {
-            provider.authenticated == Some(true)
+            login_suffices(&provider.provider, provider.authenticated)
         }
 }
 
@@ -220,6 +220,9 @@ fn resolution(request: &Request, c: &Candidate) -> Option<Resolution> {
 
 fn ineligibility(request: &Request, c: &Candidate, resolved: Option<&Resolution>) -> Vec<String> {
     let mut why = Vec::new();
+    if let Some(unsupported) = crate::services::launch::spawn_plan::unsupported(&request.provider) {
+        why.push(unsupported.to_owned());
+    }
     if !c.connected {
         why.push("not connected".to_owned());
     }
@@ -231,7 +234,8 @@ fn ineligibility(request: &Request, c: &Candidate, resolved: Option<&Resolution>
             None if c.local => {}
             None => why.push("provider readiness unavailable".to_owned()),
             Some(providers) if request.provider.is_empty() => {
-                if !providers.iter().any(|p| ready(p, c.local)) {
+                let confirmed = |p: &ProviderReady| c.local || p.authenticated == Some(true);
+                if !providers.iter().any(|p| ready(p, c.local) && confirmed(p)) {
                     why.push("no provider is installed and logged in".to_owned());
                 }
             }
@@ -441,6 +445,41 @@ mod tests {
             all[6],
             ["cwd /work/repo is not an existing directory on this host"]
         );
+    }
+
+    /// Only Claude's and Codex's CLIs can be asked whether they are signed in.
+    #[test]
+    fn a_peers_login_counts_only_where_its_cli_can_be_asked() {
+        for (provider, found, authenticated, eligible) in [
+            ("copilot", true, None, true),
+            ("antigravity", true, None, true),
+            ("copilot", false, Some(false), false),
+            ("codex", true, None, false),
+            ("codex", true, Some(true), true),
+            ("claude", true, None, false),
+            // The hub starts none, wherever its CLI is.
+            ("pi", true, None, false),
+            ("opencode", true, None, false),
+            // Whichever provider: one has to be sure to work.
+            ("", true, None, false),
+        ] {
+            let mut there = peer("there", resources(true, 4.0, 0, None));
+            there.providers = Some(vec![ProviderReady {
+                provider: if provider.is_empty() {
+                    "copilot"
+                } else {
+                    provider
+                }
+                .into(),
+                found,
+                authenticated,
+            }]);
+            let mut request = spawn("/work/repo");
+            request.provider = provider.into();
+            let (targets, _) = evaluate(&request, &[there]);
+            let why = reasons(&targets[0]);
+            assert_eq!(targets[0].eligible, eligible, "{provider:?}: {why:?}");
+        }
     }
 
     #[test]

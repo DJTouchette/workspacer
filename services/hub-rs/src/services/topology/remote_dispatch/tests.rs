@@ -56,6 +56,7 @@ use std::sync::{
 };
 use std::time::Duration;
 struct FakeExecution {
+    providers: Mutex<Vec<Provider>>,
     starts: AtomicUsize,
     launches: Mutex<Vec<Value>>,
     uncertain: AtomicBool,
@@ -66,9 +67,18 @@ struct FakeExecution {
     allocation_failed: AtomicBool,
     cleanup_failed: AtomicBool,
 }
+fn ready(provider: &str, found: bool, authenticated: Option<bool>) -> Provider {
+    Provider {
+        provider: provider.into(),
+        found,
+        authenticated,
+        note: String::new(),
+    }
+}
 impl FakeExecution {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            providers: Mutex::new(vec![ready("claude", true, Some(true))]),
             starts: AtomicUsize::new(0),
             launches: Mutex::new(vec![]),
             uncertain: AtomicBool::new(false),
@@ -90,12 +100,7 @@ impl Execution for FakeExecution {
                 codex_access: Vec::new(),
                 executes: true,
                 scope: "local".into(),
-                providers: vec![Provider {
-                    provider: "claude".into(),
-                    found: true,
-                    authenticated: Some(true),
-                    note: String::new(),
-                }],
+                providers: self.providers.lock().unwrap().clone(),
                 cwds: vec![Directory {
                     path: "Q:\\remote-only\\repo".into(),
                     source: "fixture".into(),
@@ -158,6 +163,8 @@ impl Execution for FakeExecution {
 #[derive(Default)]
 struct Sink {
     sent: Mutex<Vec<Update>>,
+    /// Its owner takes nothing, for now.
+    refuses: AtomicBool,
     uncertain: AtomicBool,
 }
 impl Delivery for Sink {
@@ -172,6 +179,9 @@ impl Delivery for Sink {
     ) -> Operation<'a, ()> {
         Box::pin(async move {
             assert_eq!(recipient, "local-owner");
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(NotDelivered("its CLI is busy".into()).into());
+            }
             self.sent.lock().unwrap().push(update.clone());
             if self.uncertain.load(Ordering::SeqCst) {
                 anyhow::bail!("wake acknowledgement unknown")
@@ -462,6 +472,64 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     receiver.close().await;
     hub.shutdown().unwrap();
 }
+/// Two hubs: only Claude's and Codex's CLIs can be asked whether they are
+/// signed in, so an installed Copilot or Antigravity is started, and each
+/// refusal says what is really wrong.
+#[tokio::test]
+async fn a_linked_machine_starts_every_provider_it_can_and_says_why_not() {
+    let (root, origin_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let execution = FakeExecution::new();
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "paired-fixture".into();
+    options.config_dir = Some(root.path().into());
+    options.remote_dispatch_execution = Some(execution.clone());
+    let remote = Hub::start(options).unwrap();
+    let address = remote.ready().await.unwrap().unwrap();
+    let local = Hub::start(Options::default()).unwrap();
+    local.ready().await.unwrap();
+    let mut manager = pair(&local.handle(), address, "paired-fixture", true).await;
+    let origin = Origin::open(
+        origin_dir.path().into(),
+        local.handle(),
+        Arc::new(manager.routes()),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    for (provider, found, authenticated, refusal) in [
+        ("claude", true, Some(true), ""),
+        ("codex", true, Some(true), ""),
+        ("copilot", true, None, ""),
+        ("antigravity", true, None, ""),
+        ("claude", true, None, "not signed in on worker"),
+        ("codex", true, Some(false), "not signed in on worker"),
+        ("copilot", false, Some(false), "not installed on worker"),
+        ("acp", true, None, "only on the hub whose config lists it"),
+        ("pi", true, None, "Pi"),
+        ("opencode", true, None, "OpenCode"),
+    ] {
+        *execution.providers.lock().unwrap() = vec![ready(provider, found, authenticated)];
+        let before = execution.starts.load(Ordering::SeqCst);
+        let mut params = params();
+        params["provider"] = provider.into();
+        let started = origin.forward_sanitized(&caller(), "worker", params).await;
+        let starts = execution.starts.load(Ordering::SeqCst) - before;
+        if refusal.is_empty() {
+            started.unwrap_or_else(|error| panic!("{provider}: {error:#}"));
+            assert_eq!(starts, 1, "{provider}");
+            let launches = execution.launches.lock().unwrap();
+            assert_eq!(launches.last().unwrap()["provider"], provider);
+        } else {
+            let error = started.unwrap_err().to_string();
+            assert!(error.contains(refusal), "{provider}: {error}");
+            assert_eq!(starts, 0, "{provider}");
+        }
+    }
+    manager.shutdown().await;
+    local.shutdown().unwrap();
+    remote.shutdown().unwrap();
+}
+
 struct NoLink;
 impl Link for NoLink {
     fn dispatch_enabled(&self, _: &str) -> bool {
@@ -495,6 +563,7 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
         state: "open".into(),
         note: None,
         result_schema: None,
+        settled: false,
     };
     std::fs::write(
         root.path().join("remote-dispatch-origin.json"),
@@ -544,6 +613,150 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
         records[0].last_update.as_ref().unwrap().entry["fullReply"],
         "retained"
     );
+    hub.shutdown().unwrap();
+}
+
+/// A peer that answers replays with `state`, and counts them.
+struct Answers {
+    state: &'static str,
+    calls: AtomicUsize,
+}
+impl Link for Answers {
+    fn dispatch_enabled(&self, _: &str) -> bool {
+        true
+    }
+    fn call<'a>(&'a self, _: &'a str, method: &'a str, _: Value) -> Operation<'a, Value> {
+        Box::pin(async move {
+            if method == "fleet.dispatchCapabilities" {
+                return Ok(serde_json::to_value(
+                    FakeExecution::new().capabilities().await?,
+                )?);
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            anyhow::ensure!(
+                method == "agents.dispatchReplay",
+                "provider is not authenticated"
+            );
+            Ok(json!({"state":self.state}))
+        })
+    }
+}
+#[tokio::test]
+async fn a_finished_dispatch_is_settled_once_and_an_answered_block_is_dropped() {
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let open = |root: &std::path::Path, state, sink: &Arc<Sink>| {
+        let record = json!([{"dispatchId":"abcdefghijklmnop","peer":"worker",
+            "ownerSessionId":"local-owner","sessionId":"worker-session","openedAt":now(),
+            "state":"open"}]);
+        std::fs::write(root.join("remote-dispatch-origin.json"), record.to_string()).unwrap();
+        let link = Arc::new(Answers {
+            state,
+            calls: AtomicUsize::new(0),
+        });
+        let origin = Origin::open(root.into(), hub.handle(), link.clone(), sink.clone()).unwrap();
+        (origin, link)
+    };
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, link) = open(root.path(), "acknowledged", &sink);
+    assert!(origin.update(&finish(2)).await.unwrap());
+    for _ in 0..3 {
+        origin.reconcile("worker").await.unwrap();
+    }
+    assert_eq!(link.calls.load(Ordering::SeqCst), 1);
+    assert!(origin.records()[0].settled);
+
+    // A finish does not wait out the refusals of the note before it.
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, _) = open(root.path(), "running", &sink);
+    sink.refuses.store(true, Ordering::SeqCst);
+    assert!(origin.update(&finish(1)).await.is_err());
+    sink.refuses.store(false, Ordering::SeqCst);
+    assert!(origin.update(&finish(2)).await.unwrap());
+
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let (origin, _) = open(root.path(), "running", &sink);
+    let mut blocked = finish(1);
+    blocked.data.as_mut().unwrap()["kind"] = "blocked".into();
+    sink.refuses.store(true, Ordering::SeqCst);
+    assert!(origin.update(&blocked).await.is_err());
+    sink.refuses.store(false, Ordering::SeqCst);
+    origin.reconcile("worker").await.unwrap();
+    origin.refused.lock().unwrap().clear();
+    assert!(!origin.update(&blocked).await.unwrap());
+    assert!(sink.sent.lock().unwrap().is_empty());
+    assert_eq!(origin.records()[0].state, "open");
+
+    // Refused before it was asked to spawn: nothing runs there to wait for.
+    let error = origin
+        .forward_sanitized(&caller(), "worker", params())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not authenticated"), "{error}");
+    let records = origin.records();
+    assert!(records.iter().any(|record| record.state == "failed"));
+    hub.shutdown().unwrap();
+}
+fn finish(seq: u64) -> Event {
+    let update = Update {
+        protocol: PROTOCOL,
+        dispatch_id: "abcdefghijklmnop".into(),
+        kind: if seq == 1 {
+            Kind::Progress
+        } else {
+            Kind::WorkerFinished
+        },
+        session_id: "worker-session".into(),
+        seq,
+        ts: now(),
+        terminal: seq > 1,
+        entry: json!({"label":"worker","sessionId":"worker-session","fullReply":"retained"}),
+    };
+    let update = serde_json::to_value(update).unwrap();
+    let mut event = Event::new("agent.dispatch.update", "brain", update);
+    event.hub = "worker".into();
+    event
+}
+/// A wake its owner certainly did not get is sent again, not at once; one that
+/// may have arrived is not, and holds up only itself.
+#[tokio::test]
+async fn a_refused_wake_is_retried_and_a_lost_one_does_not_hold_up_the_next() {
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let open = |root: &std::path::Path, sink: &Arc<Sink>| {
+        let record = json!([{"dispatchId":"abcdefghijklmnop","peer":"worker",
+            "ownerSessionId":"local-owner","sessionId":"worker-session","cwd":"remote",
+            "provider":"claude","model":"","label":"","openedAt":now(),"ackedSeq":0,
+            "state":"open"}]);
+        std::fs::write(root.join("remote-dispatch-origin.json"), record.to_string()).unwrap();
+        Origin::open(root.into(), hub.handle(), Arc::new(NoLink), sink.clone()).unwrap()
+    };
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let origin = open(root.path(), &sink);
+    sink.refuses.store(true, Ordering::SeqCst);
+    assert!(origin.update(&finish(2)).await.is_err());
+    assert_eq!(origin.records()[0].delivering_seq, None);
+    sink.refuses.store(false, Ordering::SeqCst);
+    origin.reconcile("worker").await.unwrap();
+    assert!(sink.sent.lock().unwrap().is_empty(), "it waits first");
+    for (_, _, again) in origin.refused.lock().unwrap().values_mut() {
+        *again = 0;
+    }
+    origin.reconcile("worker").await.unwrap();
+    assert_eq!(sink.sent.lock().unwrap().len(), 1);
+    assert_eq!(origin.records()[0].state, "done");
+
+    let (root, sink) = (tempfile::tempdir().unwrap(), Arc::new(Sink::default()));
+    let origin = open(root.path(), &sink);
+    sink.uncertain.store(true, Ordering::SeqCst);
+    assert!(origin.update(&finish(1)).await.is_err());
+    sink.uncertain.store(false, Ordering::SeqCst);
+    assert!(!origin.update(&finish(1)).await.unwrap());
+    assert!(origin.update(&finish(2)).await.unwrap());
+    let sent: Vec<_> = sink.sent.lock().unwrap().iter().map(|u| u.seq).collect();
+    assert_eq!(sent, [1, 2]);
+    assert_eq!(origin.records()[0].state, "done");
     hub.shutdown().unwrap();
 }
 
@@ -909,6 +1122,7 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
         result_schema: Some(
             json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}),
         ),
+        settled: false,
     };
     let mut update = Update {
         protocol: 2,
@@ -942,6 +1156,53 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
             .unwrap()["attempts"][0]["resultContract"],
         "valid"
     );
+    // A worker with no task attempt here is read by the same schema, and its
+    // session keeps its own name.
+    let record = OriginRecord {
+        local_session_id: None,
+        ..record
+    };
+    update.entry.as_object_mut().unwrap().remove("escalation");
+    update.entry["result"] = "{\"ok\":false}".into();
+    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
+    let read: Value = serde_json::from_str(result["result"].as_str().unwrap()).unwrap();
+    assert_eq!(read, json!({"ok":true}));
+    assert_eq!(result["sessionId"], "remote-worker");
+    update.entry["fullReply"] = "no structured result".into();
+    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
+    assert!(result["resultError"].is_string() && result.get("result").is_none());
+    // Cut off, it never got to one.
+    update.entry["ended"] = "interrupted when the app closed".into();
+    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
+    assert!(result.get("resultError").is_none());
+    // One at the end of a very long message comes over the link whole,
+    // however the cut meets the code blocks before it.
+    let words = |count| "é ".repeat(count);
+    let result = "```wks-result\n{\"ok\":true}\n```";
+    for before in [
+        words(20_000),
+        format!(
+            "{}```json\n{}```\n{}",
+            words(100),
+            words(9_000),
+            words(9_000)
+        ),
+        format!(
+            "{}```diff\n{}```\n{}",
+            words(9_000),
+            words(9_000),
+            words(100)
+        ),
+        format!("```\n{}```\n", words(20_000)),
+    ] {
+        let long = json!({"label":"worker","fullReply":format!("{before}\n{result}")});
+        update.entry = sanitize_entry(&long, "remote-worker");
+        let reply = update.entry["fullReply"].as_str().unwrap();
+        assert!(reply.encode_utf16().count() <= 24_000 && reply.contains("left out"));
+        assert_eq!(sanitize_entry(&update.entry, "remote-worker"), update.entry);
+        let read = super::paired::result_entry(&record, &update, &workflow).unwrap();
+        assert!(read["result"].is_string(), "{read}");
+    }
 }
 #[tokio::test]
 async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields() {
@@ -966,6 +1227,7 @@ async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields(
         state: "open".into(),
         note: None,
         result_schema: None,
+        settled: false,
     };
     let proxies = Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new()));
     super::paired::project_snapshot(&record,&json!({"sessionId":"local-owner","parentSessionId":"other-manager","isWakeTarget":true,"hub":"","_wksConfig":{"fullAccess":true},"settings":{"permissionMode":"bypassPermissions"},"cwd":"Z:\\still-remote","status":"running"}),&proxies,None,&hub.handle()).await.unwrap();

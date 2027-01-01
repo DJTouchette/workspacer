@@ -11,6 +11,8 @@ related_paths:
   - "services/hub-rs/src/runtime/federation_routing_tests.rs"
   - "services/hub-rs/src/services/sessions/sidebar/mod.rs"
   - "services/hub-rs/tests/federation.rs"
+  - "services/hub-rs/tests/linked_workers.rs"
+  - "services/hub-rs/src/services/topology/remote_dispatch"
   - "services/hub-rs/assets/web/mobile.html"
   - "apps/tui/src/federation.rs"
   - "apps/native/src/topology/federation.rs"
@@ -221,6 +223,48 @@ The sidebar service reads a peer (`{view: "fleet", known}`) only while a client
 called `sidebar.get` in the last five minutes, or once when `sidebar.clear`
 names one of its children. Otherwise it notes the read as due. Native never
 calls `sidebar.get`, and does its own whole read of each peer every 30 seconds.
+
+## A dispatched worker reports back
+
+`hub:<peer>/launch.spawn` starts a worker whose parent lives on the calling
+hub, so its row on the peer names no parent. How it goes gets back over
+`agent.dispatch.update`, kept in a journal at both ends
+(`services/topology/remote_dispatch/`):
+
+- The peer's `Receiver` is built in `Services::build` (`remote_receiver`), not in
+  `topology`: the wakes and the progress notes have to hold it from the start.
+  The wakes hold it weakly (`Wakes::attach_returns`), because it launches
+  through the coordinator, which holds them. Without it both are silent.
+- The worker's finish, stop, interruption and blocks come from `fleet/wakes.rs`
+  like any child's. Its ledger entry (`child-finishes.json`) survives a restart
+  of the peer. A finish while the worker's own children run is withheld: a
+  dispatch has **one** terminal report, so what it answers to a later message
+  is not pushed (`get_conversation` reads it).
+- The origin's `Delivery` returns `NotDelivered` when the wake certainly did not
+  arrive; it is sent again with `fleet::delivery::retry_after`. Any other
+  failure may have arrived and is never repeated, but no longer blocks a later
+  `seq`.
+- `sessions.close` and a provider switch forget the worker's row, so
+  `Wakes::report_leaving` reports first.
+- A blocked wake its owner did not take is sent again only while the peer says
+  that the worker still waits. A finished record is acknowledged to the peer
+  once (`OriginRecord::settled`): every write rewrites a whole journal.
+- After a hub is killed in a worker's turn, the engine may call the reattached
+  worker idle at once, with an empty chat, while it works on. `State::unsure`
+  holds such a report until `lastTurn` is there or the chat stands still.
+  `lastActivity` is no sign: the engine may not move it when that turn ends.
+- `resultSchema` never leaves the origin: `paired::result_entry` reads the
+  worker's reply by it here, and drops a `result` the peer claims.
+
+Which provider a peer starts: `model::Provider::takes_work`. Only `claude auth
+status` and `codex login status` can be asked (`asks_login`), so those must
+confirm a login; Copilot's and Antigravity's is unknown and they are started.
+Codex with an API key prints "API key configured - …", not "Logged in".
+Placement (`work_queue/placement.rs`) uses the same rule.
+
+`services/hub-rs/tests/linked_workers.rs` runs two hubs, each with a real engine
+in a process of its own; the pieces are in `remote_dispatch/tests.rs` and
+`wakes.rs::remote_tests`.
 
 ## Silent peers
 

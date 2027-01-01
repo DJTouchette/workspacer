@@ -763,7 +763,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <h3>Actions</h3>
 <p>And exactly one action:</p>
 <ul>
-<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code>, <code>permissionMode</code> and <a href="#jobs-worktree"><code>worktree</code></a>. The session appears in your list like any other. Nobody is there to answer it, so unless <code>permissionMode</code> lets it work on its own, it stops at the first approval and waits for you. Every job shows its access in words, and you can change it when you approve.</li>
+<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code>, <code>permissionMode</code> and <a href="#jobs-worktree"><code>worktree</code></a>. For a custom agent, <code>provider</code> is <code>acp</code> and <code>acpAgent</code> is its id in your settings; it runs on this hub only. The session appears in your list like any other. Nobody is there to answer it, so unless <code>permissionMode</code> lets it work on its own, it stops at the first approval and waits for you. Every job shows its access in words, and you can change it when you approve.</li>
 <li><strong>shell</strong>: a <code>command</code>, run with <code class="n">/bin/sh -c</code>, or <code class="n">cmd /C</code> on Windows, and an optional <code>cwd</code>.</li>
 <li><strong>call</strong>: one hub <code>method</code>, with optional <code>params</code>.</li>
 </ul>
