@@ -110,13 +110,14 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
         let place = landing.as_ref().and_then(|landing| landing.place.as_ref());
         let own = place.and_then(|place| lines_of(app, cache, place, inner_w));
         let own = own.map_or(0..total, |own| own.start.min(total)..own.end.min(total));
-        let near = landing.and_then(|landing| {
+        let near = landing.as_ref().and_then(|landing| {
             let line = landing.line(&lines[own.clone()]);
             line.or(landing.place.is_some().then_some(0))
         });
         if let Some(at) = near.map(|at| own.start + at) {
             app.chat_follow = false;
-            app.chat_scroll = at.saturating_sub(2);
+            app.chat_scroll = at.saturating_sub(2).min(max_scroll);
+            app.landed = landing.map(|landing| (landing, app.chat_scroll));
         }
     }
     let scroll = if app.chat_follow {

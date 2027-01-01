@@ -860,6 +860,7 @@ pub(super) async fn get_subagent_conversation(
         "agent_id": agent_id,
         "seq": window.seq,
         "first_seq": window.window_first_seq.unwrap_or(window.seq),
+        "item_ids": window.item_ids,
         "items": window.items,
     });
     if continues {
@@ -2402,6 +2403,9 @@ mod tests {
             let (_, body) = request(state.clone(), get(&format!("{url}?since={since}"))).await;
             let reply: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(reply["seq"], 2);
+            // What a match says of its message is found among what was read.
+            let ids = (3 - texts.len() as u64..=2).collect::<Vec<_>>();
+            assert_eq!(reply["item_ids"], json!(ids));
             assert_eq!(
                 reply["since"],
                 if echoed { json!(since) } else { Value::Null }

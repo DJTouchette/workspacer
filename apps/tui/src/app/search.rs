@@ -318,6 +318,24 @@ impl App {
         true
     }
 
+    /// A chat was read again, which an agent at work brings about: the message
+    /// that was opened is at another line now, or above what was read.
+    pub(in crate::app) fn stay_landed(&mut self, session_id: &str) {
+        let scroll = self.chat_scroll;
+        let stands = |landed: &mut (Landing, usize)| {
+            landed.0.hit.session_id == session_id && landed.1 == scroll
+        };
+        if self.landing.is_some() || self.chat_follow {
+            return;
+        }
+        if let Some((landing, _)) = self.landed.take_if(stands) {
+            self.landing = Some(Landing {
+                ready: false,
+                ..landing
+            });
+        }
+    }
+
     /// A chat was read: show the match opened in it, or read further back. What
     /// was held before that read may go with it.
     pub(in crate::app) fn seek_landing(&mut self, session_id: &str, snapshot: &Value) {
@@ -340,7 +358,11 @@ impl App {
             if let Some(landing) = self.landing.as_mut() {
                 (landing.ready, landing.place) = (true, place);
             }
-        } else if !self.read_back_to(session_id, last.saturating_sub(seq) as usize + 1) {
+        } else if !self.read_back_to(
+            session_id,
+            // With room for what is said before the next read.
+            last.saturating_sub(seq) as usize + CONVERSATION_PAGE,
+        ) {
             self.landing = None;
             self.set_toast("That message is further back than this view reads");
         }

@@ -1277,11 +1277,12 @@ async fn a_match_opens_its_chat_at_the_message() {
             limit,
         }
     };
-    // The newest page does not reach it: as many as do are read, not a page more.
+    // The newest page does not reach it: as many as do are read, and a page more
+    // for what is said meanwhile.
     app.apply_msg(page(501, 400));
     assert!(!joined(&mut app).contains("into the Café to wait"));
-    assert_eq!(app.older_loading, Some(("past".to_string(), 861)));
-    app.apply_msg(page(40, 861));
+    assert_eq!(app.older_loading, Some(("past".to_string(), 1260)));
+    app.apply_msg(page(1, 1260));
     let shown = joined(&mut app);
     assert!(shown.contains("into the Café to wait"), "{shown}");
     assert!(shown.contains("stopped"), "{shown}");
@@ -1342,12 +1343,12 @@ async fn a_match_opens_at_its_own_message_and_not_at_another_with_the_same_words
             _ => said(format!("between {seq}x\n\n")),
         }
     };
-    let page = |from: u64, limit| AppMsg::Transcript {
+    let page = |to: u64, from: u64, limit| AppMsg::Transcript {
         session_id: "past".into(),
         snapshot: Box::new(serde_json::json!({
-            "items": (from..=900).map(item).collect::<Vec<_>>(),
-            "item_ids": (from..=900).collect::<Vec<_>>(),
-            "seq": 900, "epoch": 1, "first_seq": 1, "window_first_seq": from,
+            "items": (from..=to).map(item).collect::<Vec<_>>(),
+            "item_ids": (from..=to).collect::<Vec<_>>(),
+            "seq": to, "epoch": 1, "first_seq": 1, "window_first_seq": from,
         })),
         limit,
     };
@@ -1368,22 +1369,41 @@ async fn a_match_opens_at_its_own_message_and_not_at_another_with_the_same_words
         app.handle_key(KeyCode::Enter.into());
         joined(&mut app);
         // The chat was closed: it is read from its end again.
-        app.apply_msg(page(501, 400));
+        app.apply_msg(page(900, 501, 400));
         joined(&mut app);
         if seq < 501 {
-            let limit = 901 - seq as usize;
+            let limit = 900 - seq as usize + 400;
             assert_eq!(app.older_loading, Some(("past".to_string(), limit)));
-            app.apply_msg(page(seq, limit));
+            app.apply_msg(page(900, seq.saturating_sub(399).max(1), limit));
         }
         let shown = joined(&mut app);
-        assert!(
-            shown.contains(&format!("yes go on {seq}x")),
-            "{seq}: {shown}"
-        );
+        let says = format!("yes go on {seq}x");
+        assert!(shown.contains(&says), "{seq}: {shown}");
         assert!(!app.chat_follow);
         // Near the top, where there is enough below it.
         let above = format!("between {}x", seq - 3);
         assert!(seq > 880 || !shown.contains(&above), "{seq}: {shown}");
+        // The agent goes on, and the chat is read again: the message stays.
+        let limit = match seq {
+            ..501 => 900 - seq as usize + 400,
+            _ => 400,
+        };
+        for last in [905, 950, 990] {
+            app.apply_msg(page(
+                last,
+                (last + 1).saturating_sub(limit as u64).max(1),
+                limit,
+            ));
+            let again = joined(&mut app);
+            assert!(again.contains(&says), "{seq} at {last}: {again}");
+            let stays = again.find(&says) == shown.find(&says);
+            assert!(seq > 880 || stays, "{seq} at {last}: {again}");
+        }
+        // Not for a reader who went on.
+        app.chat_scroll += 40;
+        app.apply_msg(page(995, 996u64.saturating_sub(limit as u64).max(1), limit));
+        assert!(app.landing.is_none());
+        joined(&mut app);
         app.handle_key(KeyCode::Esc.into());
         assert!(app.chat_session_id().is_none(), "left");
     }

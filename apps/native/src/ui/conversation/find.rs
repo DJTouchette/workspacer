@@ -544,7 +544,7 @@ impl Workspace {
                 )
             }
             (None, Some(hit)) => {
-                let hit = matches.iter().rposition(|m| m.is_hit(hit));
+                let hit = found.of_hit(hit);
                 self.find.lost_hit = hit.is_none();
                 (hit.or(matches.len().checked_sub(1)), true)
             }

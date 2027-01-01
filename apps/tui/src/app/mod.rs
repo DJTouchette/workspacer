@@ -253,6 +253,9 @@ pub struct App {
     pub search: Option<SearchState>,
     /// The match opened last, until its message is on the screen.
     pub landing: Option<Landing>,
+    /// The one before that, and where the view stood at its message: for as
+    /// long as it stands there.
+    pub landed: Option<(Landing, usize)>,
     /// A pending vim count prefix (e.g. `3` before `j`), applied to the next
     /// motion and then cleared. `None` when no count is being typed.
     pub count: Option<usize>,
@@ -468,6 +471,7 @@ impl App {
             transcript_parked: Vec::new(),
             starting: Vec::new(),
             landing: None,
+            landed: None,
             past: Vec::new(),
             launching: HashSet::new(),
             launch_held: HashMap::new(),
@@ -781,6 +785,7 @@ impl App {
                 if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
+                    self.stay_landed(session_id.as_str());
                     self.seek_landing(session_id.as_str(), &snapshot);
                 }
             }

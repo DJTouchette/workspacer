@@ -50,7 +50,7 @@ impl Match {
     /// Whether the palette's `hit` is this match. An older hub does not name
     /// the message: then by its words, which both cut by the same rule. A row
     /// held (see [`Found::in_rows`]) is it if it was said then.
-    pub fn is_hit(&self, hit: &SearchHit) -> bool {
+    fn is_hit(&self, hit: &SearchHit) -> bool {
         if let At::Key(_) = self.at {
             let then = self.timestamp.is_some() && self.timestamp == hit.timestamp;
             return then || self.snippet == hit.snippet;
@@ -91,7 +91,7 @@ impl Found {
             matches.push(Match {
                 session: session.to_owned(),
                 at: At::Key(row.key),
-                item: None,
+                item: row.place,
                 from_end: rows.len() - ix,
                 kind: String::new(),
                 snippet: words.snippet(&text),
@@ -102,6 +102,19 @@ impl Found {
             total: matches.len(),
             matches,
             older_omitted: false,
+        }
+    }
+
+    /// Which match the palette's `hit` is.
+    pub fn of_hit(&self, hit: &SearchHit) -> Option<usize> {
+        let matches = self.matches.iter();
+        // A row held begins at its item, and may show later ones too.
+        let row = |m: &Match| matches!(m.at, At::Key(_)).then_some(m.item)?;
+        match hit.item {
+            Some(item) if matches.clone().any(|m| row(m).is_some()) => {
+                matches.rposition(|m| row(m).is_some_and(|first| first <= item))
+            }
+            _ => matches.rposition(|m| m.is_hit(hit)),
         }
     }
 
@@ -198,5 +211,31 @@ mod tests {
         };
         assert!(found.matches[0].is_hit(&hit("Webhook must RETRY")));
         assert!(!found.matches[0].is_hit(&hit("retry the webhook")));
+    }
+
+    /// A subagent is told the same thing again and again.
+    #[test]
+    fn a_hit_is_the_row_of_its_message_and_not_another_with_its_words() {
+        let row = |key: u64, place: u64| {
+            Arc::new(Row {
+                key,
+                role: "You".into(),
+                text: "retry the webhook".into(),
+                place: Some(place),
+                ..Default::default()
+            })
+        };
+        let rows = VecDeque::from([row(1, 10), row(2, 11), row(3, 400)]);
+        let found = Found::in_rows("s", &rows, &Words::new("retry webhook"));
+        let hit = |item: u64| {
+            found.of_hit(&SearchHit {
+                item: Some(item),
+                snippet: "retry the webhook".into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!([10, 11, 400].map(hit), [Some(0), Some(1), Some(2)]);
+        // Further back than the rows go.
+        assert_eq!(hit(9), None);
     }
 }
