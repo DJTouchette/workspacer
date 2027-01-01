@@ -163,6 +163,8 @@ pub struct CodexFile {
     /// The file says when turns begin. In an old one that does not, each
     /// message of the user's begins one.
     says_turns: bool,
+    /// How many of those there were, dropped ones too: they are its names.
+    counted: usize,
     /// How many things without an id the turn has.
     unnamed: usize,
     /// Calls that are not shown, whose outputs come later.
@@ -211,8 +213,12 @@ impl CodexFile {
             }
             ("compacted", _) => Says::Compacted.into(),
             ("event_msg", _) => {
-                self.has_events = true;
-                self.untold.clear();
+                if !std::mem::replace(&mut self.has_events, true) {
+                    // The events name them from the start.
+                    self.untold.clear();
+                    self.sent.clear();
+                    self.counted = 0;
+                }
                 self.event(&row, payload, end)
             }
             ("response_item", "message") => self.message(&row, payload, end),
@@ -359,7 +365,8 @@ impl CodexFile {
         end: u64,
     ) -> Says {
         if !self.says_turns {
-            self.turn = (self.sent.len() + 1).to_string();
+            self.counted += 1;
+            self.turn = self.counted.to_string();
             (self.turn_from, self.unnamed) = (end, 0);
         }
         let unnamed = client_id.is_none();

@@ -1015,3 +1015,39 @@ fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
         .collect();
     assert_eq!(users, ["> run the tests", "> also fix the docs"]);
 }
+
+/// Codex 0.80 wrote neither ids nor turns, and a message before its event.
+#[test]
+fn an_old_rollout_read_line_by_line_has_what_it_has_at_the_end() {
+    let event = |payload: Value| json!({"type": "event_msg", "payload": payload});
+    let says = |role: &str, text: &str| {
+        let content = json!([{"type": "input_text", "text": text}]);
+        let payload = json!({"type": "message", "role": role, "content": content});
+        json!({"type": "response_item", "payload": payload})
+    };
+    let mut rows = vec![json!({"type": "session_meta", "payload": {"id": "t", "cwd": "/w"}})];
+    for (n, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        let answer = format!("answer {n}");
+        rows.push(says("user", text));
+        rows.push(event(json!({"type": "user_message", "message": text})));
+        rows.push(event(json!({"type": "agent_message", "message": answer})));
+        rows.push(says("assistant", &answer));
+        if n == 1 || n == 2 {
+            rows.push(event(json!({"type": "thread_rolled_back", "num_turns": 1})));
+        }
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("rollout-1-t.jsonl");
+    let (conv, mut text) = (chat(), String::new());
+    for row in rows {
+        text += &format!("{row}\n");
+        std::fs::write(&path, &text).unwrap();
+        let reader = || Box::new(super::super::CodexFile::new(false)) as Box<dyn FileReader>;
+        let done = conv.import_chat("s", "codex", &path, reader, &History::default());
+        done.unwrap();
+    }
+    assert_eq!(
+        said(&conv, "s"),
+        ["> one", "answer 0", "> four", "answer 3"]
+    );
+}
