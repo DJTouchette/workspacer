@@ -1116,9 +1116,11 @@ fn tail(read: &Value, count: Option<u32>) -> &[Value] {
 }
 /// Whether `read` counts its entries from another start than the read before
 /// it, which ended at `seen` in `epoch`. A new agent has no transcript at
-/// first, so no epoch either: what comes after that is its first entries.
+/// first, so no epoch either: what comes after that is its first entries. A
+/// saved chat counts on in a new epoch, also after a rewind.
 fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
-    seen.is_some_and(|seen| seen > 0) && read["epoch"] != *epoch
+    seen.is_some_and(|seen| seen > 0 && read["seq"].as_u64().is_none_or(|seq| seq < seen))
+        && read["epoch"] != *epoch
 }
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
@@ -1139,6 +1141,7 @@ async fn follow(
     let mut seen: Option<u64> = None;
     let mut epoch = Value::Null;
     // Entries after `seen` already printed (`--json`).
+
     let mut printed = 0;
     // The request already shown: someone may settle it anywhere.
     let mut asked = Value::Null;
@@ -1797,6 +1800,9 @@ mod tests {
         // One "login" has ended: the name means the other.
         assert_eq!(find("login").unwrap(), "3f2a91c0-aaaa");
         let ambiguous = find("3f2a91c0").unwrap_err();
+        // A saved chat after a rewind: what it holds from here on is new.
+        let read = json!({"seq":11,"epoch":8,"items":[{}, {}]});
+        assert!(!counts_anew(Some(9), &json!(7), &read));
         assert_eq!(code(&ambiguous), exit::FAILED);
         assert!(ambiguous.to_string().contains("3f2a91c0-a"), "{ambiguous}");
         // Several like that: the newest.

@@ -7,7 +7,7 @@ import { bus, call, can, machineName, SPAWN_ANSWER_MS } from '../bus.js';
 import {
   sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, forgetSession,
   historyAvailable, historyNext, historySearch, archiveReady,
-  isArchived, setArchived, status, titleOf, modelOf, providerOf, seed,
+  isArchived, setArchived, status, isLive, titleOf, modelOf, providerOf, seed,
 } from '../store.js';
 import { esc, ic, mark, spinner, when, basename, modelName, errText } from '../util.js';
 import { notice, setHtml } from '../ui.js';
@@ -136,7 +136,7 @@ export function mount(root, ctx, params) {
     const out = new Map();
     for (const s of sessions.values()) {
       const st = status(s);
-      out.set(s.sessionId, { id: s.sessionId, title: titleOf(s), cwd: s.cwd, provider: providerOf(s), model: modelOf(s), at: s.lastActivity || 0, st, live: true, hub: s.hub, row: null });
+      out.set(s.sessionId, { id: s.sessionId, title: titleOf(s), cwd: s.cwd, provider: providerOf(s), model: modelOf(s), at: s.lastActivity || 0, st, live: true, running: isLive(s), hub: s.hub, row: null });
     }
     const add = (r, matched) => {
       if (!r || !r.sessionId) return;
@@ -160,7 +160,6 @@ export function mount(root, ctx, params) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(r);
     }
-    const running = (r) => r.live && !['Ended', 'Paused', 'Stopped'].includes(r.st.label);
     const html = [...groups].map(([name, list]) => `<div class="hgroup"><div class="hh">${ic('folder', 's14 muted')}${esc(name)}<span class="faint">${list.length}</span></div>
       <div class="group">${list.map((r) => {
         const isHidden = hidden(r.id, r.row);
@@ -168,10 +167,10 @@ export function mount(root, ctx, params) {
         if (isHidden) actions.push(`<button class="btn sm" data-unhide="${esc(r.id)}">Unhide</button>`);
         // A message in the open chat resumes it. An older hub cannot say enough
         // of one that is in no list to open it.
-        if (r.live || historyAvailable) actions.push(`<button class="btn sm${running(r) ? ' primary' : ''}" data-open="${esc(r.id)}">Open</button>`);
+        if (r.live || historyAvailable) actions.push(`<button class="btn sm${r.running ? ' primary' : ''}" data-open="${esc(r.id)}">Open</button>`);
         else actions.push(`<button class="btn sm" data-resume="${esc(r.id)}"${can('launch.spawn') ? '' : ' disabled'}>Resume…</button>`);
         if (historyAvailable && !r.hub) {
-          actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}"${running(r) ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);
+          actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}"${r.running ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);
         }
         return `<div class="hrow"><div class="tx"><div class="n">${esc(r.title)}${isHidden ? ' <span class="badge muted">Hidden</span>' : ''}</div>
           <div class="m"><span class="dot t-${r.st.tone}"></span><span class="t-${r.st.tone} w5">${esc(r.st.label)}</span><span class="faint">·</span>${mark(r.provider, 's12')}<span>${esc(modelName(r.model) || r.provider)}</span><span class="faint">·</span><span>${esc(when(r.at))}</span></div></div>${actions.join('')}</div>`;

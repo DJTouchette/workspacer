@@ -60,6 +60,11 @@ function fakeBus(source) {
     number: seqs([U('Look at it', 1), A('1423 files, and PR 42 is merged ' + pad, 2), U('ok', 3), A('z ' + pad, 4)]),
   };
   const w = window;
+  const unseen = [];
+  w.__finish = () => {
+    unseen.push('done', 'stuck');
+    for (const id of ['done', 'stuck']) rows.push({ ...rows[0], sessionId: id, label: id, ...(id === 'done' && { status: 'ended', mode: 'stopped' }), lastTurn: { outcome: 'finished', at: now } });
+  };
   w.__at = (n) => t0 + n * 60000;
   w.__grow = () => chats.grow.push({ ...U('New question', 50), seq: 3 }, { ...A('Fresh walrus here ' + pad, 51), seq: 4 });
   w.__later = () => { w.__late = [hit('short', 'user', 'nothing much', 1)]; };
@@ -82,7 +87,7 @@ function fakeBus(source) {
     if (method === 'launch.spawn') { rows.push({ ...rows[0], sessionId: 'old', label: 'old' }); return { sessionId: 'old' }; }
     if (method === 'sessionRead.get' && w.__read) return { at: w.__read };
     if (method === 'sessions.sendMessage') return p.sessionId === 'moved' ? { redirected: true, sessionId: 'short' } : {};
-    if (method === 'sidebar.get') return sidebarOf(rows);
+    if (method === 'sidebar.get') return sidebarOf(rows, { unseen });
     if (method === 'sessionTriage.get') return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
     if (method === 'sessionOpen.get') return { version: 1, open: Object.fromEntries(rows.map((r) => [r.sessionId, now])), ended: {} };
@@ -313,6 +318,12 @@ await shot('stopped');
 await page.fill('[data-input]', 'go on'); await page.click('[data-send] button');
 await waits(() => window.__calls.some((c) => c.method === 'launch.spawn'));
 check(JSON.stringify((await calls('launch.spawn')).map((c) => [c.params.resumeSessionId, c.params.provider])) === '[["old","codex"]]', 'a message to it resumes it as what it was');
+
+// ── one that finished and stopped can be deleted ───────────────────────────
+await page.evaluate(() => { window.__finish(); window.__socket.readyState = 3; window.__socket.onclose({}); location.hash = '#/history'; });
+await page.waitForSelector('input[type="search"]'); await page.fill('input', '');
+await waits(() => document.querySelector('[data-forget="done"]'));
+check(await page.evaluate(() => !document.querySelector('[data-forget="done"]').disabled && document.querySelector('[data-forget="stuck"]').disabled), 'a stopped session can be deleted whatever its last turn came to, a live one cannot');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));
