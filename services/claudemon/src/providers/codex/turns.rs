@@ -54,6 +54,7 @@ impl TurnTracker {
         if let Some(id) = self.active.take() {
             self.finished = Some(id);
         }
+        self.told_by_rollout = false;
         self.starting = false;
         self.interrupt_wanted = false;
     }
@@ -117,6 +118,8 @@ impl TurnTracker {
 
     pub(super) fn started(&mut self, id: String) -> Option<String> {
         self.starting = false;
+        // The end of the one before was not heard of.
+        self.told_by_rollout &= self.active.as_ref().is_none_or(|active| *active == id);
         self.active = Some(id.clone());
         std::mem::take(&mut self.interrupt_wanted).then_some(id)
     }

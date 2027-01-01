@@ -1282,7 +1282,7 @@ fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
     let (mut acc, policy) = (UsageAcc::new(), policy_for(false, false));
     let (mut input, mut requests) = (TurnInput::default(), ServerRequests::default());
     let mut cur_mode = SessionMode::Input;
-    let mut calls = |turn: &str, told: bool| {
+    let mut calls = |turn: &str, told: bool, ends: bool| {
         input.turns.told_by_rollout |= told;
         let item = json!({ "type": "commandExecution", "id": "call_0", "command": "ls",
             "aggregatedOutput": turn, "exitCode": 0, "status": "completed" });
@@ -1294,7 +1294,10 @@ fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
                 "turn/completed",
                 json!({ "turn": { "id": turn, "status": "completed" } }),
             ),
-        ] {
+        ]
+        .into_iter()
+        .take(if ends { 4 } else { 3 })
+        {
             handle_message(
                 &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
                 &store,
@@ -1321,10 +1324,13 @@ fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
             of(|item| matches!(item, ConversationItem::ToolResult { .. })),
         )
     };
-    assert_eq!(calls("one", false), (1, 1));
-    assert_eq!(calls("two", false), (2, 2));
-    assert_eq!(calls("two", true), (2, 2));
-    assert_eq!(calls("three", false), (3, 3));
+    assert_eq!(calls("one", false, true), (1, 1));
+    assert_eq!(calls("two", false, true), (2, 2));
+    assert_eq!(calls("two", true, true), (2, 2));
+    assert_eq!(calls("three", false, true), (3, 3));
+    // A terminal's thread was joined as its turn ended.
+    assert_eq!(calls("three", true, false), (3, 3));
+    assert_eq!(calls("four", false, true), (4, 4));
 }
 
 #[test]
