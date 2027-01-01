@@ -412,6 +412,10 @@ class Claude:
                   isCompactSummary=True, isVisibleInTranscriptOnly=True)
         self.command('compact', 'Compacted')
 
+    def compact_fails(self, why):
+        self.user('<command-name>/compact</command-name>\n<command-args></command-args>', promptId='1')
+        self.row('system', subtype='local_command', content='<local-command-stderr>Error: %s</local-command-stderr>' % why)
+
     def rewind(self, to):
         """Back to before the message `to`. Its rows stay in the file."""
         at = max(n for n, (_, said) in enumerate(self.said) if said == to)
@@ -505,8 +509,16 @@ def claude_terminal():
                 hook('SessionEnd', reason='resume')
                 chat.branch()
                 hook('SessionStart', source='fork')
-            elif prompt == '/compact':
-                chat.compact()
+            elif prompt.startswith('/compact'):
+                hook('PreCompact', trigger='manual')
+                if prompt == '/compact':
+                    chat.compact()
+                    hook('SessionStart', source='compact')
+                    hook('PostCompact', trigger='manual')
+                else:
+                    while os.path.exists(HOME + '/hold'):
+                        time.sleep(.02)
+                    chat.compact_fails(prompt[len('/compact '):])
             elif prompt.startswith('ask '):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.ask(prompt)

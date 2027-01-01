@@ -316,7 +316,7 @@ pub struct SessionState {
     /// The compaction under way was asked for (`/compact`), so the prompt
     /// comes back after it. An automatic one goes on with its turn.
     #[serde(skip)]
-    compact_asked: bool,
+    pub(super) compact_asked: bool,
     /// The turn seen to begin next has been running all along: the engine
     /// restarted beneath it.
     #[serde(skip)]
@@ -1124,6 +1124,7 @@ impl SessionState {
                 self.note_message();
                 self.release_hook_pending(SessionMode::Responding);
                 // A fresh user turn supersedes any prior turn's background work.
+                self.compacting = false;
                 self.live_subagents = 0;
                 self.background_tasks = 0;
                 self.parent_turn_ended = false;
@@ -1211,6 +1212,8 @@ impl SessionState {
                 {
                     self.turn.reply = Some(reply.to_owned());
                 }
+                // No hook tells of a compaction that failed.
+                self.compacting = false;
                 if let Some(interrupt) = event.payload.get(super::missed_ends::MISSED) {
                     self.turn.stopped |= interrupt == true;
                     // Subagents it seemed to wait for ended unheard as well.
@@ -1249,6 +1252,7 @@ impl SessionState {
                     .or_else(|| text("error_details"))
                     .or(kind)
                     .or_else(|| Some("the turn failed".into()));
+                self.compacting = false;
                 self.live_subagents = 0;
                 self.background_tasks = 0;
                 self.parent_turn_ended = false;

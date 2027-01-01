@@ -2677,6 +2677,44 @@ async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
     }
 }
 
+/// Nor of a compaction that fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_whose_compact_failed_takes_the_next_message() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let row = async |e: &Engine| e.get(&format!("/sessions/{SESSION}")).await;
+    let compacts = async |e: &Engine| {
+        let row = row(e).await;
+        row["compacting"] == true && row["mode"] == "responding"
+    };
+    let mut engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
+    shows(&engine, "said 1 after").await;
+    // Also by an engine that learned of it from the one before.
+    for (next, is_killed) in [("ask 2", false), ("ask 3", true)] {
+        engine.at_its_prompt().await;
+        std::fs::write(home.join("hold"), "").unwrap();
+        sends(&engine, "/compact API Error: 400").await;
+        engine.until("it compacts", compacts).await;
+        if is_killed {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            engine.kill();
+            engine = Engine::start(home, &shim).await;
+        }
+        // It is at work for as long as it takes.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(compacts(&engine).await, "{}", row(&engine).await);
+        std::fs::remove_file(home.join("hold")).unwrap();
+        engine.at_its_prompt().await;
+        let row = row(&engine).await;
+        assert_eq!(row["last_turn"]["outcome"], "failed", "{row}");
+        assert_eq!(row["compacting"], false);
+        sends(&engine, next).await;
+        shows(&engine, &next.replace("ask", "said")).await;
+    }
+    engine.kill();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_whose_turn_ended_without_an_engine_takes_the_next_message() {
     let Some((shim, tmp)) = agents() else { return };

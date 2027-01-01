@@ -1,6 +1,7 @@
-//! Ends of a Claude terminal's turns that no hook told of: an interrupt fires
-//! none, and none is heard while no engine runs. Without this its row would say
-//! that it works for good, and what is sent to it would wait.
+//! Ends of a Claude terminal's turns that no hook told of: an interrupt and a
+//! `/compact` that fails fire none, and none is heard while no engine runs.
+//! Without this its row would say that it works for good, and what is sent to
+//! it would wait.
 
 use std::path::Path;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use super::checkpoints::is_working;
+use super::conversation::{items_from_row, ApiErrorMarking, ConversationItem};
 use super::prompt_cache::{now_ms, row_timestamp_ms};
 use super::state::{HookEvent, SessionMode, SessionState, Transport};
 use super::store::SessionStore;
@@ -26,6 +28,7 @@ enum End {
     Said(String),
     Failed(String),
     Interrupted,
+    Compacted,
 }
 
 pub(crate) async fn watch(store: SessionStore) {
@@ -58,7 +61,17 @@ fn missed(state: &SessionState, now: i64) -> Option<End> {
         false => state.heard_at,
     };
     let is_news = |at: i64| at > heard && now - at >= HOOK_TAKES_MS;
-    let last = last_row(transcript);
+    let tail = crate::providers::codex_usage::read_tail(transcript, TAIL)?;
+    let mut rows = tail
+        .lines()
+        .filter_map(|row| serde_json::from_str::<Value>(row).ok());
+    if state.compacting && state.compact_asked {
+        let (at, end) = end_of_compact(rows)?;
+        return is_news(at).then_some(end);
+    }
+    let last = rows.rfind(|row| {
+        matches!(row["type"].as_str(), Some("user" | "assistant")) && row["isSidechain"] != true
+    });
     if let Some((at, end)) = last.as_ref().and_then(end_of) {
         return is_news(at).then_some(end);
     }
@@ -70,13 +83,29 @@ fn missed(state: &SessionState, now: i64) -> Option<End> {
     rests.then_some(End::Interrupted)
 }
 
-/// The last row of the chat in a transcript.
-fn last_row(transcript: &Path) -> Option<Value> {
-    let end = crate::providers::codex_usage::read_tail(transcript, TAIL)?;
-    let mut rows = (end.lines().rev()).filter_map(|row| serde_json::from_str::<Value>(row).ok());
-    rows.find(|row| {
-        matches!(row["type"].as_str(), Some("user" | "assistant")) && row["isSidechain"] != true
-    })
+/// When and how the last `/compact` ended. What it prints is written when it is
+/// over; other commands can run and print meanwhile.
+fn end_of_compact(rows: impl Iterator<Item = Value>) -> Option<(i64, End)> {
+    let (mut is_compact, mut ended) = (false, None);
+    for row in rows {
+        for item in items_from_row(&row, ApiErrorMarking::Tailer) {
+            match item {
+                ConversationItem::SlashCommand { name, .. } => is_compact = name == "compact",
+                ConversationItem::CommandOutput {
+                    output, is_error, ..
+                } if is_compact => {
+                    let end = match is_error {
+                        true if output.contains("Compaction canceled") => End::Interrupted,
+                        true => End::Failed(output),
+                        false => End::Compacted,
+                    };
+                    ended = Some((row_timestamp_ms(&row)?, end));
+                }
+                _ => {}
+            }
+        }
+    }
+    ended
 }
 
 /// When and how a turn ended with this row, if it did.
@@ -126,7 +155,7 @@ impl SessionStore {
         let (event, reply) = match &end {
             End::Said(reply) => ("Stop", Some(reply)),
             End::Failed(why) => ("StopFailure", Some(why)),
-            End::Interrupted => ("Stop", None),
+            End::Interrupted | End::Compacted => ("Stop", None),
         };
         let mut payload = Map::new();
         payload.insert(MISSED.to_owned(), Value::from(end == End::Interrupted));
@@ -241,6 +270,52 @@ mod tests {
         // What it asks is not answered by the next message.
         state.mode = SessionMode::Approval;
         assert_eq!(missed(&state, now), None);
+    }
+
+    fn prints(tag: &str, text: &str) -> Value {
+        let content = format!("<{tag}>{text}</{tag}>");
+        json!({ "type": "system", "subtype": "local_command", "content": content })
+    }
+
+    #[test]
+    fn what_a_compact_prints_tells_how_it_ended() {
+        let asks = |name: &str| user(&format!("<command-name>/{name}</command-name>"));
+        let fails = |why: &str| prints("local-command-stderr", why);
+        let error = "Error: Error during compaction: API Error: 400";
+        for (row, end) in [
+            (fails(error), End::Failed(error.into())),
+            (fails("Error: Compaction canceled."), End::Interrupted),
+            (prints("local-command-stdout", "Compacted"), End::Compacted),
+        ] {
+            let (_config, mut state) = at_work(&[(10, asks("compact")), (10, row)]);
+            (state.compacting, state.compact_asked) = (true, true);
+            assert_eq!(missed(&state, HEARD + 500), None);
+            assert_eq!(missed(&state, HEARD + 2_000), Some(end));
+            // A turn that compacts by itself goes on.
+            state.compact_asked = false;
+            assert_eq!(missed(&state, HEARD + 2_000), None);
+        }
+    }
+
+    #[test]
+    fn a_compact_at_work_is_not_ended_by_what_else_is_written() {
+        let asks = |name: &str| user(&format!("<command-name>/{name}</command-name>"));
+        let failed = || prints("local-command-stderr", "Error: no");
+        let other = || prints("local-command-stdout", "Set model to Opus");
+        let (config, mut state) = at_work(&[
+            (-20, asks("compact")),
+            (-20, failed()),
+            (10, asks("model")),
+            (10, other()),
+            (20, said("done", "end_turn")),
+        ]);
+        (state.compacting, state.compact_asked) = (true, true);
+        // Nobody has seen what Claude says of itself while it compacts.
+        let processes = config.path().join("sessions");
+        std::fs::create_dir(&processes).unwrap();
+        let idle = json!({ "sessionId": "c", "status": "idle", "statusUpdatedAt": HEARD + 30 });
+        std::fs::write(processes.join("1.json"), idle.to_string()).unwrap();
+        assert_eq!(missed(&state, HEARD + 60_000), None);
     }
 
     #[test]
