@@ -4,13 +4,13 @@ Round 2 is first, round 1 below it.
 
 # Round 2: `46100a6b3`
 
-Compared with `8f8d6ba2d` as before. Speed under load, the long chats, the import, going
-back and the broken databases were run on `c92989a4c`, two small engine changes earlier;
-deleting, the rewrite, indexing and quiet searches on `46100a6b3` itself.
+Compared with `8f8d6ba2d` as before. Most was run on `c92989a4c`, a few small engine
+changes earlier. Run again on `46100a6b3` itself: deletes during an import and of streamed
+replies, the rewrite with a full disk and with kills, indexing and quiet searches.
 
 ## Must fix
 
-### The rewrite after a damaged index can fill the disk, and then Workspacer's engine does not start
+### The rewrite after a damaged index can fill the disk, and then the engine mostly does not start
 
 New since round 1. `8f8d6ba2d` and `fc653ee30` do not have it. Rare: it takes a damaged
 index and too little room. No chat is lost.
@@ -21,8 +21,8 @@ disk with 0.8 times the size of `chats.db` free. Start, and search until the dam
 
 **What happened.** The new index is made, then `drop_old_indexes` runs `VACUUM`. It ends
 with "database or disk is full", and its log stays: 19 MB of `chats.db-wal`, 0 bytes free.
-From then on a delete answers 500, and the engine does not start again: "opening db at
-state.db: disk I/O error (4874)". With room again all is well, nothing lost.
+From then on a delete answers 500, and the engine mostly does not start again (5 of 6
+starts, on both commits): "opening db at state.db: disk I/O error (4874)". With room again all is well, nothing lost.
 
 **What should have happened.** As in `fc653ee30`: the same steps leave 19 MB free, the app
 goes on, and a delete says `chat_left`.
