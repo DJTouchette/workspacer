@@ -45,6 +45,9 @@ pub(super) struct Taken {
     /// The last step reached its limit. Unless another follows, that is how
     /// the turn ends.
     cut: Option<AgentUpdate>,
+    /// The turn has ended. What was being said then is told only after that,
+    /// with a second end: it is no work, before an answer begins anew.
+    over: bool,
     /// Messages whose tokens were counted.
     counted: HashSet<String>,
     /// The sessions its `task` calls run in, and those calls.
@@ -158,13 +161,9 @@ impl Taken {
                 if props["info"]["role"] == "user" {
                     return Vec::new();
                 }
-                let mut updates = translate(event);
-                // Told again once it is over, after the turn has ended too.
                 let info = &props["info"];
-                if info["error"].is_object() || !info["time"]["completed"].is_null() {
-                    updates.retain(|update| !matches!(update, AgentUpdate::Busy));
-                }
-                updates
+                self.over &= info["error"].is_object() || !info["time"]["completed"].is_null();
+                translate(event)
             }
             Some("message.part.delta") => return self.delta(props),
             Some("message.part.updated") => {
@@ -180,6 +179,7 @@ impl Taken {
                 self.part(event)
             }
             Some("session.idle") => {
+                self.over = true;
                 let cut = self.cut.take();
                 return cut.into_iter().chain(translate(event)).collect();
             }
@@ -190,6 +190,9 @@ impl Taken {
             _ => return translate(event),
         };
         self.count_once(props, &mut updates);
+        if self.over {
+            updates.retain(|update| !matches!(update, AgentUpdate::Busy));
+        }
         updates
     }
 
@@ -392,6 +395,7 @@ impl Taken {
         self.plans.clear();
         self.errors.clear();
         if at_work.is_none() {
+            self.over = true;
             self.cut = None;
         }
         missed

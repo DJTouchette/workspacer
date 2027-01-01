@@ -423,29 +423,36 @@ fn a_turn_that_ends_at_its_limit_says_so_and_one_that_goes_on_does_not() {
 }
 
 #[test]
-fn a_failed_turn_is_not_taken_up_again_by_its_answer() {
-    let mut taken = Taken::default();
-    let mut tell = |event: &Value| taken.event(event);
-    let error = json!({ "name": "APIError", "data": { "message": "bad request" } });
-    let mut failed = message("msg_2", "assistant");
-    failed["properties"]["info"]["error"] = error.clone();
+fn what_is_told_after_the_end_of_a_turn_is_no_work() {
     let of_session = |kind: &str, more: Value| {
         let mut event = json!({ "type": kind, "properties": more });
         event["properties"]["sessionID"] = SES.into();
         event
     };
+    let is_work = |updates: &[AgentUpdate]| updates.contains(&AgentUpdate::Busy);
     let idle = of_session("session.idle", json!({}));
-    tell(&message("msg_1", "user"));
-    assert_eq!(tell(&message("msg_2", "assistant"))[0], AgentUpdate::Busy);
+    let error = json!({ "name": "APIError", "data": { "message": "bad request" } });
+    let mut failed = message("msg_2", "assistant");
+    failed["properties"]["info"]["error"] = error.clone();
+
+    let mut taken = Taken::default();
+    taken.event(&message("msg_1", "user"));
+    assert!(is_work(&taken.event(&message("msg_2", "assistant"))));
+    assert!(is_work(&taken.event(&text("msg_2", "prt_1", ""))));
     let why = AgentUpdate::Error("bad request".into());
-    assert_eq!(
-        tell(&of_session("session.error", json!({ "error": error }))),
-        [why]
-    );
-    assert_eq!(tell(&idle), [AgentUpdate::Idle]);
-    // It tells the answer and the end once more.
-    let again = tell(&failed);
-    assert!(!again.contains(&AgentUpdate::Busy), "{again:?}");
+    let told = taken.event(&of_session("session.error", json!({ "error": error })));
+    assert_eq!(told, [why]);
+    assert_eq!(taken.event(&idle), [AgentUpdate::Idle]);
+    // The text it was writing, the answer, and the end once more.
+    let end = taken.event(&text("msg_2", "prt_1", "cut"));
+    assert!(end.contains(&AgentUpdate::AssistantText("cut".into())));
+    assert!(!is_work(&end), "{end:?}");
+    assert!(!is_work(&taken.event(&failed)));
+    taken.event(&idle);
+
+    taken.event(&message("msg_3", "user"));
+    assert!(is_work(&taken.event(&message("msg_4", "assistant"))));
+    assert!(is_work(&taken.event(&text("msg_4", "prt_2", "on"))));
 }
 
 #[test]

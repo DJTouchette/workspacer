@@ -1197,7 +1197,7 @@ async fn run_session(
 
     // The first message shown before the chat had all that was said earlier.
     let mut ahead = None;
-    let mut dropped = false;
+    let mut stopped = false;
     let joined = {
         let running = record.oc_id.clone();
         let joining = async {
@@ -1248,7 +1248,8 @@ async fn run_session(
                         abort(&client, &base, oc_id);
                     }
                     ahead = ahead.or(held.show(conv, session_id).into_iter().next());
-                    dropped |= drop_waiting(conv, session_id, &mut outbox);
+                    stopped = true;
+                    drop_waiting(conv, session_id, &mut outbox);
                 }
             }
         }
@@ -1385,6 +1386,10 @@ async fn run_session(
             taken.sent(&id);
         }
         works = now.busy;
+        if works && stopped {
+            // One that hung can have lost the first.
+            abort(&client, &base, &oc_id);
+        }
         if now.busy {
             set_mode(
                 store,
@@ -1420,7 +1425,7 @@ async fn run_session(
             }
         }
     }
-    if running && (was_working || dropped) && !works && outbox.waiting().is_empty() {
+    if running && (was_working || stopped) && !works && outbox.waiting().is_empty() {
         let over = vec![AgentUpdate::Idle];
         apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
@@ -1588,15 +1593,11 @@ async fn run_session(
     Ok(())
 }
 
-/// A stop is meant for what waits to be sent, too. Returns whether anything
-/// did.
-fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox) -> bool {
-    let notice = super::never_got("OpenCode", outbox.drop_waiting());
-    let dropped = notice.is_some();
-    notice
-        .into_iter()
-        .for_each(|notice| super::say(conv, session_id, notice));
-    dropped
+/// A stop is meant for what waits to be sent, too.
+fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox) {
+    if let Some(notice) = super::never_got("OpenCode", outbox.drop_waiting()) {
+        super::say(conv, session_id, notice);
+    }
 }
 
 fn may_not_have_got(count: usize) -> String {

@@ -810,22 +810,39 @@ async fn what_an_opencode_said_before_a_message_stands_before_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_is_for_what_waits_for_a_hanging_opencode_too() {
-    let Some((shim, tmp)) = agents() else { return };
-    let (home, agent) = (tmp.path(), ("opencode", None));
-    let engine = sent_to_a_hanging_opencode(home, &shim).await;
-    engine
-        .session("/signal", json!({ "signal": "SIGINT" }))
-        .await;
-    shows(&engine, "did not get the last message").await;
-    for file in ["mute", "hangs", "hold"] {
-        std::fs::remove_file(home.join(file)).unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    for is_over in [false, true] {
+        let Some((shim, tmp)) = agents() else { return };
+        let (home, agent) = (tmp.path(), ("opencode", None));
+        let engine = sent_to_a_hanging_opencode(home, &shim).await;
+        engine
+            .session("/signal", json!({ "signal": "SIGINT" }))
+            .await;
+        shows(&engine, "did not get the last message").await;
+        let aborted = home.join("aborted");
+        engine
+            .until("it is told to stop", async |_| aborted.exists())
+            .await;
+        std::fs::remove_file(&aborted).unwrap();
+        let files = match is_over {
+            true => ["mute", "hold", "hangs"],
+            false => ["hangs", "mute", "hold"],
+        };
+        for file in files {
+            std::fs::remove_file(home.join(file)).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        engine.at_its_prompt().await;
+        // It is told again if it works on all the same.
+        assert_eq!(aborted.exists(), !is_over);
+        if is_over {
+            let row = engine.get(&format!("/sessions/{SESSION}")).await;
+            assert_eq!(row["last_turn"]["outcome"], "stopped", "{row}");
+        }
+        let mut chat = engine.chat().await;
+        chat.retain(|item| item.1 != "please 2" && !item.1.contains("did not get"));
+        assert_eq!(chat, turn_of(agent, 1));
+        engine.stop().await;
     }
-    engine.at_its_prompt().await;
-    let mut chat = engine.chat().await;
-    chat.retain(|item| item.1 != "please 2" && !item.1.contains("did not get"));
-    assert_eq!(chat, turn_of(agent, 1));
-    engine.stop().await;
 }
 
 /// It is as true at every resume, and the chat says it already.
