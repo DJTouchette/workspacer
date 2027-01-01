@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::providers::updates::conversation_item;
 use crate::providers::AgentUpdate;
 use crate::session::conversation::{call_key, turn_end, Settled, Told};
 use crate::session::ConversationStore;
@@ -13,6 +14,8 @@ pub(super) struct Settling {
     missed: bool,
     /// What it has from the rollout. The same can still be told live.
     told: Told,
+    /// The message or thought that is being written.
+    writing: Option<String>,
 }
 
 impl Settling {
@@ -30,11 +33,13 @@ impl Settling {
     /// The chat was settled, and has these calls from the rollout.
     pub(super) fn settled(&mut self, told: &Told) {
         self.told.add(told);
+        self.writing = told.writing.clone().or(self.writing.take());
     }
 
     /// `turn` is over. `settled`: what came of settling the chat before this,
     /// if it was due. Whether the chat now has all up to here.
     pub(super) fn turn_over(&mut self, turn: &str, settled: Option<Option<&Settled>>) -> bool {
+        self.writing = None;
         let Some(settled) = settled else {
             return true;
         };
@@ -95,6 +100,46 @@ impl Settling {
         *updates = left;
         known
     }
+
+    /// Put the results among `updates` before the message that is being
+    /// written: so they are in the rollout, and it stays one. What is done with
+    /// them but for the chat is for the caller.
+    pub(super) fn slip_in(
+        &mut self,
+        conv: &ConversationStore,
+        session_id: &str,
+        (method, params): (&str, &Value),
+        updates: &mut Vec<AgentUpdate>,
+    ) -> Vec<AgentUpdate> {
+        match method {
+            "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
+                self.writing = params["itemId"].as_str().map(str::to_owned);
+                if let Some(writing) = &self.writing {
+                    conv.push_before(session_id, writing, Vec::new());
+                }
+            }
+            "item/completed" => {
+                let of = params["item"]["id"].as_str();
+                self.writing.take_if(|writing| Some(writing.as_str()) == of);
+            }
+            _ => {}
+        }
+        let Some(writing) = &self.writing else {
+            return Vec::new();
+        };
+        let is_result = |update: &AgentUpdate| matches!(update, AgentUpdate::ToolResult { .. });
+        let items: Vec<_> = updates
+            .iter()
+            .filter(|update| is_result(update))
+            .filter_map(conversation_item)
+            .collect();
+        if items.is_empty() || !conv.push_before(session_id, writing, items) {
+            return Vec::new();
+        }
+        let (results, others) = updates.drain(..).partition(is_result);
+        *updates = others;
+        results
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +147,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::session::conversation::ConversationItem;
 
     /// A newer Codex says it in both ways.
     #[test]
@@ -125,5 +171,50 @@ mod tests {
         );
         let another = json!({ "turnId": "t2", "item": { "id": "c2" } });
         assert_eq!(left(&mut settling, "item/completed", &another), 1);
+    }
+
+    #[test]
+    fn a_result_goes_before_the_answer_that_is_being_written() {
+        let conv = ConversationStore::new();
+        let text = |text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            message_id: Some("m1".into()),
+            timestamp: None,
+        };
+        conv.push("s", vec![text("so ")]);
+        let mut settling = Settling::default();
+        let delta = json!({ "itemId": "m1" });
+        let begins = ("item/agentMessage/delta", &delta);
+        settling.slip_in(&conv, "s", begins, &mut Vec::new());
+        let result = || AgentUpdate::ToolResult {
+            tool_use_id: "call".into(),
+            content: "done".into(),
+            is_error: false,
+        };
+        let mut updates = vec![result()];
+        let over = ("item/completed", &json!({ "item": { "id": "call" } }));
+        let taken = settling.slip_in(&conv, "s", over, &mut updates);
+        assert_eq!((taken.len(), updates.len()), (1, 0));
+        conv.push("s", vec![text("far")]);
+        let (_, chat) = conv.snapshot("s").unwrap();
+        assert!(matches!(chat[0], ConversationItem::ToolResult { .. }));
+        let whole = |item: &ConversationItem| matches!(item, ConversationItem::AssistantText { text, .. } if text == "so far");
+        assert!(chat.len() == 2 && whole(&chat[1]));
+
+        // One that an earlier engine began is known to go on by its next piece.
+        conv.push("s", vec![conversation_item(&result()).unwrap()]);
+        let mut settling = Settling::default();
+        settling.slip_in(&conv, "s", begins, &mut Vec::new());
+        conv.push("s", vec![text(" away")]);
+        let (_, chat) = conv.snapshot("s").unwrap();
+        let is_far = |item: &ConversationItem| matches!(item, ConversationItem::AssistantText { text, .. } if text == "so far away");
+        assert!(chat.len() == 3 && is_far(&chat[2]));
+
+        // Nothing is being written after its end.
+        let over = ("item/completed", &json!({ "item": { "id": "m1" } }));
+        settling.slip_in(&conv, "s", over, &mut Vec::new());
+        let mut updates = vec![result()];
+        assert!(settling.slip_in(&conv, "s", over, &mut updates).is_empty());
+        assert_eq!(updates.len(), 1);
     }
 }

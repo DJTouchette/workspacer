@@ -915,6 +915,65 @@ impl ConversationStore {
         })
     }
 
+    /// Add `items` before the message or thought `id` that is being written at
+    /// the log's end: more of it goes on where it is then (`reset`). Messages
+    /// of the user's may wait behind it; results that got behind it, as nobody
+    /// knew yet that it goes on, are put before it too. Whether it is there.
+    pub fn push_before(&self, session_id: &str, id: &str, items: Vec<ConversationItem>) -> bool {
+        if self.replays_what_is_saved(session_id) {
+            return false;
+        }
+        let delta = {
+            let Some(mut log) = self.logs.get_mut(session_id) else {
+                return false;
+            };
+            let is_it = |item: &ConversationItem| match item {
+                ConversationItem::AssistantText { message_id, .. } => {
+                    message_id.as_deref() == Some(id)
+                }
+                ConversationItem::Reasoning { item_id, .. } => {
+                    item_id.split(':').next() == Some(id)
+                }
+                _ => false,
+            };
+            let waits =
+                |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
+            let is_result =
+                |item: &ConversationItem| matches!(item, ConversationItem::ToolResult { .. });
+            let end = log.items.iter().rev();
+            let end = end.take_while(|item| is_it(item) || waits(item) || is_result(item));
+            let mut end = log
+                .items
+                .iter()
+                .enumerate()
+                .skip(log.items.len() - end.count());
+            let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
+                return false;
+            };
+            let (results, behind): (Vec<_>, Vec<_>) =
+                log.items[kept..].iter().cloned().partition(is_result);
+            if results.is_empty() && items.is_empty() {
+                return true;
+            }
+            let items: Vec<_> = results.into_iter().chain(items).collect();
+            self.keep_first(session_id, &mut log, kept);
+            let first = log.seq + 1;
+            log.seq += (items.len() + behind.len()) as u64;
+            log.extend_bounded(items.into_iter().chain(behind), first);
+            self.save_soon(session_id, &mut log, None);
+            ConversationDelta {
+                session_id: session_id.to_string(),
+                seq: log.seq,
+                epoch: log.epoch.0,
+                reset: true,
+                items: log.items.clone(),
+                reactions: None,
+            }
+        };
+        let _ = self.tx.send(delta);
+        true
+    }
+
     /// Cut a managed session's log just before the user message whose `uuid`
     /// is given — the provider dropped that turn and everything after it
     /// (Codex `thread/revert`). The rebuilt log goes out as a `reset` delta,

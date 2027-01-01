@@ -192,6 +192,7 @@ impl ConversationStore {
                 let since = self.since(key, from)?;
                 let changes = self.changes(key, &since, &turns, history, from == 0 && !place.lacks);
                 place.at = changes.over.or(place.at);
+                settled.told.writing.clone_from(&changes.writing);
                 let _step = importing.then(|| self.all_imports.step());
                 if importing && !self.is_importing(key) {
                     settled.is_whole = false;
@@ -332,7 +333,7 @@ impl ConversationStore {
         history: &History,
         is_settled: bool,
     ) -> Changes {
-        let (entries, over) = in_order(&since.items, turns, is_settled);
+        let (entries, over, writing) = in_order(&since.items, turns, is_settled);
         let stays = |(nth, entry): &(usize, &Entry)| matches!(entry, Entry::Held(at) if at == nth);
         let same = entries.iter().enumerate().take_while(stays).count();
         let as_was = match entries.last() {
@@ -372,6 +373,7 @@ impl ConversationStore {
             items,
             as_was,
             over,
+            writing,
         }
     }
 
@@ -452,6 +454,8 @@ struct Changes {
     as_was: bool,
     /// The last item then of the turns that are over, if it has a new one.
     over: Option<u64>,
+    /// See [`Told::writing`].
+    writing: Option<String>,
 }
 
 /// Where in `file` the last turn ends that `chat` has anything of. `None` where
@@ -1140,8 +1144,13 @@ fn most_alike(
 }
 
 /// `chat`, all it has behind its place, as it is to be for `turns`; and how
-/// many of it are of turns that are over by now.
-fn in_order(chat: &[ConversationItem], turns: &[Turn], is_settled: bool) -> (Vec<Entry>, usize) {
+/// many of it are of turns that are over by now; and the message it ends with if
+/// the file does not have that.
+fn in_order(
+    chat: &[ConversationItem],
+    turns: &[Turn],
+    is_settled: bool,
+) -> (Vec<Entry>, usize, Option<String>) {
     let matching = Matching::new(chat, turns);
     let mut spots = matching.spots(is_settled);
     let (mut all, mut over) = (Vec::new(), 0);
@@ -1167,5 +1176,12 @@ fn in_order(chat: &[ConversationItem], turns: &[Turn], is_settled: bool) -> (Vec
         }
     }
     held(&mut all, None, Spot::Last);
-    (all, over)
+    let writing = all.iter().rev().find_map(|entry| match entry {
+        Entry::Held(at) if matches!(chat[*at], ConversationItem::UserMessage { .. }) => None,
+        Entry::Held(at) => Some(*at),
+        Entry::New(_) => Some(usize::MAX),
+    });
+    let writing = writing.filter(|at| matching.taken.get(*at) == Some(&None));
+    let writing = writing.filter(|at| words_of(&chat[*at]).is_some());
+    (all, over, writing.and_then(|at| matching.ids[at].clone()))
 }

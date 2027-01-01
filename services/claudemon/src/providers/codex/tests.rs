@@ -1909,6 +1909,26 @@ fn what_a_subagent_says_is_not_in_its_parents_chat() {
     assert_eq!(d.cur_mode, SessionMode::Responding);
 }
 
+/// Nor does one that writes cut the parent's answer in two.
+#[test]
+fn an_answer_goes_on_past_a_command_while_a_subagent_writes() {
+    let mut d = Driver::new(true);
+    d.started("u1");
+    let says = |thread: &str, words: &str| {
+        let params = json!({ "threadId": thread, "turnId": "t", "itemId": format!("m-{thread}"), "delta": words });
+        json!({ "method": "item/agentMessage/delta", "params": params })
+    };
+    d.feed(says("th", "one "));
+    d.feed(says("child", "of a child"));
+    let call = json!({ "type": "commandExecution", "id": "c1", "command": "ls", "status": "completed",
+        "exitCode": 0, "aggregatedOutput": "files" });
+    let params = json!({ "threadId": "th", "turnId": "t", "item": call });
+    d.feed(json!({ "method": "item/completed", "params": params }));
+    d.feed(says("th", "two"));
+    let chat = d.conversation_text();
+    assert!(chat.contains("one two"), "{chat}");
+}
+
 #[test]
 fn a_terminal_that_goes_on_to_another_conversation_says_so_in_the_chat_it_leaves() {
     let started = |thread: Value| json!({"method": "thread/started", "params": {"thread": thread}});

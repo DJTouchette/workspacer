@@ -323,8 +323,7 @@ impl<'a> Script<'a> {
 
     /// Between two things that happen.
     fn meanwhile(&mut self) {
-        // One that ends during an answer cuts it in two.
-        if self.writes.is_none() && self.random.percent(12) {
+        if self.random.percent(12) {
             self.something_ends();
         }
         if self.runs && self.forks > 0 && self.is_ours && self.random.percent(3) {

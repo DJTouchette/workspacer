@@ -1016,7 +1016,7 @@ fn whatever_an_engine_missed_the_chat_is_what_the_rollout_is() {
 type Goes = fn(&mut Script<'_>);
 
 /// What went wrong once, each by itself.
-const ONCE: [(&str, Goes); 14] = [
+const ONCE: [(&str, Goes); 15] = [
     ("an interrupted command ends after its turn", |it| {
         it.asks("one");
         it.is_interrupted();
@@ -1051,6 +1051,12 @@ const ONCE: [(&str, Goes); 14] = [
         it.something_ends();
         it.asks("two");
         it.says(1);
+        it.completes();
+    }),
+    ("a command in the background ends during an answer", |it| {
+        it.asks("one");
+        (0..3).for_each(|_| it.background_call());
+        (0..2).for_each(|_| it.says(12));
         it.completes();
     }),
     ("a fork of a thread in a turn", |it| {

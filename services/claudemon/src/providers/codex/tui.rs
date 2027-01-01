@@ -363,7 +363,9 @@ pub(super) fn handle_message_inner(
     }
     let mut told = Vec::new();
     if is_ours {
-        told = input.settling.known(method, &params, &mut updates);
+        let settling = &mut input.settling;
+        told = settling.known(method, &params, &mut updates);
+        told.extend(settling.slip_in(conv, session_id, (method, &params), &mut updates));
     }
     if !told.is_empty() {
         let silent = conv.silent(session_id);

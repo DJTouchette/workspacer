@@ -19,6 +19,9 @@ use crate::providers::AgentUpdate;
 pub struct Told {
     pub begun: HashSet<u64>,
     pub over: HashSet<u64>,
+    /// The message or thought at the end of the chat that the file does not have
+    /// yet.
+    pub writing: Option<String>,
 }
 
 impl Told {
