@@ -58,6 +58,10 @@ impl Match {
         if self.session == hit.session_id && self.item.is_some() && hit.item.is_some() {
             return self.item == hit.item;
         }
+        self.says(hit)
+    }
+
+    fn says(&self, hit: &SearchHit) -> bool {
         self.session == hit.session_id
             && (&self.kind, &self.snippet, &self.timestamp)
                 == (&hit.kind, &hit.snippet, &hit.timestamp)
@@ -114,7 +118,10 @@ impl Found {
             Some(item) if matches.clone().any(|m| row(m).is_some()) => {
                 matches.rposition(|m| row(m).is_some_and(|first| first <= item))
             }
-            _ => matches.rposition(|m| m.is_hit(hit)),
+            _ => matches.clone().rposition(|m| m.is_hit(hit)).or_else(|| {
+                // It has another number since its chat was put in order.
+                matches.rposition(|m| m.timestamp.is_some() && m.says(hit))
+            }),
         }
     }
 
@@ -184,6 +191,12 @@ mod tests {
         };
         assert!(found.matches[1].is_hit(&named(7)));
         assert!(!found.matches[1].is_hit(&named(8)));
+        assert_eq!(found.of_hit(&named(8)), Some(1), "it was said then");
+        let later = SearchHit {
+            timestamp: Some("later".into()),
+            ..named(8)
+        };
+        assert_eq!(found.of_hit(&later), None);
         assert!(Found::parse(&json!({"found":[{"error":"x"}]})).is_none());
     }
 
