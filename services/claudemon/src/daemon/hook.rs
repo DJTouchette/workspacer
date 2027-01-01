@@ -18,12 +18,6 @@ use crate::store::Db;
 /// session if no client is listening, hence the per-session opt-in.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[cfg(test)]
-fn router(store: SessionStore) -> Router {
-    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
-    router_with_host(store, ConversationStore::new(), db, None)
-}
-
 /// The hook router's state: the session store everything lands in, the
 /// conversation store a held hook writes its notices to (a PTY session's
 /// conversation is otherwise the transcript tailer's), and what is on record
@@ -385,6 +379,11 @@ mod tests {
     use axum::body::Body;
     use axum::http::{header, Request};
     use tower::ServiceExt; // for `oneshot`
+
+    fn router(store: SessionStore) -> Router {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        router_with_host(store, ConversationStore::new(), db, None)
+    }
 
     /// Dispatch one request through the hook router (layers included) and return
     /// the status plus body bytes.
