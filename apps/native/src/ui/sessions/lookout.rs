@@ -660,11 +660,20 @@ impl Workspace {
     }
 
     /// End the Lookout (`lookout.close`); its status follows as an event.
-    pub(in crate::ui) fn close_lookout(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_lookout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lookout.menu = None;
         if !self.lookout_closable() {
             cx.notify();
             return;
+        }
+        // Her place in a split goes to the chats beside her.
+        let juno = self
+            .view
+            .sessions
+            .lookout()
+            .and_then(|s| s.session_id.clone());
+        if let Some(juno) = juno.filter(|id| self.in_open_split(id.as_str())) {
+            self.close_in_split(juno.as_str(), window, cx);
         }
         self.request(SessionsRequest::CloseLookout, cx);
     }
@@ -714,7 +723,9 @@ impl Workspace {
                             true,
                             p,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.close_lookout(window, cx)),
+                        ),
                     ),
                 )
             });

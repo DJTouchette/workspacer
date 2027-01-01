@@ -642,7 +642,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn close_in_split(
+    pub(in crate::ui) fn close_in_split(
         &mut self,
         session: &str,
         window: &mut Window,

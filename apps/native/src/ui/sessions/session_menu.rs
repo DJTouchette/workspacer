@@ -192,7 +192,8 @@ impl Workspace {
         let mut items = items(self.session_menu_facts(session, root, cx));
         // A finished child is cleared, not archived: with an agent still at
         // work under it, it waits for that.
-        if !session.parent_session_id.is_empty()
+        let roster = &self.view.sessions.roster;
+        if roster.iter().any(|s| s.id == session.parent_session_id)
             && wks_native::sessions::child_agents::session_finished(session)
         {
             items.retain(|item| *item != Item::Archive);

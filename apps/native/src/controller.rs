@@ -311,6 +311,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
     /// Their rows kept on this device, where the window asked for that.
     pub(crate) linked_rows: Option<crate::sessions::linked_rows::LinkedRows>,
+    /// Linked machines whose roster was read since the start: their rows held
+    /// now are all there is, even when that is none.
+    pub(crate) linked_heard: std::collections::BTreeSet<String>,
     /// Counts what events said of the links, so a `federation.peers` answer
     /// can tell that it is older than some of it.
     pub(crate) peers_news: u64,
@@ -522,6 +525,7 @@ impl ControllerLoop {
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
             linked_rows: None,
+            linked_heard: Default::default(),
             peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,

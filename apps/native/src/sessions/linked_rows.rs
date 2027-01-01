@@ -4,7 +4,7 @@
 //! and none of the chat's messages; a machine that answers replaces all of its rows.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -32,9 +32,6 @@ pub(crate) struct LinkedRows {
     path: PathBuf,
     /// As the file has them.
     machines: Machines,
-    /// Machines whose roster was read since: their rows held now are all
-    /// there is, even when that is none.
-    pub read: BTreeSet<String>,
     looked: Instant,
 }
 
@@ -116,7 +113,6 @@ impl ControllerLoop {
         self.linked_rows = Some(LinkedRows {
             path,
             machines,
-            read: BTreeSet::new(),
             looked: Instant::now(),
         });
         self.show_linked_away();
@@ -133,7 +129,8 @@ impl ControllerLoop {
             .machines
             .iter()
             .filter(|(host, _)| {
-                !kept.read.contains(*host) && links.get(*host).is_some_and(|link| !link.connected)
+                !self.linked_heard.contains(*host)
+                    && links.get(*host).is_some_and(|link| !link.connected)
             })
             .flat_map(|(host, rows)| {
                 rows.iter().filter(move |row| {
@@ -173,7 +170,11 @@ impl ControllerLoop {
                 held.entry(host).or_default().push(row(session));
             }
         }
-        for host in kept.read.iter().filter(|h| peers.links.contains_key(*h)) {
+        for host in self
+            .linked_heard
+            .iter()
+            .filter(|h| peers.links.contains_key(*h))
+        {
             let mut rows = held.remove(host.as_str()).unwrap_or_default();
             if rows.len() > MAX_ROWS {
                 rows.sort_by_key(|row| std::cmp::Reverse(latest(row)));
@@ -185,7 +186,7 @@ impl ControllerLoop {
             return;
         }
         for (host, rows) in stored(&kept.path) {
-            if peers.links.contains_key(&host) && !kept.read.contains(&host) {
+            if peers.links.contains_key(&host) && !self.linked_heard.contains(&host) {
                 machines.insert(host, rows);
             }
         }
@@ -245,6 +246,8 @@ mod tests {
                 {"sessionId":"s2","parentSessionId":"s1","mode":"stopped"},
             ])),
         );
+        // Its answer was here before the window asked for them to be kept.
+        ctl.keep_linked(file.clone());
         save(&mut ctl);
         assert!(
             !std::fs::read_to_string(&file)

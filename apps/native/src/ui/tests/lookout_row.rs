@@ -1505,3 +1505,27 @@ fn simplified_chat_follows_the_hub(cx: &mut TestAppContext) {
     assert!(!workspace.read_with(&visual, |this, _| this.settings.simplified_chat));
     assert!(show(&mut visual, answer(6, Some(true), true)));
 }
+
+/// Her place in a split goes to the chat beside her.
+#[gpui::test]
+fn closing_her_in_a_split_leaves_the_other_chat(cx: &mut TestAppContext) {
+    let mut f = super::split::Fixture::new(cx, 1700., None);
+    let view = || {
+        let mut view = super::split::four("a");
+        Arc::make_mut(&mut view.sessions.roster)[0].lookout = true;
+        view.sessions.set_lookout(status(
+            serde_json::json!({"sessionId": "a", "state": "idle"}),
+        ));
+        view
+    };
+    let window = f.window.clone();
+    f.show_view(&window, view());
+    f.open("b");
+    f.show_view(&window, view());
+    f.selects();
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.close_lookout(win, cx)));
+    f.settle();
+    assert!(f.split().is_none());
+    assert_eq!(f.selects(), ["b"]);
+}
