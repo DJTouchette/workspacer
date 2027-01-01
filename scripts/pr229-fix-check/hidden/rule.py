@@ -195,8 +195,9 @@ def after(f, build):
         except Refused as e: print('resume refused', x.label, str(e)[:200])
         got = lambda: [r for r in rig.requests() if r['answer'].get('text') == 'said-' + w]
         f.out['knew'][x.label] = [v for a, b in got()[-1]['turns'] for v in words(a, b) if v != 'ask-' + w] if until(got, 25) else None
-        if f.out['knew'][x.label] is None: print('NO ANSWER', x.label, rig.row(x.id).get('mode'), 'transcript', rig.row(x.id).get('transcript_path'), '\n  screen:', re.sub(r'\s+', ' ', re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|\x1b[\]P][^\x07]*\x07|\x1b.', ' ', str((rig.http('GET', '/sessions/%s/output' % x.id)[1] or {}).get('text') if isinstance(rig.http('GET', '/sessions/%s/output' % x.id)[1], dict) else '')))[-900:])
+        if f.out['knew'][x.label] is None: print('NO ANSWER', x.label, rig.row(x.id).get('mode'), rig.row(x.id).get('transcript_path'))
         time.sleep(2.5); f.kill(x)      # one after the other: two of them may be in one conversation
+        if f.name.startswith('live-typed'): time.sleep(1); rig.restart()      # the hooks of every Claude made the other one live too; c27 refuses it then as well
     f.stage('resumed'); rig.restart(hard=False); import_all(rig); time.sleep(1); f.stage('again')
     if len(f.ss) > 1: gone = f.ss.pop(0); f.out['forget'] = forget(rig, gone.id)[0]; rig.restart(); import_all(rig); time.sleep(1); f.stage('deleted')
     f.out['panics'] = open(rig.root + '/serve.log', errors='replace').read().count('panicked at')
