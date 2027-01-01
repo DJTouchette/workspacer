@@ -95,7 +95,13 @@ pub(crate) fn quiet(row: &Value) -> bool {
     row["lookout"] == true
         && TurnEnd::read(&row["lastTurn"])
             .and_then(|turn| turn.reply)
-            .is_some_and(|reply| reply.trim_end_matches('.').eq_ignore_ascii_case(NOTED))
+            .is_some_and(|reply| says_noted(&reply))
+}
+pub(crate) fn says_noted(reply: &str) -> bool {
+    reply
+        .trim()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(NOTED)
 }
 
 pub struct SessionSeen {

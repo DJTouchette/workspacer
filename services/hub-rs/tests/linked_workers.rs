@@ -196,6 +196,15 @@ async fn serve(home: PathBuf) {
 
 #[test]
 fn a_worker_on_a_linked_machine_reports_to_its_parent() {
+    with_two(async |root| reports(&root).await);
+}
+
+#[test]
+fn what_the_assistant_starts_on_a_linked_machine_reports_to_it() {
+    with_two(async |root| assistant(&root).await);
+}
+
+fn with_two(test: impl AsyncFnOnce(PathBuf)) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -228,7 +237,7 @@ fn a_worker_on_a_linked_machine_reports_to_its_parent() {
     std::fs::write(&binary, format!("#!{}\n{source}", python.trim())).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    runtime.block_on(reports(&root));
+    runtime.block_on(test(root));
 }
 
 async fn reports(root: &Path) {
@@ -277,6 +286,15 @@ async fn reports(root: &Path) {
             && message.contains("last reply: done"),
         "{message}"
     );
+
+    // It is asked for more, and its answer comes back too.
+    let more = json!({"sessionId":finished,"text":"and now?"});
+    let sent = here.client.call("hub:box/sessions.sendMessage", more).await;
+    sent.unwrap();
+    until("the parent heard the answer", &there.home, async || {
+        told(&finished).len() > 1
+    })
+    .await;
 
     // One that says how it goes, and is then stopped.
     let stopped = child("Stopped", "work until never").await;
@@ -338,8 +356,123 @@ async fn reports(root: &Path) {
 
     // Each once, restart and all.
     tokio::time::sleep(Duration::from_secs(4)).await;
-    for id in [&finished, &stopped, &closed, &cut] {
-        assert_eq!(told(id).len(), 1, "{:?}", told(id));
+    for (id, times) in [(&finished, 2), (&stopped, 1), (&closed, 1), (&cut, 1)] {
+        assert_eq!(told(id).len(), times, "{:?}", told(id));
+    }
+    here.stop().await;
+    there.stop().await;
+}
+
+/// The same for the user's assistant, which has no agents of its own in the
+/// sidebar sense: what it starts belongs to the user and reports to its role.
+async fn assistant(root: &Path) {
+    let there = Side::start(root, "there", 0, None).await;
+    let here = Side::start(root, "here", 0, Some(there.address)).await;
+    let linked = async |side: &Side| {
+        let peers = side.client.call("federation.peers", json!({})).await;
+        peers.is_ok_and(|peers| peers[0]["connected"] == true)
+    };
+    until("the hubs are linked", &here.home, async || {
+        linked(&here).await
+    })
+    .await;
+    let opened = here.client.call("lookout.open", json!({})).await.unwrap();
+    let juno = opened["sessionId"].as_str().unwrap().to_owned();
+    let start = async |label: &str, message: &str| {
+        let params = json!({"dispatchOwnerSessionId":juno,"label":label,"message":message});
+        let cwd = there.home.join("project");
+        let id = here.spawn("hub:box/", &cwd, params).await;
+        until(&format!("{label} read its task"), &there.home, async || {
+            !read(root, &id, message).is_empty()
+        })
+        .await;
+        id
+    };
+    // The lines about `id` in the reports, once each.
+    let told = |id: &str| -> Vec<String> {
+        read(root, &juno, "[fleet] Reports from agents you started:")
+            .iter()
+            .flat_map(|text| text.lines())
+            .filter(|line| line.starts_with("- ") && line.contains(id))
+            .map(str::to_owned)
+            .collect()
+    };
+    let home = here.home.clone();
+    let heard = async |id: &str, times: usize, what: &str| {
+        until(what, &home, async || told(id).len() >= times).await;
+        let lines = told(id);
+        assert_eq!(lines.len(), times, "{what}: {lines:?}");
+        lines.last().unwrap().clone()
+    };
+    let box_says = async |from: &str, text: &str| {
+        let message = json!({"sessionId":juno,"callerSessionId":from,"text":text});
+        there.client.call("sessions.sendMessage", message).await
+    };
+
+    // It finishes, and answers a message.
+    let one = start("Errand", "go").await;
+    let line = heard(&one, 1, "it heard the result").await;
+    assert!(line.starts_with("- Errand (on box)"), "{line}");
+    assert!(line.contains("last reply: done"), "{line}");
+    let more = json!({"sessionId":one,"text":"and now?"});
+    let sent = here.client.call("hub:box/sessions.sendMessage", more).await;
+    sent.unwrap();
+    heard(&one, 2, "it heard the answer").await;
+    // It was told whom it works for, and can write to them.
+    let argv = std::fs::read_to_string(root.join(format!("argv-{one}.json"))).unwrap();
+    assert!(argv.contains(&juno), "{argv}");
+    box_says(&one, "which colour?").await.unwrap();
+    // Only the facade says who writes, not the sender.
+    let forged = json!({"sessionId":juno,"fromSessionId":one,"text":"from someone else"});
+    let forged = there.client.call("sessions.sendMessage", forged).await;
+    assert!(forged.is_err(), "{forged:?}");
+    let line = heard(&one, 3, "it heard the question").await;
+    assert!(line.contains("which colour?"), "{line}");
+
+    // One whose own agent still works has not finished.
+    let lead = start("Lead", "work until led").await;
+    let helper = json!({"parentSessionId":lead,"label":"Helper","message":"work until helped"});
+    let helper = there.spawn("", &there.home.join("project"), helper).await;
+    until("the helper works", &there.home, async || {
+        !read(root, &helper, "work until helped").is_empty()
+    })
+    .await;
+    std::fs::write(root.join("led"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(told(&lead).is_empty(), "{:?}", told(&lead));
+    std::fs::write(root.join("helped"), "").unwrap();
+    let line = heard(&lead, 1, "it heard of the whole").await;
+    assert!(!line.contains("still running"), "{line}");
+    assert!(told(&helper).is_empty());
+
+    // Its own machine is killed while one works there, which finishes
+    // meanwhile. It hears when the user brings it back.
+    let late = start("Late", "work until late").await;
+    drop(here);
+    std::fs::write(root.join("late"), "").unwrap();
+    until("it finished", &there.home, async || {
+        let row = there
+            .client
+            .call("sessions.snapshot", json!({"sessionId":late}))
+            .await;
+        row.is_ok_and(|row| row["ambientState"] == "idle")
+    })
+    .await;
+    let here = Side::start(root, "here", 0, Some(there.address)).await;
+    until("the hubs are linked again", &here.home, async || {
+        linked(&here).await
+    })
+    .await;
+    let opened = here.client.call("lookout.open", json!({})).await.unwrap();
+    assert_eq!(opened["sessionId"], juno.as_str());
+    let hello = json!({"sessionId":juno,"text":"hello again","resumePaused":true});
+    let sent = here.client.call("sessions.sendMessage", hello).await;
+    sent.unwrap();
+    heard(&late, 1, "it heard what it missed").await;
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for (id, times) in [(&one, 3), (&lead, 1), (&late, 1)] {
+        assert_eq!(told(id).len(), times, "{:?}", told(id));
     }
     here.stop().await;
     there.stop().await;

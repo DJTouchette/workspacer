@@ -135,18 +135,19 @@ fn cap_message(text: &str, max: usize) -> String {
     };
     format!("{head}{close}{CUT}{open}{tail}")
 }
-fn line(value: &Value) -> Option<String> {
+fn line(value: &Value, max: usize) -> Option<String> {
     let raw = value.as_str()?;
     let flat = raw
         .split(js_space)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    (!flat.is_empty()).then(|| cap(&flat, 400))
+    (!flat.is_empty()).then(|| cap(&flat, max))
 }
+/// The longest note, or message to the assistant, that crosses a link.
+pub(crate) const MAX_NOTE: usize = 1_500;
 pub fn sanitize_entry(value: &Value, session: &str) -> Value {
-    let mut out =
-        json!({"label":line(&value["label"]).unwrap_or_else(||"Agent".into()),"sessionId":session});
+    let mut out = json!({"label":line(&value["label"],400).unwrap_or_else(||"Agent".into()),"sessionId":session});
     for key in [
         "cwd",
         "ended",
@@ -156,17 +157,21 @@ pub fn sanitize_entry(value: &Value, session: &str) -> Value {
         "crossed",
         "escalationError",
     ] {
-        if let Some(value) = line(&value[key]) {
+        let max = if key == "note" { MAX_NOTE } else { 400 };
+        if let Some(value) = line(&value[key], max) {
             out[key] = value.into();
         }
     }
     if value["blockedOn"] == "approval" || value["blockedOn"] == "question" {
         out["blockedOn"] = value["blockedOn"].clone();
     }
-    for key in ["stopped", "needsDecision"] {
+    for key in ["stopped", "needsDecision", "sent"] {
         if value[key] == true {
             out[key] = true.into();
         }
+    }
+    if let Some(running) = value["running"].as_u64().filter(|count| *count > 0) {
+        out["running"] = running.into();
     }
     for key in ["fullReply", "escalation"] {
         if let Some(value) = value[key]
@@ -305,6 +310,11 @@ pub struct Capabilities {
     #[serde(default)]
     pub codex_access: Vec<String>,
     pub executes: bool,
+    /// It keeps every report until it is acknowledged, and reports each later
+    /// turn of a worker too ([`WorkerRecord::follow`]). An older peer reports
+    /// one end at most, and before that none at all.
+    #[serde(default)]
+    pub follow_ups: bool,
     pub scope: String,
     pub providers: Vec<Provider>,
     pub cwds: Vec<Directory>,
@@ -333,6 +343,38 @@ impl Lease {
         json!({"cwd":self.cwd,"repo":self.repo,"provider":self.provider,"worktree":self.worktree,"branch":self.branch,"expires":self.expires})
     }
 }
+/// The user's assistant on the hub that started a worker: how the worker
+/// names it, and the conversation it has at that time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assistant {
+    pub name: String,
+    pub session_id: String,
+    /// Conversations it had before, newest last. Kept by the worker's hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
+}
+impl Assistant {
+    /// What another hub says, as the worker may be told it: neither part can
+    /// carry more than it is.
+    pub fn checked(self) -> Result<Self> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        let id = &self.session_id;
+        if id.is_empty() || id.len() > 128 || !id.bytes().all(plain) {
+            bail!("malformed assistant session id")
+        }
+        Ok(Self {
+            name: line(&self.name.into(), 60)
+                .ok_or_else(|| anyhow::anyhow!("the assistant needs a name"))?,
+            session_id: self.session_id,
+            earlier: Vec::new(),
+        })
+    }
+    /// `id` is a conversation it has or had.
+    pub fn is(&self, id: &str) -> bool {
+        self.session_id == id || self.earlier.iter().any(|earlier| earlier == id)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WorkerRecord {
     pub id: String,
@@ -346,6 +388,34 @@ pub(crate) struct WorkerRecord {
     pub lease: Option<Lease>,
     #[serde(default, rename = "ackedAt")]
     pub acked_at: i64,
+    /// The dispatching hub takes every report in order and says which it has
+    /// ([`Self::outbox`]), so each turn's end is reported, not just the first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
+    /// Who started it there, when that is the user's assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
+    /// What that hub has not acknowledged yet, oldest first (`follow`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outbox: Vec<Update>,
+    /// The last end reported, so that a restart does not report it again.
+    /// Empty: none yet (`follow`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub told: String,
+}
+impl WorkerRecord {
+    /// Its hub has yet to hear of an end.
+    pub fn awaited(&self) -> bool {
+        if self.follow {
+            self.told.is_empty()
+        } else {
+            self.last.as_ref().is_none_or(|last| !last.terminal)
+        }
+    }
+    /// Nothing is left to tell or to hear: it may make room.
+    pub fn rests(&self) -> bool {
+        self.acked_at > 0 && self.outbox.is_empty()
+    }
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +447,16 @@ pub struct OriginRecord {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<Value>,
+    /// The peer reports each turn ([`Capabilities::follow_ups`]): `done`
+    /// means that the worker rests, and a later turn opens it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
+    /// An end waits at the peer that its owner is not there to take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unclaimed: bool,
+    /// Its owner was told that the peer has been out of reach for long.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
     /// The peer knows that the final report arrived: nothing is left to say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,

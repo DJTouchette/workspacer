@@ -177,7 +177,9 @@ session has children at work; what a parent would be sent goes to `Reports`
 (`lookout-reports.json`), which delivers it when the Lookout is idle; and the
 user closing the session mid-work is told too. Read a session's parent in those
 two services through `reports::parent`, not `parentSessionId`, or the Lookout's
-agents silently stop reporting.
+agents silently stop reporting. One it starts on a linked machine has no row
+here: its reports come through the dispatch (see hub-federation, "A dispatched
+worker reports back"), and its entries carry `hub`.
 
 ## What a parent is owed survives a restart
 

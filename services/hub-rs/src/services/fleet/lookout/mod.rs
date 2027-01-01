@@ -1176,6 +1176,14 @@ pub(crate) struct Turn {
 }
 
 impl Lookout {
+    /// Whether the conversation `session` started over and the user has not
+    /// written in it yet: what the hub kept comes with their first message.
+    pub(crate) fn unbriefed(&self, session: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        let record = state.record.as_ref();
+        record.is_some_and(|record| record.session_id == session && record.opening)
+    }
+
     /// Open the Lookout's state in `dir` (none: in memory, for tests).
     pub(crate) fn open(
         dir: Option<PathBuf>,
