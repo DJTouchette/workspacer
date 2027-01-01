@@ -322,18 +322,33 @@ fn in_the_files(home: &Path, text: &str) -> bool {
         .any(|bytes| memchr::memmem::find(&bytes, text.as_bytes()).is_some())
 }
 
+/// The home of one test. No agent outlives it, also when the test fails.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        all_die(self.path());
+    }
+}
+
 /// A home with the ACP agent in it.
-fn home() -> tempfile::TempDir {
+fn home() -> Home {
     home_with(AGENT)
 }
 
-fn home_with(script: &str) -> tempfile::TempDir {
+fn home_with(script: &str) -> Home {
     let home = tempfile::Builder::new().prefix("chats").tempdir().unwrap();
     let agent = home.path().join("agent");
     std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&agent, home.path().join("claude")).unwrap();
-    home
+    Home(home)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -674,7 +689,7 @@ async fn tells(engine: &Engine, agent: Agent, text: &str) {
 }
 
 /// Home, shim and agents for one test, or nothing where they cannot run.
-fn agents() -> Option<(PathBuf, tempfile::TempDir)> {
+fn agents() -> Option<(PathBuf, Home)> {
     let python = Command::new("python3").arg("--version").output();
     let (Some(shim), Ok(_)) = (shim(), python) else {
         eprintln!("skipping: no shim, or no python3");
@@ -1573,15 +1588,17 @@ async fn a_claude_fork_nothing_was_said_in_goes_on_after_a_stop() {
 
 /// End every shim under `home` and its agent, as a machine that goes down.
 fn all_die(home: &Path) {
-    let states = std::fs::read_dir(home.join("data/agent-shims")).unwrap();
+    let Ok(states) = std::fs::read_dir(home.join("data/agent-shims")) else {
+        return;
+    };
     for state in states.flatten() {
-        let Ok(info) = std::fs::read(state.path().join("shim.json")) else {
+        let info = std::fs::read(state.path().join("shim.json")).unwrap_or_default();
+        let Ok(info) = serde_json::from_slice::<Value>(&info) else {
             continue;
         };
-        let info: Value = serde_json::from_slice(&info).unwrap();
         for pid in ["shim_pid", "child_pid"] {
             let pid = info[pid].to_string();
-            let _ = Command::new("kill").args(["-9", &pid]).status();
+            let _ = Command::new("kill").args(["-9", &pid]).output();
         }
     }
 }
@@ -1694,7 +1711,7 @@ async fn what_a_codex_said_before_a_power_cut_is_in_the_chat() {
 
 /// A Copilot at rest, and its history as the engine that was killed just now
 /// left it: with a turn of "please 2" that had come as far as `lines`.
-async fn a_copilot_killed_at(lines: &[Value]) -> Option<(Engine, tempfile::TempDir)> {
+async fn a_copilot_killed_at(lines: &[Value]) -> Option<(Engine, Home)> {
     let agent = ("copilot", None);
     let (shim, tmp) = agents()?;
     let home = tmp.path();
