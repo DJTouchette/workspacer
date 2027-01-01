@@ -2,6 +2,7 @@
 use super::servers;
 use super::split_rows::OnScreen;
 use super::*;
+use crate::ui::sessions::sent::SentDraft;
 use crate::ui::shell::portrait;
 use crate::ui::shell::settings;
 use crate::ui::usage::cache;
@@ -429,6 +430,19 @@ impl Workspace {
         .map(str::to_owned)
     }
 
+    /// A linked machine's ended session, which Continue resumes by name as
+    /// its composer does: that machine's hub takes a message from here as a
+    /// linked hub's, which brings back no session it paused.
+    fn resumes_by_name(&self, id: &wks_native::kernel::SessionId) -> Option<&Session> {
+        wks_native::topology::federation::host_of(id.as_str())?;
+        self.view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == *id)
+            .filter(|s| self.resumable(s) || self.resumes_after_refusal(s))
+    }
+
     /// Go on with the turn that was cut off, and open its session.
     fn row_continue(
         &self,
@@ -436,7 +450,12 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let can = self.view.may_call(methods::SESSIONS_SEND_MESSAGE);
+        let can = self.view.may_call(methods::SESSIONS_SEND_MESSAGE)
+            && self.resumes_by_name(&id).is_none_or(|session| {
+                self.no_work_there(session).is_none()
+                    && self.resuming.is_none()
+                    && !self.view.launch.creating
+            });
         self.quiet_button(
             SharedString::from(format!("continue-{id}")),
             "Continue",
@@ -452,6 +471,11 @@ impl Workspace {
             d.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.pick_session(id.clone(), false, window, cx);
+                if let Some(session) = this.resumes_by_name(&id).cloned() {
+                    let sent = SentDraft::new(String::new(), "continue".into()).cleared();
+                    this.resume_with(&session, sent, cx);
+                    return;
+                }
                 let action = Action::Continue;
                 this.command(
                     Command::Act {

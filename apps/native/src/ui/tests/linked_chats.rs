@@ -80,3 +80,58 @@ fn ctrl_j_passes_over_a_machine_that_is_away(cx: &mut TestAppContext) {
         assert_eq!(went, goes, "reachable: {reachable}");
     }
 }
+
+/// That machine's hub takes a message from here as a linked hub's, which
+/// brings back no session it paused: Continue resumes it by name.
+#[gpui::test]
+fn a_cut_off_turn_on_another_machine_goes_on_there(cx: &mut TestAppContext) {
+    use wks_native::topology::federation as fed;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let cut_off = |mode: &str, paused: bool| {
+        serde_json::json!({
+            "sessionId": REMOTE, "provider": "claude", "mode": mode, "paused": paused,
+            "lastTurn": {"outcome": "interrupted", "at": 5},
+        })
+    };
+    let press = |visual: &mut VisualTestContext,
+                 commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands);
+        let selector = ["sidebar-continue-0", "sidebar-continue-1"]
+            .into_iter()
+            .find_map(|s| visual.debug_bounds(s))
+            .expect("its row offers Continue");
+        visual.simulate_click(selector.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        effects(commands)
+    };
+    // Still up: the message goes on with it.
+    show(
+        &workspace,
+        &mut visual,
+        linked("s1", true, cut_off("input", false)),
+    );
+    assert!(press(&mut visual, &mut commands).iter().any(
+        |c| matches!(c, Command::Act { session, action: Action::Continue } if session == REMOTE)
+    ));
+    show(
+        &workspace,
+        &mut visual,
+        linked("s1", true, cut_off("stopped", true)),
+    );
+    let request = press(&mut visual, &mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .expect("it is resumed");
+    let routed = fed::route(
+        wks_native::kernel::methods::LAUNCH_SPAWN,
+        request.params().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routed.method, "hub:studio/launch.spawn");
+    assert_eq!(routed.params["resumeSessionId"], "s1");
+    assert_eq!(routed.params["message"], "continue");
+}
