@@ -301,6 +301,45 @@ def _(f, switch):
     f.stage('older'); switch(True); f.stage('open')
     if go != 'forthback': f.say(t); f.stage('acted')
     f.cmd(t, '/resume ' + (x if go == 'back' else t.id)); o and f.say(o); time.sleep(2); f.stage('talked'); [f.kill(i) for i in f.ss]
+PRE = ('clear', 'branch', 'back', 'forth', 'clear2', 'atonce', 'reopened', 'bg')
+def went(f, t, o, pre, x=None):
+    """What T does in its own conversations, t1 said already."""
+    rig = f.rig; was = set(rig.files()); new = lambda: (set(rig.files()) - was).pop()
+    if pre == 'bg':
+        w, _ = t.prompt()
+        for l in ('ask-' + w, 'CALL Agent {"description":"look","prompt":"SLOW 30\\nSAY child-words","subagent_type":"general-purpose","run_in_background":true}'): keys(rig, t.id, l + ' \\')
+        keys(rig, t.id, 'SAY said-' + w); t.chat += ['ask-' + w, 'said-' + w]; time.sleep(5)
+    if pre == 'atonce': f.together([o, t]); f.say(t); f.say(o); return
+    f.cmd(t, '/branch' if pre == 'branch' else '/clear')
+    if pre in ('back', 'forth'): x = new(); f.cmd(t, '/resume ' + t.id)
+    if pre == 'forth': f.cmd(t, '/resume ' + x)
+    if pre == 'clear2': f.cmd(t, '/clear')
+    if pre == 'sub':
+        w, _ = t.prompt()
+        for l in ('ask-' + w, 'CALL Agent {"description":"look","prompt":"SAY child-words","subagent_type":"general-purpose","run_in_background":false}'): keys(rig, t.id, l + ' \\')
+        keys(rig, t.id, 'SAY said-' + w); t.chat += ['ask-' + w, 'said-' + w]; time.sleep(5)
+    if pre == 'bg': time.sleep(28)       # the subagent of the first one ends: its hook comes late
+@flow(*['kill-%s-%s' % (p, h) for p in PRE for h in ('typed0', 'typed1', 'sent0')], live=True)
+def _(f, switch):
+    """T goes its own ways under the older build, with O open beside it, and stays open. After the update it is
+    told one thing; kill -9 at once (0) or after a second (1), a start, a kill, a start, and it talks on."""
+    _, pre, how = f.name.split('-'); rig = f.rig; o = f.new('O'); t = f.new('T'); went(f, t, o, pre)
+    if pre == 'reopened': rig.restart(); time.sleep(3); f.say(t)
+    f.stage('older'); switch(True); f.stage('open'); n = len(sql(rig, 'select id from events')); w, x = t.prompt(); t.chat += ['ask-' + w, 'said-' + w]
+    def type_(): keys(rig, t.id, 'ask-%s \\' % w); rig.http('POST', '/sessions/%s/input' % t.id, {'text': 'SAY said-' + w, 'newline': False}); time.sleep(.5); rig.http('POST', '/sessions/%s/input' % t.id, {'text': '\r', 'newline': False})
+    if how.startswith('sent'):
+        r = rig.http('POST', '/sessions/%s/message' % t.id, {'text': x}); print('sent', r)
+        if r[0] != 200: type_()
+    else: type_()
+    end = time.time() + 10
+    while time.time() < end and len(sql(rig, 'select id from events')) == n: time.sleep(.0005)
+    time.sleep(int(how[-1])); rig.restart(); time.sleep(4); f.stage('killed'); rig.restart(); time.sleep(4); f.stage('killed again'); f.say(t); f.say(o); time.sleep(2); f.stage('talked'); [f.kill(i) for i in f.ss]
+@flow(*['new-%s-%s' % (p, h) for p in ('clear', 'branch', 'back', 'forth', 'clear2', 'sub', 'bg', 'atonce') for h in ('alone', 'other') if (p, h) != ('atonce', 'alone')], live=True)
+def _(f, switch):
+    """The same ways under the newer build alone, kill -9 right after, twice."""
+    _, pre, who = f.name.split('-'); rig = f.rig; rig.stop(); use(NEXT_); rig.start(); o = f.new('O') if who == 'other' else None; t = f.new('T'); went(f, t, o, pre); f.stage('before')
+    for k in ('killed', 'killed again'): rig.restart(); time.sleep(4); f.stage(k)
+    f.say(t); o and f.say(o); time.sleep(2); f.stage('talked'); [f.kill(i) for i in f.ss]
 @flow('live-open-bkilled', 'live-open-btwice', 'live-open-bbothkilled', 'live-open-bfirst', 'live-open-bsent', 'live-open-bback', 'live-open-abfirst', live=True)
 def _(f, switch):
     """The other way round: what A said after its /clear is in B's row, and B never left its own. It goes
