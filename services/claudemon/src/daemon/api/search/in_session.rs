@@ -66,7 +66,7 @@ impl Found {
             let Some((kind, text, timestamp)) = searchable(item) else {
                 continue;
             };
-            if !words.all_in(&fold(&text)) {
+            if !words.all_in_text(&text) {
                 continue;
             }
             self.total += 1;

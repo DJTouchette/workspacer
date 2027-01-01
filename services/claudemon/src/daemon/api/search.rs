@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::*;
 use crate::session::conversation::{said, ConversationItem, Found, Hit, Place, Stop};
-use workspacer_kernel::search_text::{fold, Words};
+use workspacer_kernel::search_text::Words;
 
 const DEFAULT_RESULTS: usize = 30;
 const MAX_RESULTS: usize = 100;

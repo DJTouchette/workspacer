@@ -269,6 +269,16 @@ impl Words {
         !self.is_empty() && self.iter().all(|word| find(folded, word, 0).is_some())
     }
 
+    /// The same of a text before [`fold`], which it mostly does without.
+    pub fn all_in_text(&self, text: &str) -> bool {
+        let has_space = |word: &str| word.contains(' ');
+        // White space only matters to words that have some themselves.
+        if text.is_ascii() && !self.iter().any(has_space) {
+            return self.all_in(&text.to_ascii_lowercase());
+        }
+        self.all_in(&fold(text))
+    }
+
     /// How well `folded`, which has every word, matches: more for words that
     /// stand next to each other as typed, and for ones that are words there and
     /// no part of one. From 0 to [`BEST_MATCH`].
@@ -502,6 +512,41 @@ mod tests {
             fold_each(&text, false, |_, c| whole.push(c));
             assert_eq!(fold(&text), whole, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_text_is_looked_through_the_same_with_and_without_folding_it() {
+        let parts = [
+            "A", "b", "1", "2", " ", "\n\t", "\0", "\u{1c}", "-", "é", "ß",
+        ];
+        let words = [
+            "a",
+            "ab",
+            "12",
+            "1",
+            "a-b",
+            "\"a b\"",
+            "\"1 2\" b",
+            "b 2",
+            "é",
+            "2a",
+        ];
+        let words = words.map(Words::new);
+        let mut n = 7u64;
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text += parts[(n >> 40) as usize % parts.len()];
+            }
+            for words in &words {
+                let found = words.all_in(&fold(&text));
+                assert_eq!(words.all_in_text(&text), found, "{words:?} in {text:?}");
+                *(if found { &mut yes } else { &mut no }) += 1;
+            }
+        }
+        assert!(yes > 10_000 && no > 10_000);
     }
 
     #[test]
