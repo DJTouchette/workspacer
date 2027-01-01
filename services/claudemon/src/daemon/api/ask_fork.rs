@@ -21,6 +21,7 @@ pub(super) struct AskForkPayload {
 /// (nothing was changed, so asking again is safe).
 pub(super) async fn post_ask_fork(
     State(store): State<SessionStore>,
+    State(db): State<Db>,
     Path(id): Path<String>,
     Json(body): Json<AskForkPayload>,
 ) -> Response {
@@ -54,9 +55,12 @@ pub(super) async fn post_ask_fork(
         Ok(Ok(Err(error))) => return refuse(StatusCode::CONFLICT, &error),
         _ => return refuse(StatusCode::CONFLICT, NO_DRIVER),
     };
-    let Ok(config) = serde_json::from_value::<SpawnConfig>(config) else {
+    let Ok(mut config) = serde_json::from_value::<SpawnConfig>(config) else {
         return refuse(StatusCode::CONFLICT, NO_DRIVER);
     };
+    if let Some(now) = crate::daemon::spawn::claude_conversation(&store, &db, &id).await {
+        config.session_id = now;
+    }
     let transcript = store
         .get(&id)
         .and_then(|session| session.transcript_path)

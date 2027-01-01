@@ -1,13 +1,13 @@
 //! `POST /sessions/spawn` — spawn a command in a PTY *inside* the daemon.
 //!
-//! The daemon pre-assigns a UUID, registers it as a "pending spawn" keyed by
-//! cwd, and wires up the PTY's reader/writer to the same per-session output
-//! buffer + bytes broadcast that `wrapper_ws` uses for external wrappers.
+//! The daemon pre-assigns a UUID, registers it, and wires up the PTY's
+//! reader/writer to the same per-session output buffer + bytes broadcast that
+//! `wrapper_ws` uses for external wrappers.
 //!
-//! When claude later posts `SessionStart` with its own session_id, the store
-//! aliases that id to ours (see `SessionStore::ingest`), so every endpoint
-//! that takes a session_id keeps working — clients only ever see the id we
-//! handed back from this endpoint.
+//! Claude's hooks say which launch they are of, whatever conversation it is in
+//! (see `SessionStore::session_in`), so every endpoint that takes a session_id
+//! keeps working — clients only ever see the id we handed back from this
+//! endpoint.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,8 +48,8 @@ pub struct SpawnPayload {
     pub env: HashMap<String, String>,
     /// Caller-pinned session id. When the caller launches
     /// `claude --session-id <uuid>` it passes the same uuid here, so our id,
-    /// claude's id, and the transcript filename (`<uuid>.jsonl`) all agree — no
-    /// cwd-based alias guessing, correct even with many sessions in one cwd.
+    /// claude's id, and the transcript filename (`<uuid>.jsonl`) all agree
+    /// until a `/clear`.
     #[serde(default)]
     pub session_id: Option<String>,
     /// When set (e.g. `"codex"`), this PTY is a managed agent's own TUI and we
@@ -275,10 +275,19 @@ pub async fn handle(
             // for this session must not run beside it.
             store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
+            if let Some(now) = claude_conversation(&store, &db, &source).await {
+                for arg in &mut payload.argv {
+                    if *arg == source {
+                        *arg = now.clone();
+                    } else if arg.strip_prefix("--resume=") == Some(&source) {
+                        *arg = format!("--resume={now}");
+                    }
+                }
+            }
         }
     }
     if claude {
-        attach_launch_hooks(&mut payload).await;
+        attach_launch_hooks(&mut payload, &session_id).await;
     }
     if tails_rollout(&payload) {
         // Another conversation in the same chat, behind all of the last one.
@@ -305,7 +314,7 @@ pub async fn handle(
 /// hook starts a process, else the curl command. The hooks are this session's
 /// state machine; nothing global carries them any more. A failure leaves the
 /// launch as asked, unobserved rather than refused.
-async fn attach_launch_hooks(payload: &mut SpawnPayload) {
+async fn attach_launch_hooks(payload: &mut SpawnPayload, session_id: &str) {
     let Some((port, dir)) = super::HOOK_LAUNCH.read().unwrap().clone() else {
         return;
     };
@@ -313,6 +322,7 @@ async fn attach_launch_hooks(payload: &mut SpawnPayload) {
         crate::providers::claude_stream::cli_version(&payload.argv[0], &payload.cwd, &payload.env)
             .await;
     let http = version.is_some_and(|version| version >= super::init::HTTP_HOOKS_SINCE);
+    let id = session_id.to_owned();
     let (mut argv, cwd, env) = (
         payload.argv.clone(),
         payload.cwd.clone(),
@@ -320,7 +330,7 @@ async fn attach_launch_hooks(payload: &mut SpawnPayload) {
     );
     let built = tokio::task::spawn_blocking(move || {
         super::init::strip_legacy_for(&env);
-        super::init::launch_settings(&mut argv, &cwd, &env, &dir, port, http).map(|_| argv)
+        super::init::launch_settings(&mut argv, &cwd, &env, &dir, port, &id, http).map(|_| argv)
     })
     .await;
     match built {
@@ -555,7 +565,6 @@ fn wire_native_pty(
     }
     let store_for_reader = store.clone();
     let session_for_reader = session_id.clone();
-    let cwd_for_reader = cwd.clone();
     // This spawn's identity. A restart reuses the session id, so by the time this
     // reader sees EOF the store may already belong to a newer child — the teardown
     // below is gated on still owning both the generation and the PTY handle.
@@ -582,9 +591,7 @@ fn wire_native_pty(
         }
         // EOF, or positively observed Windows child exit plus the final drain.
         // ConPTY may hold its output pipe open until our master is dropped.
-        // Reap the child (so it doesn't linger as a zombie)
-        // and make sure we don't leak a pending spawn entry if SessionStart never
-        // fired (e.g. claude crashed at startup).
+        // Reap the child (so it doesn't linger as a zombie).
         store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
         if has_tailer && store_for_reader.owns_generation(&session_for_reader, generation) {
             store_for_reader.is_ending(&session_for_reader);
@@ -600,11 +607,11 @@ fn wire_native_pty(
             // plumbing but KEEP the row, which clients list as resumable.
             // Deleting it here raced the post-terminate refetch burst and made
             // a quit agent disappear from Recent/History.
-            store_for_reader.release_spawn(&session_for_reader, &cwd_for_reader, generation);
+            store_for_reader.release_spawn(&session_for_reader, generation);
         } else {
             // A shell, or an agent proven never used: nothing to resume, so
             // drop it whole.
-            store_for_reader.drop_pending_spawn(&session_for_reader, &cwd_for_reader, generation);
+            store_for_reader.drop_pending_spawn(&session_for_reader, generation);
         }
         if let Some(scope) = &store_for_reader.execution_scope {
             scope.finish();
@@ -791,6 +798,10 @@ pub struct SpawnManagedPayload {
     /// Resolved by `handle_managed` for a fork; never on the wire.
     #[serde(skip)]
     pub fork_plan: Option<ForkPlan>,
+    /// The id Claude has the conversation of `resume` under now, if another
+    /// ([`claude_transcripts`]); never on the wire.
+    #[serde(skip)]
+    pub conversation: Option<String>,
     /// The session's saved chat, which its log continues: read by
     /// `handle_managed`, off the runtime; never on the wire.
     #[serde(skip)]
@@ -925,6 +936,48 @@ async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
     }
 }
 
+/// The transcripts of the session `id` that went on in another after a
+/// `/clear`, the latest first, as far as they are there and say anything; none
+/// for any other session.
+pub(crate) async fn claude_transcripts(
+    store: &SessionStore,
+    db: &crate::store::Db,
+    id: &str,
+) -> Vec<String> {
+    let (known, db, id) = (store.get(id), db.clone(), id.to_owned());
+    let found = tokio::task::spawn_blocking(move || {
+        let known = match known.filter(|state| state.transcript_path.is_some()) {
+            Some(state) => Some((state.transcript_path, state.earlier_transcripts)),
+            None => (db.history_row(&id).ok().flatten())
+                .map(|row| (row.transcript_path, row.earlier_transcripts)),
+        };
+        let (latest, earlier) = known.unwrap_or_default();
+        if earlier.is_empty() {
+            return Vec::new();
+        }
+        let says = |path: &String| {
+            let path = std::path::Path::new(path);
+            crate::session::transcript::path_is_allowed(path)
+                && crate::session::conversation::claude_says_anything(path).unwrap_or(false)
+        };
+        let all = latest.into_iter().chain(earlier.into_iter().rev());
+        all.filter(says).collect()
+    });
+    found.await.unwrap_or_default()
+}
+
+/// The id to have Claude resume the session `id` by, if it is not that one.
+pub(crate) async fn claude_conversation(
+    store: &SessionStore,
+    db: &crate::store::Db,
+    id: &str,
+) -> Option<String> {
+    let transcripts = claude_transcripts(store, db, id).await;
+    let conversation = crate::session::state::transcript_id(transcripts.first()?)?;
+    let other = conversation != id && crate::daemon::api::valid_session_id(conversation);
+    other.then(|| conversation.to_owned())
+}
+
 /// The session a Claude PTY argv resumes: `--resume <id>` or `--resume=<id>`.
 pub(super) fn resume_from_argv(argv: &[String]) -> Option<String> {
     let mut args = argv.iter();
@@ -1035,6 +1088,11 @@ pub async fn handle_managed(
             Ok(plan) => payload.fork_plan = Some(plan),
             Err((status, problem)) => return (status, problem).into_response(),
         }
+    }
+    if let Some(source) = (payload.resume.as_deref())
+        .filter(|_| payload.provider == Provider::Claude && !payload.fork)
+    {
+        payload.conversation = claude_conversation(&store, &db, source).await;
     }
     if let Some(outside) = payload
         .outside
@@ -1280,6 +1338,7 @@ pub async fn handle_prewarm(
         }
     }
     crate::agent_shim::last_agent_gone(&resume).await;
+    payload.conversation = claude_conversation(&store, &db, &resume).await;
     let bin = payload
         .bin
         .clone()
@@ -1409,7 +1468,8 @@ pub struct ForkPlan {
     /// The last record of the source's file that the fork keeps (`None` = the
     /// whole conversation). Of Claude also its `--resume-session-at`.
     pub resume_at: Option<String>,
-    /// Codex: the source thread to `thread/fork`.
+    /// Codex: the source thread to `thread/fork`. Claude: the conversation to
+    /// resume, if it is not the source's own id ([`claude_transcripts`]).
     pub thread: Option<String>,
     /// Codex: `thread/fork.lastTurnId`, the last turn kept (`None` = all).
     pub last_turn_id: Option<String>,
@@ -1528,6 +1588,23 @@ pub(crate) async fn claude_fork_plan(
             StatusCode::CONFLICT,
             "nothing has been said in that session yet; send it a message, then fork it",
         ));
+    }
+    // After a `/clear` the message may be in any of several.
+    let mut path = path;
+    let transcripts = claude_transcripts(store, db, source).await;
+    for transcript in transcripts {
+        let here = match before {
+            Some(before) => {
+                let found = transcript_parent_of(&transcript, before).await;
+                found.is_ok_and(|parent| parent.is_some())
+            }
+            None => true,
+        };
+        if here {
+            plan.thread = crate::session::state::transcript_id(&transcript).map(str::to_owned);
+            path = Some(transcript);
+            break;
+        }
     }
     if let Some(before) = before {
         let path = path.as_deref().ok_or_else(|| {
@@ -2229,6 +2306,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(path),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,

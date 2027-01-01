@@ -100,7 +100,7 @@ const RECENT_SESSIONS: &str =
             s.requested_model_identity, s.requested_context_window,
             s.provider, s.transport,
             (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> ''),
-            s.last_turn, s.surfaced_at, s.subagents
+            s.last_turn, s.surfaced_at, s.subagents, s.earlier_transcripts
      FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
 
 impl Db {
@@ -398,6 +398,10 @@ impl Db {
                     .get::<_, Option<String>>(17)?
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default(),
+                earlier_transcripts: r
+                    .get::<_, Option<String>>(18)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default(),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -665,6 +669,7 @@ pub struct RestoredSession {
     /// the session actually cost. `None` only for a session whose event log
     /// never carried a `transcript_path` — which is honestly unknown, not zero.
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
     /// The Claude account this session billed against, as recorded at spawn.
     /// `Some("")` is the DEFAULT account — a real answer. `None` is genuinely
     /// unknown: a row written before schema v8, or a session the daemon did

@@ -927,6 +927,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -946,6 +947,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -965,6 +967,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -984,6 +987,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1076,6 +1080,9 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
     });
     let path = dir.join("restored.jsonl");
     std::fs::write(&path, format!("{}\n", serde_json::to_string(&row).unwrap())).unwrap();
+    // The same again, from before a `/clear`.
+    let earlier = dir.join("earlier.jsonl");
+    std::fs::copy(&path, &earlier).unwrap();
 
     let store = SessionStore::new();
     store.hydrate(vec![crate::store::RestoredSession {
@@ -1089,6 +1096,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         requested_model: None,
         requested_selection: None,
         transcript_path: Some(path.to_str().unwrap().to_string()),
+        earlier_transcripts: vec![earlier.to_str().unwrap().to_string()],
         config_root: None,
         provider: None,
         transport: None,
@@ -1104,6 +1112,8 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         u.cost_usd > 0.0,
         "a restored session must bill what its transcript says, got {u:?}",
     );
+    let once = crate::session::usage::usage_for_path(state.transcript_path.as_deref());
+    assert_eq!(u.cost_usd, 2.0 * once.cost_usd, "and those before it");
     assert_eq!(u.model.as_deref(), Some("claude-opus-4-8"));
 }
 
@@ -1131,6 +1141,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
                 context_window: Some(1_000_000),
             }),
             transcript_path: Some("/home/u/.claude/projects/-work/restored.jsonl".into()),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1151,6 +1162,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1204,6 +1216,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
             context_window: Some(1_000_000),
         }),
         transcript_path: None,
+        earlier_transcripts: Vec::new(),
         config_root: None,
         provider: None,
         transport: None,
@@ -1227,56 +1240,125 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
     );
 }
 
-// A pinned spawn (claude launched with `--session-id` == our id) must keep
-// its own hooks even when a sibling spawn shares the cwd. Without the
-// `states.contains_key` guard, SessionStart would consume the cwd's pending
-// entry and re-alias to the sibling, stealing the session — the root cause
-// of "wrong transcript" with several agents in one repo.
-#[test]
-fn pinned_session_id_not_stolen_by_cwd_sibling() {
-    let store = SessionStore::new();
-    let cwd = "/work/repo";
-    // The later spawn overwrites pending_spawns_by_cwd[cwd].
-    store.register_spawn("AAA", cwd, handle());
-    store.register_spawn("BBB", cwd, handle());
-
-    let state = store.ingest(hook("SessionStart", "AAA", cwd));
-    assert_eq!(
-        state.session_id, "AAA",
-        "pinned hook must apply to its own state"
-    );
-    assert!(store.get("AAA").is_some());
-    assert!(
-        !store.aliases.contains_key("AAA"),
-        "pinned id must not be aliased away"
-    );
+/// A hook of a Claude that was launched for the session `terminal`, in its
+/// conversation `id`, as `daemon::hook` takes it in.
+fn said_in(
+    store: &SessionStore,
+    terminal: &str,
+    event: &str,
+    id: &str,
+    source: Option<&str>,
+) -> String {
+    let mut said = with_file(event, id, source);
+    let started = (event == "SessionStart").then_some(source.unwrap_or_default());
+    said.session_id = store.session_in(terminal, id, started);
+    store.ingest(said).session_id
 }
 
-// Legacy path: a spawn with no pinned id (claude picks its own session id)
-// still correlates by cwd on the first SessionStart.
-#[test]
-fn legacy_unpinned_session_aliases_by_cwd() {
-    let store = SessionStore::new();
-    let cwd = "/work/solo";
-    store.register_spawn("canonical-uuid", cwd, handle());
-
-    let state = store.ingest(hook("SessionStart", "claude-own-id", cwd));
-    assert_eq!(state.session_id, "canonical-uuid");
-    assert_eq!(
-        store.aliases.get("claude-own-id").map(|e| e.clone()),
-        Some("canonical-uuid".to_string()),
-    );
+fn with_file(event: &str, id: &str, source: Option<&str>) -> HookEvent {
+    let mut said = hook(event, id, "/work/repo");
+    let path = format!("/home/.claude/projects/repo/{id}.jsonl");
+    said.payload.insert("transcript_path".into(), path.into());
+    if let Some(source) = source {
+        said.payload.insert("source".into(), source.into());
+    }
+    said
 }
 
-// A statusLine payload arrives with Claude's own session id; it must resolve
-// through the alias map to the canonical (spawn) id and land on that state.
+/// Two Claude terminals in one folder, both at their prompts.
+fn two_terminals() -> SessionStore {
+    let store = SessionStore::new();
+    for id in ["a", "b"] {
+        store.register_spawn(id, "/work/repo", handle());
+        store.set_config_root(id, "");
+        assert_eq!(said_in(&store, id, "SessionStart", id, Some("startup")), id);
+    }
+    store
+}
+
+#[test]
+fn terminals_in_one_folder_stay_sessions_of_their_own_however_often_they_clear() {
+    let store = two_terminals();
+    let clear = |terminal: &str, from: &str, to: &str| {
+        assert_eq!(
+            said_in(&store, terminal, "SessionEnd", from, None),
+            terminal
+        );
+        assert_eq!(
+            said_in(&store, terminal, "SessionStart", to, Some("clear")),
+            terminal
+        );
+        assert_eq!(
+            said_in(&store, terminal, "UserPromptSubmit", to, None),
+            terminal
+        );
+    };
+    clear("a", "a", "a2");
+    clear("b", "b", "b2");
+    clear("a", "a2", "a3");
+    // Back to the conversation that the other one began with.
+    clear("a", "a3", "b");
+    assert_eq!(said_in(&store, "b", "Stop", "b2", None), "b");
+    // One that it began while no engine listened.
+    assert_eq!(said_in(&store, "b", "UserPromptSubmit", "b3", None), "b");
+    assert_eq!(said_in(&store, "b", "UserPromptSubmit", "a", None), "b");
+    assert_eq!(store.list().len(), 2);
+}
+
+#[test]
+fn a_launch_that_picks_its_own_session_id_is_the_session_it_was_launched_for() {
+    let store = SessionStore::new();
+    store.register_spawn("ours", "/work/repo", handle());
+    for event in ["SessionStart", "UserPromptSubmit"] {
+        let source = (event == "SessionStart").then_some("startup");
+        assert_eq!(
+            said_in(&store, "ours", event, "claudes-own", source),
+            "ours"
+        );
+    }
+    assert!(store.get("claudes-own").is_none());
+}
+
+#[test]
+fn a_claude_that_another_one_starts_with_its_settings_is_a_session_of_its_own() {
+    let store = two_terminals();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        let source = (event == "SessionStart").then_some("startup");
+        assert_eq!(said_in(&store, "a", event, "mate", source), "mate");
+    }
+    assert_eq!(said_in(&store, "a", "Stop", "a", None), "a");
+}
+
+#[test]
+fn a_hook_that_does_not_say_its_terminal_is_never_taken_for_another_session() {
+    let store = two_terminals();
+    let said = |event: &str, id: &str, source| {
+        let state = store.ingest(with_file(event, id, source));
+        state.session_id
+    };
+    // Started by hand in the same folder.
+    assert_eq!(said("SessionStart", "by-hand", Some("startup")), "by-hand");
+    assert_eq!(said("SessionEnd", "by-hand", None), "by-hand");
+    assert_eq!(said("SessionStart", "by-hand2", Some("clear")), "by-hand2");
+    // A terminal of an engine from before: its last conversation has just ended.
+    assert_eq!(said("SessionEnd", "a", None), "a");
+    assert_eq!(said("SessionStart", "a2", Some("clear")), "a");
+    assert_eq!(said("UserPromptSubmit", "a2", None), "a");
+    // Two at once: it cannot be told which.
+    assert_eq!(said("SessionEnd", "a2", None), "a");
+    assert_eq!(said("SessionEnd", "b", None), "b");
+    assert_eq!(said("SessionStart", "a3", Some("clear")), "a3");
+}
+
+// A statusLine payload arrives with Claude's own session id; where its address
+// does not say the terminal it resolves through the alias map.
 #[test]
 fn status_line_resolves_alias_and_lands_on_canonical_session() {
     let store = SessionStore::new();
     let cwd = "/work/repo";
     store.register_spawn("canonical-uuid", cwd, handle());
-    // SessionStart binds claude's id → canonical via cwd.
-    store.ingest(hook("SessionStart", "claude-own-id", cwd));
+    let alias = ("claude-own-id".into(), "canonical-uuid".into());
+    store.aliases.insert(alias.0, alias.1);
 
     let raw = serde_json::json!({
         "session_id": "claude-own-id",
@@ -2186,7 +2268,7 @@ fn a_used_session_stays_resumable_after_its_pty_exits() {
     store.register_spawn("s1", "/work", handle());
 
     assert!(store.is_resumable("s1"), "a prompted session is resumable");
-    store.release_spawn("s1", "/work", 1);
+    store.release_spawn("s1", 1);
 
     let state = store.get("s1").expect("row survives PTY EOF");
     assert_eq!(state.mode, SessionMode::Stopped, "nothing drives it now");
@@ -2208,7 +2290,7 @@ async fn a_session_that_never_bound_is_dropped_whole() {
     store.set_config_root("ghost", &root.to_string_lossy());
     assert!(store.prove_unused("ghost").await);
     assert!(!store.is_resumable("ghost"));
-    store.drop_pending_spawn("ghost", "/work", 1);
+    store.drop_pending_spawn("ghost", 1);
     assert!(store.get("ghost").is_none(), "nothing to resume, so no row");
 }
 
@@ -2225,9 +2307,9 @@ fn terminal_state_precedes_byte_stream_closure_for_both_teardowns() {
         let owned = store.clone();
         let task = std::thread::spawn(move || {
             if retain {
-                owned.release_spawn("shell", "/work", generation);
+                owned.release_spawn("shell", generation);
             } else {
-                owned.drop_pending_spawn("shell", "/work", generation);
+                owned.drop_pending_spawn("shell", generation);
             }
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -2263,19 +2345,19 @@ fn pending_spawn_removal_notifies_once_and_rejects_foreign_generation() {
     store.register_spawn("shell", "/work", handle());
     let current = store.claim_generation("shell");
     let mut updates = store.subscribe();
-    store.drop_pending_spawn("shell", "/work", old);
+    store.drop_pending_spawn("shell", old);
     assert!(store.get("shell").is_some());
     assert!(
         updates.try_recv().is_err(),
         "stale teardown emits no removal"
     );
-    store.drop_pending_spawn("shell", "/work", current);
+    store.drop_pending_spawn("shell", current);
     assert!(store.get("shell").is_none());
     let removed = updates.try_recv().expect("authoritative removal update");
     assert_eq!(removed.session_id, "shell");
     assert_eq!(removed.event, "SessionRemoved");
     assert_eq!(removed.state.mode, SessionMode::Stopped);
-    store.drop_pending_spawn("shell", "/work", current);
+    store.drop_pending_spawn("shell", current);
     assert!(
         updates.try_recv().is_err(),
         "duplicate teardown emits no update"
@@ -2311,7 +2393,7 @@ fn releasing_a_spawn_leaves_a_newer_spawn_in_the_same_cwd_alone() {
     // A replacement claims the cwd while the old child is still winding down.
     store.register_spawn("new", "/work", handle());
 
-    store.release_spawn("old", "/work", 1);
+    store.release_spawn("old", 1);
     assert!(
         store.wrapper("new").is_some(),
         "the newer spawn keeps its plumbing"
@@ -2625,7 +2707,7 @@ fn a_stale_reader_does_not_release_the_successors_plumbing() {
     let gen2 = store.claim_generation("s1");
     assert_ne!(gen1, gen2);
 
-    store.release_spawn("s1", "/repo", gen1);
+    store.release_spawn("s1", gen1);
 
     assert!(
         store.wrapper("s1").is_some(),

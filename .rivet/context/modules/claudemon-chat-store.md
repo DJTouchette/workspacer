@@ -235,7 +235,14 @@ transcript.
 3. The ids. An item without one goes with the item before it.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
-new file (`/clear`, a resume with another id) goes on in the same chat. What a rewind left behind stays in the transcript as a branch of the `parentUuid`
+new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
+terminal say which terminal they are of (see
+[session-lifecycle](../domains/session-lifecycle.md)), never its folder; a stream's
+frames name the conversation they are of. The row's `transcript_path` is the last file and
+`earlier_transcripts` the ones before it: what the chat lacks of those is read first
+(`behind_from`), and never again what it has, as an error has no id to be known by. A resume,
+a fork and a move to another account go on in the last one that says anything
+(`daemon::spawn::claude_transcripts`). What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
 (`Record::took_back`) takes the messages back from the chat too. A branch that goes on after it was taken back
 (two terminals on one conversation) is added again (`FileReader::came_back`). An older engine
@@ -354,6 +361,11 @@ What is not covered:
   cut off: both are saved as they come, but an import cannot know them.
 - `/new` or `/resume` typed into Codex's own terminal is not followed. The chat gets a notice
   (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
+- A message that Claude or Codex did not get yet is on no record: one sent with a launch or
+  a resume is lost when the engine goes before the agent is up (Codex: has its thread).
+- Which transcripts a Claude session went through is known only for a `/clear` that an engine
+  with `earlier_transcripts` heard. The files themselves do not name the one before them, so
+  an older session still has what its row names, and a resume goes on from its own id.
 - A message sent into a running turn less than half a second before the engine is killed can
   stand at the end of that turn, after ones sent later:
   until then only Codex has it. Calls that run side by side stand in the order they ended.

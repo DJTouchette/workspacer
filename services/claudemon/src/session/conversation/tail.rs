@@ -13,7 +13,7 @@ use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
 use super::claude_file::ClaudeFile;
-use super::file::{for_each_line, Gain, Joining};
+use super::file::{for_each_line, FilePlace, FileReader, Gain, Joining};
 use super::import::History;
 use super::rows::{plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
@@ -306,7 +306,10 @@ pub(super) async fn tail_catching_up(
 ) -> std::io::Result<()> {
     loop {
         tail_one(store, conv, session_id, path).await?;
-        let behind = conv.tails.get(session_id).is_some_and(|tail| tail.behind);
+        let behind = conv
+            .tails
+            .get(session_id)
+            .is_some_and(|tail| tail.behind || tail.path != Path::new(path));
         if !behind || std::time::Instant::now() >= deadline {
             return Ok(());
         }
@@ -450,11 +453,8 @@ pub(super) async fn tail_one(
         ));
     }
     let len = tokio::fs::metadata(path).await?.len();
-    let tail = conv.tails.remove(session_id).map(|(_, tail)| tail);
-    // Else a new session, one that claude gave another transcript (`/clear`,
-    // a resume), or a transcript written anew.
-    let tail = tail.filter(|tail| tail.path == file && tail.offset <= len);
-    if let Some(tail) = tail {
+    let mut tail = conv.tails.remove(session_id).map(|(_, tail)| tail);
+    if let Some(tail) = tail.take_if(|tail| tail.path == file && tail.offset <= len) {
         if tail.seen == len && !tail.behind {
             conv.tails.insert(session_id.to_owned(), tail);
             return Ok(());
@@ -462,7 +462,31 @@ pub(super) async fn tail_one(
         return read_on(store, conv, session_id, tail).await;
     }
 
+    // A new session, one that claude gave another transcript (`/clear`, a
+    // resume), or a transcript written anew. What the chat lacks of the ones
+    // before comes first.
     let state = store.get(session_id);
+    let mut files: Vec<PathBuf> = state
+        .iter()
+        .flat_map(|state| &state.earlier_transcripts)
+        .map(PathBuf::from)
+        .filter(|earlier| path_is_allowed(earlier))
+        .collect();
+    files.push(file.to_owned());
+    let last = tail.and_then(|tail| {
+        let at = files.iter().position(|file| *file == tail.path)?;
+        Some((at, tail)).filter(|(at, _)| at + 1 < files.len())
+    });
+    let next = match last {
+        Some((at, tail)) => {
+            let len = tokio::fs::metadata(&tail.path).await.map(|file| file.len());
+            if len.is_ok_and(|len| tail.behind || len > tail.seen) {
+                return read_on(store, conv, session_id, tail).await;
+            }
+            Some(at + 1)
+        }
+        None => None,
+    };
     // Who owns the agent-error marker for this session (see [`ApiErrorMarking`]).
     // A session the store has never heard of defaults to marking: the row's own
     // `isApiErrorMessage` says the turn genuinely failed, so a marker we did not
@@ -472,13 +496,14 @@ pub(super) async fn tail_one(
         _ => ApiErrorMarking::Tailer,
     };
     let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
-    let (owner, id, path) = (conv.clone(), session_id.to_owned(), file.to_owned());
+    let (owner, id) = (conv.clone(), session_id.to_owned());
     let tail = tokio::task::spawn_blocking(move || {
         if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
-        Tail::begin(&owner, &id, &path, marking)
+        let next = next.unwrap_or_else(|| owner.behind_from(&id, &files));
+        Tail::begin(&owner, &id, &files[next], marking)
     });
     read_on(
         store,
@@ -487,6 +512,49 @@ pub(super) async fn tail_one(
         tail.await.map_err(std::io::Error::other)??,
     )
     .await
+}
+
+impl ConversationStore {
+    /// The first of a Claude session's transcripts `files`, oldest first, that
+    /// its chat may lack something of (blocking).
+    pub(crate) fn behind_from(&self, session_id: &str, files: &[PathBuf]) -> usize {
+        let last = files.len() - 1;
+        let Some(place) = self.saved_place(session_id).filter(|_| last > 0) else {
+            return 0;
+        };
+        let read = |path: &Path| -> std::io::Result<bool> {
+            let Some(known) = place.file.as_ref().filter(|known| known.end > 0) else {
+                return Ok(false);
+            };
+            if std::fs::metadata(path)?.len() < known.end {
+                return Ok(false);
+            }
+            let mut same = FilePlace::at(path, known.end, known.seen)?;
+            same.within.clone_from(&known.within);
+            same.part = known.part;
+            Ok(same == *known)
+        };
+        let heard = |path: &Path| -> std::io::Result<bool> {
+            let mut reader = ClaudeFile::new(false, ApiErrorMarking::Tailer);
+            let mut heard = false;
+            let len = std::fs::metadata(path)?.len();
+            for_each_line(path, 0, len, |line, end| {
+                let id = reader.look_over(line, end);
+                heard = id.is_some() && id == place.tip;
+                !heard
+            })?;
+            Ok(heard)
+        };
+        let at = files.iter().rposition(|path| {
+            read(path).unwrap_or(false) || place.tip.is_some() && heard(path).unwrap_or(false)
+        });
+        let at = at.unwrap_or(if place.is_none() { 0 } else { last });
+        let whole = place
+            .file
+            .as_ref()
+            .and_then(|known| known.is_all_of(&files[at]).ok());
+        (at + usize::from(whole == Some(true))).min(last)
+    }
 }
 
 async fn read_on(

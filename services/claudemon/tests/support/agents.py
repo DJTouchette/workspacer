@@ -284,6 +284,18 @@ class Claude:
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
 
+    def fail(self, prompt, id, frame):
+        """A turn that ends with an error of the API's."""
+        frame({**self.user(prompt, id), 'isReplay': True})
+        message = {'id': str(uuid.uuid4()), 'role': 'assistant', 'model': '<synthetic>',
+                   'content': [{'type': 'text', 'text': 'API Error: overloaded'}], 'usage': {}}
+        more = {'error': 'server_error', 'isApiErrorMessage': True}
+        id = self.row('assistant', message=message, **more)
+        frame({'type': 'assistant', 'message': message, 'uuid': id, 'session_id': self.session,
+               'parent_tool_use_id': None, **more})
+        frame({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': 'API Error: overloaded',
+               'session_id': self.session, 'duration_ms': 9, 'total_cost_usd': 0, 'usage': {}})
+
     def command(self, name, output):
         self.user('<local-command-caveat>Ran locally</local-command-caveat>', isMeta=True)
         self.user('<command-name>/%s</command-name>\n<command-args></command-args>' % name, promptId='1')
@@ -318,7 +330,15 @@ def claude_stream():
 
     def run():
         while True:
-            chat.turn(*inbox.get(), frame=line, delta=delta)
+            text, id = inbox.get()
+            if text == '/clear':
+                chat.begin(str(uuid.uuid4()))
+                chat.command('clear', '')
+                # Only the next turn's frames name the new one.
+            elif text == 'fail':
+                chat.fail(text, id, line)
+            else:
+                chat.turn(text, id, frame=line, delta=delta)
 
     threading.Thread(target=run, daemon=True).start()
     for request in sys.stdin:
@@ -357,11 +377,16 @@ def claude_terminal():
         while True:
             prompt = inbox.get()
             if prompt == '/clear':
+                hook('SessionEnd', reason='clear')
                 chat.begin(str(uuid.uuid4()))
                 chat.command('clear', '')
                 hook('SessionStart', source='clear')
             elif prompt == '/compact':
                 chat.compact()
+            elif prompt == 'fail':
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.fail(prompt, None, lambda value: None)
+                hook('Stop')
             elif prompt.startswith('/rewind '):
                 chat.rewind(prompt[len('/rewind '):])
             else:
