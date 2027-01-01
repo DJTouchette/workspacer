@@ -123,8 +123,10 @@ A tool call is one item. An ACP agent may announce a call before it has its inpu
 (OpenCode does), and may never say it or the call's status, so the item waits
 (`TranslateState::held`) for the first `rawInput`, the call to run, end or ask, anything said
 after it, five seconds, or the end of the turn or the driver. Input that comes later is put
-into the item (`ConversationStore::give_input`), which keeps its place and id; clients get
-the chat anew, since a delta can only add.
+into the item where it stands (`ConversationStore::give_input`), id and sequence as before,
+and the item is written again (`Saved::changed`). No client is told: a delta can only add,
+and a new epoch would send every client the whole chat. An open page shows the call without
+its input until it reads the chat again.
 
 A message is in the chat as soon as the driver has it, also while the agent still starts
 or works. ACP and Antigravity are the exception: theirs shows when it is sent, or when it

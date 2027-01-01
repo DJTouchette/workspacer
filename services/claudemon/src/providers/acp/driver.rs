@@ -195,7 +195,8 @@ pub(crate) fn restore_failed_notice(label: &str, mode_id: Option<&str>, canonica
 /// How long the agent gets to act on stop before it is terminated.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// How long a call the agent announced waits for its input before the chat
-/// shows it without. Input that comes later sends every client the chat anew.
+/// shows it without. Input that comes later is only seen by who reads the chat
+/// again.
 const CALL_WAIT: Duration = Duration::from_secs(5);
 /// How long an exit report waits for the agent's last stderr.
 const STDERR_GRACE: Duration = Duration::from_millis(500);

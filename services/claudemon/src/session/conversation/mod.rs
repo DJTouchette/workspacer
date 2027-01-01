@@ -817,47 +817,34 @@ impl ConversationStore {
     /// The tool call `call` of the agent's present life was put in the chat
     /// before its input was known: this is it. Whether the chat has the call.
     ///
-    /// The item keeps its place and its id. It is newer than it was, and with
-    /// it all that follow: their sequences rise with their order. Clients get
-    /// the log anew, as after [`Self::truncate_before_user`].
+    /// The item changes where it stands, with its sequence, and no reader is
+    /// told: a delta can only add, and a reset would send the whole chat. Who
+    /// reads the chat next has it.
     pub fn give_input(&self, session_id: &str, call: &str, input: &serde_json::Value) -> bool {
         if self.replays_what_is_saved(session_id) {
             return false;
         }
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(session_id) else {
-                return false;
-            };
-            let log = &mut *log;
-            let life = log.items.len() - log.this_life().len();
-            let mut items = log.items[life..].iter_mut().enumerate().rev();
-            let found = items.find_map(|(nth, item)| match item {
-                ConversationItem::ToolUse { id, input, .. } if id == call => Some((nth, input)),
-                _ => None,
-            });
-            let Some((nth, held)) = found else {
-                return false;
-            };
-            if held == input || input.as_object().is_some_and(serde_json::Map::is_empty) {
-                return true;
-            }
-            *held = input.clone();
-            for seq in &mut log.item_seqs[life + nth..] {
-                log.seq += 1;
-                *seq = log.seq;
-            }
-            log.epoch = LogEpoch::default();
-            self.save_soon(session_id, log, None);
-            ConversationDelta {
-                session_id: session_id.to_string(),
-                seq: log.seq,
-                epoch: log.epoch.0,
-                reset: true,
-                items: log.items.clone(),
-                reactions: None,
-            }
+        let Some(mut log) = self.logs.get_mut(session_id) else {
+            return false;
         };
-        let _ = self.tx.send(delta);
+        let log = &mut *log;
+        let life = log.items.len() - log.this_life().len();
+        let mut items = log.items[life..].iter_mut().enumerate().rev();
+        let found = items.find_map(|(nth, item)| match item {
+            ConversationItem::ToolUse { id, input, .. } if id == call => Some((nth, input)),
+            _ => None,
+        });
+        let Some((nth, held)) = found else {
+            return false;
+        };
+        if held == input || input.as_object().is_some_and(serde_json::Map::is_empty) {
+            return true;
+        }
+        *held = input.clone();
+        if let Some(saved) = &mut log.saved {
+            saved.changed.push(log.item_ids[life + nth]);
+        }
+        self.save_soon(session_id, log, None);
         true
     }
 
