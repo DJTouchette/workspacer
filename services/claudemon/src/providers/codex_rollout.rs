@@ -707,6 +707,17 @@ pub fn rollout_by_id(id: &str) -> Option<PathBuf> {
     })
 }
 
+/// Every rollout that is named by one of `ids`, compressed ones too.
+pub(crate) fn rollouts_named(ids: &[String]) -> Vec<PathBuf> {
+    let named = |id: &String| {
+        let (of_thread, last) = (of_thread(id), format!("_{id}"));
+        let is_it = move |name: &str| of_thread(name) || name.ends_with(&last);
+        [false, true].map(|packed| files_with_name(&is_it, packed))
+    };
+    let all = ids.iter().flat_map(named).flatten();
+    all.map(|(_, path)| path).collect()
+}
+
 /// Whether `path` is in a folder Codex keeps rollouts in.
 pub(crate) fn is_rollout_path(path: &Path) -> bool {
     codex_homes().iter().any(|home| {
