@@ -444,19 +444,23 @@ asked for goes first.
   what was agreed. So an edited or lost `config.yaml` never makes anything shorter; the status
   says `unconfirmed`. A config that cannot be read pauses everything.
 - **`passed`** is how far deletion has got: everything last used before it may go at once. To
-  agree sets it to now minus the period. What became due since waits until the clock ran evenly
+  agree sets it to now minus the period, for what gets shorter or is held (`Policy::releases`;
+  the preview counts the same). What became due since waits until the clock ran evenly
   for 15 minutes, and is `held` for the user when it is more than 3 chats and more than a fifth
   of all, or every chat that nobody uses. That is what a wrong clock looks like. Chats that
   were saved only after that (`*_at`), such as imported ones, count as become due since. A
   shorter period is refused (409) while the earlier chats are still being imported.
 - **Age** is from the latest of the chat's, its subagents' and the History row's times, and of
-  its return from a backup. One unknown or future time keeps the chat.
+  its return from a backup. One unknown or future time keeps the chat. A computer that
+  starts with an old time dates no chat before the last pass (`ChatDb::at_least`).
 - **Who stays** is `Retention::is_in_use` plus what the hub says (`Host::wanted`). Opening,
   resuming, forking and handing over all go through `bring_up_whole`, which marks the chat as
   used for ten minutes. An embedded engine does nothing before its host is set.
 - **Expiry** calls `Host::delete`, the hub's delete from History, which ends in
   `forget_session`; that asks `may_go` once more. Sessions without a saved chat do not expire.
-  One that cannot be deleted or trimmed is noted and the others go on; five in a row end the pass.
+  One that cannot be deleted or trimmed is noted and the others go on; five in a row end the pass,
+  unless it is damage. A long chat goes in parts of 8 MB: once one is gone it is never shown
+  again, and the writer thread takes out the rest.
 - **Trimming** rewrites bodies and leaves ids, sequence and `updated_at` alone, so a client, a
   cursor and an import all go on where they were. `trimmed.through` says how far; items after
   it are looked at the next time the chat is old. `trim::keeps` has the calls that are cards:
