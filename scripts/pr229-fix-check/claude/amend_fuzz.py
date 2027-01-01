@@ -20,7 +20,7 @@ class File:
 class Talk:
     """A session: its files, and what its chat is to say."""
     def __init__(self, n):
-        self.n, self.id, self.t, self.k = n, str(uuid.uuid4()), 0, 0; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
+        self.n, self.id, self.t, self.k, self.moved = n, str(uuid.uuid4()), 0, 0, False; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
     def stamp(self): self.t += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(T0 + self.t)) + '.%03dZ' % (self.t % 1000)
     def row(self, kind, parent='tip', **more):
         f = self.cur; u = more.pop('uuid', None) or str(uuid.UUID(int=R.getrandbits(128), version=4))
@@ -64,7 +64,9 @@ class Talk:
         """To before the message that is `back` from the end of this conversation, and another said."""
         f = self.cur; mine = [x for x in f.items if x[0] in self.branch(f)]
         if len(mine) < int(back): return False
-        u, before, w = mine[-int(back)]; gone = self.under(f, u); self.chat = [x for x in self.chat if x['u'] not in gone]; f.items = [x for x in f.items if x[0] not in gone]
+        u, before, w = mine[-int(back)]; gone = self.under(f, u)
+        if any(x['tok'][0] == 'R' and x['u'] in gone and any(y['tok'] == 'C' + x['tok'][1:] and y['u'] not in gone for y in self.chat) for x in self.chat): return False   # the result of a call that stays
+        self.chat = [x for x in self.chat if x['u'] not in gone]; f.items = [x for x in f.items if x[0] not in gone]
         self.open = [c for c in self.open if c[2] not in gone]; self.say(before)
     def clear(self): self.cur = File(str(uuid.uuid4())); self.files.append(self.cur); self.root()
     def go(self, k):
@@ -118,13 +120,30 @@ def tell(t):
 
 
 OPS = ['turn', 'turn', 'say', 'reply', 'call.1', 'call.2', 'call.3', 'result.0', 'result.0', 'result.1', 'result.2', 'again.row', 'again.new', 'error', 'error', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.9'] + ['clear', 'go.0', 'go.1', 'go.2', 'fork', 'compact'] * (not A.plain)
-OPS = [o for o in OPS if o.split('.')[0] not in no]
+# --no late: nothing is said between a call and its result; twice: no result comes twice; wild: what Claude would not write, too
+
+
+def fits(t, a):
+    """What Claude would write next. `wild`: anything."""
+    f = t.cur; last = f.rows[-1]; kind = 'root' if last['type'] == 'system' or last.get('isCompactSummary') else 'E' if last.get('isApiErrorMessage') else 'R' if last['type'] == 'user' and isinstance(last['message']['content'], list) else 'U' if last['type'] == 'user' else 'C' if last['message']['content'][0]['type'] == 'tool_use' else 'A'
+    open = [c for c in t.open if c[1] is f]
+    if getattr(t, 'moved', 0): kind = 'root'                        # it was just gone back to, or copied
+    if a[0] in ('say', 'turn', 'rewind'): return True               # the user can, at any time: a call may be open then
+    if a[0] == 'result': return bool(open)
+    if a[0] == 'again': return 'twice' not in no
+    if kind == 'root': return a[0] in ('clear', 'go') and not t.moved
+    if a[0] == 'reply': return kind in 'URA' or kind == 'C' and 'late' not in no
+    if a[0] == 'call': return kind in 'URA'
+    if a[0] == 'error': return kind in 'URE' and not open
+    if a[0] == 'compact': return kind == 'A' and not open
+    return kind in 'AE' or not open                                 # clear, go, fork
 
 
 def do(t, op):
     a = op.split('.')
+    if 'wild' not in no and not fits(t, a): return
     if a[0] == 'clear' and len(t.files) > 2 or a[0] == 'fork' and len(t.files) > 2: return
-    if getattr(t, a[0])(*a[1:]) is not False: t.ops.append(op)
+    if getattr(t, a[0])(*a[1:]) is not False: t.ops.append(op); t.moved = a[0] in ('go', 'fork')
 
 
 def same(t, when, live=True):

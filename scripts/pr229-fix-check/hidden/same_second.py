@@ -2,7 +2,7 @@
 """Two or three Claude terminals in one folder under an older build that are
 cleared within the same two seconds, maybe twice, maybe with a conversation
 begun by hand between them (cleared in that second too); then the update.
-  same_second.py <terminals> [hand|handclear|nohand] [twice] [one]     `one`: only the first terminal is cleared
+  same_second.py <terminals> [hand|handclear|nohand] [twice] [one|onlyhand]   `one`: only the first terminal is cleared, `onlyhand`: none of them
 Nobody's words in another chat; what is missing is said; nothing of somebody
 else's hidden, or deleted with a terminal."""
 from hlib import *
@@ -44,7 +44,7 @@ try:
     for i in range(k):
         s = S(rig, 'abc'[i] * 2, 'pty').begin(); N[s.id] = 'ABC'[i]; ss.append(s)
         if i == 0 and byhand: h = Hand(rig, '--session-id', str(uuid.uuid4())); print('by hand', h.ask(1)); time.sleep(1)
-    clears = ss[:1] if 'one' in opts else ss
+    clears = [] if 'onlyhand' in opts else ss[:1] if 'one' in opts else ss
     for n in range(2 if 'twice' in opts else 1):
         clear_all(clears, h if 'handclear' in opts else None); all_type(ss); h and print('by hand', h.ask(2 + n)); time.sleep(2)
     all_type(ss); time.sleep(2); name_all(rig, N); show(rig, N, 'under the older one'); print(events(rig, N)); h and h.quit()
