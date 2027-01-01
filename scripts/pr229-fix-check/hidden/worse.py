@@ -5,8 +5,10 @@ At each stage, session by session: a word of its own missing that c27 shows,
 another's word that c27 does not show there, a word twice in one chat, a wrong
 order, not listed where c27 lists it. At the resume: its Claude knows another's
 words where c27's does not, or what it knows is older than what c27's knows.
-Words that stand in two sessions are a written limit and only told."""
-import fnmatch, glob, json, os, sys
+Words that stand in two sessions are a written limit and only told. So are, after
+the resume, another's words where nothing says that they are another's: no other
+session's row or hooks name the transcript, and none has its id."""
+import fnmatch, glob, json, os, sqlite3, sys, tarfile, tempfile
 STORE = os.environ.get('H_STORE', '/home/user/rev/logs/hidden/rule')
 LIMITS = {'live-backtwo': 'a downgrade with two terminals is a written limit'}
 
@@ -14,9 +16,21 @@ LIMITS = {'live-backtwo': 'a downgrade with two terminals is a written limit'}
 def among(w, also): return any(fnmatch.fnmatch(w, a) for a in also)
 
 
+def untold(base):
+    """The sessions of the stored state whose row names a transcript that nothing says is another's."""
+    if not os.path.exists(base + '.tgz'): return set()
+    with tempfile.TemporaryDirectory() as d, tarfile.open(base + '.tgz') as t:
+        t.extractall(d, [m for m in t.getmembers() if m.name == './meta.json' or m.name.startswith('./data/state.db')], filter='data')
+        ss = json.load(open(d + '/meta.json'))['ss']; c = sqlite3.connect(d + '/data/state.db')
+        name = lambda p: os.path.basename(p or '')[:-len('.jsonl')]; rows = {i: name(p) for i, p in c.execute('select id, transcript_path from sessions')}
+        heard = {(i, name(p)) for i, p in c.execute("select session_id, json_extract(payload_json, '$.transcript_path') from events where json_valid(payload_json)")}; c.close()
+    alone = lambda i, x: x != i and x not in rows and not any(o != i and x == p for o, p in rows.items()) and not any(o != i and x == p for o, p in heard)
+    return {s['label'] for s in ss if rows.get(s['id']) and alone(s['id'], rows[s['id']])}
+
+
 def one(base, build):
     """Prints a line for each fault; True if there is none."""
-    name = os.path.basename(base); new, old = (json.load(open('%s.%s.json' % (base, b))) for b in (build, 'c27')); bad, told = [], []
+    name = os.path.basename(base); new, old = (json.load(open('%s.%s.json' % (base, b))) for b in (build, 'c27')); bad, told = [], []; free = untold(base)
     for stage, all in new['stages'].items():
         was = old['stages'].get(stage)
         if was is None: bad.append('%s: the control has no such stage' % stage); continue
@@ -28,7 +42,8 @@ def one(base, build):
             for w in set(got): where.setdefault(w, []).append(s)
             lacks = [w for w in had if w in own and w not in got]; more = [w for w in dict.fromkeys(got) if w not in own and not among(w, n['also']) and w not in had]; twice = sorted({w for w in got if got.count(w) > 1 and had.count(w) < got.count(w)})
             if lacks: bad.append('%s %s: lacks %s, which c27 shows' % (stage, s, lacks))
-            if more: bad.append("%s %s: has another's %s, which c27 does not show there" % (stage, s, more))
+            if more and s in free and stage in ('resumed', 'again', 'deleted'): told.append("%s %s: keeps another's %s, and nothing says whose they are (written limit)" % (stage, s, more))
+            elif more: bad.append("%s %s: has another's %s, which c27 does not show there" % (stage, s, more))
             if twice: bad.append('%s %s: twice %s' % (stage, s, twice))
             if list(dict.fromkeys(w for w in got if w in own)) != mine: bad.append('%s %s: order %s' % (stage, s, [w for w in got if w in own]))
             if c['listed'] and not n['listed']: bad.append('%s %s: not listed' % (stage, s))
