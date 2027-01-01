@@ -123,8 +123,8 @@ jobs:
           target/debug/native-harness serve --bind 127.0.0.1:17996 --sessions 3 --turns 0 --rich-transcript &
           fixture_pid=$!
           trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
-          xvfb-run -a -s '-screen 0 1280x1000x24' python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --height 900 --output native-transcript-smoke.png
-          xvfb-run -a -s '-screen 0 1280x1000x24' python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --height 900 --scroll-pages 10 --output native-attachment-smoke.png
+          xvfb-run -a -s '-screen 0 1280x1000x24' python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --session demo-0000 --no-input --height 900 --output native-transcript-smoke.png
+          xvfb-run -a -s '-screen 0 1280x1000x24' python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --session demo-0000 --no-input --height 900 --scroll-pages 10 --output native-attachment-smoke.png
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && always()
         with:

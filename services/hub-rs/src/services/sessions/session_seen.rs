@@ -9,14 +9,18 @@
 //! was working (`responding`, `thinking`, a tool…) and is now idle, waiting
 //! for input, or stopped. Nothing is inferred from a row that is already idle
 //! when first seen (an upgrade, a hub restart, a reconnect), so no old session
-//! lights up. `sessionSeen.mark` removes a mark; a session that goes back to
-//! work keeps its mark until it is opened or ends another turn.
+//! lights up. A linked machine is read again when events were lost while one of
+//! its sessions worked, so that turn's end is not missed. `sessionSeen.mark`
+//! removes a mark; a session that goes back to work keeps its mark until it is
+//! opened or ends another turn.
 //!
 //! Only a turn that finished, or ran into a usage limit, is marked. One that
 //! failed or was cut off says so on its row (`lastTurn`), and needs somebody
 //! whether or not a client opened it; one that was stopped needs nobody.
 //!
-//! The document is `{version, unseen: {sessionId: finishedAtMs}}`. Every
+//! The document is `{version, unseen: {sessionId: finishedAtMs}}`, a linked
+//! machine's session being `hub:<name>/<id>`. Its marks here are this hub's:
+//! opening it on a client of its own hub clears the mark there only. Every
 //! accepted change bumps `version`, persists, and publishes the whole document
 //! as `sessionSeen.changed`, so a client converges from either the event or a
 //! `sessionSeen.get` after a reconnect.
@@ -24,7 +28,11 @@ use crate::{Handle, protocol::Event, runtime::params::lenient};
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Mutex,
+};
 use workspacer_kernel::SessionId;
 use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 
@@ -200,6 +208,17 @@ impl SessionSeen {
             eprintln!("session seen: could not record a finished turn: {error}");
             false
         })
+    }
+
+    /// The machine of each linked session last seen in a turn: should its end
+    /// be missed, only a read can say it.
+    pub(crate) fn peers_working(&self) -> BTreeSet<String> {
+        let phases = self.phases.lock().unwrap();
+        phases
+            .iter()
+            .filter(|(_, phase)| **phase == Phase::Working)
+            .filter_map(|(id, _)| Some(super::linked_session(id)?.0.to_owned()))
+            .collect()
     }
 
     /// `{sessionId}`: the user looked at this session; clear its mark.
