@@ -451,7 +451,7 @@ fn the_open_lineage_stays_listed_in_a_collapsed_section(cx: &mut TestAppContext)
             (done.collapsed, done.count, done.rows.len()),
             (Some(true), 2, 2)
         );
-        assert_eq!(this.listed_count(cx), 4, "the header counts collapsed rows");
+        assert_eq!(this.listed_count(cx), 1, "Later and Done have their own");
     });
     view.sessions.selected = Some("a".into());
     show(&workspace, &mut visual, view);

@@ -349,9 +349,29 @@ impl Workspace {
         rows
     }
 
-    /// How many sessions the sidebar lists, collapsed Later/Done included.
+    /// Whether the count beside SESSIONS takes a section in: Later and Done
+    /// have counts of their own, but a search opens both.
+    fn counted(&self, section: wks_native::shell::navigation::SessionSection, cx: &App) -> bool {
+        !section.collapsible() || !self.search.read(cx).value().trim().is_empty()
+    }
+
+    /// How many sessions the list has, filtered as it is.
     pub(in crate::ui) fn listed_count(&self, cx: &App) -> usize {
-        self.listed_sections(cx).iter().map(|s| s.count).sum()
+        self.listed_sections(cx)
+            .iter()
+            .filter(|listed| self.counted(listed.section, cx))
+            .map(|listed| listed.count)
+            .sum()
+    }
+
+    /// The same without a filter.
+    fn session_total(&self, cx: &App) -> usize {
+        self.all_sections()
+            .iter()
+            .filter(|(section, _)| self.counted(*section, cx))
+            .flat_map(|(_, lineages)| lineages)
+            .map(|lineage| lineage.rows.len())
+            .sum()
     }
 
     /// The lineage root of a listed session (itself when it is a root, or
@@ -1709,13 +1729,7 @@ impl Workspace {
                     // The counts stand in for the total, except where a
                     // filter hides some of it.
                     .when(filtered || counts.is_empty(), |d| d.child(if filtered {
-                        let total = self
-                            .view
-                            .sessions.roster
-                            .iter()
-                            .filter(|s| !self.archived(s.id.as_str()) && !self.session_cleared(s))
-                            .count();
-                        format!("{} / {total}", self.listed_count(cx))
+                        format!("{} / {}", self.listed_count(cx), self.session_total(cx))
                     } else {
                         self.listed_count(cx).to_string()
                     }))

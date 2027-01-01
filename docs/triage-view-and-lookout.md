@@ -75,8 +75,8 @@ a key is pressed.
 
 A row without one asks nothing; its title is dimmed and it does not say "Idle".
 A paused one says so, as quietly.
-Beside **SESSIONS**, one count per mark says how many rows show it (Later and
-Done are not counted).
+Beside **SESSIONS**, one count per mark says how many rows show it, or, with no
+mark, how many there are (Later and Done are not counted; they have their own).
 Clicking a count lists only those rows, with their
 managers and workers, as a search does; clicking it again lists all. In native,
 a session opened from that list stays in it although opening it clears its mark,
