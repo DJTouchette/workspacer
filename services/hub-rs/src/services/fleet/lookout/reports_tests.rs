@@ -8,6 +8,7 @@ use crate::services::fleet::{
     wakes::Wakes,
 };
 
+type Fail = Arc<Mutex<Option<fn() -> anyhow::Error>>>;
 type Sent = Arc<Mutex<Vec<(String, String)>>>;
 type Fleet = Arc<Mutex<BTreeMap<String, Value>>>;
 
@@ -20,7 +21,7 @@ struct Desk {
     /// What any other parent was told.
     others: Sent,
     /// The error the next sends to the Lookout end in.
-    fail: Arc<Mutex<Option<fn() -> anyhow::Error>>>,
+    fail: Fail,
     reports: Arc<Reports>,
     wakes: Arc<Wakes>,
     progress: Progress,
@@ -42,7 +43,7 @@ impl Desk {
     fn with(juno: Juno, rows: Fleet, directory: Option<&std::path::Path>) -> Self {
         let sent = Sent::default();
         let others = Sent::default();
-        let fail: Arc<Mutex<Option<fn() -> anyhow::Error>>> = Arc::default();
+        let fail = Fail::default();
         let replies: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
         rows.lock()
             .unwrap()
