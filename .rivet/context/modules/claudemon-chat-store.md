@@ -566,6 +566,9 @@ deletes nothing. Putting an old copy of `chats.db` back brings back what was del
 - A file that is damaged throughout, written by a later version (`user_version`), or missing
   or empty beside a `-wal` that is not (SQLite would throw that log away) is left as it is.
   Chats stay in memory.
+- Known limit: a file that cannot be opened at start, as while another program keeps it
+  locked, is not tried again before the next start. What was saved stays unread until then,
+  and the chats of that engine's sessions are only in memory.
 - One damaged page costs the chats on it. Reading them is an error, and one that cannot be
   written is given up (`Saved::given_up`); the others go on.
 - Two engines on one folder: a write compares the chat's revision with the one this engine
