@@ -13,7 +13,7 @@ use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
 use super::claude_file::ClaudeFile;
-use super::file::{for_each_line, record_id, Gain, Joining};
+use super::file::{for_each_line, record_id, FileReader, Gain, Joining};
 use super::follow::ReadsAlong;
 use super::import::History;
 use super::rows::{plan_from_row, ApiErrorMarking};
@@ -506,6 +506,7 @@ pub(super) async fn tail_one(
     let reading = conv.reads_along(session_id, &file);
     let tail = tokio::task::spawn_blocking(move || {
         if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
+            owner.take_turns(&id, &provider, &others, &file, marking);
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
@@ -562,6 +563,46 @@ pub(super) async fn tail_one(
 }
 
 impl ConversationStore {
+    /// What a terminal that goes on lacks of its transcripts, where it went
+    /// back to one of them: read one after the other, as the tailer does, they
+    /// would not be in order. The current one may be at work, and its end is
+    /// the tailer's.
+    fn take_turns(
+        &self,
+        id: &str,
+        provider: &str,
+        others: &[(PathBuf, u64)],
+        current: &Path,
+        marking: ApiErrorMarking,
+    ) {
+        let others = others.iter().map(|other| other.0.clone());
+        let current = current.exists().then(|| current.to_owned());
+        let files: Vec<PathBuf> = others.chain(current).collect();
+        let lacks = |path: &PathBuf| self.is_up_to(id, path).is_ok_and(|all| !all);
+        if files.iter().filter(|path| lacks(path)).count() < 2 {
+            return;
+        }
+        let mut parts = super::claude_file::in_turns(&files);
+        if parts.iter().map(|part| &part.0).eq(&files) {
+            return;
+        }
+        parts.pop();
+        let reader = || Box::new(ClaudeFile::new(false, marking)) as Box<dyn FileReader>;
+        for (path, until) in parts {
+            let history = History {
+                preambles: self.launch_preambles(id).unwrap_or_default(),
+                decisions: self.known_decisions(id),
+                more: true,
+                until,
+                ..History::default()
+            };
+            if let Err(err) = self.import_chat(id, provider, &path, reader, &history) {
+                tracing::warn!(session = %id, ?err, "a transcript was not read in turn");
+                return;
+            }
+        }
+    }
+
     /// The last message of the transcript at `path` that is in the chat, if the
     /// chat ends in that file (blocking).
     pub(crate) fn last_message_in(&self, session_id: &str, path: &Path) -> Option<String> {

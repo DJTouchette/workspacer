@@ -275,6 +275,16 @@ async fn walk(seed: u64) {
     }
     walk.reads().await;
     walk.is_read_stopped().await;
+    // An engine that has nothing of it yet.
+    for runs in [false, true] {
+        walk.chats = file();
+        walk.killed();
+        walk.what.push(format!("afresh, runs: {runs}"));
+        match runs {
+            true => walk.reads().await,
+            false => walk.is_read_stopped().await,
+        }
+    }
 }
 
 #[tokio::test]

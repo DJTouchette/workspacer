@@ -559,6 +559,28 @@ impl ChatDb {
             .exists(params![session_id, number(through)])?)
     }
 
+    /// How many messages and commands of the user's `session_id`'s chat has.
+    pub fn prompts_in(&self, session_id: &str) -> Result<u64> {
+        let count: i64 = lock(&self.read)
+            .prepare_cached(
+                "SELECT COUNT(*) FROM items i JOIN chats c ON c.rowid = i.chat
+                  WHERE c.session_id = ?1 AND c.agent_id = ''
+                    AND i.kind IN ('user_message', 'slash_command')",
+            )?
+            .query_row([session_id], |r| r.get(0))?;
+        Ok(count as u64)
+    }
+
+    pub fn has_notice(&self, session_id: &str, text: &str) -> Result<bool> {
+        Ok(lock(&self.read)
+            .prepare_cached(
+                "SELECT 1 FROM items i JOIN chats c ON c.rowid = i.chat
+                  WHERE c.session_id = ?1 AND c.agent_id = '' AND i.kind = 'assistant_notice'
+                    AND json_extract(i.body, '$.text') = ?2",
+            )?
+            .exists([session_id, text])?)
+    }
+
     /// What the chat of `session_id` says of its session; `None` when nothing
     /// was said in it.
     pub fn about(&self, session_id: &str) -> Result<Option<About>> {

@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
-use crate::session::state::SubagentInfo;
+use crate::session::state::{all_but, transcript_id, SubagentInfo};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -183,6 +183,14 @@ pub struct HistoryRow {
 }
 
 impl HistoryRow {
+    fn add_known(&mut self, conn: &Connection) -> rusqlite::Result<()> {
+        let mut earlier = std::mem::take(&mut self.earlier_transcripts);
+        let now = self.transcript_path.as_deref();
+        add_known(conn, (&self.id, self.provider()), now, &mut earlier)?;
+        self.earlier_transcripts = earlier;
+        Ok(())
+    }
+
     /// Whether something says that it was used. Not all that were do: a Codex
     /// session's prompts are not counted.
     pub fn was_used(&self) -> bool {
@@ -346,6 +354,81 @@ pub(super) fn earlier_in(all: Option<String>, now: Option<&str>) -> Vec<String> 
     crate::session::state::all_but(all.unwrap_or_default(), now)
 }
 
+/// Whether the row `s` is a conversation that the terminal `o` went on in: an
+/// engine that did not know that made it a session of its own. None that was
+/// started as one, and so has its account.
+macro_rules! is_part_of {
+    () => {
+        "s.config_root IS NULL AND o.config_root IS NOT NULL AND o.id <> s.id
+         AND o.created_at <= s.created_at
+         AND instr(COALESCE(o.transcript_path, '') || COALESCE(o.earlier_transcripts, ''),
+                   s.id || '.jsonl') > 0"
+    };
+}
+/// No such part, which is in the other session's chat.
+pub(super) const IS_ITSELF: &str = concat!(
+    "NOT (s.config_root IS NULL AND EXISTS (SELECT 1 FROM sessions o WHERE ",
+    is_part_of!(),
+    "))"
+);
+
+/// Add to the `earlier` transcripts of a Claude session those that an engine
+/// without such a list knew of: what its hooks named, as long as they are kept,
+/// and its first one, which has the session's id and is beside the one it is in
+/// `now`. That may be another session's since.
+pub(super) fn add_known(
+    conn: &Connection,
+    (id, provider): (&str, &str),
+    now: Option<&str>,
+    earlier: &mut Vec<String>,
+) -> rusqlite::Result<()> {
+    let Some(now) = now.filter(|_| provider == "claude") else {
+        return Ok(());
+    };
+    let first = Path::new(now).with_file_name(format!("{id}.jsonl"));
+    let mut all = Vec::new();
+    if transcript_id(now) != Some(id) && first.is_file() {
+        let first = first.to_string_lossy().into_owned();
+        let is_anothers = "SELECT EXISTS (SELECT 1 FROM sessions WHERE transcript_path = ?1)";
+        if !conn.query_row_cached(is_anothers, [&first], |r| r.get(0))? {
+            all.push(first);
+        }
+    }
+    let mut named = conn.prepare_cached(
+        "SELECT CASE WHEN json_valid(payload_json)
+                     THEN json_extract(payload_json, '$.transcript_path') END AS path
+           FROM events
+          WHERE session_id = ?1 AND event_type IN ('SessionStart', 'UserPromptSubmit')
+            AND path <> ''
+          GROUP BY path ORDER BY MIN(id)",
+    )?;
+    for path in named.query_map([id], |r| r.get(0))? {
+        all.push(path?);
+    }
+    all.append(earlier);
+    *earlier = all_but(all, Some(now));
+    Ok(())
+}
+
+/// The hooks of the session `id` are about to go: keep what only they say of
+/// its transcripts.
+pub(super) fn keep_known(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
+    let Some(mut row) = conn.query_row_cached(&sql, [id], row).optional()? else {
+        return Ok(());
+    };
+    let known = row.earlier_transcripts.len();
+    row.add_known(conn)?;
+    if row.earlier_transcripts.len() > known {
+        let all = row.earlier_transcripts.iter().chain(&row.transcript_path);
+        conn.execute_cached(
+            "UPDATE sessions SET earlier_transcripts = ?2 WHERE id = ?1",
+            params![id, serde_json::json!(all.collect::<Vec<_>>()).to_string()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Shared `SET` list for a recorder write. `?1` is the id; the remaining
 /// placeholders follow the order in [`Db::record_history`].
 const RECORD_SET: &str = "
@@ -441,7 +524,7 @@ impl Db {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let sql = format!(
             "SELECT {ROW_COLUMNS} FROM sessions s
-              WHERE (?1 IS NULL OR s.last_event_at < ?1
+              WHERE {IS_ITSELF} AND (?1 IS NULL OR s.last_event_at < ?1
                      OR (s.last_event_at = ?1 AND s.id < ?2))
                 AND (?3 IS NULL OR s.cwd = ?3)
                 AND (?4 IS NULL OR instr(lower(
@@ -494,7 +577,50 @@ impl Db {
     pub fn history_row(&self, id: &str) -> Result<Option<HistoryRow>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
-        Ok(guard.query_row_cached(&sql, [id], row).optional()?)
+        let mut row = guard.query_row_cached(&sql, [id], row).optional()?;
+        if let Some(row) = &mut row {
+            row.add_known(&guard)?;
+        }
+        Ok(row)
+    }
+
+    /// Whether the transcript at `path` is one of a session's. Not of the one
+    /// an older engine made of a conversation that it knew nothing of.
+    pub fn is_a_sessions(&self, path: &str) -> Result<bool> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT EXISTS (SELECT 1 FROM sessions
+                    WHERE transcript_path = ?1 AND config_root IS NOT NULL
+                       OR instr(earlier_transcripts, json_quote(?1)) > 0)";
+        Ok(guard.query_row_cached(sql, [path], |r| r.get(0))?)
+    }
+
+    /// The transcripts of conversations that began in the folder of the terminal
+    /// `id` right after a `/clear` there, and that an older engine made sessions
+    /// of their own.
+    pub fn begun_by_a_clear(&self, id: &str) -> Result<Vec<String>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut begun = guard.prepare_cached(
+            "SELECT DISTINCT s.transcript_path
+               FROM events e JOIN sessions o ON o.id = e.session_id
+               JOIN sessions s ON s.cwd = o.cwd AND s.id <> o.id
+                AND s.created_at BETWEEN e.timestamp AND e.timestamp + 2
+              WHERE e.session_id = ?1 AND e.event_type = 'SessionEnd'
+                AND instr(e.payload_json, '\"reason\":\"clear\"') > 0
+                AND s.config_root IS NULL AND s.transcript_path <> ''",
+        )?;
+        let begun = begun.query_map([id], |r| r.get(0))?;
+        Ok(begun.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The rows of conversations of the session `id` that are in no list.
+    pub fn parts_of(&self, id: &str) -> Result<Vec<HistoryRow>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut parts = guard.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM sessions s, sessions o WHERE o.id = ?1 AND {}",
+            is_part_of!()
+        ))?;
+        let parts = parts.query_map([id], row)?;
+        Ok(parts.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Delete a session from History: its row and everything kept about it, in
@@ -1107,6 +1233,71 @@ mod tests {
             timestamp: at.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok()),
             payload: serde_json::Map::new(),
         }
+    }
+
+    /// An engine from before the list of transcripts: what of it its files and
+    /// its hooks still say, before the hooks go and after.
+    #[test]
+    fn the_transcripts_an_older_engine_kept_no_list_of_are_found() {
+        let folder = crate::testtmp::db_path("transcripts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = |id: &str| {
+            let path = folder.join(format!("{id}.jsonl"));
+            path.to_str().unwrap().to_owned()
+        };
+        for id in ["mine", "b", "c", "other", "theirs"] {
+            std::fs::write(path(id), "{}\n").unwrap();
+        }
+        let db = db();
+        let ran = |id: &str, began: i64, at: &str| {
+            let mut s = state(id, "claude", SessionMode::Stopped, began + 5);
+            s.transport = Transport::Pty;
+            s.config_root = Some("/root/.claude".into());
+            s.transcript_path = Some(at.into());
+            record(&db, &s, true);
+        };
+        ran("mine", 100, &path("c"));
+        ran("theirs", 100, &path("other"));
+        let listed = || {
+            let (rows, _) = db.history_rows(None, 10).unwrap();
+            let mut ids: Vec<String> = rows.into_iter().map(|row| row.id).collect();
+            ids.sort();
+            ids
+        };
+        let earlier = |id: &str| {
+            let row = db.history_row(id).unwrap().unwrap();
+            let restored = db.load_recent_sessions(10).unwrap();
+            let restored = restored.into_iter().find(|row| row.id == id).unwrap();
+            assert_eq!(restored.earlier_transcripts, row.earlier_transcripts);
+            row.earlier_transcripts
+        };
+        assert_eq!(earlier("mine"), [path("mine")]);
+        // By its hooks it was in another in between.
+        for id in ["mine", "b", "c"] {
+            let mut sent = hook("UserPromptSubmit", "mine", Some(101));
+            sent.payload
+                .insert("transcript_path".into(), path(id).into());
+            db.record_event(&sent).unwrap();
+        }
+        assert_eq!(earlier("mine"), [path("mine"), path("b")]);
+        // One the engine took for a session of its own is this one's, and one
+        // that somebody started is not.
+        db.record_event(&hook("SessionStart", "b", Some(103)))
+            .unwrap();
+        assert_eq!(listed(), ["b", "mine", "theirs"]);
+        let guard = db.conn.lock().unwrap();
+        keep_known(&guard, "mine").unwrap();
+        guard.execute("DELETE FROM events", []).unwrap();
+        drop(guard);
+        assert_eq!(earlier("mine"), [path("mine"), path("b")]);
+        assert_eq!(listed(), ["mine", "theirs"]);
+        let parts = db.parts_of("mine").unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].id, "b");
+        // A first one that another session is in by now.
+        ran("other", 200, &path("theirs"));
+        assert!(earlier("theirs").is_empty());
+        assert_eq!(listed(), ["mine", "other", "theirs"]);
     }
 
     #[test]

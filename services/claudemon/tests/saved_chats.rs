@@ -1822,6 +1822,105 @@ async fn a_rewind_in_one_conversation_of_a_terminal_leaves_the_others_alone() {
     engine.kill();
 }
 
+/// As an engine from before it kept chats and the list of transcripts left
+/// it. `row`: the transcript its row names.
+fn by_an_older_engine(home: &Path, row: &str) {
+    without_chats(home);
+    let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    let set = "UPDATE sessions SET earlier_transcripts = NULL, transcript_path = ?1 WHERE id = ?2";
+    db.execute(set, [row, SESSION]).unwrap();
+}
+
+const MAY_BE_MISSING: &str = "A part of this chat may be missing.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_cleared_under_an_older_engine_has_all_of_its_chat_in_order() {
+    for (goes_back, runs_on) in [(false, false), (true, false), (false, true)] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.launch(TERMINAL, home, false, "ask 1").await;
+        let mut wanted = vec!["ask 1", "said 1"];
+        has_asked(&engine, &wanted).await;
+        let first = moves_on(&engine, "/clear").await;
+        sends(&engine, "ask 2").await;
+        wanted.extend(["ask 2", "said 2"]);
+        has_asked(&engine, &wanted).await;
+        let row = engine.get(&format!("/sessions/{SESSION}")).await;
+        let mut latest = row["transcript_path"].as_str().unwrap().to_owned();
+        if goes_back {
+            moves_on(&engine, &format!("/resume {SESSION}")).await;
+            sends(&engine, "ask 3").await;
+            wanted.extend(["ask 3", "said 3"]);
+            has_asked(&engine, &wanted).await;
+            latest = first;
+        }
+        if !runs_on {
+            engine.stop().await;
+        }
+        engine.kill();
+        by_an_older_engine(home, &latest);
+
+        let engine = Engine::start(home, &shim).await;
+        has_asked(&engine, &wanted).await;
+        if runs_on {
+            moves_on(&engine, "/clear").await;
+            sends(&engine, "ask 4").await;
+            wanted.extend(["ask 4", "said 4"]);
+            has_asked(&engine, &wanted).await;
+            engine.stop().await;
+        }
+        engine.launch(TERMINAL, home, true, "ask 5").await;
+        wanted.extend(["ask 5", "said 5"]);
+        let knows = match (goes_back, runs_on) {
+            (true, _) => "said 5 after 1 3",
+            (_, true) => "said 5 after 4",
+            _ => "said 5 after 2",
+        };
+        shows(&engine, knows).await;
+        has_asked(&engine, &wanted).await;
+        engine.stop().await;
+        engine.kill();
+        without_chats(home);
+        let engine = Engine::start(home, &shim).await;
+        has_asked(&engine, &wanted).await;
+        assert!(!brief(&engine.chat().await).concat().contains("missing"));
+        engine.kill();
+    }
+}
+
+/// An engine that kept no list knew nothing of a `/clear` in the app.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_says_once_where_an_older_engine_may_have_lost_a_part_of_it() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CLAUDE, home, false, "ask 1").await;
+    has_asked(&engine, &["ask 1", "said 1"]).await;
+    sends(&engine, "/clear").await;
+    sends(&engine, "ask 2").await;
+    shows(&engine, "said 2 after").await;
+    turn_is_over(&engine).await;
+    engine.stop().await;
+    engine.kill();
+    by_an_older_engine(home, transcript(home).to_str().unwrap());
+    let mut wanted = vec!["ask 1", "said 1", "A part"];
+    for resumes in [false, true] {
+        let engine = Engine::start(home, &shim).await;
+        shows(&engine, MAY_BE_MISSING).await;
+        if resumes {
+            engine.launch(CLAUDE, home, true, "ask 3").await;
+            wanted.extend(["ask 3", "said 3"]);
+        }
+        has_asked(&engine, &wanted).await;
+        if resumes {
+            engine.stop().await;
+            has_asked(&engine, &wanted).await;
+        }
+        engine.kill();
+    }
+}
+
 /// The conversation a subagent had is kept with its session's, also of one
 /// that worked before a `/clear`.
 async fn subagents_through_a_clear(agent: Agent) {
