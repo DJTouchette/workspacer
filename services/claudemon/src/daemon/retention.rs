@@ -632,18 +632,18 @@ impl Retention {
     fn begin(
         &self,
         work: impl FnOnce(&Self) -> Result<()> + Send + 'static,
-    ) -> Result<(), Response> {
+    ) -> Result<(), (StatusCode, String)> {
         let keeper = self.conv.keeper().clone();
         if let Some(why) = (!self.conv.saves_chats()).then(|| {
             self.conv
                 .chats_problem()
                 .unwrap_or_else(|| "Chats are not saved here".into())
         }) {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, why).into_response());
+            return Err((StatusCode::SERVICE_UNAVAILABLE, why));
         }
         if keeper.asked.swap(true, Ordering::AcqRel) {
-            let why = "A backup is being made or imported already";
-            return Err((StatusCode::CONFLICT, why).into_response());
+            let why = "A backup is being made or imported already".into();
+            return Err((StatusCode::CONFLICT, why));
         }
         keeper.waiting.fetch_add(1, Ordering::Relaxed);
         let me = self.clone();
@@ -877,7 +877,7 @@ pub(super) async fn post_backup(
     });
     match begun {
         Ok(()) => (StatusCode::ACCEPTED, get_status(State(me)).await).into_response(),
-        Err(refused) => refused,
+        Err(refused) => refused.into_response(),
     }
 }
 
@@ -914,7 +914,7 @@ pub(super) async fn post_import(
     });
     match begun {
         Ok(()) => (StatusCode::ACCEPTED, get_status(State(me)).await).into_response(),
-        Err(refused) => refused,
+        Err(refused) => refused.into_response(),
     }
 }
 

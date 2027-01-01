@@ -11,6 +11,16 @@
   ],
   "routes": [
     {
+      "method": "POST",
+      "pattern": "/chats/backup",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/backup/import",
+      "server": "claudemon-api"
+    },
+    {
       "method": "GET",
       "pattern": "/chats/import",
       "server": "claudemon-api"
@@ -18,6 +28,21 @@
     {
       "method": "POST",
       "pattern": "/chats/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
+      "pattern": "/chats/retention",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/retention",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/retention/preview",
       "server": "claudemon-api"
     },
     {
