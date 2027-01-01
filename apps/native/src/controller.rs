@@ -45,14 +45,14 @@ pub(crate) const MAX_SESSIONS: usize = 10_000;
 /// How a request that cannot serve a linked machine's session is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Sent on the user's behalf (a turn's changes, a seen mark): skipped.
+    /// Sent on the user's behalf (a turn's changes): skipped.
     Quiet,
     /// The user asked: its slot says why.
     Explained,
 }
 
 /// A request that would run on this machine (a file saved, its uploads, its
-/// archive and seen marks, a fork launched here) for a linked machine's
+/// archive, a fork launched here) for a linked machine's
 /// session. Calls that name the session, or read a folder or file keyed to
 /// its machine, reach that machine through
 /// [`crate::topology::federation::route`]; these name a path or run a local
@@ -68,9 +68,6 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
         }
         ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
             return elsewhere(session, &target.path).then_some(Refusal::Explained);
-        }
-        ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
-            (session, Refusal::Quiet)
         }
         ContextRequest::Workspace(
             WorkspaceRequest::SaveFile { session, .. }

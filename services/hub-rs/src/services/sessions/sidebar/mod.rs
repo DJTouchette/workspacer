@@ -160,7 +160,7 @@ impl Listed {
 /// `id` on `host`, as the list keys it.
 fn session_key(host: Option<&str>, id: &str) -> String {
     match host {
-        Some(host) => format!("hub:{host}/{id}"),
+        Some(host) => super::linked_key(host, id),
         None => id.to_owned(),
     }
 }

@@ -434,13 +434,13 @@ impl Routed {
 }
 
 /// What the hub the user is connected to keeps about every session in its
-/// list, under the key it goes by here: where the reader is in a chat, and the
-/// pins, Later and Done. Never sent to the session's own machine, whose list
-/// has its own.
+/// list, under the key it goes by here: where the reader is in a chat, its
+/// finished-turn mark, and the pins, Later and Done. Never sent to the
+/// session's own machine, whose list has its own.
 fn kept_here(method: &str) -> bool {
     matches!(
         method,
-        methods::SESSION_READ_GET | methods::SESSION_READ_MARK
+        methods::SESSION_READ_GET | methods::SESSION_READ_MARK | methods::SESSION_SEEN_MARK
     ) || method.starts_with("sessionTriage.")
 }
 
@@ -1213,6 +1213,13 @@ mod tests {
             let request = Request::ChangeTriage { change }.into();
             assert_eq!(crate::controller::remote_runs_here(&request), None);
         }
+        let (method, params) = (methods::SESSION_SEEN_MARK, json!({"sessionId": session()}));
+        assert_eq!(
+            route(method, params.clone()).unwrap(),
+            Routed::here(method, params)
+        );
+        let request = Request::MarkSeen { session: session() }.into();
+        assert_eq!(crate::controller::remote_runs_here(&request), None);
     }
 
     #[test]

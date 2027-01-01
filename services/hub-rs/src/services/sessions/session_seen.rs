@@ -16,7 +16,9 @@
 //! failed or was cut off says so on its row (`lastTurn`), and needs somebody
 //! whether or not a client opened it; one that was stopped needs nobody.
 //!
-//! The document is `{version, unseen: {sessionId: finishedAtMs}}`. Every
+//! The document is `{version, unseen: {sessionId: finishedAtMs}}`, a linked
+//! machine's session being `hub:<name>/<id>`. Its marks here are this hub's:
+//! opening it on a client of its own hub clears the mark there only. Every
 //! accepted change bumps `version`, persists, and publishes the whole document
 //! as `sessionSeen.changed`, so a client converges from either the event or a
 //! `sessionSeen.get` after a reconnect.
@@ -149,9 +151,17 @@ impl SessionSeen {
     /// the session unseen, or drops an older mark when the turn did not
     /// finish. Returns whether the document changed.
     pub fn observe(&self, row: &Value) -> bool {
-        let Some(id) = row_id(row) else {
-            return false;
-        };
+        row_id(row).is_some_and(|id| self.observe_as(id, row))
+    }
+
+    /// [`Self::observe`] for a row the linked machine `host` sent, kept under
+    /// the key every client lists it by.
+    pub(crate) fn observe_linked(&self, host: &str, row: &Value) -> bool {
+        let key = row_id(row).map(|id| super::linked_key(host, id));
+        key.is_some_and(|key| valid_id(&key) && self.observe_as(&key, row))
+    }
+
+    fn observe_as(&self, id: &str, row: &Value) -> bool {
         let Some(now) = phase(row) else {
             return false;
         };
@@ -248,6 +258,23 @@ mod tests {
 
     fn row(id: &str, mode: &str) -> Value {
         json!({"sessionId": id, "mode": mode})
+    }
+
+    /// Two machines can have a session of one id: each has its own mark, and
+    /// opening one leaves the other's.
+    #[test]
+    fn a_linked_sessions_turn_is_marked_under_the_key_clients_list_it_by() {
+        let seen = SessionSeen::open(None, None);
+        assert!(!seen.observe(&row("a", "responding")));
+        assert!(!seen.observe_linked("studio", &row("a", "input")));
+        assert!(!seen.observe_linked("studio", &row("a", "responding")));
+        assert!(seen.observe_linked("studio", &row("a", "input")));
+        assert!(seen.observe(&row("a", "input")));
+        let marked = |id: &str| seen.get()["unseen"].get(id).is_some();
+        assert!(marked("a") && marked("hub:studio/a"));
+        let key = json!({"sessionId": "hub:studio/a"});
+        seen.mark(parse(key).unwrap()).unwrap();
+        assert!(marked("a") && !marked("hub:studio/a"));
     }
 
     #[test]
