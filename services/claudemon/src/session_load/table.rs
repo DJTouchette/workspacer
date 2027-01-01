@@ -257,9 +257,16 @@ mod platform {
         list(Some(pid)).pop()
     }
 
-    /// Now, as `FILETIME` counts: 100 ns since 1601.
+    /// 1970, as `FILETIME` counts: 100 ns since 1601.
+    const TO_1970: u64 = 116_444_736_000_000_000;
+
+    /// When the process `pid` started.
+    pub fn started(pid: u32) -> Option<std::time::SystemTime> {
+        let since = one(pid)?.started.checked_sub(TO_1970)?;
+        Some(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(since * 100))
+    }
+
     fn now() -> u64 {
-        const TO_1970: u64 = 116_444_736_000_000_000;
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(u64::MAX, |since| TO_1970 + (since.as_nanos() / 100) as u64)
@@ -383,6 +390,9 @@ pub(super) fn read() -> Vec<Process> {
 pub(super) fn one(pid: u32) -> Option<Process> {
     platform::one(pid)
 }
+
+#[cfg(windows)]
+pub(crate) use platform::started;
 
 /// Ask the process of this pid and start to end, or make it. Windows has no
 /// asking, so there only `force` does anything.

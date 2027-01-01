@@ -1589,6 +1589,57 @@ async fn a_codex_terminal_whose_folder_is_not_trusted_says_what_it_did_not_get()
     engine.kill();
 }
 
+/// A rollout says nothing of which terminal it is of. The folder has one that
+/// just stopped, and two that start together.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_terminals_in_a_folder_keep_their_chats_apart() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("no-server"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CODEX_TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-b40").await;
+    engine.end_of_its_turn().await;
+    engine.stop().await;
+    let pair = [
+        "7b6c2f0e-1d0a-4f0e-9a53-3c1c6a1f2b02",
+        "7b6c2f0e-1d0a-4f0e-9a53-3c1c6a1f2b03",
+    ];
+    for id in pair {
+        let body = json!({
+            "provider": "codex", "bin": home.join("agent"), "cwd": home, "session_id": id,
+        });
+        let (ok, said) = engine.post("/sessions/spawn-managed", body).await;
+        assert!(ok, "{said}");
+    }
+    // What was asked in each of the two.
+    let asked = async |e: &Engine| {
+        let mut asked = Vec::new();
+        for id in pair {
+            let said = e.chat_of(id).await.into_iter().map(|(_, text)| text);
+            asked.push(said.filter(|text| text.starts_with("please")).collect());
+        }
+        <[Vec<String>; 2]>::try_from(asked).unwrap()
+    };
+    let none: [Vec<String>; 2] = Default::default();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(asked(&engine).await, none);
+
+    for (number, id) in pair.into_iter().enumerate().rev() {
+        let message = json!({ "text": format!("please {number} of two") });
+        let path = format!("/sessions/{id}/message");
+        let (ok, said) = engine.post(&path, message).await;
+        assert!(ok, "{said}");
+        let has_it = async |e: &Engine| !asked(e).await[number].is_empty();
+        engine.until("its chat has the message", has_it).await;
+        // The other one looks for its rollout too.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let own = [0, 1].map(|number| vec![format!("please {number} of two")]);
+    assert_eq!(asked(&engine).await, own);
+    engine.kill();
+}
+
 /// Titles can be off in Codex's settings.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_codex_terminal_without_titles_gets_its_messages() {

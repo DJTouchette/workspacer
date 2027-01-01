@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::protocol::WrapperMessage;
+use crate::providers::codex_rollout::Terminal;
 use crate::session::store::WrapperHandle;
 use crate::session::{windows::normalize_model_input, ConversationStore, Provider, SessionStore};
 use crate::wrapper::pty;
@@ -436,6 +437,7 @@ pub fn start_native_pty(
         }
     };
 
+    let terminal = tails_rollout(&payload).then(|| Terminal::new(&pty_handle, &cwd, &payload.argv));
     if let Err(response) = wire_native_pty(store, &session_id, &payload, pty_handle, Vec::new()) {
         return response;
     }
@@ -464,12 +466,12 @@ pub fn start_native_pty(
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
     // view); additionally tail its rollout transcript so the GUI conversation
     // view is populated from the same live session.
-    if tails_rollout(&payload) {
+    if let Some(terminal) = terminal {
         crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
             session_id.clone(),
-            cwd.clone(),
+            terminal,
             store.spawn_generation(&session_id),
             true,
             None,
@@ -712,7 +714,7 @@ pub fn reattach_native_pty(
                 store.clone(),
                 conv.clone(),
                 session_id.clone(),
-                payload.cwd.clone(),
+                Terminal::new(&handle, &payload.cwd, &payload.argv),
                 store.spawn_generation(&session_id),
                 false,
                 Some(replayed),

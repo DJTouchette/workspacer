@@ -512,7 +512,7 @@ pub(super) async fn run_rollout_fallback(
             store.clone(),
             conv.clone(),
             session_id.to_string(),
-            cwd.to_string(),
+            crate::providers::codex_rollout::Terminal::new(&tui, cwd, &argv),
             evidence.generation,
             !is_reattach,
             replayed,
@@ -664,6 +664,9 @@ pub(super) fn fallback_tui_argv(
     let mut argv = vec![bin.to_string()];
     argv.extend(codex_override_args(model, effort, context_window));
     argv.extend(access_args(access));
+    // Since 0.180 a TUI hands its threads to one daemon of all TUIs, which then
+    // has all their rollouts open. Older ones do not mind a feature they lack.
+    argv.extend(["-c", "features.daemon_auto_start=false"].map(str::to_owned));
     // The workspacer MCP facade (and the daemon's AskUserQuestion shim) are
     // plain `-c mcp_servers.*` config overrides — the TUI takes them exactly
     // like the app-server does, so a fallback session keeps its tools.
@@ -712,6 +715,16 @@ mod tests {
     // tools, no role instructions and no `wks-result` contract — silently. From
     // the dispatching manager's side that reads as a worker that ignored its
     // result schema.
+
+    /// Its rollout is known by the process that has it open.
+    #[test]
+    fn the_fallback_tui_keeps_its_threads_to_itself() {
+        let facade = Facade::default();
+        let access = CodexAccess::Full;
+        let argv = fallback_tui_argv("codex", None, None, None, access, "s1", &facade, &[]);
+        let off = ["-c", "features.daemon_auto_start=false"];
+        assert!(argv.windows(2).any(|args| args == off), "{argv:?}");
+    }
 
     #[test]
     fn the_fallback_tui_registers_the_facade_mcp_server() {

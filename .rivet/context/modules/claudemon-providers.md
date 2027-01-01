@@ -140,6 +140,18 @@ The actual registered store channels determine control availability:
   than that is under the prompt. The chat says what a message waits for, and a later engine
   gets it from the shim's record (`ServerRecord::waiting`). 0.180 goes to its list of tasks
   when the folder is not trusted: the message is given up, and the chat says so.
+- The rollout of such a terminal is the one that a process in it has open to write to
+  (`codex_rollout/held.rs`), also when it is an older one that its user went back to. Nothing
+  in a rollout says which of two terminals in a folder it is of. 0.180 can hand the threads of
+  all TUIs to one daemon, which then has the files open: the driver turns that off
+  (`features.daemon_auto_start=false`; any `-c` does). A `/sessions/spawn` with
+  `rollout_provider: "codex"` has to do that in its own `argv`, or its chat stays empty.
+- Windows does not say who has a file open (`codex_rollout/scan.rs`). There it is the one
+  rollout of the folder whose thread began after the terminal's process did, which no session
+  has, and which no other terminal there can have written: one that was running when the
+  thread began, and whose own rollout is not known. Two that start together stay without a
+  chat rather than get each other's. An older thread is found only when the command says
+  `resume`.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal

@@ -592,6 +592,7 @@ class Codex:
         self.running, self.steered = None, queue.Queue()
         if thread:
             self.thread, self.path = thread, sorted(glob.glob('%s/.codex/sessions/*/*/*/*-%s*.jsonl' % (HOME, thread)))[-1]
+            self.file = open(self.path, 'a')
         else:
             self.begin(str(uuid.uuid4()))
 
@@ -602,14 +603,16 @@ class Codex:
         os.makedirs(folder, exist_ok=True)
         stamp = datetime.datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f')
         self.thread, self.path = thread, '%s/rollout-%s-%s%s.jsonl' % (folder, stamp, thread, suffix)
-        meta = {'id': thread, 'cwd': os.getcwd(), 'cli_version': '0.132.0' if self.old else '0.180.0', 'source': 'cli'}
+        # It stays open: that is how a terminal's rollout is known.
+        self.file = open(self.path, 'a')
+        meta = {'id': thread, 'timestamp': now(), 'cwd': os.getcwd(), 'cli_version': '0.132.0' if self.old else '0.180.0', 'source': 'cli'}
         self.write('session_meta', {**meta, **({'history_base': builds_on} if builds_on else {})})
         for row in rows:
             self.write(row['type'], row['payload'])
 
     def write(self, kind, payload):
-        with open(self.path, 'a') as file:
-            file.write(json.dumps({'timestamp': now(), 'type': kind, 'payload': payload}) + '\n')
+        self.file.write(json.dumps({'timestamp': now(), 'type': kind, 'payload': payload}) + '\n')
+        self.file.flush()
 
     def event(self, kind, **payload):
         self.write('event_msg', {'type': kind, **payload})
@@ -878,9 +881,12 @@ def codex_terminal():
         os.write(1, prompt % b'gpt-5.5 default')
 
     def run():
+        # Its rollout is there from the first message on.
+        prompt = inbox.get()
         thread = Codex()
         while True:
-            thread.turn(inbox.get())
+            thread.turn(prompt)
+            prompt = inbox.get()
 
     def ask():
         server = socket.create_connection(('127.0.0.1', int(option('--remote').rsplit(':', 1)[1])))

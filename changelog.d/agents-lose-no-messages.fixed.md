@@ -10,6 +10,8 @@
 - Workspacer no longer answers a question that such a Codex asks in its terminal:
   whether to trust the folder, how to sign in, or whether a command may run.
   Your message waits until you have answered, and the chat says so.
+- Such a Codex never shows what another one in the same folder was told. That
+  could happen when it started within seconds of the other's last reply.
 - Messages for an OpenCode or Pi terminal that is still starting are in the chat
   at once and are not lost by a restart, and right after a restart the chat has
   them from the start. A slow or failed start says so.
