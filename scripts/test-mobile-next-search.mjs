@@ -386,6 +386,12 @@ await page.waitForSelector('input[type="search"]'); await page.fill('input', '')
 await waits(() => document.querySelector('[data-forget="done"]'));
 check(await page.evaluate(() => !document.querySelector('[data-forget="done"]').disabled && document.querySelector('[data-forget="stuck"]').disabled), 'a stopped session can be deleted whatever its last turn came to, a live one cannot');
 
+// ── a page loaded on History, before there is a hub to ask ─────────────────
+await page.addInitScript(() => { window.__saving = { running: false, saved: 12, gone: 0, waiting: 0, failed: [], problem: null, summary: 'The chats of 12 sessions are saved.' }; });
+await page.reload();
+await page.waitForSelector('input[type="search"]');
+check(await waits(() => /The chats of 12 sessions are saved/.test(document.querySelector('[data-import]').textContent)).then(() => true, () => false), 'it says how far the saving of earlier chats is');
+
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));
 if (failures.length) { console.error(`test-mobile-next-search: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }

@@ -110,15 +110,18 @@ export function mount(root, ctx, params) {
   };
   // How far the hub is with saving the chats of earlier sessions from their
   // transcripts: {summary, running, waiting, gone, failed, problem}.
-  let saving = null, importTimer = 0;
+  let saving = null, importTimer = 0, importRead = false;
   const goesOn = () => !!saving && !saving.problem && (saving.running || saving.waiting > 0);
   async function readImport(again) {
     clearTimeout(importTimer); importTimer = 0;
     const method = again ? 'sessions.importChats' : 'sessions.chatImport';
-    if (!bus.connected || !can(method)) return;
+    // Asked again once there is a hub to ask (update).
+    importRead = bus.connected && can(method);
+    if (!importRead) return;
     try { saving = await call(method, {}); } catch (e) {
       if (again) { notice('Could not save the chats: ' + errText(e), 'error'); return; }
       saving = null;   // an older hub
+      importRead = e.message !== 'offline';
     }
     if (!root.isConnected) return;
     update();
@@ -227,6 +230,7 @@ export function mount(root, ctx, params) {
     $('[data-list]').innerHTML = html || (searchable(query) && tab !== 'hidden' ? '<div class="hnote">No session is called that.</div>' : `<div class="empty">${ic('history', 's20 muted')}<b>${tab === 'hidden' ? 'Nothing hidden' : query ? 'No matches' : 'No history yet'}</b></div>`);
     // Not asked yet, or the connection was lost while it was.
     if (bus.connected && !searchTimer && !searched && searchable(query) && !(found && found.query === query)) search();
+    if (!importRead) readImport();
     setHtml($('[data-import]'), importHtml());
     setHtml($('[data-found]'), foundHtml());
     const without = query ? (historySearch && historySearch.query === query && historySearch.missing) || '' : historyMissing;
