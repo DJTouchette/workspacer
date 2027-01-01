@@ -22,7 +22,7 @@ pub(in crate::ui) struct MenuKeys {
 
 impl Workspace {
     /// A right-click menu of the sidebar is on screen.
-    fn menu_shown(&self, cx: &App) -> bool {
+    pub(in crate::ui) fn menu_shown(&self, cx: &App) -> bool {
         let roster = &self.view.sessions.roster;
         let session = self.session_menu.as_ref();
         session.is_some_and(|menu| roster.iter().any(|s| s.id == menu.session))

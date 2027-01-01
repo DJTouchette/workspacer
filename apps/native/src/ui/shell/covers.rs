@@ -60,7 +60,9 @@ impl Workspace {
         if focus.contains_focused(window, cx) || !self.covered(window) {
             return;
         }
-        if self.dialog_open() || self.sheet_has_keyboard(window, cx) {
+        // A menu opened beside the sheet holds it until it closes.
+        let sheet = !self.menu_shown(cx) && self.sheet_has_keyboard(window, cx);
+        if self.dialog_open() || sheet {
             self.extras.cover.before = window.focused(cx);
             window.focus(&focus);
         }

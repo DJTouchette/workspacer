@@ -257,6 +257,33 @@ fn no_key_reaches_the_chat_behind_the_tasks_sheet(cx: &mut TestAppContext) {
     ui.has_its_keys();
 }
 
+/// The sidebar is beside the sheet, and its menu works as ever.
+#[gpui::test]
+fn a_sidebar_menu_keeps_the_keyboard_beside_the_tasks_sheet(cx: &mut TestAppContext) {
+    let mut ui = Covered::new(cx, 900.);
+    ui.click("title-tasks");
+    assert!(ui.seen("tasks-sheet"));
+    let position = gpui::point(px(100.), px(100.));
+    ui.visual.update(|_, cx| {
+        ui.workspace.update(cx, |this, cx| {
+            this.session_menu = Some(crate::ui::sessions::session_menu::SessionMenu {
+                session: "a".into(),
+                root: "a".into(),
+                position,
+            });
+            cx.notify();
+        })
+    });
+    ui.redraw();
+    ui.redraw();
+    // Up from the top is the last row, Archive.
+    ui.press("up");
+    ui.press("enter");
+    assert!(!ui.seen("session-menu"));
+    let archived = |this: &Workspace, _: &App| this.archived("a");
+    assert!(ui.workspace.read_with(&ui.visual, archived));
+}
+
 #[gpui::test]
 fn no_key_reaches_the_chat_behind_the_closing_question(cx: &mut TestAppContext) {
     let mut ui = Covered::new(cx, 1400.);
