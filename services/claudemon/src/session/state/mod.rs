@@ -899,6 +899,15 @@ impl SessionState {
         self.earlier_transcripts = all_but(all, Some(path));
     }
 
+    /// Whether the session has been in the transcript at `path` all along, now
+    /// that a hook names that in the middle of its conversation: it is its
+    /// first, and no hook tells that it came back to it.
+    fn never_left(&self, path: &str) -> bool {
+        let first = self.earlier_transcripts.first();
+        self.may_be_anothers
+            && first.is_some_and(|first| transcript_id(first) == transcript_id(path))
+    }
+
     /// All of its transcripts, as far as they are known, the one it is in last.
     pub fn transcripts(&self) -> impl DoubleEndedIterator<Item = &String> {
         self.earlier_transcripts.iter().chain(&self.transcript_path)
@@ -1065,6 +1074,9 @@ impl SessionState {
         // Every Claude Code hook carries `transcript_path` — capture it so the
         // transcript endpoint reads the right file regardless of id aliasing.
         if let Some(tp) = event.payload.get("transcript_path").and_then(Value::as_str) {
+            if event.event != "SessionStart" && self.never_left(tp) {
+                self.anothers_transcript = self.transcript_path.clone();
+            }
             self.goes_on_in(tp);
         }
 

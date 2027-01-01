@@ -598,6 +598,13 @@ impl SessionStore {
         }
     }
 
+    /// The transcript the session may be in is its own.
+    pub fn is_in_its_own(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.may_be_anothers = false;
+        }
+    }
+
     /// Something says that the transcript the session may be in is another's.
     pub fn is_in_anothers(&self, session_id: &str) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
