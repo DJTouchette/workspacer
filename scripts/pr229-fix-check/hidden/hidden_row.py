@@ -19,7 +19,7 @@ def tables(*ids):
     return out
 def same(when): got = chat_words(rig, t.id); return say_(got == t.chat, '%s: the chat is whole' % when, got)
 try:
-    use(OLDER); rig.start(); t = S(rig, 'tt', 'pty').begin(); N[t.id] = 'T'; o = S(rig, 'oo', 'pty', cwd=rig.home).begin(); N[o.id] = 'OTHER'
+    use(OLDER); rig.start(); t = S(rig, 'tt', 'pty').begin(); N[t.id] = 'T'; o = S(rig, 'oo', 'stream').begin(); N[o.id] = 'OTHER'
     keys(rig, t.id, '/clear'); time.sleep(4); typed(t); time.sleep(2); rig.restart(); time.sleep(3); typed(t); time.sleep(3); name_all(rig, N); show(rig, N, 'under the older one'); print(events(rig, N))
     extra = [i for i, r in rows(rig).items() if i not in (t.id, o.id)]; say_(len(extra) == 1, 'the older build made a second session', extra); x = extra[0]
     if mode == 'alive':
