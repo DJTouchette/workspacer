@@ -59,6 +59,15 @@ pub struct History {
     pub goes_on: bool,
 }
 
+/// How chats were brought up for a search last.
+#[derive(Default)]
+pub(crate) struct Looked {
+    pub began: Option<Instant>,
+    /// When it was done with all of those used last, not only with those that
+    /// run.
+    pub at_latest: Option<Instant>,
+}
+
 /// The import of all earlier sessions (`daemon::chat_import`): what it is at,
 /// and what it could not do.
 #[derive(Default)]
@@ -67,8 +76,8 @@ pub(super) struct All {
     /// When it last came to its end.
     ended: Mutex<Option<Instant>>,
     asked: tokio::sync::Notify,
-    /// When the chats used last were brought up for a search; held meanwhile.
-    looked: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    /// Held while chats are brought up for a search.
+    looked: Arc<tokio::sync::Mutex<Looked>>,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
     /// Sessions deleted since the engine started and not used again: their
@@ -201,7 +210,7 @@ impl ConversationStore {
         self.all_imports.asked.notify_one();
     }
 
-    pub fn looked_for_search(&self) -> Arc<tokio::sync::Mutex<Option<Instant>>> {
+    pub(crate) fn looked_for_search(&self) -> Arc<tokio::sync::Mutex<Looked>> {
         self.all_imports.looked.clone()
     }
 

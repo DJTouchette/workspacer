@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
-use crate::providers::codex_rollout::Unpacking;
+use crate::providers::codex_rollout::{self, Unpacking};
 use crate::session::conversation::{
     by_last_words, child_chat, ConversationStore, History, Imported,
 };
@@ -544,10 +544,16 @@ pub(crate) async fn is_ready_to_search(
     }
     let (store_, conv_, db_) = (store.clone(), conv.clone(), db.clone());
     // Goes on when nobody waits for it any more.
+    let asked = Instant::now();
     let latest = tokio::spawn(async move {
         let looked = conv_.looked_for_search();
         let mut looked = looked.lock().await;
-        if looked.is_some_and(|at| at.elapsed() < LOOKED_LATELY) {
+        // While this waited, somebody else's look had everything it needs.
+        if looked.began.is_some_and(|at| at > asked) {
+            return;
+        }
+        looked.began = Some(Instant::now());
+        if { looked.at_latest }.is_some_and(|at| at.elapsed() < LOOKED_LATELY) {
             // Those that say something now.
             let running = store_.list_where(|state| state.mode != SessionMode::Stopped);
             let running = running.into_iter().map(|state| (state, true)).collect();
@@ -555,7 +561,7 @@ pub(crate) async fn is_ready_to_search(
             return;
         }
         bring_up_latest(&store_, &conv_, &db_).await;
-        *looked = Some(Instant::now());
+        looked.at_latest = Some(Instant::now());
     });
     let is_latest = tokio::time::timeout(SEARCH_WAIT, latest).await.is_ok();
     if !is_latest || (conv.all_imported().is_some() && !conv.importing_all()) {
@@ -595,11 +601,11 @@ async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db
 /// Each with whether its subagents' chats are to be brought up as well.
 async fn bring_up_all(conv: &ConversationStore, db: &Db, sessions: Vec<(SessionState, bool)>) {
     let all_read = conv.all_imported().is_some();
-    futures::stream::iter(sessions)
-        .for_each_concurrent(LOOKED_AT_ONCE, |(state, with_children)| {
-            bring_up_one(conv, db, state, with_children, all_read)
-        })
-        .await;
+    let sessions = futures::stream::iter(sessions);
+    let looks = sessions.for_each_concurrent(LOOKED_AT_ONCE, |(state, with_children)| {
+        bring_up_one(conv, db, state, with_children, all_read)
+    });
+    codex_rollout::in_one_look(looks).await;
 }
 
 async fn bring_up_one(

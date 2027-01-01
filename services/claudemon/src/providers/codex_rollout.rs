@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use directories::BaseDirs;
@@ -492,9 +492,32 @@ pub(crate) fn recorded_threads() -> Vec<(String, String)> {
         .collect()
 }
 
+tokio::task_local! {
+    static LOOK: Instant;
+}
+
+/// `looks` for the rollouts of many: whether a folder has new ones is checked
+/// once. There is one for each day, and every rollout could be in any.
+pub(crate) async fn in_one_look<T>(looks: impl std::future::Future<Output = T>) -> T {
+    LOOK.scope(Instant::now(), looks).await
+}
+
+/// `find` on a thread that may wait for the disk, as part of the look its
+/// caller is in. `None`: it panicked.
+pub(crate) async fn blocking<T: Send + 'static>(
+    find: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let found = match LOOK.try_with(|began| *began) {
+        Ok(began) => tokio::task::spawn_blocking(move || LOOK.sync_scope(began, find)),
+        Err(_) => tokio::task::spawn_blocking(find),
+    };
+    found.await.ok()
+}
+
 /// What a folder of rollouts has, as it was when it last changed.
 struct Folder {
     changed: std::time::SystemTime,
+    checked: Instant,
     /// It may have changed again within the same tick of its clock.
     unsettled: bool,
     folders: Vec<PathBuf>,
@@ -509,6 +532,7 @@ impl Folder {
         let age = changed.elapsed().unwrap_or_default();
         let mut folder = Self {
             changed,
+            checked: Instant::now(),
             unsettled: age < Duration::from_secs(2),
             folders: Vec::new(),
             files: Vec::new(),
@@ -544,11 +568,19 @@ impl Folder {
         found: &mut Vec<(String, PathBuf)>,
     ) {
         let before = known.remove(&dir);
-        let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
-        let Ok(changed) = changed else { return };
-        let folder = before
-            .filter(|folder| folder.changed == changed && !folder.unsettled)
-            .unwrap_or_else(|| Self::read(&dir, changed));
+        let is_checked = |folder: &Self| LOOK.try_with(|began| folder.checked >= *began);
+        let folder = match before {
+            Some(folder) if is_checked(&folder).unwrap_or(false) => folder,
+            before => {
+                let checked = Instant::now();
+                let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
+                let Ok(changed) = changed else { return };
+                let folder = before
+                    .filter(|folder| folder.changed == changed && !folder.unsettled)
+                    .unwrap_or_else(|| Self::read(&dir, changed));
+                Self { checked, ..folder }
+            }
+        };
         let files = if packed {
             &folder.packed
         } else {
@@ -1312,6 +1344,18 @@ mod tests {
             Some(rollout.as_path())
         );
         assert!(rollout_for_thread("th-2").is_none(), "no rollout for th-2");
+        // For a search many are looked for at once: what comes meanwhile is
+        // for the next one.
+        let another = day.join("rollout-2026-07-10-th-9.jsonl");
+        let looks = in_one_look(async {
+            let th_1 = blocking(|| rollout_for_thread("th-1")).await;
+            assert_eq!(th_1.flatten().as_deref(), Some(rollout.as_path()));
+            std::fs::write(&another, "").unwrap();
+            assert_eq!(blocking(|| rollout_for_thread("th-9")).await, Some(None));
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(looks);
+        assert_eq!(rollout_for_thread("th-9"), Some(another));
         // A remembered path is checked before it is served: once the file is
         // gone the lookup walks again and finds a newer day's copy.
         let newer = home.join("sessions").join("2026").join("07").join("11");

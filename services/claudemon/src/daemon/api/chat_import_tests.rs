@@ -558,3 +558,35 @@ async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_tran
     assert!(!home.state.conv.has_saved("left"));
     assert_eq!(home.said("used").await, both("used"));
 }
+
+/// Ten at once are two looks: the one that goes on, and one for all who asked
+/// since it began.
+#[tokio::test]
+async fn a_search_that_waited_for_another_ones_look_does_not_look_again() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "s", "walnut");
+    home.session("s", Some(&transcript), 1);
+    let state = &home.state;
+    state.conv.set_importing_all(true);
+    state.conv.set_importing_all(false);
+    let looked = state.conv.looked_for_search();
+    let search = async || {
+        let going_on = looked.lock().await;
+        let (store, conv, db) = (state.store.clone(), state.conv.clone(), state.db.clone());
+        let waits = tokio::spawn(async move {
+            crate::daemon::chat_import::is_ready_to_search(&store, &conv, &db).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        (waits, going_on)
+    };
+    let (waits, mut next) = search().await;
+    next.began = Some(std::time::Instant::now());
+    drop(next);
+    waits.await.unwrap();
+    assert!(!state.conv.has_saved("s"));
+    // One that began before it asked may have missed something.
+    let (waits, next) = search().await;
+    drop(next);
+    waits.await.unwrap();
+    assert!(state.conv.has_saved("s"));
+}
