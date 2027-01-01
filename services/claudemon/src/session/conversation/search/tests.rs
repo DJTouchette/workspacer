@@ -380,7 +380,8 @@ fn what_an_import_adds_is_found_and_what_it_takes_back_is_not() {
         assert_eq!(finds(&conv, "walnut").len(), 2);
         index_all(&conv);
     }
-    assert!(!on_disk(&path, b"hazelnut"));
+    // Not at once while somebody else reads the file.
+    eventually("nothing of it is left", || !on_disk(&path, b"hazelnut"));
 }
 
 /// More items than one part of an import has.
@@ -898,6 +899,7 @@ fn an_index_that_cannot_be_deleted_is_given_up_and_nothing_of_it_stays() {
     eventually("nothing is left of the old one", || {
         index_tables(&path) == ["search_index"]
             && count(&path, "sqlite_master WHERE name = 'search_rebuild'") == 0
+            && count(&path, &format!("chats WHERE rowid = {chat}")) == 0
             && !path
                 .with_extension("db-wal")
                 .metadata()
@@ -907,14 +909,9 @@ fn an_index_that_cannot_be_deleted_is_given_up_and_nothing_of_it_stays() {
     assert_eq!(text(&path, "* FROM pragma_integrity_check"), "ok");
     assert_eq!(conv.chats_problem(), None, "every chat can be read");
     all_found("from the new one");
-    closed(conv, &path);
-    // Each start tries again what was left.
-    let conv = engine(&path);
-    for session in [&session, &format!("s{}", kept[0])] {
-        let deleted = conv.delete_chat(session).finish().unwrap();
-        assert!(matches!(deleted, Deleted::Gone), "{session}");
-    }
-    assert_eq!(count(&path, &format!("chats WHERE rowid = {chat}")), 0);
+    let session = format!("s{}", kept[0]);
+    let deleted = conv.delete_chat(&session).finish().unwrap();
+    assert!(matches!(deleted, Deleted::Gone));
     assert_eq!(finds(&conv, &format!("needle{:02}", kept[0])), [""; 0]);
     assert_eq!(finds(&conv, &format!("needle{:02}", kept[1])).len(), 1);
 }

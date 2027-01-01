@@ -37,6 +37,9 @@ struct Named {
     cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// Who it is resumed with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
 }
 
 pub(super) async fn get_search(
@@ -104,11 +107,10 @@ pub(super) async fn get_search(
     Json(reply).into_response()
 }
 
-/// The matches with their sessions' folders and names (blocking), and the rest
-/// of what was found.
+/// The matches with what their sessions are called, where they ran and with whom
+/// (blocking), and the rest of what was found.
 fn named(store: &SessionStore, db: &Db, mut found: Found) -> (Vec<Named>, Found) {
-    let mut known: std::collections::HashMap<String, (Option<String>, Option<String>)> =
-        Default::default();
+    let mut known: std::collections::HashMap<String, [Option<String>; 3]> = Default::default();
     let mut names = |id: &str| {
         let name = known.entry(id.to_owned()).or_insert_with(|| {
             let row = db.history_row(id).ok().flatten();
@@ -118,15 +120,21 @@ fn named(store: &SessionStore, db: &Db, mut found: Found) -> (Vec<Named>, Found)
                 titles.find(|t| !t.is_empty()).map(str::to_owned)
             });
             let cwd = store.get(id).and_then(|state| state.cwd);
-            let cwd = cwd.or_else(|| row.map(|row| row.cwd));
-            (cwd.filter(|cwd| !cwd.is_empty()), title)
+            let cwd = cwd.or_else(|| row.as_ref().map(|row| row.cwd.clone()));
+            let provider = row.map(|row| row.provider().to_owned());
+            [cwd.filter(|cwd| !cwd.is_empty()), title, provider]
         });
         name.clone()
     };
     let results = { std::mem::take(&mut found.hits).into_iter() }
         .map(|hit| {
-            let (cwd, title) = names(&hit.session_id);
-            Named { hit, cwd, title }
+            let [cwd, title, provider] = names(&hit.session_id);
+            Named {
+                hit,
+                cwd,
+                title,
+                provider,
+            }
         })
         .collect();
     (results, found)

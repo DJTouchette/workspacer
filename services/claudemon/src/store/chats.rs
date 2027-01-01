@@ -353,6 +353,11 @@ impl ChatDb {
         self.hidden.contains_key(session_id)
     }
 
+    /// What was in the way of deleting the hidden chats is gone: all are due.
+    pub fn all_due(&self) {
+        self.hidden.iter_mut().for_each(|mut due| *due = true);
+    }
+
     /// The hidden chats somebody has yet to delete.
     pub fn due(&self) -> Vec<String> {
         let due = self.hidden.iter().filter(|hidden| *hidden.value());

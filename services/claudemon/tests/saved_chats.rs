@@ -514,12 +514,12 @@ async fn chats_from_before_the_index_are_found_whatever_kills_the_engine() {
         }
     }
     db.execute_batch("COMMIT").unwrap();
-    let left = || -> u64 {
+    let left = || -> i64 {
         let sql = "SELECT COUNT(*) FROM chats WHERE rowid NOT IN (SELECT chat FROM search_chats)";
         db.query_row(sql, [], |row| row.get(0)).unwrap()
     };
 
-    let (mut kills, mut before) = (0, u64::MAX);
+    let (mut kills, mut before) = (0, i64::MAX);
     loop {
         let engine = Engine::start(home, &shim).await;
         let now = left();

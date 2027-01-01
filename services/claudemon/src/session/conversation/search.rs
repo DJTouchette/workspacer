@@ -838,6 +838,7 @@ impl Saver {
             let started = Instant::now();
             if self.db.writer().drop_old_indexes()? {
                 tracing::info!(elapsed = ?started.elapsed(), "wrote the saved chats anew without a damaged search index");
+                self.db.all_due();
                 self.tidy_in(Duration::ZERO);
             }
         }
