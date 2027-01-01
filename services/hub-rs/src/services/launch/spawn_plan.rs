@@ -196,6 +196,25 @@ impl From<bool> for Lineage {
     }
 }
 
+/// Why the hub starts no agent of `provider`, not even to resume one that the
+/// engine started without it.
+pub(crate) fn can_start(provider: &str) -> Result<()> {
+    if provider == "pi" {
+        bail!(
+            "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
+        );
+    }
+    if provider == "opencode" {
+        bail!(
+            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider"
+        );
+    }
+    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider) {
+        bail!("unknown provider");
+    }
+    Ok(())
+}
+
 pub fn resolve(
     params: &Value,
     config: &Value,
@@ -262,19 +281,7 @@ pub fn resolve(
     let manager = params["manager"] == true;
     let resume = text(params, "resumeSessionId");
     let provider = launch_provider(params, config);
-    if provider == "pi" {
-        bail!(
-            "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
-        );
-    }
-    if provider == "opencode" {
-        bail!(
-            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider"
-        );
-    }
-    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider.as_str()) {
-        bail!("unknown provider");
-    }
+    can_start(&provider)?;
     // An ACP launch names a configured agent; its command, argv and env come
     // only from `acp.agents`, never from the caller.
     let acp = if provider == "acp" {

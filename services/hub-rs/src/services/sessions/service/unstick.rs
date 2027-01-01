@@ -7,13 +7,13 @@ use super::{
 };
 use crate::runtime::params::lenient;
 use crate::services::accounts::profiles::{Profile, config_root};
-use crate::services::launch::spawn_plan::args_skip_permissions;
+use crate::services::launch::spawn_plan::{args_skip_permissions, can_start};
 use crate::services::sessions::full_access::{Checks, checks};
 use crate::services::sessions::roster;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use workspacer_kernel::{SessionId, methods};
 
 /// How long an agent that was killed gets to read as stopped.
@@ -175,6 +175,13 @@ impl Sessions {
                 }
             },
             None => {
+                // One that could not be resumed is not ended either.
+                let row = self.request("GET", format!("/sessions/{id}"), None).await?;
+                can_start(row["provider"].as_str().unwrap_or("claude"))?;
+                let cwd = row["cwd"].as_str().unwrap_or("");
+                if !Path::new(cwd).is_dir() {
+                    bail!("its folder {cwd} no longer exists, so it could not be resumed");
+                }
                 let row = self.end_agent(id).await?;
                 self.start_again(&client, resume_params(id, &row))
                     .await
