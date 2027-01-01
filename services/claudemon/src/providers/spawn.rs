@@ -78,12 +78,14 @@ pub(crate) fn spawn_attach_pty_with(
     generation: Option<u64>,
     record: Option<&crate::agent_shim::EngineRecord>,
 ) -> anyhow::Result<Arc<pty::PtyHandle>> {
+    let (cols, rows) = (120, 32);
+    store.note_term_size(session_id, cols, rows);
     let handle = Arc::new(pty::spawn_agent(
         argv,
         cwd,
         PtySize {
-            cols: 120,
-            rows: 32,
+            cols,
+            rows,
             pixel_width: 0,
             pixel_height: 0,
         },

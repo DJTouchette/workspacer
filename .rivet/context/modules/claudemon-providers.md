@@ -130,9 +130,16 @@ The actual registered store channels determine control availability:
   the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
   takes messages, so the driver holds the first ones until then. Without a title for 60 s
   it types them all the same, and the chat says so.
-- A Codex without an app-server is a plain TUI, held the same way until its title, for
-  10 s at most. At its question whether to trust the folder it sets none, and an Enter
-  there says yes.
+- A Codex without an app-server is a plain TUI. A message typed there ends with an Enter,
+  which at a question of Codex's is an answer: whether to trust the folder, how to sign in,
+  which model to use (0.155 asks when one is gone), whether a command may run. So each
+  message waits for its prompt, however long that takes (`codex/screen.rs`, which follows
+  the screen): the cursor is in it, where a question hides the cursor. 0.155 and 0.180 show
+  a prompt before they come to ask, with only `? for shortcuts` under it. Codex is up once
+  it sets a title or says `ESC ]7501;state=idle` (0.180, also with titles off), or once more
+  than that is under the prompt. The chat says what a message waits for, and a later engine
+  gets it from the shim's record (`ServerRecord::waiting`). 0.180 goes to its list of tasks
+  when the folder is not trusted: the message is given up, and the chat says so.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal

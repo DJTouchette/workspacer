@@ -1537,6 +1537,72 @@ async fn a_codex_terminal_stopped_while_it_starts_says_what_it_did_not_get() {
     engine.kill();
 }
 
+/// What the user types in its terminal.
+async fn types(engine: &Engine, keys: &str) {
+    let keys = json!({ "text": keys, "newline": false });
+    engine.session("/input", keys).await;
+}
+
+/// Whether to trust a folder is the user's to say. An Enter there is a yes, and
+/// a message ends with one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_that_asks_about_its_folder_is_given_no_message_before_the_answer() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    for file in ["no-server", "asks-trust"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    let typed = || std::fs::read_to_string(home.join("typed-at-question")).unwrap_or_default();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CODEX_TERMINAL, home, false, "please 1").await;
+    tokio::time::sleep(Duration::from_secs(13)).await;
+    assert_eq!(typed(), "");
+    shows(&engine, "“1. Trust and continue”").await;
+    // It waits through a restart of the engine too.
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(typed(), "");
+    types(&engine, "\r").await;
+    shows(&engine, "t1-b40").await;
+    let said = engine.chat().await;
+    let asked = |(_, text): &&(String, String)| text == "please 1";
+    assert_eq!(said.iter().filter(asked).count(), 1, "{said:?}");
+    assert_eq!(typed(), "\r");
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_whose_folder_is_not_trusted_says_what_it_did_not_get() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    for file in ["no-server", "asks-trust"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CODEX_TERMINAL, home, false, "please 1").await;
+    shows(&engine, "“1. Trust and continue”").await;
+    types(&engine, "2").await;
+    shows(&engine, "Codex did not get the last message.").await;
+    let said = engine.chat().await;
+    assert!(said.iter().any(|(_, text)| text == "please 1"), "{said:?}");
+    engine.kill();
+}
+
+/// Titles can be off in Codex's settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_without_titles_gets_its_messages() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    for file in ["no-server", "no-titles"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CODEX_TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-b40").await;
+    engine.kill();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_codex_chat_went_back_on_is_gone_and_a_compaction_takes_nothing() {
     let Some((shim, tmp)) = agents() else { return };

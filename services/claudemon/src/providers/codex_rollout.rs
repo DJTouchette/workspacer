@@ -804,8 +804,8 @@ fn day_dirs(
     let last = (time::OffsetDateTime::from(now.max(since)) + day).date();
     let mut dirs = Vec::new();
     let mut date = first;
-    // Bounded: discovery spans minutes, so this is 3-4 days; a wild clock jump
-    // must not turn it into a walk of years.
+    // Bounded: for a session that said nothing in days the walk of the whole
+    // tree is enough, and a wild clock jump must not list years here.
     while date <= last && dirs.len() < 8 {
         dirs.push(
             sessions_root
@@ -856,8 +856,7 @@ fn scan_for_rollout(
     None
 }
 
-/// Overall discovery budget, and the backoff between passes.
-const DISCOVERY_BUDGET: Duration = Duration::from_secs(180);
+/// The backoff between discovery passes.
 const DISCOVERY_FIRST_DELAY: Duration = Duration::from_millis(250);
 const DISCOVERY_MAX_DELAY: Duration = Duration::from_secs(2);
 /// How often a pass walks the whole sessions tree instead of the day dirs — a
@@ -867,15 +866,11 @@ const DISCOVERY_FULL_WALK_EVERY: Duration = Duration::from_secs(30);
 /// Find the rollout file for a session we just spawned in `cwd`: the newest
 /// rollout, modified at/after `since`, whose `session_meta.cwd` matches.
 ///
-/// Polls until the rollout appears or the session ends. Codex can take well over
-/// the old 20s budget to write its first `session_meta` — a cold start pays for
-/// model + MCP startup and a large base-instruction flush — and if we gave up
-/// first, the rollout showed up orphaned and the GUI view stayed empty forever
-/// (the Term/PTY still worked). Waiting is cheap: a pass lists only the day
-/// directories the rollout can be in and reads one line per new candidate, off
-/// the async workers, and the polls back off from 250ms to 2s. We bail the
-/// instant the session is deregistered so a dead or never-recording session
-/// can't poll forever. The ceiling is a backstop, not the expected path.
+/// Polls until the rollout appears or the session ends: Codex writes it with
+/// the first message, which can wait for an answer of the user's for as long as
+/// they like. Waiting is cheap: a pass lists only the day directories the
+/// rollout can be in and reads one line per new candidate, off the async
+/// workers, and the polls back off from 250ms to 2s.
 async fn discover_rollout(
     store: &SessionStore,
     session_id: &str,
@@ -885,9 +880,6 @@ async fn discover_rollout(
     let sessions_root = codex_home()?.join("sessions");
     // A small grace window before `since` guards against coarse mtime / clock skew.
     let cutoff = since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-    // ~3 min backstop — long enough for any realistic cold start, bounded so a
-    // session that never records eventually stops scanning.
-    let deadline = tokio::time::Instant::now() + DISCOVERY_BUDGET;
     let mut last_full = tokio::time::Instant::now();
     let mut delay = DISCOVERY_FIRST_DELAY;
     let mut rejected = std::collections::HashSet::new();
@@ -914,9 +906,6 @@ async fn discover_rollout(
             // The next one in this folder may be ours.
             rejected.insert(path);
             continue;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 3 / 2).min(DISCOVERY_MAX_DELAY);
@@ -1003,7 +992,7 @@ async fn follow_terminal(
         }
     };
     let Some((reading, path)) = known else {
-        tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
+        tracing::info!(session = %session_id, %cwd, "the session ended without a codex rollout");
         return None;
     };
     tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
@@ -1664,5 +1653,24 @@ mod tests {
             Some(stray.as_path())
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The first message may wait for an answer of the user's in the terminal.
+    #[tokio::test(start_paused = true)]
+    async fn a_rollout_is_found_however_late_the_first_message_is() {
+        let home = crate::session::conversation::tests::Scratch::new();
+        let _home = HomeInUse::new(&home.0);
+        let store = SessionStore::new();
+        store.register_managed("late", "/w/late", "codex");
+        let since = std::time::SystemTime::now();
+        let day = day_dirs(&home.0.join("sessions"), since, since)[1].clone();
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-1-late.jsonl");
+        let first_message = async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            std::fs::write(&rollout, meta_line("/w/late")).unwrap();
+        };
+        let found = discover_rollout(&store, "late", "/w/late", since);
+        assert_eq!(tokio::join!(found, first_message).0, Some(rollout.clone()));
     }
 }

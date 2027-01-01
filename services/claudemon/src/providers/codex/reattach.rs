@@ -82,7 +82,12 @@ pub fn reattach_session(
                         Vec::new(),
                         record.headless,
                         &mut evidence,
-                        Some((tui, output, replayed)),
+                        Some(LeftTui {
+                            tui,
+                            output,
+                            waiting: record.waiting.clone(),
+                            replayed,
+                        }),
                     )
                     .await
                 }

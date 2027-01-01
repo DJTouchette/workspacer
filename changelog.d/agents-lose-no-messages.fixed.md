@@ -7,6 +7,9 @@
 - The first message to a Pi terminal is sent once Pi is ready for it.
 - The first message to a Codex that runs only in its terminal, because its
   app-server did not start, is sent too. It used to go out with the second one.
+- Workspacer no longer answers a question that such a Codex asks in its terminal:
+  whether to trust the folder, how to sign in, or whether a command may run.
+  Your message waits until you have answered, and the chat says so.
 - Messages for an OpenCode or Pi terminal that is still starting are in the chat
   at once and are not lost by a restart, and right after a restart the chat has
   them from the start. A slow or failed start says so.

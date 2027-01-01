@@ -242,7 +242,7 @@ pub(crate) fn still_starting(label: &str) -> String {
 }
 
 /// How a TUI begins the title it gives its terminal.
-const TITLE: &[u8] = b"\x1b]0;";
+pub(crate) const TITLE: &[u8] = b"\x1b]0;";
 
 /// Wait until the TUI whose `output` this is takes what is typed: while it
 /// starts it shows its editor, but a message submitted there stays in it. Pi and
@@ -261,6 +261,23 @@ pub(crate) async fn started(mut output: tokio::sync::broadcast::Receiver<Vec<u8>
         // A title may come in two chunks.
         shown.drain(..shown.len().saturating_sub(TITLE.len()));
     }
+}
+
+/// What the chat says when a message waits because an Enter would answer the
+/// question that a TUI has on its screen with `answer`.
+pub(crate) fn asks_something(label: &str, answer: &str) -> String {
+    format!(
+        "{label} asks something in its terminal (“{answer}” is one answer). \
+         It gets the message when you have answered there."
+    )
+}
+
+/// What the chat says when a message waits for a TUI that shows no prompt.
+pub(crate) fn shows_no_prompt(label: &str) -> String {
+    format!(
+        "{label} does not show its prompt. It gets the message when it does: \
+         look in its terminal if that takes long."
+    )
 }
 
 /// What the chat says when a message goes to a TUI that never said it is up.

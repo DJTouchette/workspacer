@@ -838,6 +838,18 @@ def codex_server():
     http.server.ThreadingHTTPServer(('127.0.0.1', port), Server).serve_forever()
 
 
+def trusts_folder():
+    """Ask that, and note what is typed there: an Enter is a yes."""
+    os.write(1, b'\x1b[?25l\x1b[2J\x1b[H  Trust this folder?\r\n\r\n'
+                b'\xe2\x80\xba 1. Trust and continue\r\n  2. Back to Agent Command Center\r\n')
+    while True:
+        typed = os.read(0, 4096)
+        with open(HOME + '/typed-at-question', 'ab') as file:
+            file.write(typed)
+        if b'\r' in typed or b'2' in typed:
+            return b'2' not in typed
+
+
 def codex_terminal():
     """With `--remote`, a client of its server; else the whole Codex."""
     import termios, tty
@@ -845,13 +857,25 @@ def codex_terminal():
     inbox = queue.Queue()
     early = b''
     if '--remote' not in args and '-c' in args:
+        prompt = b'\x1b[2J\x1b[H\xe2\x80\xba Ask Codex to do anything\r\n\r\n  %s\x1b[1;3H\x1b[?25h'
+        os.write(1, prompt % b'? for shortcuts')
         # While it starts an Enter does nothing: what was pasted stays in the
         # composer, before the next message. A title says that it is over.
         time.sleep(1)
         while select.select([0], [], [], 0)[0]:
             early += os.read(0, 4096)
         early = b'\n'.join(re.findall(rb'\x1b\[200~(.*?)\x1b\[201~', early, re.S))
-        os.write(1, b'\x1b]0;project\x07')
+        if os.path.exists(HOME + '/asks-trust'):
+            trusted = trusts_folder()
+            os.write(1, b'\x1b]0;project\x07')
+            if not trusted:
+                # It lists all tasks, and has no prompt for this one.
+                os.write(1, b'\x1b[2J\x1b[H  Command Center')
+                while os.read(0, 4096):
+                    pass
+        elif not os.path.exists(HOME + '/no-titles'):
+            os.write(1, b'\x1b]0;project\x07')
+        os.write(1, prompt % b'gpt-5.5 default')
 
     def run():
         thread = Codex()

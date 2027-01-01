@@ -1,6 +1,7 @@
 //! Session spawn: the app-server/TUI start, the rollout fallback and its
 //! TUI argv.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
 
 use anyhow::Context;
@@ -10,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use workspacer_kernel::CodexAccess;
 
+use super::screen::Screen;
 use super::*;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::protocol::Signal;
@@ -291,6 +293,18 @@ pub(super) struct ServerRecord {
     /// Where the app-server listens; empty for the fallback TUI.
     #[serde(default)]
     pub(super) ws_url: String,
+    /// What the fallback TUI was not given yet.
+    #[serde(default)]
+    pub(super) waiting: VecDeque<Waiting>,
+}
+
+/// A message for the fallback TUI.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Waiting {
+    /// As it is typed.
+    text: String,
+    /// As the chat shows it, unless that has it already.
+    unshown: Option<String>,
 }
 
 impl ServerRecord {
@@ -388,11 +402,20 @@ pub(super) async fn run_rollout_fallback(
     // terminal, and one has just appeared, which is the part they need told.
     from_headless: bool,
     evidence: &mut DriverEvidence,
-    // The fallback TUI an earlier engine left under a shim, the end of its
-    // earlier output, and who waits for its rollout to be read.
-    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>, oneshot::Sender<()>)>,
+    // The fallback TUI an earlier engine left under a shim.
+    reattached: Option<LeftTui>,
 ) -> anyhow::Result<()> {
-    let record = ServerRecord {
+    let mut waiting: VecDeque<_> = initial_prompts
+        .into_iter()
+        .map(|prompt| Waiting {
+            text: prompt.text,
+            unshown: None,
+        })
+        .collect();
+    if let Some(left) = &reattached {
+        waiting.extend(left.waiting.iter().cloned());
+    }
+    let mut record = ServerRecord {
         cwd: cwd.to_string(),
         model: model.clone(),
         effort: effort.clone(),
@@ -404,8 +427,8 @@ pub(super) async fn run_rollout_fallback(
         facade: facade.clone(),
         extras: extras.clone(),
         ws_url: String::new(),
-    }
-    .engine(session_id, SHIM_FALLBACK);
+        waiting,
+    };
     let is_reattach = reattached.is_some();
     // Plain codex TUI (no `--remote`): it owns its own session and writes a rollout.
     let argv = fallback_tui_argv(
@@ -428,14 +451,22 @@ pub(super) async fn run_rollout_fallback(
         evidence.reason = DriverExit::FallbackSpawnFailed;
         let mut replayed = None;
         let tui = match reattached {
-            Some((tui, replay, waiter)) => {
+            Some(LeftTui {
+                tui,
+                output,
+                replayed: waiter,
+                ..
+            }) => {
                 replayed = Some(waiter);
+                if let Some((cols, rows)) = tui.shim_size() {
+                    store.note_term_size(session_id, cols, rows);
+                }
                 crate::providers::wire_attach_pty(
                     store,
                     session_id,
                     tui.clone(),
                     Some(evidence.generation),
-                    replay,
+                    output,
                 )
                 .context("rewiring the fallback codex TUI")?;
                 tui
@@ -447,7 +478,7 @@ pub(super) async fn run_rollout_fallback(
                 cwd,
                 &extras.env,
                 Some(evidence.generation),
-                Some(&record),
+                Some(&record.engine(session_id, SHIM_FALLBACK)),
             )
             .context("spawning fallback codex TUI")?,
         };
@@ -497,50 +528,72 @@ pub(super) async fn run_rollout_fallback(
         return Ok(());
     };
     let (tui, mut rx, output) = registration?;
-    let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
-
-    // What is submitted while the TUI starts stays in its composer, and goes out
-    // as one with the next message. One that gives its terminal no title has had
-    // the time to start by then. The ws path's prompts are in the chat already.
-    let ready = async {
-        let Some(output) = output.filter(|_| !is_reattach) else {
-            return true;
-        };
-        let titled = crate::providers::started(output);
-        let titled = tokio::time::timeout(crate::providers::SLOW_START, titled).await;
-        // It reads its first input just after the title, several messages as one.
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        titled.is_ok()
+    let keep = |record: &ServerRecord| {
+        tui.update_record(&record.engine(session_id, SHIM_FALLBACK));
     };
-    tokio::pin!(ready);
-    let mut is_ready = false;
-    let (mut untyped, mut unshown) = (initial_prompts, Vec::new());
+    let screen = if is_reattach {
+        // The end of its output need not draw its prompt: another size does.
+        let (cols, rows) = store.term_size(session_id);
+        let _ = pty::resize(&tui, cols, rows.saturating_sub(1).max(1)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let _ = pty::resize(&tui, cols, rows).await;
+        Screen::of_left(store, session_id).await
+    } else {
+        output.map(|output| Screen::of_new(store, session_id, output))
+    };
+    let Some(mut screen) = screen else {
+        // The session's end, or another life of it, took the terminal away.
+        return Ok(());
+    };
+    let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
+    let mut typing = tokio::time::interval(std::time::Duration::from_millis(100));
+    // Since when a message waits, and whether the chat says what for: an
+    // answer, or only the prompt.
+    let mut since = tokio::time::Instant::now();
+    let (mut told_question, mut told_slow) = (false, false);
 
     loop {
         tokio::select! {
-            titled = &mut ready, if !is_ready => {
-                is_ready = true;
-                if !titled && !(untyped.is_empty() && unshown.is_empty()) {
-                    crate::providers::say(conv, session_id, crate::providers::unready("Codex"));
-                }
-                for prompt in untyped.drain(..) {
-                    write_prompt(&tui, &prompt.text).await;
-                }
-                for text in unshown.drain(..) {
-                    let sent = with_instructions(&mut pending_instructions, text);
-                    write_prompt(&tui, &sent).await;
+            _ = typing.tick() => {
+                screen.read(store, session_id).await;
+                if !store.owns_generation(session_id, evidence.generation) { break; }
+                let was_declined = screen.was_declined();
+                if record.waiting.is_empty() || screen.takes_messages() {
+                    since = tokio::time::Instant::now();
+                    (told_question, told_slow) = (false, false);
+                    if let Some(next) = record.waiting.pop_front() {
+                        // On the record first: none is typed twice.
+                        keep(&record);
+                        write_prompt(&tui, &next.text).await;
+                    }
+                } else if was_declined {
+                    let left = std::mem::take(&mut record.waiting);
+                    keep(&record);
+                    not_typed(conv, session_id, left, crate::providers::never_got);
+                } else if let Some(answer) = screen.question() {
+                    if !std::mem::replace(&mut told_question, true) {
+                        let notice = crate::providers::asks_something("Codex", answer);
+                        crate::providers::say(conv, session_id, notice);
+                    }
+                } else if since.elapsed() >= crate::providers::SLOW_START
+                    && !told_question
+                    && !std::mem::replace(&mut told_slow, true)
+                {
+                    let notice = crate::providers::shows_no_prompt("Codex");
+                    crate::providers::say(conv, session_id, notice);
                 }
             }
             msg = rx.recv() => match msg {
-                Some(text) if !is_ready => unshown.push(text),
+                // The role instructions go with the first one: same contract
+                // as the ws path, which is what carries the `wks-result`
+                // schema. The chat gets the message as the TUI took it, from
+                // the rollout.
                 Some(text) => {
-                    if !store.owns_generation(session_id, evidence.generation) { break; }
-                    // Prepend the role instructions (once) — same contract as
-                    // the ws path, which is what carries the `wks-result`
-                    // schema. The chat gets the message as the TUI took it,
-                    // from the rollout.
-                    let sent = with_instructions(&mut pending_instructions, text);
-                    write_prompt(&tui, &sent).await;
+                    record.waiting.push_back(Waiting {
+                        text: with_instructions(&mut pending_instructions, text.clone()),
+                        unshown: Some(text),
+                    });
+                    keep(&record);
                 }
                 None => { evidence.reason = DriverExit::InputClosed; break; },
             },
@@ -555,18 +608,43 @@ pub(super) async fn run_rollout_fallback(
         }
     }
     let _ = pty::signal_child(&tui, Signal::Sigkill);
-    unshown.extend(crate::providers::left_in(&mut rx));
-    let unread = untyped.len() + unshown.len();
-    if let Some(notice) = crate::providers::stopped_before("Codex", unread) {
-        let _ = store.with_generation(session_id, evidence.generation, || {
-            let shown = unshown
-                .iter()
-                .map(|text| Prompt::from(text.as_str()).echo());
-            conv.push(session_id, shown.collect());
-            crate::providers::say(conv, session_id, notice);
-        });
-    }
+    record
+        .waiting
+        .extend(crate::providers::left_in(&mut rx).map(|text| Waiting {
+            text: String::new(),
+            unshown: Some(text),
+        }));
+    let _ = store.with_generation(session_id, evidence.generation, || {
+        let left = record.waiting;
+        not_typed(conv, session_id, left, crate::providers::stopped_before);
+    });
     Ok(())
+}
+
+/// The fallback TUI will not get the messages `left`: the chat shows them, and
+/// says so with `notice`.
+fn not_typed(
+    conv: &ConversationStore,
+    session_id: &str,
+    left: VecDeque<Waiting>,
+    notice: fn(&str, usize) -> Option<String>,
+) {
+    let Some(notice) = notice("Codex", left.len()) else {
+        return;
+    };
+    let unshown = left.into_iter().filter_map(|message| message.unshown);
+    let shown = unshown.map(|text| Prompt::from(text.as_str()).echo());
+    conv.push(session_id, shown.collect());
+    crate::providers::say(conv, session_id, notice);
+}
+
+/// A fallback TUI an earlier engine left under a shim, the end of its output,
+/// what it was not given yet, and who waits for its rollout to be read.
+pub(super) struct LeftTui {
+    pub(super) tui: std::sync::Arc<pty::PtyHandle>,
+    pub(super) output: Vec<u8>,
+    pub(super) waiting: VecDeque<Waiting>,
+    pub(super) replayed: oneshot::Sender<()>,
 }
 
 /// Argv for the fallback TUI. Same config overrides the app-server path applies

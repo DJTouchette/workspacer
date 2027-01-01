@@ -144,6 +144,7 @@ pub(super) async fn run_session(
         facade: facade.clone(),
         extras: extras.clone(),
         ws_url: String::new(),
+        waiting: VecDeque::new(),
     };
     // Start the app-server + ws client. If that fails, the ws path is unavailable
     // for this Codex build (e.g. a version that dropped/renamed `app-server

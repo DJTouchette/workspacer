@@ -39,6 +39,7 @@ mod reattach;
 mod refusals;
 mod requests;
 mod rpc;
+mod screen;
 mod spawn;
 #[cfg(test)]
 mod tests;
