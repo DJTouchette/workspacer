@@ -46,8 +46,8 @@ class Entry:
 
 class Conv:
     """One of the agent's own conversations: a file of its."""
-    def __init__(self, id=None, loose=False): self.id, self.since, self.loose, self.hand = id, [], loose, []
-    def copy(self, id=None): c = Conv(id, self.loose); c.since, c.hand = list(self.since), list(self.hand); return c
+    def __init__(self, id=None, loose=False): self.id, self.since, self.loose, self.hand = id, [], loose, []; self.all = []   # all: its present branch, also from before a /compact
+    def copy(self, id=None): c = Conv(id, self.loose); c.since, c.hand, c.all = list(self.since), list(self.hand), list(self.all); return c
 
 
 class Sess:
@@ -90,7 +90,7 @@ class Sess:
         if lost: return 'lost %s' % lost
         errs = [sum(e.tokens.count('ERR') for e in self.chat), got.count('ERR')]
         free = any(e.free for e in self.chat); got = [t for t in got if t in must]
-        if self.handerrs: got, must = ([t for t in x if t != 'ERR'] for x in (got, must))
+        if self.handerrs or any(e.free and 'ERR' in e.tokens for e in self.chat): got, must = ([t for t in x if t != 'ERR'] for x in (got, must))
         if not errs[0] <= errs[1] <= errs[0] + self.handerrs and not (free and errs[1] <= errs[0] + self.handerrs): return 'errors %d, should be %d' % (errs[1], errs[0])
         for a, b in zip(self.chat, self.chat[1:]):                  # a message sent into a turn may stand before its answer
             if b.overlap and b.tokens and b.tokens[0] in got and a.tokens[-1] in got:
@@ -151,7 +151,7 @@ class Sess:
         self.settle()
 
     def add(self, w, *tokens):
-        e = Entry(w, self.cur, *tokens, old=now['build'] != 'new'); e.free = self.oldclear and e.old and self.transport != 'pty'; self.chat.append(e); self.cur.since.append(e); self.virgin = False
+        e = Entry(w, self.cur, *tokens, old=now['build'] != 'new'); e.free = self.oldclear and e.old and self.transport != 'pty'; self.chat.append(e); self.cur.since.append(e); self.cur.all.append(e); self.virgin = False
         if e.old: self.oldwords = True
         return e
 
@@ -172,8 +172,8 @@ class Sess:
         self.settle(); at = until(lambda: next((k for k, v in rig.files().items() if 'ask-' + w in v), None), 6); known = {c.id: c for c in self.convs if c.id}
         if at and at != self.cur.id:
             if self.cur.id is None and at not in known: self.cur.id = at
-            elif at in known and (now['build'] != 'new' or self.transport != 'pty' and self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur = known[at]; self.cur.since.append(e); e.conv = self.cur; return True
-            elif now['build'] != 'new': self.cur.since.remove(e); self.cur = Conv(at, True); self.convs.append(self.cur); self.cur.since.append(e); e.conv = self.cur; return True
+            elif at in known and (now['build'] != 'new' or self.transport != 'pty' and self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur.all.remove(e); self.cur = known[at]; self.cur.since.append(e); self.cur.all.append(e); e.conv = self.cur; return True
+            elif now['build'] != 'new': self.cur.since.remove(e); self.cur.all.remove(e); self.cur = Conv(at, True); self.convs.append(self.cur); self.cur.since.append(e); self.cur.all.append(e); e.conv = self.cur; return True
             elif not self.cur.loose: return fail(self, 'the conversation at %s' % w, 'went on in %s, should in %s; files %s' % (at[:8], (self.cur.id or 'a new one')[:8], self.disk()), 'memory')
             else: self.cur.id = at
         if not check or now['build'] != 'new': return True
@@ -204,8 +204,8 @@ def fail(s, what, why, kind):
 def known(s, kind, why):
     """Which finding this looks like (notes.md): by what the session went through."""
     did = [d.split('.')[1] for d in s.did if d[0] != '-']; why = str(why); imported = 'import' in now['step']
-    if 'branch' in did and 'rewind' in did[did.index('branch'):] and 'resumeback' in did[did.index('branch'):]: return 'B1'
-    if imported and 'branch' in did and not any(e.conv is s.cur for e in s.chat): return 'B2'
+    if 'branch' in did and 'rewind' in did[did.index('branch'):]: return 'B1'
+    if imported and 'branch' in did and any(c.all and not any(e.conv is c for e in s.chat) for c in s.convs): return 'B2'
     if "lost ['ERR']" in why: return 'E2'
     return 'NEW?'
 
@@ -327,7 +327,7 @@ def resumeback(s, n):
 def rewind(s, back, kill=None):
     back = len(s.cur.since) if back == 'all' else int(back); assert back < 40; s.need(s.transport == 'pty' and now['build'] == 'new' and not s.cur.loose and len(s.cur.since) >= back)
     if any('ERR' in e.tokens or 'said-' + e.w not in e.tokens for e in s.cur.since[-back - 1:]) or now.get('noback') is s.cur: raise Skip
-    L.rewind(type('X', (), dict(id=s.id, chat=[], mem=[])), back); gone = s.cur.since[-back:]; s.chat, s.cur.since = [e for e in s.chat if e not in gone], s.cur.since[:-back]; s.gone |= {x for e in gone for x in e.tokens}
+    L.rewind(type('X', (), dict(id=s.id, chat=[], mem=[])), back); gone = s.cur.since[-back:]; s.cur.since = s.cur.since[:-back]; s.cur.all = [e for e in s.cur.all if e not in gone]; gone = [e for e in gone if not any(e in c.all for c in s.convs)]; s.chat = [e for e in s.chat if e not in gone];   # one that another conversation has on its branch stays s.gone |= {x for e in gone for x in e.tokens}
     if kill is None: s.say(); return                                # the chat is right from the next message on
     if kill == 'before': rig.restart(); time.sleep(1); s.say(); return
     w, t = s.prompt(); rig.say(s.id, t); time.sleep(float(kill)); rig.kill(); time.sleep(2); rig.start(); time.sleep(1); s.settle(); s.came(w)
@@ -356,7 +356,7 @@ def fork(s, name, at=None):
     f = Sess(name, 'stream'); conv = e.conv if at else s.cur
     f.cur.hand, f.cur.loose = list(conv.hand), conv.loose
     if at and e not in conv.since: f.cur.loose = True
-    for x in s.chat[:k]: y = Entry(x.w, x.conv, *x.tokens, old=x.old); y.opt = x.opt; y.free, y.overlap, y.copied = x.free, x.overlap, True; f.chat.append(y); own = x in conv.since and (not at or e in conv.since); y.conv = f.cur if own else x.conv; own and f.cur.since.append(y)
+    for x in s.chat[:k]: y = Entry(x.w, x.conv, *x.tokens, old=x.old); y.opt = x.opt; y.free, y.overlap, y.copied = x.free, x.overlap, True; f.chat.append(y); own = x in conv.since and (not at or e in conv.since); y.conv = f.cur if own else x.conv; own and f.cur.since.append(y); x in conv.all and f.cur.all.append(y)
     f.allhand = {t for c in s.convs for t in c.hand} | s.allhand; f.handerrs = s.handerrs; f.forkof = s; f.oldclear = False; f.cleared = s.cleared; f.did = list(s.did); f.virgin = False
     try: f.id = rig.bus('launch.fork', p)['sessionId']
     except Refused as e2:
@@ -391,7 +391,8 @@ def mixed_up():
         if s.aside or not s.id: continue
         path = os.path.basename(str((rig.rowdb(s.id) or {}).get('transcript_path')))[:-6]
         others = [t for t in files.get(path, []) + s.tokens() if t != 'ERR' and not any('-%s-' % n in t for n in [s.name, 'hand'] + [o.name for o in kin(s)])]
-        if others: print('  .. the old version gave %s words of another: %s' % (s.name, others[:3]), flush=True); s.aside = 'old'
+        if not others and path and not s.oldclear and s.cur.id and path not in {c.id for c in s.convs}: others = ['nothing said yet, ' + path[:8]]   # another one's new file
+        if others: print('  .. the old version gave %s words of another: %s' % (s.name, others[:3]), flush=True); s.aside = 'old'; [setattr(o, 'aside', o.aside or 'old') for o in sessions if o.oldclear and o.transport == 'pty']
 
 
 def kin(s):
@@ -410,6 +411,8 @@ def engine(op, args):
         if b == now['build']: raise Skip
         [s.settle() for s in was]; b == 'new' and mixed_up(); rig.kill() if 'kill' in args else rig.stop(); now['build'] = b; rig_module.BIN = NEWBIN if b == 'new' else '/home/user/rev/bin/' + b; rig.start(); time.sleep(2)
     else: raise SystemExit('no such step: ' + op)
+    for s in sessions:
+        if op == 'new' and s.id and not s.alive and not s.aside and s.row().get('mode') not in ('stopped', None): s.alive = True   # only the old version took it for ended
     for s in was:
         s.settle(15); s.did.append('-.' + '.'.join([op, *args]))
         if s.row().get('mode') in ('stopped', None): s.alive = False; unsaid(s)

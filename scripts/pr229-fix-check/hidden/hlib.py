@@ -5,7 +5,7 @@ os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/hidden')
 sys.path.insert(0, '/home/user/rev/clara')
 import clib
 from clib import *
-NEXT = os.environ.get('H_NEXT', 'p4'); OLDER = os.environ.get('H_OLDER', 'c27')
+NEXT = os.environ.get('H_NEXT') or os.path.basename(os.environ.get('COV_BIN', 'p4')); OLDER = os.environ.get('H_OLDER', 'c27')
 def use(b): rig_module.BIN = '/home/user/rev/bin/' + b
 
 
@@ -92,3 +92,36 @@ def global_hooks(rig):
     p = rig.home + '/.claude/settings.json'; doc = json.load(open(p))
     cmd = "curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:%d/hook >/dev/null" % rig.hook
     doc['hooks'] = {e: [{'hooks': [{'type': 'command', 'command': cmd}]}] for e in ('SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Stop')}; json.dump(doc, open(p, 'w'))
+
+
+def rules(rig, ss, N, when, byhand=()):
+    """What holds after an update whatever the older build did with a /clear.
+    ss: the terminals, each with all that was really said in it (`chat`).
+    No chat has another's words, none stands in two sessions, what a terminal's
+    chat lacks is said there (once), and every session is listed."""
+    R, L = rows(rig), lists(rig); chats = {i: chat_words(rig, i) for i in R}; mine = {s.id: s for s in ss}
+    for s in ss:
+        got = chats.get(s.id, []); foreign = [w for w in got if w not in s.chat]; lost = [w for w in s.chat if w not in got]; n = len(notices(rig, s.id))
+        say_(not foreign, "%s %s: nobody else's words" % (when, s.name), foreign)
+        say_(got == [w for w in s.chat if w in got], '%s %s: once and in order' % (when, s.name), got)
+        say_(n == (1 if lost else 0), '%s %s: %s' % (when, s.name, 'says that something is missing' if lost else 'says nothing of missing parts'), 'lost %s, notices %d' % (lost, n))
+    for i in R: say_(i in L['history'] and i in L['live'], '%s: %s is listed' % (when, N.get(i, i[:8])), 'History %s, sessions %s' % (i in L['history'], i in L['live']))
+    at = {}
+    for i, ws in chats.items():
+        for w in set(ws): at.setdefault(w, []).append(N.get(i, i[:8]))
+    say_(not any(len(v) > 1 for v in at.values()), '%s: no words in two sessions' % when, {w: v for w, v in at.items() if len(v) > 1})
+    nowhere = [w for s in ss for w in s.chat if w not in at]; print('     in no session at all:', nowhere) if nowhere else None
+    return chats
+
+
+def deleted_alone(rig, gone, N, was, when=''):
+    """Deletes one session: all others stay as they were, and it stays gone."""
+    before = set(rows(rig)); r = forget(rig, gone); say_(r[0] == 200, '%sdelete %s' % (when, N.get(gone)), r); rig.restart(); import_all(rig); R, L = rows(rig), lists(rig)
+    say_(gone not in R and gone not in L['history'], '%s%s is gone' % (when, N.get(gone)))
+    for i in before - {gone}: cp = R.get(i) and R[i]['transcript_copy']; say_(i in R and i in L['history'] and chat_words(rig, i) == was[i] and (not cp or os.path.exists(json.loads(cp)['copy'])), '%s%s deleted: %s is as it was' % (when, N.get(gone), N.get(i, i[:8])), chat_words(rig, i))
+
+
+def last(rig, s, when):
+    """lastMessage and `logs --last` give the last reply, not the notice."""
+    said = [w for w in chat_words(rig, s.id) if w.startswith('said')][-1:]; a = str(rig.mcp_call('get_conversation', {'sessionId': s.id, 'lastMessage': True})[1]); b = rig.cli('logs', s.id, '--last'); b = b.stdout + b.stderr
+    for n, x in (('lastMessage', a), ('logs --last', b)): say_(said and said[0] in x, '%s: %s is the last reply' % (when, n), x[-300:])

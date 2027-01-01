@@ -6,17 +6,17 @@ r6-afterclear-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claud
 m4-versions-d86-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py d86 claude pty stop oldnoclear
 m4-versions-c27-pty-kill|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py c27 claude pty kill oldnoclear
 m4-versions-d86-stream-kill|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py d86 claude stream kill oldnoclear
-steps-m3-clear|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.open.pty aa.clear aa.turn kill.0 aa.turn aa.end aa.resume'
-steps-m3-resume|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.open.pty aa.handresume.0 aa.turn kill.0 aa.turn aa.end aa.resume'
-steps-m4-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.stream aa.clear aa.turn aa.end old.d86 aa.resume aa.end new aa.resume aa.clear aa.turn'
-steps-m4-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.clear aa.turn aa.end old.c27 aa.resume aa.end new aa.resume aa.clear aa.turn'
-steps-m5-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.sub aa.clear aa.sub aa.clear aa.turn aa.end restart'
-steps-m5-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.stream aa.sub aa.clear aa.sub aa.clear aa.turn aa.end restart'
-steps-r2|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.fail aa.clear aa.turn aa.resumeback.0 aa.turn aa.end aa.resume'
-steps-r5|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.stream aa.queuedead.0 aa.resume ab.begin.stream ab.queuedead.0,7 ab.resume'
-steps-r6|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.queue.1 ab.begin.pty ab.queue.1 ab.queue.2'
-steps-r9|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.turn aa.turn aa.turn aa.branch aa.turn aa.end aa.resume'
-steps-r3|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty old.c27.kill aa.clear aa.turn new.kill aa.clear aa.turn aa.end aa.resume'
+steps-m3-clear|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.open.pty aa.clear aa.turn kill.0 aa.turn aa.end aa.resume'
+steps-m3-resume|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.open.pty aa.handresume.0 aa.turn kill.0 aa.turn aa.end aa.resume'
+steps-m4-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.stream aa.clear aa.turn aa.end old.d86 aa.resume aa.end new aa.resume aa.clear aa.turn'
+steps-m4-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty aa.clear aa.turn aa.end old.c27 aa.resume aa.end new aa.resume aa.clear aa.turn'
+steps-m5-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty aa.sub aa.clear aa.sub aa.clear aa.turn aa.end restart'
+steps-m5-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.stream aa.sub aa.clear aa.sub aa.clear aa.turn aa.end restart'
+steps-r2|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty aa.fail aa.clear aa.turn aa.resumeback.0 aa.turn aa.end aa.resume'
+steps-r5|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.stream aa.queuedead.0 aa.resume ab.begin.stream ab.queuedead.0,7 ab.resume'
+steps-r6|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty aa.queue.1 ab.begin.pty ab.queue.1 ab.queue.2'
+steps-r9|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty aa.turn aa.turn aa.turn aa.branch aa.turn aa.end aa.resume'
+steps-r3|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0 --steps 'aa.begin.pty old.c27.kill aa.clear aa.turn new.kill aa.clear aa.turn aa.end aa.resume'
 e1-errorkill-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8
 e1-errorkill-stream-alive|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8 alive
 e1-errorkill-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py pty 8

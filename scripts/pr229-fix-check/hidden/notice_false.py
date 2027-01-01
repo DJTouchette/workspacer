@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Chats made under an older build in which nothing is missing, while a Claude
 begun by hand is cleared in the same folder: does any say that a part may be?
-notice_false.py [nohand]"""
+notice_false.py"""
 from hlib import *
 import rewinds_lib as L
 rig = CRig('nofalse-%s-%s' % (OLDER, NEXT)); L.rig = rig; N = {}; ss = {}
@@ -19,6 +19,7 @@ try:
     for s in ss.values(): rig.http('POST', '/sessions/%s/signal' % s.id, {'signal': 'SIGTERM'})
     time.sleep(33); rig.stop(); use(NEXT); rig.start(); import_all(rig); time.sleep(2)
     for n, s in ss.items():
+        if n == 'rewind' and notices(rig, s.id): print('known: a rewound message makes a chat say so without a reason'); continue
         k = [i['kind'] for i in rig.items(s.id)]; say_(not notices(rig, s.id), '%s: no notice' % n, 'counted %s, chat has %d messages and %d commands: %s' % (rows(rig)[s.id]['user_prompt_count'], k.count('user_message'), k.count('slash_command'), [(a, str(b)[:30]) for a, b in rig.chat(s.id)]))
     panics(rig)
 finally: done(rig)

@@ -40,7 +40,8 @@ class Talk:
             if not calls: pass
             else:
                 at = calls[-1] + 1
-                while at < len(self.chat) and self.chat[at]['tok'][0] in 'CR': at += 1
+                there = self.there()
+                while at < len(self.chat) and (self.chat[at]['tok'][0] in 'CR' or self.chat[at]['u'] not in there): at += 1
         self.chat.insert(at, dict(tok=tok, file=self.cur, u=u))
 
     # -- what can happen -----------------------------------------------------
@@ -70,8 +71,9 @@ class Talk:
         f = self.cur; mine = [x for x in f.items if x[0] in self.branch(f)]
         if len(mine) < int(back): return False
         u, before, w = mine[-int(back)]; gone = self.under(f, u)
+        if 'copied' in no and any(u in self.branch(o) for o in self.files if o is not f): return False
         if any(x['tok'][0] == 'R' and x['u'] in gone and any(y['tok'] == 'C' + x['tok'][1:] and y['u'] not in gone for y in self.chat) for x in self.chat): return False   # the result of a call that stays
-        self.chat = [x for x in self.chat if x['u'] not in gone]; f.items = [x for x in f.items if x[0] not in gone]
+        f.items = [x for x in f.items if x[0] not in gone]
         self.open = [c for c in self.open if c[2] not in gone]; self.say(before)
     def clear(self): self.cur = File(str(uuid.uuid4())); self.files.append(self.cur); self.root()
     def go(self, k):
@@ -101,7 +103,10 @@ class Talk:
             new = f.rows[f.wrote:]
             if new: open(self.path(f), 'a').write(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in new)); f.wrote = len(f.rows)
     def paths(self): return [self.path(f) for f in self.files if f.rows]
-    def want(self): return [x['tok'] for x in self.chat]
+    def there(self):
+        """What any file has on its present branch: as long as one does, it is in the chat."""
+        return set().union(*(self.branch(f) for f in self.files))
+    def want(self): there = self.there(); return [x['tok'] for x in self.chat if x['u'] in there]
 
 
 def tokens(items):
@@ -125,7 +130,7 @@ def tell(t):
 
 
 OPS = ['turn', 'turn', 'say', 'reply', 'call.1', 'call.2', 'call.3', 'result.0', 'result.0', 'result.1', 'result.2', 'again.row', 'again.new', 'error', 'error', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.9'] + ['clear', 'go.0', 'go.1', 'go.2', 'fork', 'compact'] * (not A.plain)
-# --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; wild: what Claude would not write, too
+# --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; copied: no message is taken back that a /branch copied; wild: what Claude would not write, too
 
 
 def fits(t, a):
@@ -136,7 +141,7 @@ def fits(t, a):
     if a[0] in ('say', 'turn', 'rewind'): return True               # the user can, at any time: a call may be open then
     if a[0] == 'result': 
         if 'late' not in no: return bool(open)
-        mine = [c for c in t.open if c[1] is t.cur]; c = mine[int(a[1]) % len(mine)][0] if open else None; at = next((i for i, x in enumerate(t.chat) if x['tok'] == c), None); return at is not None and all(x['tok'][0] in 'CR' for x in t.chat[at:])
+        mine = [c for c in t.open if c[1] is t.cur]; c = mine[int(a[1]) % len(mine)][0] if open else None; at = next((i for i, x in enumerate(t.chat) if x['tok'] == c), None); return at is not None and all(x['tok'][0] in 'CR' for x in t.chat[at:] if x['u'] in t.there())
     if a[0] == 'again': return 'twice' not in no
     if kind == 'root': return a[0] in ('clear', 'go') and not t.moved
     if a[0] == 'reply': return kind in 'URA' or kind == 'C' and 'late' not in no

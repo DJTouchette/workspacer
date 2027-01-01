@@ -48,3 +48,20 @@ Allowed: a message right before a kill that never reached the model; words aroun
 - bin/new, seeds 400-423: 12 of 24 fail, all with M3, M4, M5, R5 or R6.
 - p2, seeds 100-129, 200-239, 300-347, 500-523: 128 of 142 held. Two fail with E1 (w342, w518). The other 12 were the script's own, or the limits above; replayed with the corrected script they hold. The seeds give other steps since the script was changed: replay with `--steps`.
 - E1, new in p2 (`error_kill.py stream`): the error of a failed turn is lost for good if engine and agent are killed while the message is saved and the error is not. bin/new holds.
+
+## p4 (7a6f29bd3) and later
+
+`walk3.py` is the walk with a stricter model (what `walks.sh` and the `steps-` lines of `more.txt` run now; `WALKER=walk2.py` for the older builds): results behind their calls, errors in a row, calls cut by a dead agent, rewinds to any message and with a kill in between, imports in the order in which things were said. It expects what was decided for the commit after p4: a message stays as long as one file of the session has it on its present branch. So p4 fails with `[B1]` where a copied message is taken back in a branch.
+
+| | script | bin/p4 | bin/p3 |
+|---|---|---|---|
+| B2: an import is out of order if the session ends in a /branch nothing was said in | `clear_branch.py` | fails | holds |
+| the same, and words taken back on an older version stay | `old_rewind.py c27` | fails | fails |
+| E2: the second error of one turn is lost if the engine restarts between them | `error_twice.py` | fails | fails, bin/new too |
+| a late result: one order live, another from an import (terminal) | `text_behind.py pty` | fails | holds |
+| B1: /branch, /rewind there, /resume back | `branch_rewind.py` | fails | fails, bin/new too |
+| what hangs on items that move | `moved.py stream\|pty` | holds | not run |
+
+`amend_fuzz.py <seed> [trees]`: made-up transcripts, read in pieces and at once. `--no late,twice,errs,silent` leaves out what is known above.
+
+Seen on c27 and d86, not for a later version to mend: with two terminals in one folder, a /clear in one can give its new file to the other. The walk puts such a session aside (`..` lines).

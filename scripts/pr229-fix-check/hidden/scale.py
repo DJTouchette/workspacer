@@ -3,7 +3,7 @@
 COV_BIN=... scale.py <rows> <null|root> <files in the folder> <sessions with a file there>
 Made-up rows: `null` is what versions before the account column, and hooks of
 Claudes begun by hand, left (config_root NULL); each tenth row has a list of 20
-transcripts. The sessions with a file counted one prompt more than it has."""
+transcripts. The sessions with a file counted one prompt more than it has. H_PAD=<kB>: how long each file is."""
 import os, sys
 os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/hidden')
 sys.path.insert(0, '/home/user/rev/ida')
@@ -19,7 +19,7 @@ def walk():
 try:
     rig.seed(); c = rig.db(); cols = [r[1] for r in c.execute('pragma table_info(sessions)')]; now = int(time.time()); d = rig.projects(); mine = []
     for i in range(files):
-        id = str(uuid.uuid5(uuid.NAMESPACE_OID, 'f%d' % i)); t = Tree('f%d' % i); p = t.user(None); t.reply(p); r = t.lines(); r = r.replace('2026-12-01T00:00', '2026-12-20T00:00'); open(d + '/%s.jsonl' % id, 'w').write(r); mine.append(id)
+        id = str(uuid.uuid5(uuid.NAMESPACE_OID, 'f%d' % i)); t = Tree('f%d' % i); p = t.user(None); t.reply(p); r = t.lines() + json.dumps(dict(type='attachment', attachment=dict(type='pad', text='x' * 1000 * int(os.environ.get('H_PAD', 0))))) + '\n'; open(d + '/%s.jsonl' % id, 'w').write(r); mine.append(id)
     for i in range(n):
         has = i < used; id = mine[i] if has else str(uuid.uuid5(uuid.NAMESPACE_OID, 'r%d' % i)); at = now - 40 - i * 60; path = d + '/%s.jsonl' % id
         row = dict(id=id, name='project', project='project', cwd=rig.project, worktree_path=rig.project, state='working', created_at=at - 2000000, last_event_at=at, tool_call_count=1, transcript_path=path, provider='claude', transport='pty', first_prompt='made up', user_prompt_count=2, ended_at=at, config_root=None if kind == 'null' and i % 2 else rig.home + '/.claude')
