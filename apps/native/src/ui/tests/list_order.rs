@@ -6,7 +6,7 @@ fn many(count: usize) -> View {
     let mut view = state("s0");
     let roster = (0..count).map(|i| Session {
         id: format!("s{i}").into(),
-        label: format!("Chat {i}").into(),
+        label: format!("Chat {i}"),
         mode: Some("input".into()),
         surfaced_at: Some(1_000_000 - i as i64),
         ..Default::default()

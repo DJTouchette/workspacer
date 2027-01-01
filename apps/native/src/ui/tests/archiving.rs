@@ -9,6 +9,10 @@ fn lapse(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
+fn toggle(this: &mut Workspace, id: &str, cx: &mut Context<Workspace>) {
+    this.set_archived(id, !this.archived(id), cx);
+}
+
 #[gpui::test]
 fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -40,7 +44,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
     assert_eq!(Settings::load(&path).unwrap().archived["test"], vec!["b"]);
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_archive("b", cx);
+            toggle(this, "b", cx);
             assert_eq!(this.visible_sessions(cx), vec![0, 1]);
         })
     });
@@ -154,7 +158,7 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
             this.update_view(with(3, &[], vec![ok(1, true)]), window, cx);
             assert_eq!(this.visible_sessions(cx), vec![0, 1]);
             // A refused archive comes back into the list and says why.
-            this.toggle_archive("b", cx);
+            toggle(this, "b", cx);
             assert_eq!(this.visible_sessions(cx), vec![0]);
             let mut failed = ok(2, true);
             failed.error = Some("denied".into());
@@ -240,7 +244,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
             this.update_view(Arc::new(next), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("retain draft", window, cx));
-            this.toggle_archive("a", cx); // restore while migration write is in flight
+            toggle(this, "a", cx); // restore while migration write is in flight
             assert!(!this.archived("a"));
         })
     });
@@ -260,8 +264,8 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
             });
             this.update_view(Arc::new(next), window, cx);
             assert!(!this.archived("a"));
-            this.toggle_archive("a", cx); // archive then restore while restore is in flight
-            this.toggle_archive("a", cx);
+            toggle(this, "a", cx); // archive then restore while restore is in flight
+            toggle(this, "a", cx);
             assert!(!this.archived("a"));
         })
     });
@@ -300,7 +304,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     assert!(archive_effects(&mut commands).is_empty());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_archive("a", cx);
+            toggle(this, "a", cx);
             let mut offline = state("a");
             offline.shell.connected = false;
             offline.sessions.set_archive(archive_doc(3, &[]));
@@ -322,7 +326,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     ));
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_archive("a", cx);
+            toggle(this, "a", cx);
             assert!(this.extras.notice.contains("Reconnect"));
             assert_eq!(this.composer.read(cx).value().as_str(), "retain draft");
         })
@@ -385,7 +389,7 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
     });
     visual.run_until_parked();
     let _ = archive_effects(&mut commands);
-    visual.update(|_, cx| workspace.update(cx, |this, cx| this.toggle_archive("b", cx)));
+    visual.update(|_, cx| workspace.update(cx, |this, cx| toggle(this, "b", cx)));
     let sent = archive_effects(&mut commands);
     assert!(
         matches!(&sent[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true }))] if session == "b"),
@@ -405,7 +409,7 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
             }]
             .into();
             this.update_view(Arc::new(view), window, cx);
-            this.toggle_archive("b", cx);
+            toggle(this, "b", cx);
         })
     });
     assert!(

@@ -167,11 +167,7 @@ impl Workspace {
     /// starts anything. Neither changes the selection or forgets the session.
     /// Shared through the hub when it supports it; otherwise kept on this
     /// device for this connection, as before.
-    pub(in crate::ui) fn toggle_archive(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.set_archived(id, !self.archived(id), cx);
-    }
-
-    fn set_archived(&mut self, id: &str, archive: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn set_archived(&mut self, id: &str, archive: bool, cx: &mut Context<Self>) {
         if !self.view.shell.connected && self.view.sessions.archive().is_some() {
             self.extras.notice = "Reconnect to archive or restore this session.".into();
             cx.notify();
