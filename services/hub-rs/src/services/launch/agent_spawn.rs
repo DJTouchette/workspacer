@@ -1,7 +1,7 @@
 //! Concrete local spawn orchestration. Network adapters must apply the shared
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
-use super::codex_access;
+use super::{codex_access, result_contracts::REPORTS_TO_LOOKOUT};
 use crate::services::{
     accounts::profiles::{Profile, Profiles},
     launch::agent_lifecycle::Lifecycle,
@@ -1138,6 +1138,13 @@ impl SpawnCoordinator {
             (self.unparent_from_any_lookout(&mut params) && !federated)
                 .then_some(spawn_plan::Assistant::Started)
         };
+        // It reports to the assistant (Fleet's `lookout::reports`), and goes
+        // on doing so when it is resumed, whoever resumes it. A thread the
+        // assistant picks back up is the user's own.
+        let reports = match &previous {
+            Some(previous) => previous.metadata[REPORTS_TO_LOOKOUT] == true,
+            None => assistant == Some(spawn_plan::Assistant::Started),
+        };
         let replacements = self.replacements.lock().unwrap().clone();
         let _lineage_guard = if let Some(state) = &replacements {
             state.assert_resume(text(&params, "resumeSessionId"))?;
@@ -1479,6 +1486,18 @@ impl SpawnCoordinator {
             // session has once this one runs, and grants nothing here.
             if let Some(source)=&continued&&!text(&source.metadata,"parentSessionId").is_empty(){
                 plan.require_contract(super::result_contracts::ESCALATION_CONTRACT)?;
+            }
+            if reports {
+                plan.metadata[REPORTS_TO_LOOKOUT]=json!(true);
+            }
+            // The mark of a session this one continues moves when it runs.
+            if reports||continued.as_ref().is_some_and(|source|source.metadata[REPORTS_TO_LOOKOUT]==true) {
+                plan.require_contract(super::result_contracts::ESCALATION_CONTRACT)?;
+                let assistant=self.lookout_session.lock().unwrap().clone().and_then(|session|session());
+                if let Some(assistant)=assistant {
+                    let name=crate::services::shell::config::lookout_name(&config);
+                    plan.require_contract(&super::result_contracts::assistant_contract(&name,&assistant))?;
+                }
             }
             if let Some(remote)=&remote {
                 if plan.session_id != remote.session_id() || plan.provider != remote.provider() || execution != remote.cwd() {bail!("resolved launch differs from the consumed remote lease");}

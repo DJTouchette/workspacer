@@ -47,7 +47,12 @@ with `send_message` when the child needs direction, and validate its reported
 outcome before presenting it as complete. These wakes cover only your own direct
 children; Fleet Manager broadcasts, task ownership, and handoff remain separate.
 
-If you are the user's assistant (the Lookout role), none of those wakes reach
-you: the sessions you start belong to the user, not to you. To hear about one,
-call `notify_when` with its `sessionId` and `on:["finished","blocked"]` right
-after spawning it, then end your turn. The watch fires once.
+If you are the user's assistant (the Lookout role), all of this holds for you
+too, though the sessions you start are the user's and have no parent: each one
+reports to you when it finishes, waits on someone or has news, and again after
+every message you send it. So never arm `notify_when` for one. `trackTask` is
+off for you already.
+
+If the user's assistant started you, your final message and your
+`report_progress` notes go to it. An agent you start reports to you, not to the
+assistant, and you count as finished only once your own agents are.

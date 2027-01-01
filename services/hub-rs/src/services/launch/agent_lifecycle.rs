@@ -4,7 +4,7 @@
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
 use crate::services::{
-    launch::spawn_plan::Plan,
+    launch::{result_contracts::REPORTS_TO_LOOKOUT, spawn_plan::Plan},
     platform::{atomic_bytes, paths},
     workspace::worktrees::artifact_cleanup::CleanupState,
 };
@@ -628,6 +628,7 @@ impl Lifecycle {
                 "remoteOrigin",
                 "autoTitle",
                 "lookout",
+                REPORTS_TO_LOOKOUT,
             ] {
                 if let Some(value) = record.metadata.get(key) {
                     if key == "settings" {
@@ -834,6 +835,14 @@ impl Lifecycle {
             }
             if let Some(parent) = &parent {
                 rows.get_mut(to).unwrap().metadata["parentSessionId"] = json!(parent);
+            }
+            // What the Lookout started goes on reporting to it.
+            if rows.get_mut(from).is_some_and(|row| {
+                let metadata = row.metadata.as_object_mut();
+                metadata.and_then(|metadata| metadata.remove(REPORTS_TO_LOOKOUT))
+                    == Some(json!(true))
+            }) {
+                rows.get_mut(to).unwrap().metadata[REPORTS_TO_LOOKOUT] = json!(true);
             }
             Ok(())
         })?;

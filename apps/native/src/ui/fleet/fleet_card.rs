@@ -99,6 +99,11 @@ fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
             lucide("lucide/megaphone.svg"),
             p.accent,
         ),
+        FleetKind::Report => (
+            "Fleet · agent reports",
+            Icon::new(IconName::Inbox),
+            p.accent,
+        ),
     }
 }
 
@@ -152,6 +157,9 @@ pub(in crate::ui) fn entry_status(
             watched_moment(entry, p).unwrap_or(("Threshold crossed", p.warning))
         }
         FleetKind::Progress => ("Still running", p.accent),
+        // One that only sends a note goes on working.
+        FleetKind::Report if entry.note.is_some() => ("Reported", p.accent),
+        FleetKind::Report => ("Finished", p.success),
     }
 }
 
