@@ -107,7 +107,7 @@ impl Found {
 
     /// Which match the palette's `hit` is.
     pub fn of_hit(&self, hit: &SearchHit) -> Option<usize> {
-        let matches = self.matches.iter();
+        let mut matches = self.matches.iter();
         // A row held begins at its item, and may show later ones too.
         let row = |m: &Match| matches!(m.at, At::Key(_)).then_some(m.item)?;
         match hit.item {

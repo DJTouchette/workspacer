@@ -516,6 +516,40 @@ mod republish_tests {
         assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
     }
 
+    /// By which a match of a search finds its message among others that say the
+    /// same.
+    #[tokio::test]
+    async fn a_subagents_rows_know_their_messages_also_those_that_came_later() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input"}),
+        ))
+        .await;
+        let child = ChildTarget {
+            parent: "a".into(),
+            agent: "kid".into(),
+        };
+        ctl.handle_command(Command::ViewChild(Some(child))).await;
+        let said = json!({"kind":"user_message","text":"go on"});
+        for reply in [
+            json!({"seq":9,"item_ids":[7,9],"items":[said,said]}),
+            json!({"seq":10,"since":9,"item_ids":[10],"items":[said]}),
+        ] {
+            let mut reply = reply;
+            reply["session_id"] = "a".into();
+            reply["agent_id"] = "kid".into();
+            let read = Completion::Child(ctl.epoch, ctl.selection, Ok(reply));
+            ctl.complete(read).await;
+        }
+        let rows = ctl.view.conversation.transcript.rows.iter();
+        assert_eq!(
+            rows.map(|row| row.place).collect::<Vec<_>>(),
+            [Some(7), Some(9), Some(10)]
+        );
+    }
+
     /// A message far up is read back to in pages a connection can carry, past
     /// the budget of a chat read at its end. One whose top was dropped starts
     /// over at its end, and a read that keeps failing ends.

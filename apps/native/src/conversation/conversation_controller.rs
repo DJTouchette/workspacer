@@ -639,10 +639,7 @@ impl ControllerLoop {
             // Echoed when these are only the items after it: a hub or engine
             // that does not know `sinceSeq` sends the whole transcript.
             let since = value.get("since").and_then(Value::as_u64);
-            Ok((
-                since,
-                serde_json::from_value::<ConversationSnapshot>(value)?,
-            ))
+            Ok((since, ConversationSnapshot::from_reply(value)?.0))
         });
         match snapshot {
             Ok((Some(_), rest)) => {
