@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
-use crate::session::state::SubagentInfo;
+use crate::session::state::{transcript_id, SubagentInfo};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -51,7 +51,7 @@ pub struct HistoryFacts {
     pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
-    /// Every one, if it has several ([`SessionState::transcripts`]): an older
+    /// Every one that is known to be its own, if it has several: an older
     /// engine that resumes the session puts another into `transcript_path`.
     pub transcripts: Vec<String>,
     pub config_root: Option<String>,
@@ -90,6 +90,7 @@ impl HistoryFacts {
             transcript_path: state.transcript_path.clone(),
             transcripts: match &state.earlier_transcripts[..] {
                 [] => Vec::new(),
+                own if state.may_be_anothers => own.to_vec(),
                 _ => state.transcripts().cloned().collect(),
             },
             config_root: state.config_root.clone(),
@@ -165,6 +166,8 @@ pub struct HistoryRow {
     pub requested_window: Option<i64>,
     pub transcript_path: Option<String>,
     pub earlier_transcripts: Vec<String>,
+    /// See [`SessionState::may_be_anothers`].
+    pub may_be_anothers: bool,
     pub config_root: Option<String>,
     pub created_at: i64,
     pub last_event_at: i64,
@@ -335,6 +338,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
+        may_be_anothers: may_be_anothers(text(21)?, text(10)?.as_deref()),
         earlier_transcripts: earlier_in(text(21)?, text(10)?.as_deref()),
     })
 }
@@ -344,6 +348,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
 pub(super) fn earlier_in(all: Option<String>, now: Option<&str>) -> Vec<String> {
     let all = all.and_then(|raw| serde_json::from_str(&raw).ok());
     crate::session::state::all_but(all.unwrap_or_default(), now)
+}
+
+/// Whether an engine without such a list put `now` there: the list lacks it.
+pub(super) fn may_be_anothers(all: Option<String>, now: Option<&str>) -> bool {
+    let all: Option<Vec<String>> = all.and_then(|raw| serde_json::from_str(&raw).ok());
+    let now = now.and_then(transcript_id);
+    now.is_some() && all.is_some_and(|all| all.iter().all(|path| transcript_id(path) != now))
 }
 
 /// Shared `SET` list for a recorder write. `?1` is the id; the remaining
@@ -372,6 +383,147 @@ const RECORD_SET: &str = "
     earlier_transcripts = COALESCE(?22, sessions.earlier_transcripts)";
 
 impl Db {
+    /// Begin the list of the Claude sessions that an engine without one left in
+    /// another transcript than their first. It did that with whoever was cleared
+    /// in their folder, so the other one is listed only for a session that was
+    /// alone there and whose first conversation ended before.
+    pub fn list_transcripts(&self) -> Result<()> {
+        /// Taken apart once: each session is held against all of them.
+        struct Transcript {
+            path: String,
+            id: Option<String>,
+            folder: Option<PathBuf>,
+        }
+        impl From<String> for Transcript {
+            fn from(path: String) -> Self {
+                Self {
+                    id: transcript_id(&path).map(str::to_owned),
+                    folder: Path::new(&path).parent().map(Path::to_owned),
+                    path,
+                }
+            }
+        }
+        struct Session {
+            id: String,
+            now: Transcript,
+            cwd: String,
+            from: i64,
+            last: i64,
+            /// It may still run without one.
+            ended: Option<i64>,
+            has_list: bool,
+        }
+        struct Hook {
+            session: String,
+            at: i64,
+            ends: bool,
+            of: Transcript,
+        }
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        let sessions = tx
+            .prepare(
+                "SELECT id, transcript_path, cwd, created_at, last_event_at, ended_at,
+                        earlier_transcripts IS NOT NULL
+                   FROM sessions
+                  WHERE COALESCE(provider, '') IN ('', 'claude') AND transcript_path <> ''",
+            )?
+            .query_map([], |r| {
+                Ok(Session {
+                    id: r.get(0)?,
+                    now: r.get::<_, String>(1)?.into(),
+                    cwd: r.get(2)?,
+                    from: r.get(3)?,
+                    last: r.get(4)?,
+                    ended: r.get(5)?,
+                    has_list: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let is_first = |s: &Session| s.now.id.as_ref() == Some(&s.id);
+        if sessions.iter().all(|s| s.has_list || is_first(s)) {
+            return Ok(());
+        }
+        let hooks = tx
+            .prepare(
+                "SELECT session_id, timestamp, event_type = 'SessionEnd',
+                        json_extract(payload_json, '$.transcript_path') AS path
+                   FROM events
+                  WHERE event_type IN ('SessionStart', 'SessionEnd') AND json_valid(payload_json)
+                    AND path <> ''
+                  ORDER BY id",
+            )?
+            .query_map([], |r| {
+                Ok(Hook {
+                    session: r.get(0)?,
+                    at: r.get(1)?,
+                    ends: r.get(2)?,
+                    of: r.get::<_, String>(3)?.into(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for s in sessions.iter().filter(|s| !s.has_list && !is_first(s)) {
+            let own = Path::new(&s.now.path).with_file_name(format!("{}.jsonl", s.id));
+            let in_first = |hook: &Hook| hook.of.id.as_ref() == Some(&s.id);
+            let own_hooks = hooks.iter().filter(|hook| hook.session == s.id);
+            // Claude does not always take the session's id.
+            if !own_hooks.clone().any(in_first) && !own.is_file() {
+                continue;
+            }
+            let left_first = own_hooks
+                .take_while(|hook| in_first(hook))
+                .last()
+                .is_some_and(|hook| hook.ends);
+            let could_be = |other: &Session| {
+                let then = other.from <= s.last && other.ended.is_none_or(|end| end >= s.from);
+                let was_there = then && (other.cwd == s.cwd || other.now.folder == s.now.folder);
+                other.id != s.id && (was_there || other.now.id == s.now.id)
+            };
+            let of_another = |hook: &Hook| {
+                (s.from..=s.last).contains(&hook.at)
+                    && !in_first(hook)
+                    && hook.of.id != s.now.id
+                    && hook.of.folder == s.now.folder
+            };
+            let is_its =
+                left_first && !sessions.iter().any(could_be) && !hooks.iter().any(of_another);
+            let mut list = vec![own.to_string_lossy().into_owned()];
+            list.extend(is_its.then(|| s.now.path.clone()));
+            tx.execute_cached(
+                "UPDATE sessions SET earlier_transcripts = ?2 WHERE id = ?1",
+                params![s.id, serde_json::to_string(&list)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether anything says that the transcript at `path` is of another session
+    /// than `id`: it has its id, or its row or a hook of it names the file.
+    pub fn is_anothers(&self, id: &str, path: &str) -> Result<bool> {
+        let Some(conversation) = transcript_id(path) else {
+            return Ok(false);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut named = guard.prepare(
+            "SELECT transcript_path FROM sessions
+              WHERE id <> ?1 AND instr(transcript_path, ?2)
+             UNION
+             SELECT json_extract(payload_json, '$.transcript_path') FROM events
+              WHERE session_id <> ?1 AND instr(payload_json, ?2) AND json_valid(payload_json)
+             UNION
+             SELECT id FROM sessions WHERE id <> ?1 AND id = ?2",
+        )?;
+        let mut named = named.query([id, conversation])?;
+        while let Some(row) = named.next()? {
+            let path: Option<String> = row.get(0)?;
+            if path.as_deref().and_then(transcript_id) == Some(conversation) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
     /// for it also lets transcript readers open files inside it
     /// (`transcript::allow_copy_root`).
@@ -1822,5 +1974,120 @@ mod tests {
         assert_eq!(state.provider, "codex");
         assert_eq!(state.transport, Transport::Stream);
         assert_eq!(state.mode, SessionMode::Stopped);
+    }
+
+    /// Sessions of an engine that kept no list of transcripts: each id with the
+    /// conversation its row names, when it was made and when it ended. Hooks are
+    /// `(session, at, what, conversation)`.
+    fn listed(
+        sessions: &[(&str, &str, i64, Option<i64>)],
+        hooks: &[(&str, i64, &str, &str)],
+    ) -> impl Fn(&str) -> (Vec<String>, bool) {
+        let db = mem_with(sessions, hooks);
+        move |id| {
+            db.list_transcripts().unwrap();
+            let row = db.history_row(id).unwrap().unwrap();
+            let all = row.earlier_transcripts.iter();
+            let ids = all
+                .filter_map(|path| transcript_id(path))
+                .map(str::to_owned);
+            (ids.collect(), row.may_be_anothers)
+        }
+    }
+
+    fn mem_with(
+        sessions: &[(&str, &str, i64, Option<i64>)],
+        hooks: &[(&str, i64, &str, &str)],
+    ) -> Db {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let path = |id: &str| format!("/p/{id}.jsonl");
+        for (id, now, made, ended) in sessions {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, project, cwd, worktree_path, state, created_at,
+                                       last_event_at, transcript_path, ended_at)
+                 VALUES (?1, 'n', 'p', '/w', '/w', 'idle', ?2, 150, ?3, ?4)",
+                params![id, made, path(now), ended],
+            )
+            .unwrap();
+        }
+        for (session, at, event, now) in hooks {
+            let payload = json!({ "transcript_path": path(now) });
+            db.record_event(&crate::session::HookEvent {
+                event: (*event).into(),
+                session_id: (*session).into(),
+                cwd: Some("/w".into()),
+                timestamp: OffsetDateTime::from_unix_timestamp(*at).ok(),
+                payload: payload.as_object().unwrap().clone(),
+            })
+            .unwrap();
+        }
+        db
+    }
+
+    const CLEARED: [(&str, i64, &str, &str); 3] = [
+        ("a", 100, "SessionStart", "a"),
+        ("a", 110, "SessionEnd", "a"),
+        ("a", 110, "SessionStart", "a2"),
+    ];
+
+    #[test]
+    fn a_session_that_was_alone_in_its_folder_is_in_the_transcript_its_row_names() {
+        // One was there before it, and one came after.
+        let others = [("b", "b", 10, Some(90)), ("c", "c", 160, None)];
+        let sessions = [&[("a", "a2", 100, Some(150))], &others[..]].concat();
+        let own = (vec!["a".to_owned()], false);
+        let listed = listed(&sessions, &CLEARED);
+        assert_eq!(listed("a"), own);
+        assert_eq!(listed("a"), own);
+        assert_eq!(listed("b"), (vec![], false));
+    }
+
+    #[test]
+    fn a_session_may_be_in_anothers_transcript_where_somebody_else_could_be() {
+        let a = ("a", "a2", 100, Some(150));
+        let by_hand = ("a", 105, "SessionEnd", "h");
+        let again = ("a", 120, "SessionStart", "a2");
+        for (others, hooks) in [
+            // Open in the folder, or nobody knows when it ended.
+            (&[("b", "b", 10, Some(100))][..], &CLEARED[..]),
+            (&[("b", "b", 10, None)], &CLEARED),
+            // A session of its own, or also another's.
+            (&[("a2", "a2", 160, None)], &CLEARED),
+            (&[("b", "a2", 10, Some(90))], &CLEARED),
+            // A Claude that was begun by hand.
+            (&[], &[CLEARED[0], by_hand, CLEARED[1], CLEARED[2]]),
+            // It did not end its first one before, or not that anybody heard.
+            (&[], &[CLEARED[0], CLEARED[2], CLEARED[1], again]),
+            (&[], &[CLEARED[0], CLEARED[2]]),
+            (&[], &[CLEARED[0], CLEARED[1], CLEARED[0], CLEARED[2]]),
+        ] {
+            let listed = listed(&[&[a], others].concat(), hooks);
+            assert_eq!(listed("a"), (vec!["a".to_owned()], true), "{others:?}");
+            assert_eq!(listed("a"), (vec!["a".to_owned()], true), "{others:?}");
+        }
+    }
+
+    #[test]
+    fn a_transcript_is_anothers_if_its_row_or_hooks_name_it_or_it_has_its_id() {
+        let is = |session: (&str, &str), hook: (&str, &str)| {
+            let sessions = [("a", "a2", 100, None), (session.0, session.1, 100, None)];
+            let hooks = [
+                ("a", 100, "SessionStart", "a2"),
+                (hook.0, 100, "Stop", hook.1),
+            ];
+            let db = mem_with(&sessions, &hooks);
+            db.is_anothers("a", "/p/a2.jsonl").unwrap()
+        };
+        assert!(!is(("b", "b"), ("b", "xa2")));
+        assert!(is(("b", "a2"), ("c", "c")));
+        assert!(is(("a2", "b"), ("c", "c")));
+        assert!(is(("b", "b"), ("c", "a2")));
+    }
+
+    #[test]
+    fn a_claude_that_did_not_take_the_sessions_id_has_one_transcript() {
+        let listed = listed(&[("a", "p", 100, None)], &[("a", 100, "SessionStart", "p")]);
+        assert_eq!(listed("a"), (vec![], false));
     }
 }

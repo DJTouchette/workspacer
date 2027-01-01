@@ -8,7 +8,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -18,8 +18,9 @@ use super::rpc::policy_for;
 use super::tui::handle_message;
 use super::turns::{HistoryControls, Prompt, TurnInput};
 use super::ServerRequests;
-use crate::providers::codex_rollout::HomeInUse;
+use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use crate::providers::{apply_updates, say, UsageAcc};
+use crate::session::conversation::tests::{cannot_be_read, is_away};
 use crate::session::conversation::{
     turn_end, CodexFile, ConversationItem, FileReader, History, Settled, Step, MISSING,
 };
@@ -72,6 +73,8 @@ struct Engine {
     gone: HashSet<String>,
     /// What went all the same.
     lost: Vec<String>,
+    /// The chat says that it lacks what could not be read as this started.
+    says_it_lacks: bool,
 }
 
 fn reader() -> Box<dyn FileReader> {
@@ -121,31 +124,47 @@ impl Engine {
         gone: &HashSet<String>,
     ) -> Self {
         let before = shown(&conv, key);
+        // Whether its file was found, if it can be read. For one that is not
+        // there the thread's newest is taken.
         let import = |rollout: &Path| {
+            let found = rollout_for_thread(thread).filter(|_| !rollout.exists());
+            let rollout = found.as_deref().unwrap_or(rollout);
+            if std::fs::symlink_metadata(rollout).is_err() {
+                return Ok(false);
+            }
             let history = History {
                 goes_on: true,
                 hold: true,
                 ..History::default()
             };
             conv.import_chat(key, "codex", rollout, reader, &history)
-                .unwrap();
+                .map(|_| true)
         };
-        let mut missed_from = None;
+        let (mut missed_from, mut says_it_lacks) = (None, false);
         match comes {
             // As `bring_up_to_go_on` does.
-            Comes::Starts { fails: true, .. } => {
-                conv.open_chat(key, "codex", None, conv.load_chat(key));
-                say(&conv, key, format!("{MISSING}it is broken"));
-                conv.lacks_some(key);
-                conv.forget(key);
+            Comes::Starts { rollout, fails } => {
+                let found = match rollout {
+                    _ if *fails => Err(()),
+                    Some(rollout) => import(rollout).map_err(|_| ()),
+                    None => Ok(true),
+                };
+                says_it_lacks = found.is_err();
+                if found != Ok(true) {
+                    conv.open_chat(key, "codex", None, conv.load_chat(key));
+                    if says_it_lacks {
+                        say(&conv, key, format!("{MISSING}it is broken"));
+                    }
+                    conv.lacks_some(key);
+                    conv.forget(key);
+                }
             }
             Comes::Forks => {}
-            Comes::Starts { rollout, .. } => rollout.iter().for_each(|rollout| import(rollout)),
             // As `open_picked_up` does.
             Comes::Joins(rollout) => {
                 let chat = conv.load_chat(key);
                 if !chat.as_ref().is_some_and(|chat| chat.heard(life)) {
-                    import(rollout);
+                    let _ = import(rollout);
                     missed_from = Some(chat.map_or(0, |chat| chat.last_seq()));
                 }
             }
@@ -174,6 +193,7 @@ impl Engine {
             headless,
             gone: gone.clone(),
             lost: Vec::new(),
+            says_it_lacks,
         };
         it.check(&before, "as it started");
         if matches!(comes, Comes::Joins(_) | Comes::Forks) || it.handle.is_unsettled(key) {
@@ -193,9 +213,14 @@ impl Engine {
 
     fn settles(&mut self, rollout: &Path) -> Option<Settled> {
         let before = shown(&self.conv, &self.key);
+        let found = rollout_for_thread(&self.thread).filter(|_| !rollout.exists());
+        let rollout = found.as_deref().unwrap_or(rollout);
         let settled = self.handle.catch_up(&self.key, rollout, &*reader());
-        let settled = settled.unwrap();
-        self.input.settling.settled(&settled.as_ref().unwrap().told);
+        // Else its own file cannot be read.
+        let settled = settled.ok().map(|settled| settled.unwrap());
+        if let Some(settled) = &settled {
+            self.input.settling.settled(&settled.told);
+        }
         self.check(&before, "as it was settled");
         settled
     }
@@ -311,6 +336,8 @@ struct Rollouts {
     turns: Vec<Begun>,
     /// Rows that are not in the file yet, with their turns.
     late: VecDeque<(Value, usize)>,
+    /// One of the files is not as it was, and what it had.
+    spoiled: Option<(PathBuf, Vec<u8>)>,
 }
 
 /// The time of a row, as Codex writes it.
@@ -332,6 +359,7 @@ impl Rollouts {
             path: PathBuf::new(),
             turns,
             late: VecDeque::new(),
+            spoiled: None,
         };
         it.begins(base);
         it
@@ -389,6 +417,51 @@ impl Rollouts {
         }
         let file = std::fs::File::options().append(true).open(&self.path);
         file.unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    /// A file is away for a while, or cut, or cannot be read: any of those the
+    /// thread has, and `with_own` also the one it is in.
+    fn spoils(&mut self, random: &mut Random, with_own: bool) {
+        self.is_mended();
+        let files = std::fs::read_dir(&self.dir).unwrap();
+        let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+        files.retain(|file| with_own || *file != self.path);
+        files.sort();
+        if files.is_empty() {
+            return;
+        }
+        let path = files.swap_remove(random.below(files.len()));
+        let had = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        match random.below(5) {
+            0 => {}
+            // As long as it was.
+            4 => {
+                let mut zeros = had.clone();
+                zeros[random.below(had.len())..].fill(0);
+                std::fs::write(&path, zeros).unwrap();
+            }
+            1 => cannot_be_read(&path),
+            nth => {
+                let to = random.below(had.len());
+                let line = had[..to].iter().rposition(|byte| *byte == b'\n');
+                // Nobody can tell that from an agent that got no further.
+                let behind_line = nth == 2 && path != self.path;
+                let line = line.filter(|_| behind_line).map(|at| at + 1);
+                std::fs::write(&path, &had[..line.unwrap_or(to)]).unwrap();
+            }
+        }
+        self.spoiled = Some((path, had));
+    }
+
+    fn is_mended(&mut self) {
+        if let Some((path, had)) = self.spoiled.take() {
+            is_away(&path);
+            std::fs::write(&path, had).unwrap();
+            // The clock of a file system may be a coarse one.
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() + LONG).unwrap();
+        }
     }
 
     fn goes_back(&mut self, turn: usize, turns: usize, version: Version) {
@@ -456,6 +529,8 @@ struct Session<'a> {
     /// Nobody runs the session in this engine.
     idle: Option<ConversationStore>,
     random: Random,
+    /// What happens to the files.
+    spoils: Random,
     /// What a driver is told next.
     told: VecDeque<Value>,
     /// The turns that an engine was not there for all of.
@@ -478,6 +553,7 @@ impl<'a> Session<'a> {
         Self {
             world,
             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
+            spoils: Random::new(world.kind.seed + 1_000_000 * (100 + key.len() as u64)),
             key,
             lives: plan.lives.into(),
             want: plan.want,
@@ -516,10 +592,22 @@ impl<'a> Session<'a> {
         let world = self.world;
         let chats = || chats_in(&world.chats, world.state, world.kind.holds);
         let conv = self.idle.take().unwrap_or_else(chats);
+        // A chat that has nothing yet keeps nothing of what was not there.
+        let with_own = !shown(&conv, &self.key).is_empty();
+        if self.world.kind.spoils && self.spoils.percent(60) {
+            self.rollouts.spoils(&mut self.spoils, with_own);
+        }
         let life = format!("shim-{}-{}", self.key, self.agents);
         let agent = (self.key.as_str(), self.rollouts.thread.as_str(), &*life);
         let headless = world.kind.headless;
-        self.engine = Some(Engine::start(conv, agent, &comes, headless, &self.gone));
+        let engine = Engine::start(conv, agent, &comes, headless, &self.gone);
+        self.failed |= engine.says_it_lacks;
+        self.engine = Some(engine);
+        // An agent goes on with a file of its own that is whole.
+        let spoiled = self.rollouts.spoiled.as_ref();
+        if spoiled.is_some_and(|(path, _)| *path == self.rollouts.path) {
+            self.rollouts.is_mended();
+        }
     }
 
     fn ends(&mut self, in_order: bool, agent_stays: bool) {
@@ -553,6 +641,7 @@ impl<'a> Session<'a> {
             }
             self.rollouts.write(0);
         }
+        self.rollouts.is_mended();
         if let Some(conv) = self.idle.take() {
             conv.close_chats(false, LONG);
         }
@@ -628,6 +717,12 @@ impl<'a> Session<'a> {
 
     fn happens(&mut self, now: Happens) {
         std::thread::sleep(Duration::from_millis(1));
+        if self.world.kind.spoils && self.spoils.percent(20) {
+            match self.spoils.percent(50) {
+                true => self.rollouts.spoils(&mut self.spoils, false),
+                false => self.rollouts.is_mended(),
+            }
+        }
         if let Some(sent) = &now.sent {
             self.tells(0);
             self.engine
@@ -679,6 +774,14 @@ impl<'a> Session<'a> {
                     .flat_map(|item| [mark(item), item.2.trim_end()]);
                 let marks = marks.filter(|mark| !mark.is_empty());
                 self.gone.extend(marks.map(str::to_owned));
+                let engine = self.engine.as_ref().filter(|_| self.world.kind.spoils);
+                if let Some((engine, message)) = engine.zip(message.as_ref()) {
+                    // With the results that came only then of what was before.
+                    let had = shown(&engine.conv, &self.key);
+                    let of_them = had.iter().skip_while(|item| item.1 != *message);
+                    let results = of_them.filter(|item| item.0 == "result");
+                    self.gone.extend(results.map(|item| item.2.clone()));
+                }
                 self.rollouts
                     .goes_back(turn, turns, self.world.kind.version);
                 if let Some(engine) = &mut self.engine {
@@ -816,12 +919,24 @@ impl<'a> Session<'a> {
                 (want.item.0, want.item.1 == item.1) == ("call", true)
                     && item.2.ends_with(&want.item.2)
             };
-            self.failed && item.0 == "result" && self.want.iter().any(is_its)
+            let may_be = self.failed || self.world.kind.spoils;
+            may_be && item.0 == "result" && self.want.iter().any(is_its)
+        };
+        // While a file of it is not there, nothing tells where something stands
+        // that only the chat has, nor that a compaction is the same. And where the
+        // calls are counted, nothing tells two with the same id apart.
+        let Kind { spoils, ids, .. } = self.world.kind;
+        let is_again = |item: &Shown| {
+            let is_call = || ids != Ids::Own && item.0 == "call";
+            let may_be = spoils && (item.0 == "compaction" || is_call());
+            may_be && self.want.iter().any(|want| want.item == *item)
         };
         let may_lack = |want: &Want| {
             let is_its = |item: &&Shown| item.1 == want.item.1 && is_late(item);
+            let is_result = || spoils && ids != Ids::Own && want.item.0 == "result";
             want.only_in_file && heard(want)
-                || want.item.2.starts_with("aborted") && had.iter().any(|item| is_its(&item))
+                || (want.item.2.starts_with("aborted") || is_result())
+                    && had.iter().any(|item| is_its(&item))
         };
         let mut wrong = Vec::new();
         let (mut next, mut steered, mut extras) = (0, Vec::new(), Vec::new());
@@ -847,7 +962,7 @@ impl<'a> Session<'a> {
                 for (extra, item) in extras.drain(..) {
                     let extra: &Extra = extra;
                     let late = extra.at.is_some_and(|(from, _)| at < from);
-                    if late || want.turn < extra.turn {
+                    if !spoils && (late || want.turn < extra.turn) {
                         wrong.push(format!("{item:?} is too early"));
                     }
                 }
@@ -862,7 +977,7 @@ impl<'a> Session<'a> {
                 let of = &extra.item;
                 (of.0, &of.1) == (item.0, &item.1) && of.2.starts_with(item.2.trim_end())
             });
-            if extra.is_none() && is_late(item) {
+            if extra.is_none() && (is_late(item) || is_again(item)) {
                 continue;
             }
             let Some(extra) = extra else {
@@ -881,7 +996,7 @@ impl<'a> Session<'a> {
             };
             let before = self.want[..next].iter().rfind(|want| !passes(want));
             let late = extra.at.is_some_and(|(_, to)| is_behind(to));
-            if late || before.is_some_and(|want| want.turn > extra.turn) {
+            if !spoils && (late || before.is_some_and(|want| want.turn > extra.turn)) {
                 wrong.push(format!("{item:?} is too late"));
             }
             extras.push((extra, item));
@@ -985,6 +1100,7 @@ fn kind(seed: u64) -> Kind {
         },
         holds: (seed / 48).is_multiple_of(4).then_some(40),
         seed,
+        spoils: false,
     }
 }
 
@@ -1010,6 +1126,24 @@ fn whatever_an_engine_missed_the_chat_is_what_the_rollout_is() {
     let count = number("WKS_JOINING_COUNT", 400);
     let wrong = wrong_in(from..from + count, |seed, state, rollouts| {
         let kind = kind(seed);
+        let why = differs(kind, state, rollouts, |script| script.plan(), None)?;
+        Some(format!("{kind:?}: {why}"))
+    });
+    none_is(&wrong);
+}
+
+/// The same while any one of the rollouts is missing, cut short or unreadable as
+/// a chat is settled, and there again later: the chat never has less of what was
+/// said than before, and is right once the file is back.
+#[test]
+fn a_rollout_that_is_gone_for_a_while_takes_nothing_from_the_chat() {
+    let from = number("WKS_SPOILS_FROM", 0);
+    let count = number("WKS_SPOILS_COUNT", 300);
+    let wrong = wrong_in(from..from + count, |seed, state, rollouts| {
+        let kind = Kind {
+            spoils: true,
+            ..kind(seed)
+        };
         let why = differs(kind, state, rollouts, |script| script.plan(), None)?;
         Some(format!("{kind:?}: {why}"))
     });
@@ -1215,6 +1349,7 @@ fn what_went_wrong_once_goes_right() {
                 version: [Version::Items, Version::Named][usize::from(of % 6 == 5)],
                 holds: (of / 4).is_multiple_of(2).then_some(40),
                 seed,
+                spoils: false,
             };
             let plan = |mut script: Script<'_>| {
                 does(&mut script);

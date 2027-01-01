@@ -404,7 +404,7 @@ impl TailLog {
     /// Items of the chat below this id are only in the store.
     fn held_from(&self) -> u64 {
         let first = self.item_ids.first().copied().unwrap_or(self.seq + 1);
-        let cut = self.saved.as_ref().and_then(|saved| saved.cut);
+        let cut = self.saved.as_ref().and_then(saving::Saved::cut);
         first.min(cut.unwrap_or(u64::MAX))
     }
 

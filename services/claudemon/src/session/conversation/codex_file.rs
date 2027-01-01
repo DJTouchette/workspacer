@@ -28,16 +28,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
+use super::file::{for_each_line, record_id, FilePlace, FileReader, Record, TakenBack};
 use super::import::PART_BYTES;
 use super::turns::Turn;
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
-use crate::providers::codex_rollout::{not_unpacked, rollout_by_id, rollouts_of_thread};
+use crate::providers::codex_rollout::{
+    not_unpacked, rollout_by_id, rollouts_named, rollouts_of_thread,
+};
 use tools::{as_sent, shown, tool, ItemSays, Tools, ENDED, STARTED, TOOLS};
 pub use tools::{call_key, Told};
 
@@ -197,6 +199,8 @@ pub struct CodexFile {
     steps: HashMap<u64, Step>,
     /// Up to where the file was looked over.
     seen: u64,
+    /// It goes on behind that, with a line that is not whole.
+    is_cut: bool,
     looked_over: bool,
     /// It has events. One without shows the messages the model has.
     has_events: bool,
@@ -590,16 +594,87 @@ struct Rollouts {
     known: HashMap<String, Option<Rc<(PathBuf, Opening)>>>,
     /// The files of each thread, the oldest first.
     of_threads: HashMap<String, Rc<Vec<(PathBuf, Opening)>>>,
+    /// What was looked for, whatever came of it.
+    ids: HashSet<String>,
+    /// One is missing, or not all of it is there.
+    lacks: bool,
+}
+
+/// How the other rollouts stood that a conversation has, or had, when its chat
+/// was settled.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Others {
+    /// What they are named by.
+    ids: Vec<String>,
+    /// Which ones there were, and the [`stamp`] of each.
+    were: u64,
+    /// Not all of them were there and read from the first line to the end, or not
+    /// its own. The stamp of that.
+    lacks_at: Option<u64>,
+}
+
+impl Others {
+    /// Whether all rollouts stand as they did, for the one at `path` (blocking).
+    pub(super) fn are_as_they_were(&self, path: &Path) -> bool {
+        self.lacks_at.is_none_or(|own| own == stamp(path)) && stand(path, &self.ids).0 == self.were
+    }
+
+    /// [`Conversation::is_whole`] of when they were read.
+    pub(super) fn were_whole(&self) -> bool {
+        self.lacks_at.is_none()
+    }
+
+    /// Its own rollout was not read to its end since.
+    pub(super) fn lack_more(&mut self) {
+        self.lacks_at = Some(0);
+    }
+}
+
+/// Changes with the file at `path`, and is 0 for one that cannot be read. One
+/// that was broken can be as long as it is once it is right.
+fn stamp(path: &Path) -> u64 {
+    let file = std::fs::File::open(path).and_then(|file| file.metadata());
+    file.map_or(0, |file| {
+        record_id(&format!("{} {:?}", file.len(), file.modified().ok()))
+    })
+}
+
+/// How the rollouts stand that are named by `ids`, without the one at `path`,
+/// and the names of those that are compressed.
+fn stand(path: &Path, ids: &[String]) -> (u64, Vec<PathBuf>) {
+    let name = |path: &Path| path.file_name().map(PathBuf::from);
+    let (mut all, mut packed) = (Vec::new(), Vec::new());
+    for other in rollouts_named(ids) {
+        if name(&other) == name(path) {
+            continue;
+        }
+        all.push((name(&other), stamp(&other)));
+        if other.extension().is_some_and(|ext| ext == "zst") {
+            packed.extend(name(&other.with_extension("")));
+        }
+    }
+    // One that Codex moved to another folder is the same.
+    all.sort();
+    all.dedup();
+    (record_id(&format!("{all:?}")), packed)
 }
 
 impl Rollouts {
+    fn open(&mut self, path: &Path) -> std::io::Result<Opening> {
+        let opening = Opening::read(path)?;
+        self.lacks |= opening.line.is_empty();
+        Ok(opening)
+    }
+
     /// The rollout `id`, or why it is there and cannot be read.
     fn find(&mut self, id: &str) -> Result<Option<Rc<(PathBuf, Opening)>>, String> {
         if let Some(known) = self.known.get(id) {
             return Ok(known.clone());
         }
+        self.ids.insert(id.to_owned());
         let found = match rollout_by_id(id) {
-            Some(path) => match Opening::read(&path) {
+            Some(path) => match self.open(&path) {
                 Ok(opening) => Some(Rc::new((path, opening))),
                 Err(err) => return Err(err.to_string()),
             },
@@ -623,13 +698,17 @@ impl Rollouts {
                 problem = Some(format!("the conversation it was forked from: {why}"));
                 None
             }) else {
+                self.lacks = true;
                 if problem.is_none() {
                     tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
                 }
                 break;
             };
             let (path, opening) = &*found;
+            let len = std::fs::metadata(path).map_or(0, |file| file.len());
+            self.lacks |= len < base.end_byte_offset;
             if chain.iter().any(|(known, _)| known == path) {
+                self.lacks = true;
                 break;
             }
             next.clone_from(&opening.base);
@@ -640,15 +719,20 @@ impl Rollouts {
     }
 
     fn of_thread(&mut self, thread: &str) -> Rc<Vec<(PathBuf, Opening)>> {
-        let files = self.of_threads.entry(thread.to_owned());
-        let files = files.or_insert_with(|| {
-            let all = rollouts_of_thread(thread).into_iter();
-            Rc::new(
-                all.filter_map(|path| Some((path.clone(), Opening::read(&path).ok()?)))
-                    .collect(),
-            )
-        });
-        files.clone()
+        if let Some(known) = self.of_threads.get(thread) {
+            return known.clone();
+        }
+        self.ids.insert(thread.to_owned());
+        let mut files = Vec::new();
+        for path in rollouts_of_thread(thread) {
+            match self.open(&path) {
+                Ok(opening) => files.push((path, opening)),
+                Err(_) => self.lacks = true,
+            }
+        }
+        let files = Rc::new(files);
+        self.of_threads.insert(thread.to_owned(), files.clone());
+        files
     }
 
     /// Add to `all` what the thread of the rollout that begins with `opening`
@@ -666,11 +750,11 @@ impl Rollouts {
                 continue;
             }
             for (path, until) in self.chain(earlier, its.base.as_ref()).0 {
-                if let Some(opening) = (path != *earlier)
-                    .then(|| Opening::read(&path).ok())
-                    .flatten()
-                {
-                    self.had_before(&opening, seen, all);
+                if path != *earlier {
+                    match self.open(&path) {
+                        Ok(opening) => self.had_before(&opening, seen, all),
+                        Err(_) => self.lacks = true,
+                    }
                 }
                 all.push((path, until));
             }
@@ -766,6 +850,12 @@ pub struct Conversation {
     nth: usize,
     /// Why it may have begun earlier than this does.
     pub(super) problem: Option<String>,
+    /// Every rollout of it was read from its first line to its end, and the
+    /// first of them builds on no other. Else nothing proves that what the chat
+    /// has is not in it any more, and nothing may go from there.
+    pub(super) is_whole: bool,
+    /// How the others stand, if they were read.
+    pub(super) others: Option<Others>,
     /// It begins behind the turn that was asked for.
     pub(super) is_behind: bool,
 }
@@ -780,10 +870,13 @@ impl Conversation {
             let mut own = Part::new(path, file, u64::MAX);
             if let Some(at) = own.end_of(tip).filter(|_| !own.file.ends_others) {
                 own.at = at;
+                // What is behind that turn is in no other.
                 return Ok(Self {
+                    is_whole: !own.file.is_cut,
                     parts: vec![own],
                     nth: 0,
                     problem: None,
+                    others: None,
                     is_behind: true,
                 });
             }
@@ -801,14 +894,14 @@ impl Conversation {
     }
 
     fn whole(path: &Path) -> std::io::Result<Self> {
-        let opening = Opening::read(path)?;
         let mut rollouts = Rollouts::default();
+        let opening = rollouts.open(path)?;
         let (chain, problem) = rollouts.chain(path, opening.base.as_ref());
         // With what their threads had before they went back.
         let mut all: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
         let mut seen = HashSet::new();
         for (path, kept) in chain.iter().rev() {
-            let opening = Opening::read(path)?;
+            let opening = rollouts.open(path)?;
             let mut had = Chain::new();
             rollouts.had_before(&opening, &mut seen, &mut had);
             let mut of_it = Vec::<(PathBuf, u64, Option<String>)>::new();
@@ -827,6 +920,11 @@ impl Conversation {
             }
         }
         all.reverse();
+        let mut ids: Vec<String> = std::mem::take(&mut rollouts.ids).into_iter().collect();
+        ids.sort();
+        let ((were, packed), own) = (stand(path, &ids), stamp(path));
+        let is_read = |name: &PathBuf| all.iter().any(|(path, ..)| path.ends_with(name));
+        let mut is_whole = !rollouts.lacks && problem.is_none() && packed.iter().all(is_read);
         let (mut parts, mut tools) = (Vec::new(), Tools::default());
         for (path, until, left_at) in all {
             let kept = chain.iter().find(|(kept, _)| *kept == path);
@@ -836,6 +934,7 @@ impl Conversation {
                     if kept > 0 {
                         tools = known;
                     }
+                    is_whole &= !file.is_cut;
                     parts.push(Part {
                         left_at,
                         ..Part::new(&path, file, kept)
@@ -843,6 +942,7 @@ impl Conversation {
                 }
                 Err(err) if kept > 0 => return Err(err),
                 Err(err) => {
+                    is_whole = false;
                     tracing::warn!(?err, rollout = %path.display(), "what a Codex thread left behind could not be read");
                 }
             }
@@ -851,8 +951,36 @@ impl Conversation {
             parts,
             nth: 0,
             problem,
+            is_whole,
+            others: Some(Others {
+                ids,
+                were,
+                lacks_at: (!is_whole).then_some(own),
+            }),
             is_behind: false,
         })
+    }
+
+    /// The chat was read from these `files` before: with one of them missing it is
+    /// not whole either.
+    pub(super) fn is_to_have<'a>(
+        &mut self,
+        files: impl Iterator<Item = &'a FilePlace>,
+    ) -> std::io::Result<()> {
+        let mut missing: Vec<_> = files.filter(|file| file.end > 0).collect();
+        for part in &self.parts {
+            let mut file = std::fs::File::open(&part.path)?;
+            let len = file.metadata()?.len();
+            missing.retain(|known| !known.is_in(&mut file, len));
+        }
+        if !missing.is_empty() {
+            self.is_whole = false;
+            // Its own is the last.
+            if let Some((others, own)) = self.others.as_mut().zip(self.parts.last()) {
+                others.lacks_at.get_or_insert_with(|| stamp(&own.path));
+            }
+        }
+        Ok(())
     }
 
     /// The next turn, or `most` items or so of it.
@@ -994,6 +1122,7 @@ fn look_over(
         true
     })?;
     file.looked_over();
+    file.is_cut = file.seen < len;
     let known = known.unwrap_or_else(|| file.tools.clone());
     Ok((file, known))
 }

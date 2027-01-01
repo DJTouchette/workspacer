@@ -300,14 +300,18 @@ at random. Subagents' files are beside each of them (`claude_subagents::artifact
 usage is one fold over all, as `/branch` copies messages with their ids.
 
 An earlier engine gave what a `/clear` began to the terminal of the folder that was started
-last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. A
-row is believed unless something speaks against it: the transcript is another session's, or
-another Claude of that folder began it (it alone had just ended a conversation there, the
-session's own went on, or a `startup` shows one that was begun by hand). Such a row is taken
-back to the last that is known to be its own, and the one that began the transcript gets it;
-any other is listed with the session's first. Where it cannot be told who began it the row is
-believed, so words of another can be in the chat, as in that engine's. A terminal alone in its
-folder is never taken back: hooks get lost, and Claude has new reasons with time. What else such a session went through is not looked for.
+last, and nothing tells for certain whose it is. So nothing is moved to another session: such a
+row keeps what it names, and its chat is the session's first transcript and then that one. At
+start `Db::list_transcripts` begins the list of such a row, once. The one it names is in the
+list only if the session's own hooks show that its first one ended right before, and nobody else
+can have been in the folder (no other session there at that time, no hook of another
+conversation, no session or row of its own for it). In any other case the list lacks it
+(`may_be_anothers`, also of a row that an earlier engine moved on later): a resume goes by the
+session's own id, and a terminal that still runs is not known by it. Once such a session goes on
+in its own, the chat loses the words of the other one if something says that they are another
+session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. Limits:
+where nothing says so the words stay, as they may be its own; and until then the same words can
+be in two sessions.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
@@ -421,7 +425,17 @@ where the two differ.
   the chat has it. What only the chat has (a notice, a decision, the part of an answer that
   was broken off) stays in its turn, behind what it followed, and an answer that is not in the
   file yet is the last. A row leaves the chat only because its turn was taken back
-  (`Conversation` knows all turns of a thread, those that are gone too).
+  (`Conversation` knows all turns of a thread, those that are gone too), or because an engine
+  that was killed had added it twice.
+- Nothing leaves it unless `Conversation::is_whole`: every rollout of the thread and of those
+  it builds on was found, opened and read from its first line to its end, and the first one
+  builds on no other. With the middle one of three missing, the first looks like one that was
+  left behind. So with any of them missing, cut, compressed or unreadable, what the others say
+  is added and put in order, and nothing goes. `Place::settled_with` keeps which others there
+  were and how each stood (length and time), and the same of its own if anything was not whole:
+  once that changes, the next import settles the whole chat again. A turn that was heard moves
+  the place on, but not that. Behind the end of a turn that is in its own rollout only that one
+  counts.
 - An id names an item only within its turn (`call_key`): a model may count its calls from
   `call_0` in each. Where it calls every one `call_0`, what the call says tells them apart.
   The same text sent twice is told apart by its turn.
@@ -436,7 +450,10 @@ frames come in the order that 0.180 was recorded to have) with engines that are 
 reverts, turns outside and failed imports, and compares each chat with an import of the same
 rollouts into an empty store (`WKS_JOINING_FROM`, `WKS_JOINING_COUNT` for more of them;
 `WKS_ONCE_FROM`, `WKS_ONCE_COUNT` for the sessions that went wrong once). In a turn of which no
-engine missed anything, the calls Codex tells nobody of are not in the chat.
+engine missed anything, the calls Codex tells nobody of are not in the chat. A second test takes
+away, cuts or breaks any one of the rollouts for a while (`WKS_SPOILS_FROM`,
+`WKS_SPOILS_COUNT`): nothing may go meanwhile, and all is right once it is back. It lets pass what
+is listed below for such a file.
 
 Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155, 0.160 and 0.180.
 
@@ -474,7 +491,15 @@ Easy to get wrong:
 
 What is not covered:
 
-- If a file that another builds on is gone, only the later part is there.
+- If a file that another builds on is gone, an import has only the later part. A chat that had
+  the rest keeps it. What a chat took in while a file of it was away can have a second mark of
+  the same compaction, and a piece of an answer that Codex gave up, or a message it never took,
+  can stand in another place. Where a model counts its calls, a late result can stand with a
+  later call of the same id, and a call that was cut off can be there twice.
+- A rollout that is cut exactly behind a line looks whole. The chat loses nothing by it, but if
+  a turn is heard meanwhile, a turn that was cut off and is not in the chat stays out.
+- Codex does not resume a thread while a file that it builds on is missing, and a headless
+  session that an engine picks up asks it only once: it hears nothing more of it.
 - A call that did not come to run (bad arguments, a picture that is not there) is only in the
   file. Before 0.155, web searches are not read from it, a patch in a shell command is the
   command there, and the end of a command that outlived its turn is not in it.
