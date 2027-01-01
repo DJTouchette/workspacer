@@ -46,7 +46,7 @@ pub use codex_file::{
 };
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
-pub use follow::{Following, News};
+pub use follow::{Following, News, ReadsAlong};
 pub use import::{History, Imported};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
@@ -499,6 +499,8 @@ pub struct ConversationStore {
     /// Sessions whose transcript the tailer has not found yet, and when it may
     /// next look through every project folder (see [`tail`]).
     searches: Arc<DashMap<String, tail::Search>>,
+    /// The sessions whose chat is read from their file as they run.
+    reading: follow::AllAlong,
     /// Where the tailer is in the transcript of each terminal session.
     tails: Arc<DashMap<String, tail::Tail>>,
     /// When each session's sub-agent transcripts were last looked over for
@@ -540,6 +542,7 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             searches: Arc::new(DashMap::new()),
+            reading: Default::default(),
             tails: Arc::new(DashMap::new()),
             children_scanned: Arc::new(DashMap::new()),
             imports: Default::default(),

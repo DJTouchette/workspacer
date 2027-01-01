@@ -14,6 +14,7 @@ use crate::session::{SessionMode, SessionStore};
 
 use super::claude_file::ClaudeFile;
 use super::file::{for_each_line, Gain, Joining};
+use super::follow::ReadsAlong;
 use super::import::History;
 use super::rows::{plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
@@ -256,7 +257,9 @@ async fn tail_session(
     }
     // Stream driver owns the parent conversation. Artifact discovery
     // must not replay it over the live driver log.
-    if state.transport != Transport::Stream {
+    if state.transport == Transport::Stream {
+        conv.tails.remove(&state.session_id);
+    } else {
         if let Err(err) = tail_catching_up(sessions, conv, &state.session_id, &path, deadline).await
         {
             tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
@@ -332,6 +335,7 @@ pub(super) struct Tail {
     fresh: bool,
     marking: ApiErrorMarking,
     joining: Joining,
+    reading: ReadsAlong,
     /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
     /// TodoWrite plan, carried across batches because task edits are
     /// incremental (unlike TodoWrite's full rewrites).
@@ -361,6 +365,7 @@ impl Tail {
         session_id: &str,
         path: &Path,
         marking: ApiErrorMarking,
+        reading: ReadsAlong,
     ) -> std::io::Result<Self> {
         let place = conv.saved_place(session_id).unwrap_or_default();
         let reader = Box::new(ClaudeFile::new(false, marking));
@@ -372,6 +377,7 @@ impl Tail {
             fresh: conv.seq(session_id) == 0,
             marking,
             joining: Joining::begin(path, reader, &place, conv.held(session_id))?,
+            reading,
             tasks: TaskFold::default(),
         })
     }
@@ -477,12 +483,13 @@ pub(super) async fn tail_one(
     };
     let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
     let (owner, id, path) = (conv.clone(), session_id.to_owned(), file.to_owned());
+    let reading = conv.reads_along(session_id, file);
     let tail = tokio::task::spawn_blocking(move || {
         if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
-        Tail::begin(&owner, &id, &path, marking)
+        Tail::begin(&owner, &id, &path, marking, reading)
     });
     read_on(
         store,
@@ -536,6 +543,7 @@ async fn read_on(
     conv.take_in(session_id, batch.gains, place, &history, tail.fresh);
     if !tail.behind {
         tail.joining.all_found(conv.seq(session_id));
+        tail.reading.has_read(&tail.path, tail.seen);
     }
     conv.tails.insert(session_id.to_owned(), tail);
     // Surface the plan after the batch's items so it lands just past the

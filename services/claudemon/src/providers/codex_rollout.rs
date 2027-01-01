@@ -19,7 +19,7 @@ use serde_json::Value;
 use workspacer_kernel::CodexAccess;
 
 use super::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::conversation::{CodexFile, Following};
+use crate::session::conversation::{CodexFile, Following, ReadsAlong};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
 use crate::session::{ConversationStore, SessionStore};
 
@@ -920,7 +920,7 @@ pub(crate) fn spawn_tailer(
     is_new: bool,
 ) {
     tokio::spawn(async move {
-        follow_terminal(&store, &conv, &session_id, &cwd, generation, is_new).await;
+        let _reading = follow_terminal(&store, &conv, &session_id, &cwd, generation, is_new).await;
         // Nobody adds to the chat any more; what the rollout still gains is
         // added when it is read next.
         store.with_generation(&session_id, generation, || {
@@ -941,32 +941,39 @@ async fn follow_terminal(
     cwd: &str,
     generation: u64,
     is_new: bool,
-) {
+) -> Option<ReadsAlong> {
     let since = std::time::SystemTime::now();
     let (id, owner, dir) = (session_id.to_owned(), conv.clone(), cwd.to_owned());
     let known = tokio::task::spawn_blocking(move || {
+        let path = if is_new {
+            leave_thread(&id);
+            None
+        } else {
+            rollout_of_terminal(&id)
+        };
+        let known = path.map(|path| (owner.reads_along(&id, &path), path));
         if !owner.is_driven(&id) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, "codex", Some(&dir), chat);
         }
-        if is_new {
-            leave_thread(&id);
-            return None;
-        }
-        rollout_of_terminal(&id)
+        known
     });
-    let path = match known.await.ok().flatten() {
-        Some(path) => Some(path),
-        None => discover_rollout(store, session_id, cwd, since).await,
+    let known = match known.await.ok().flatten() {
+        Some(known) => Some(known),
+        None => discover_rollout(store, session_id, cwd, since)
+            .await
+            .map(|path| (conv.reads_along(session_id, &path), path)),
     };
-    let Some(path) = path else {
+    let Some((reading, path)) = known else {
         tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
-        return;
+        return None;
     };
     tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
-    if let Err(err) = tail(store, conv, session_id, path, generation).await {
+    if let Err(err) = tail(store, conv, session_id, path, generation, &reading).await {
         tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
+        return None;
     }
+    Some(reading)
 }
 
 fn runs(store: &SessionStore, session_id: &str) -> bool {
@@ -1000,6 +1007,7 @@ async fn tail(
     session_id: &str,
     path: PathBuf,
     generation: u64,
+    reading: &ReadsAlong,
 ) -> anyhow::Result<()> {
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -1071,6 +1079,9 @@ async fn tail(
             return Ok(());
         }
         let behind = now.behind;
+        if !behind {
+            reading.has_read(now.path(), now.seen);
+        }
         following = Some(now);
         if !behind {
             history.take();

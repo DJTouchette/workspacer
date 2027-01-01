@@ -37,6 +37,12 @@ const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The least it rests between two sessions, and between two pages of History.
 const REST: Duration = Duration::from_millis(5);
 const PAGE: usize = 200;
+/// How long a reader waits for what a terminal session wrote, one that runs or
+/// one that ended: all of a long transcript may be new.
+const NEW_ROWS: Duration = Duration::from_secs(2);
+const LAST_ROWS: Duration = Duration::from_secs(5);
+/// Why a session whose file was read has no chat.
+const EMPTY: &str = "its transcript has nothing of a conversation";
 
 /// A session's files, as far as they are still there.
 struct Files {
@@ -89,7 +95,21 @@ async fn bring_up_or_hold(
     state: Option<SessionState>,
     hold: bool,
 ) -> Result<(), String> {
-    if conv.is_driven(id) || conv.is_deleting(id) {
+    if conv.is_deleting(id) {
+        return Ok(());
+    }
+    // A terminal's chat is read from its transcript a moment after that is
+    // written. While the agent is at work there is always more to come.
+    let mode = state.as_ref().map(|state| state.mode);
+    let wait = match mode {
+        Some(SessionMode::Responding) => Duration::ZERO,
+        Some(SessionMode::Stopped) => LAST_ROWS,
+        _ => NEW_ROWS,
+    };
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    if conv.is_driven(id) {
         return Ok(());
     }
     // Nothing more to look up for the usual one: a file that did not grow.
@@ -116,7 +136,12 @@ async fn bring_up_or_hold(
     let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
-    import(conv, db, id, files, (false, hold)).await
+    import(conv, db, id, files, (false, hold)).await?;
+    // Who reads it along may have opened it meanwhile.
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    Ok(())
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
