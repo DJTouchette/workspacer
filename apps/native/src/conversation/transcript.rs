@@ -359,6 +359,9 @@ pub struct Row {
     pub timestamp: Option<String>,
     pub timestamp_ms: Option<i64>,
     pub tool: Option<crate::conversation::presentation::Tool>,
+    /// An earlier call has the same id: some models name each turn's first
+    /// call alike.
+    pub id_again: bool,
     pub result_id: String,
     /// A `Questions` row's questions, and the provider item they belong to.
     pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
@@ -1098,6 +1101,10 @@ impl Transcript {
         } else {
             let mut text = text;
             let truncated = !self.history && truncate(&mut text, MAX_ROW_BYTES);
+            let id_again = tool.as_ref().is_some_and(|tool| {
+                let earlier = self.rows.iter().filter_map(|row| row.tool.as_ref());
+                !tool.id.is_empty() && earlier.into_iter().any(|e| e.id == tool.id)
+            });
             let row = Row {
                 key: self.next_key,
                 role: role.into(),
@@ -1110,6 +1117,7 @@ impl Transcript {
                 timestamp,
                 timestamp_ms,
                 tool,
+                id_again,
                 result_id,
                 questions,
                 item_id,
@@ -1887,6 +1895,37 @@ mod tests {
             Fold::Changed
         );
         assert_eq!(t.rows.back().unwrap().text, "Still visible");
+    }
+
+    #[test]
+    fn a_later_call_under_the_id_of_an_earlier_one_is_told_apart() {
+        let turn = |n: &str| {
+            [
+                Item {
+                    kind: "tool_use".into(),
+                    id: "call_0".into(),
+                    name: "Bash".into(),
+                    ..Default::default()
+                },
+                Item {
+                    kind: "tool_result".into(),
+                    tool_use_id: "call_0".into(),
+                    content: n.into(),
+                    ..Default::default()
+                },
+            ]
+        };
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: [turn("one"), turn("two")].concat(),
+        });
+        let calls = t.rows.iter().map(|row| {
+            let output = row.tool.as_ref().unwrap().output.as_str();
+            (output, row.id_again)
+        });
+        assert!(calls.eq([("one", false), ("two", true)]));
     }
 
     #[test]

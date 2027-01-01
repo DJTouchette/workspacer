@@ -1317,6 +1317,16 @@ impl ConvFold {
         if !text.is_empty() {
             self.push(Role::Assistant, Part::Text(text.to_string()));
         }
+    /// Whether a call under `id`, which an earlier one has, is another one.
+    fn names_another(&self, id: &str) -> bool {
+        let asked = self.turns.iter().rposition(|turn| turn.role == Role::User);
+        self.tool_settled(id)
+            && self
+                .tool_loc
+                .get(id)
+                .is_some_and(|(turn, _)| asked.is_some_and(|asked| *turn < asked))
+    }
+
     }
 
     fn apply_items(&mut self, items: &[Value]) {
@@ -1357,14 +1367,16 @@ impl ConvFold {
                 }
                 "tool_use" => {
                     // Dedup by id first, so a replayed call vanishes without even
-                    // breaking the coalescing of the text around it.
+                    // breaking the coalescing of the text around it. Some models
+                    // name each turn's first call alike: one that follows a new
+                    // message, with the earlier one settled, is another call.
                     let id = item
                         .get("id")
                         .and_then(|i| i.as_str())
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
                     if let Some(id) = &id {
-                        if !self.seen_tool_ids.insert(id.clone()) {
+                        if !self.seen_tool_ids.insert(id.clone()) && !self.names_another(id) {
                             continue;
                         }
                     }
@@ -2809,6 +2821,29 @@ mod tests {
             { "kind": "assistant_text", "text": " " },
             { "kind": "assistant_text", "text": "world" },
             { "kind": "assistant_text", "text": "\n" },
+    #[test]
+    fn a_later_turns_call_under_the_same_id_is_shown_with_its_own_result() {
+        let turn = |n: &str| {
+            [
+                serde_json::json!({ "kind": "user_message", "text": n }),
+                serde_json::json!({ "kind": "tool_use", "id": "call_0", "name": "Bash", "input": {"command": n} }),
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "call_0", "content": n }),
+            ]
+        };
+        let items = [turn("one"), turn("two")].concat();
+        let v = serde_json::json!({ "items": items });
+        let turns = turns_from_conversation(&v, &Transport::Stream);
+        let results: Vec<_> = turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter_map(|part| match part {
+                Part::Tool { result, .. } => result.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, ["one", "two"]);
+    }
+
         ]});
         let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1);
