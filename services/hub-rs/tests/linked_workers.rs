@@ -1,0 +1,346 @@
+#![cfg(unix)]
+//! An agent started on a linked machine reports back to the one that started
+//! it: two hubs, each a process of its own with a real engine (a process runs
+//! one), linked by a real socket. Their agents are a fake Claude stream CLI,
+//! so there are no model calls.
+use claudemon::{
+    child_env::SanitizeChildEnvironment,
+    daemon::{ServeConfig, embedded::Options as EngineOptions},
+};
+use serde_json::{Value, json};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use workspacer_hub::{
+    Options, backend::Backend, client::Client, federation::Peer, services::shell::config::Config,
+};
+
+const TEST: &str = "a_worker_on_a_linked_machine_reports_to_its_parent";
+const TOKEN: &str = "fixture-owner";
+
+/// The hub `name`, serving from `root/<name>` until this is dropped.
+struct Side {
+    home: PathBuf,
+    process: Child,
+    client: Client,
+    address: SocketAddr,
+}
+impl Side {
+    /// `link` is the address of the hub it is linked to as `box`; `port` is
+    /// 0, or the one it served on before.
+    async fn start(root: &Path, name: &str, port: u16, link: Option<SocketAddr>) -> Self {
+        let home = root.join(name);
+        for folder in ["config", "home/.claude", "project"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        Config::open(home.join("config/config.yaml"))
+            .save(
+                json!({
+                    "agents":{"binaries":{"claude":root.join("bin/claude")}},
+                    "projects":{home.join("project").to_str().unwrap():{}},
+                    "claude":{"transport":"stream","defaultModel":"sonnet"}}),
+                true,
+            )
+            .unwrap();
+        for old in ["address", "stop"] {
+            let _ = std::fs::remove_file(home.join(old));
+        }
+        let log = std::fs::File::create(home.join("log")).unwrap();
+        use std::os::unix::process::CommandExt;
+        let process = Command::new(std::env::current_exe().unwrap())
+            .process_group(0)
+            .args(["--exact", &exact_name!(TEST), "--nocapture"])
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .env("HOME", home.join("home"))
+            .env("XDG_CONFIG_HOME", home.join("xdg"))
+            .env("HUB_TOKEN", TOKEN)
+            .env("WKS_HISTORY_FIXTURE", root)
+            .env("WKS_LINKED_HOME", &home)
+            .env("WKS_LINKED_PORT", port.to_string())
+            .env(
+                "WKS_LINKED_PEER",
+                link.map(|at| at.to_string()).unwrap_or_default(),
+            )
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap();
+        let mut address = None;
+        until(&format!("{name} serves"), &home, async || {
+            address = std::fs::read_to_string(home.join("address"))
+                .ok()
+                .and_then(|text| text.parse::<SocketAddr>().ok());
+            address.is_some()
+        })
+        .await;
+        let address = address.unwrap();
+        let client = Client::connect_remote(&format!("ws://{address}/bus"), TOKEN)
+            .await
+            .unwrap();
+        Self {
+            home,
+            process,
+            client,
+            address,
+        }
+    }
+    /// Close it as its user would.
+    async fn stop(mut self) {
+        self.client.close();
+        std::fs::write(self.home.join("stop"), "").unwrap();
+        until("it closed", &self.home.clone(), async || {
+            self.process.try_wait().unwrap().is_some()
+        })
+        .await;
+    }
+    async fn spawn(&self, target: &str, cwd: &Path, mut params: Value) -> String {
+        params["cwd"] = json!(cwd);
+        params["provider"] = "claude".into();
+        let spawned = self
+            .client
+            .call(&format!("{target}launch.spawn"), params)
+            .await
+            .unwrap();
+        spawned["sessionId"].as_str().unwrap().to_owned()
+    }
+}
+impl Drop for Side {
+    fn drop(&mut self) {
+        if let Ok(None) = self.process.try_wait() {
+            unsafe {
+                libc::kill(-(self.process.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.process.wait();
+        }
+    }
+}
+
+async fn until(phase: &str, home: &Path, mut condition: impl AsyncFnMut() -> bool) {
+    let waited = tokio::time::timeout(Duration::from_secs(60), async {
+        while !condition().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    if waited.await.is_err() {
+        let log = std::fs::read_to_string(home.join("log")).unwrap_or_default();
+        panic!("timed out: {phase}\n{log}");
+    }
+}
+
+/// What `id`'s CLI read that contains `text`.
+fn read(root: &Path, id: &str, text: &str) -> Vec<String> {
+    std::fs::read_to_string(root.join(format!("received-{id}.jsonl")))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|row| row["message"].as_str().map(str::to_owned))
+        .filter(|message| message.contains(text))
+        .collect()
+}
+
+/// One of the two hubs.
+async fn serve(home: PathBuf) {
+    let port: u16 = std::env::var("WKS_LINKED_PORT").unwrap().parse().unwrap();
+    let peer = std::env::var("WKS_LINKED_PEER").unwrap();
+    let mut options = Options::default();
+    options.token = TOKEN.into();
+    options.listen = Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.scoped_tokens = Some(home.join("config/tokens.json"));
+    options.config_dir = Some(home.join("config"));
+    options.data_dir = Some(home.join("data"));
+    options.home_dir = Some(home.join("home"));
+    if !peer.is_empty() {
+        options.federation_peers = vec![Peer {
+            name: "box".into(),
+            url: format!("ws://{peer}/bus"),
+            token: TOKEN.into(),
+            dispatch: true,
+        }];
+    }
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: home.join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let address = backend.handle().ready().await.unwrap().unwrap();
+    until("launch ready", &home, async || {
+        let health = backend.handle().health().await;
+        health.is_ok_and(|health| health["launchReady"] == true)
+    })
+    .await;
+    // Whole or not at all: it is read as soon as it is there.
+    std::fs::write(home.join("address.part"), address.to_string()).unwrap();
+    std::fs::rename(home.join("address.part"), home.join("address")).unwrap();
+    while !home.join("stop").exists() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    backend.shutdown().await.unwrap();
+}
+
+#[test]
+fn a_worker_on_a_linked_machine_reports_to_its_parent() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Some(home) = std::env::var_os("WKS_LINKED_HOME") {
+        return runtime.block_on(serve(home.into()));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("bin")).unwrap();
+    let python = Command::new("python3")
+        .args(["-I", "-S", "-c", "import sys; print(sys.executable)"])
+        .scrub_host_authority()
+        .output()
+        .unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    // A machine takes a dispatch only when its CLI says it is signed in.
+    let source = include_str!("fixtures/fake_claude_history_session.py").replacen(
+        "args = sys.argv[1:]\n",
+        concat!(
+            "args = sys.argv[1:]\n",
+            "if args[:2] == [\"auth\", \"status\"]:\n",
+            "    print('{\"loggedIn\": true}')\n",
+            "    sys.exit(0)\n",
+        ),
+        1,
+    );
+    let binary = root.join("bin/claude");
+    std::fs::write(&binary, format!("#!{}\n{source}", python.trim())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    runtime.block_on(reports(&root));
+}
+
+async fn reports(root: &Path) {
+    let there = Side::start(root, "there", 0, None).await;
+    let here = Side::start(root, "here", 0, Some(there.address)).await;
+    let linked = async || {
+        let peers = here.client.call("federation.peers", json!({})).await;
+        peers.is_ok_and(|peers| peers[0]["connected"] == true)
+    };
+    until("the hubs are linked", &here.home, linked).await;
+    let parent = here
+        .spawn("", &here.home.join("project"), json!({"message":"lead"}))
+        .await;
+    until("the parent read its task", &here.home, async || {
+        !read(root, &parent, "lead").is_empty()
+    })
+    .await;
+    let child = async |label: &str, message: &str| {
+        let params = json!({"dispatchOwnerSessionId":parent,"label":label,"message":message});
+        let cwd = there.home.join("project");
+        let id = here.spawn("hub:box/", &cwd, params).await;
+        until(&format!("{label} read its task"), &there.home, async || {
+            !read(root, &id, message).is_empty()
+        })
+        .await;
+        id
+    };
+    let told = |id: &str| -> Vec<String> {
+        let about = read(root, &parent, id);
+        about
+            .into_iter()
+            .filter(|message| message.starts_with("[fleet] Worker"))
+            .collect()
+    };
+
+    // One that finishes: its parent hears what it said.
+    let finished = child("Finisher", "go").await;
+    until("the parent heard the result", &there.home, async || {
+        !told(&finished).is_empty()
+    })
+    .await;
+    let message = told(&finished).remove(0);
+    assert!(
+        message.starts_with("[fleet] Worker finished:")
+            && message.contains("Finisher")
+            && message.contains("last reply: done"),
+        "{message}"
+    );
+
+    // One that says how it goes, and is then stopped.
+    let stopped = child("Stopped", "work until never").await;
+    there
+        .client
+        .call(
+            "fleet.reportProgress",
+            json!({"callerSessionId":stopped,"note":"halfway there"}),
+        )
+        .await
+        .unwrap();
+    until("the parent heard the note", &there.home, async || {
+        !read(root, &parent, "halfway there").is_empty()
+    })
+    .await;
+    there
+        .client
+        .call(
+            "sessions.signal",
+            json!({"sessionId":stopped,"signal":"SIGTERM"}),
+        )
+        .await
+        .unwrap();
+    until("the parent heard of the stop", &there.home, async || {
+        !told(&stopped).is_empty()
+    })
+    .await;
+    let message = told(&stopped).remove(0);
+    assert!(message.contains("stopped by the user"), "{message}");
+
+    // One that is closed there as soon as it is done, which is before its
+    // finish is due: no row is left to show it.
+    let closed = child("Closed", "go").await;
+    let close = async || {
+        let target = json!({"sessionId":closed});
+        there.client.call("sessions.close", target).await.is_ok()
+    };
+    until("it closed", &there.home, close).await;
+    until("the parent heard of the close", &there.home, async || {
+        !told(&closed).is_empty()
+    })
+    .await;
+
+    // One that its machine closes on. It is told of once that machine is back.
+    let cut = child("Cut off", "work until never").await;
+    let address = there.address;
+    there.stop().await;
+    assert!(told(&cut).is_empty());
+    let there = Side::start(root, "there", address.port(), None).await;
+    until("the parent heard of the cut", &there.home, async || {
+        !told(&cut).is_empty()
+    })
+    .await;
+    let message = told(&cut).remove(0);
+    assert!(
+        message.contains("interrupted when the app closed"),
+        "{message}"
+    );
+
+    // Each once, restart and all.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for id in [&finished, &stopped, &closed, &cut] {
+        assert_eq!(told(id).len(), 1, "{:?}", told(id));
+    }
+    here.stop().await;
+    there.stop().await;
+}

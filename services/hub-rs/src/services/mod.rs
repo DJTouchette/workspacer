@@ -98,6 +98,8 @@ pub struct Services {
     pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
     /// The Lookout's event log, notes and record (with a data directory).
     pub(crate) lookout: Option<Arc<fleet::lookout::Lookout>>,
+    /// What the agents the Lookout started have to tell it.
+    pub(crate) lookout_reports: Option<Arc<fleet::lookout::reports::Reports>>,
     pub(crate) workflow_artifacts: Option<Arc<fleet::workflow_artifacts::Service>>,
     /// Fleet behind the port Sessions owns.
     pub(crate) fleet_hooks: Arc<dyn sessions::fleet_hooks::FleetHooks>,
@@ -108,6 +110,9 @@ pub struct Services {
     /// How this hub runs a paired worker's launch (host-supplied, or the
     /// spawn coordinator's); Scheduling and Topology both read it.
     pub(crate) remote_execution: Option<Arc<dyn topology::remote_dispatch::Execution>>,
+    /// The workers linked hubs dispatched here. Topology answers for them;
+    /// Fleet reports to them.
+    pub(crate) remote_receiver: Option<Arc<topology::remote_dispatch::Receiver>>,
 
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
@@ -284,6 +289,8 @@ impl Services {
             .engine
             .as_ref()
             .map(|_| fleet::delivery::FleetDelivery::new(lineage.clone()));
+        let lookout_reports = (host.engine.is_some() && host.data_dir.is_some())
+            .then(|| fleet::lookout::reports::Reports::open(host.data_dir.clone()));
         let wakes = host.engine.clone().map(|engine| {
             fleet::wakes::open(
                 engine,
@@ -294,6 +301,7 @@ impl Services {
                 lineage.as_deref(),
                 fleet_delivery.as_ref().expect("built with the engine"),
                 configured.as_deref(),
+                lookout_reports.clone(),
             )
         });
         let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
@@ -318,6 +326,16 @@ impl Services {
         });
         if let (Some(lookout), Some(tokens)) = (&lookout, &host.scoped_tokens) {
             lookout.attach_token_store(tokens.clone());
+        }
+        if let (Some(lookout), Some(reports), Some(delivery)) =
+            (&lookout, &lookout_reports, &fleet_delivery)
+        {
+            lookout.attach_reports(reports.clone());
+            reports.attach(
+                Arc::downgrade(lookout),
+                owner_lookup.clone(),
+                delivery.messages(),
+            );
         }
         // Its own folder, `<home>/.workspacer/lookout`, beside the hub's
         // worktrees.
@@ -400,6 +418,26 @@ impl Services {
                 Some(coordinator)
             }
             _ => None,
+        };
+
+        // Topology's receiver of linked hubs' workers, which Fleet's wakes and
+        // progress notes go back through.
+        let remote_receiver = match remote_execution.clone() {
+            Some(execution) => {
+                let directory = host.config_dir.clone().ok_or_else(|| {
+                    anyhow::anyhow!("remote execution requires a config directory")
+                })?;
+                let receiver = topology::remote_dispatch::Receiver::open(
+                    directory,
+                    handle.clone(),
+                    execution,
+                )?;
+                if let Some(wakes) = &wakes {
+                    wakes.attach_returns(Arc::new(Arc::downgrade(&receiver)));
+                }
+                Some(receiver)
+            }
+            None => None,
         };
 
         // Sessions: the shared open/seen/archive sets, terminals, the roster
@@ -517,11 +555,13 @@ impl Services {
             workflow_runtime,
             wakes,
             lookout,
+            lookout_reports,
             workflow_artifacts,
             fleet_hooks,
             lifecycle,
             spawn_coordinator,
             remote_execution,
+            remote_receiver,
             pull_requests,
             worktrees,
             tickets,

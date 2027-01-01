@@ -29,7 +29,6 @@ use crate::{
     Options, Registrar,
     services::{Services, namespaces::Context},
 };
-use anyhow::anyhow;
 use std::sync::Arc;
 use workspacer_kernel::methods;
 
@@ -89,15 +88,9 @@ pub(crate) async fn install(
     if let Some(queue) = services.work_queue.clone() {
         crate::services::scheduling::work_queue::install_host_resources(registrar, queue);
     }
-    let mut receiver = None;
-    if let Some(execution) = services.remote_execution.clone() {
-        let directory = host
-            .config_dir
-            .clone()
-            .ok_or_else(|| anyhow!("remote execution requires a config directory"))?;
-        let opened = remote_dispatch::Receiver::open(directory, handle.clone(), execution)?;
-        opened.handlers(registrar, services.spawn_coordinator.is_some());
-        receiver = Some(opened);
+    let receiver = services.remote_receiver.clone();
+    if let Some(receiver) = &receiver {
+        receiver.handlers(registrar, services.spawn_coordinator.is_some());
     }
     let nodes_owner = nodes::install(registrar, host, handle.clone()).await?;
     let push_observer = push::install(registrar, host, handle.clone());

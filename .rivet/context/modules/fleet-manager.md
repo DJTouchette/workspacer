@@ -150,7 +150,7 @@ child's wake on its way, has not `finished` (`Wakes::children_running`).
 Through the MCP facade it wakes the caller unless `notifySessionId`
 names another session; on the bus the default is still the target's parent. `on`
 watches moments (`finished`, `blocked`, `ended`) and is how the Lookout hears about
-sessions it starts, which belong to the user and send it no wakes. Only a finish
+sessions it did not start (those it did report by themselves, below). Only a finish
 after arming counts; the sweep runs every 3 seconds while such a watch exists and
 also reads `user_prompts`, because a short turn can fall between two reads. A
 watch whose session ends reports that, unless its watcher is the parent, which
@@ -165,6 +165,19 @@ Headless predicate accessors prefer the current raw snake-case status block wher
 high-frequency updates may precede the compatibility overlay. Keep raw and camel
 projection types aligned and test raw-only updates. A predicate added only to the
 desktop service silently leaves headless managers with different behavior.
+
+## What the Lookout starts reports to it, without a parent
+
+A session the Lookout starts has no `parentSessionId`. `SpawnCoordinator` puts
+`reportsToLookout` on its launch record instead (never taken from the wire, kept
+by a resume, moved by a provider switch). `lookout::reports::parent(row)` turns
+that into the stand-in parent `@lookout`, so `Wakes` and `Progress` run their
+ordinary paths for it, with three differences: a finish is held while the
+session has children at work; what a parent would be sent goes to `Reports`
+(`lookout-reports.json`), which delivers it when the Lookout is idle; and the
+user closing the session mid-work is told too. Read a session's parent in those
+two services through `reports::parent`, not `parentSessionId`, or the Lookout's
+agents silently stop reporting.
 
 ## What a parent is owed survives a restart
 

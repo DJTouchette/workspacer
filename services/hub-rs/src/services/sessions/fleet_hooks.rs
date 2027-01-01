@@ -116,6 +116,12 @@ pub(crate) trait LookoutObserver: Send + Sync {
         let _ = id;
         false
     }
+    /// The session of `row`, not the user, sends `text` to the Lookout. An
+    /// error says why it was not taken.
+    fn agent_message(&self, row: &Value, text: &str) -> Result<()> {
+        let _ = (row, text);
+        anyhow::bail!("this hub has no assistant")
+    }
     /// The user (not an agent, not the hub) sends `text` to `target`. When
     /// `target` is the Lookout, returns the text to deliver (with what
     /// happened since it last looked prefixed) and the event seq it shows.
@@ -203,8 +209,21 @@ pub(crate) trait WakeObserver: Send + Sync {
     fn worked(&self, id: &str);
     fn observe(&self, row: &Value, now_ms: i64);
     fn forget(&self, id: &str);
+    /// Before `forget`: `id` is closed, or goes on as `switched`. A hub that
+    /// dispatched it here is told so.
+    fn report_leaving<'a>(
+        &'a self,
+        _id: &'a str,
+        _switched: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// `id` is about to be stopped, by the user or (`false`) by an agent.
     fn stopping(&self, _id: &str, _by_user: bool) {}
+    /// `from` is over because its work goes on as the session of `row`.
+    fn continued(&self, from: &str, _row: &Value) {
+        self.forget(from);
+    }
     /// How the children of `id` stand, when the closing app left some of
     /// their work untold: put before the user's next message to it, whose
     /// outcome [`WakeObserver::children_told`] reports.

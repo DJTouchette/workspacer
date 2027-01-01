@@ -2,6 +2,7 @@
 //! of the hub (a crash, an update, the app closed and opened) loses nothing:
 //! which children were working, and which finished without their parent having
 //! been told. [`super::wakes`] keeps it and delivers from it.
+use super::lookout::reports;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -10,6 +11,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub(crate) const STOPPED_BY_USER: &str = "stopped by the user: do not restart it unless asked";
 /// Said of a child that was working when the app, or the hub, went away.
 pub(crate) const INTERRUPTED: &str = "interrupted when the app closed";
+
+/// A dispatched worker whose user moved it to another agent; the new session's
+/// id follows.
+pub(crate) const SWITCHED: &str = "its user switched it to another agent there: ";
 
 const PROCESS_ENDED: &str = "its process ended: ";
 
@@ -43,8 +48,14 @@ impl Owed {
     /// A row to report it from when the hub has none: a session of an earlier
     /// run is only in the engine's history.
     pub fn row(&self, id: &str) -> Value {
-        json!({"sessionId":id,"label":self.label,"cwd":self.cwd,"ambientState":"idle",
-            "parentSessionId":self.parent,"lastActivity":self.at})
+        let mut row = json!({"sessionId":id,"label":self.label,"cwd":self.cwd,
+            "ambientState":"idle","lastActivity":self.at});
+        if self.parent == reports::PARENT {
+            row[reports::MARK] = true.into();
+        } else {
+            row["parentSessionId"] = self.parent.clone().into();
+        }
+        row
     }
 }
 
@@ -113,7 +124,7 @@ pub(super) fn trim(children: &mut Children, now: i64) {
 
 /// Whether `words` say how a session ended, rather than what it reached.
 pub(super) fn is_ending(words: &str) -> bool {
-    [STOPPED_BY_USER, INTERRUPTED, PROCESS_ENDED]
+    [STOPPED_BY_USER, INTERRUPTED, SWITCHED, PROCESS_ENDED]
         .iter()
         .any(|ending| words.starts_with(ending))
 }

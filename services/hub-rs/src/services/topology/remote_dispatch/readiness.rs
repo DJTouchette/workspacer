@@ -77,7 +77,8 @@ pub fn login_from_output(provider: &str, bytes: &[u8], success: bool) -> Option<
         if text.contains("not logged in") {
             return Some(false);
         }
-        if success && text.contains("logged in") {
+        // An account is "Logged in using ...", a key "API key configured - ...".
+        if success && (text.contains("logged in") || text.contains("api key configured")) {
             return Some(true);
         }
     }
@@ -110,6 +111,9 @@ async fn capture(
     })
 }
 async fn login(binary: &str, provider: &str) -> Option<bool> {
+    if !super::asks_login(provider) {
+        return None;
+    }
     let args = match provider {
         "claude" => ["auth", "status"],
         "codex" => ["login", "status"],
@@ -270,6 +274,7 @@ impl Execution for Native {
                 futures_util::future::join_all(statuses.into_iter().map(|status| async move {
                     let provider = status["provider"].as_str().unwrap_or("").to_owned();
                     let found = status["found"] == true;
+                    let asked = super::asks_login(&provider);
                     let authenticated = if !found {
                         Some(false)
                     } else if let Some(binary) = status["resolvedPath"].as_str() {
@@ -289,6 +294,9 @@ impl Execution for Native {
                                     "installed; provider login status confirmed on this host"
                                 }
                                 Some(false) => "installed but not logged in on this host",
+                                None if !asked => {
+                                    "installed; its CLI cannot be asked whether it is signed in"
+                                }
                                 None => "installed; this host could not confirm a usable login",
                             }
                         }
@@ -600,6 +608,13 @@ mod readiness_tests {
             ("codex", "Not logged in", false, Some(false)),
             ("codex", "Logged in using ChatGPT", true, Some(true)),
             ("codex", "Logged in using ChatGPT", false, None),
+            (
+                "codex",
+                "API key configured - sk-fake1***67890\nAuthentication is checked when you send a request.",
+                true,
+                Some(true),
+            ),
+            ("codex", "API key configured - sk-x", false, None),
             ("claude", r#"{"loggedIn":true}"#, true, Some(true)),
             ("claude", r#"{"loggedIn":true}"#, false, None),
             ("claude", r#"{"loggedIn":false}"#, true, Some(false)),

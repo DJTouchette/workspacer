@@ -1929,7 +1929,6 @@ fn a_call_that_gets_its_input_later_stays_as_it_is_for_those_who_have_it() {
     let before = read(None);
     let mut rx = conv.subscribe();
     assert!(!conv.give_input("s", "other", &ls));
-    assert!(conv.give_input("s", "c", &serde_json::json!({})));
     assert!(conv.give_input("s", "c", &ls));
     assert!(rx.try_recv().is_err(), "nobody is sent the chat again");
     let after = read(None);
@@ -1939,6 +1938,17 @@ fn a_call_that_gets_its_input_later_stays_as_it_is_for_those_who_have_it() {
         (before.epoch, before.seq, before.item_ids)
     );
     assert!(read(Some(3)).items.is_empty());
+    // A chat that is not saved does not know where the agent was started again,
+    // and ids may start over there: this is another call.
+    for next in [
+        ls,
+        serde_json::json!({ "command": "pwd" }),
+        serde_json::json!({}),
+    ] {
+        assert!(!conv.give_input("s", "c", &next), "{next}");
+    }
+    let json = |items| serde_json::to_value::<Vec<_>>(items).unwrap();
+    assert_eq!(json(read(None).items), json(after.items));
 }
 
 /// Item ids are the sequence an item was first pushed at, whatever folds

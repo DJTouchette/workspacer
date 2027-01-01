@@ -416,7 +416,7 @@ impl Job {
                 if self.worktree() {
                     rows.push(("Worktree".into(), "one of its own".into()));
                 }
-                let using: Vec<String> = ["provider", "model", "effort"]
+                let using: Vec<String> = ["provider", "acpAgent", "model", "effort"]
                     .iter()
                     .map(|key| match *key {
                         "model" => {

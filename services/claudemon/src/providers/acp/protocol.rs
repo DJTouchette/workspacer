@@ -221,11 +221,7 @@ impl TranslateState {
     /// Show the call the chat knows as `id` with `input`, if the chat lacks
     /// either. `runs`: also without a known input.
     fn show_call(&mut self, id: &str, input: Value, runs: bool) -> Option<AgentUpdate> {
-        // OpenCode says where a command will run before what it is.
-        let known = match &input {
-            Value::Object(fields) => fields.keys().any(|field| field != "cwd"),
-            _ => true,
-        };
+        let known = !crate::session::conversation::says_nothing(&input);
         let waits = |calls: &[(String, String)]| calls.iter().position(|(call, _)| call == id);
         let (id, name) = if let Some(at) = waits(&self.held).filter(|_| known || runs) {
             self.held.remove(at)
