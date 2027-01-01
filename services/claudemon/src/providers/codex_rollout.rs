@@ -16,6 +16,7 @@ use std::time::Duration;
 use anyhow::Context;
 use directories::BaseDirs;
 use serde_json::Value;
+use tokio::sync::oneshot;
 use workspacer_kernel::CodexAccess;
 
 use super::{apply_updates, AgentUpdate, UsageAcc};
@@ -897,9 +898,12 @@ pub(crate) fn spawn_tailer(
     cwd: String,
     generation: u64,
     is_new: bool,
+    // Dropped once the state and the chat are as the rollout has them.
+    replayed: Option<oneshot::Sender<()>>,
 ) {
     tokio::spawn(async move {
-        follow_terminal(&store, &conv, &session_id, &cwd, generation, is_new).await;
+        let whose = (session_id.as_str(), cwd.as_str());
+        follow_terminal(&store, &conv, whose, generation, is_new, replayed).await;
         // Nobody adds to the chat any more; what the rollout still gains is
         // added when it is read next.
         store.with_generation(&session_id, generation, || {
@@ -916,10 +920,10 @@ pub(crate) fn spawn_tailer(
 async fn follow_terminal(
     store: &SessionStore,
     conv: &ConversationStore,
-    session_id: &str,
-    cwd: &str,
+    (session_id, cwd): (&str, &str),
     generation: u64,
     is_new: bool,
+    mut replayed: Option<oneshot::Sender<()>>,
 ) {
     let since = std::time::SystemTime::now();
     let (id, owner, dir) = (session_id.to_owned(), conv.clone(), cwd.to_owned());
@@ -936,14 +940,18 @@ async fn follow_terminal(
     });
     let path = match known.await.ok().flatten() {
         Some(path) => Some(path),
-        None => discover_rollout(store, session_id, cwd, since).await,
+        None => {
+            // Nothing was said yet.
+            drop(replayed.take());
+            discover_rollout(store, session_id, cwd, since).await
+        }
     };
     let Some(path) = path else {
         tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
         return;
     };
     tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
-    if let Err(err) = tail(store, conv, session_id, path, generation).await {
+    if let Err(err) = tail(store, conv, session_id, path, generation, replayed).await {
         tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
     }
 }
@@ -979,6 +987,7 @@ async fn tail(
     session_id: &str,
     path: PathBuf,
     generation: u64,
+    mut replayed: Option<oneshot::Sender<()>>,
 ) -> anyhow::Result<()> {
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -1048,6 +1057,7 @@ async fn tail(
         following = Some(now);
         if !behind {
             history.take();
+            drop(replayed.take());
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }

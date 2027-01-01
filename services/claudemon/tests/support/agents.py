@@ -767,6 +767,7 @@ def codex_server():
                 if 'id' not in asked or 'method' not in asked:
                     continue
                 method, after = asked['method'], None
+                hangs()
                 try:
                     result, after = do(method, asked.get('params') or {})
                     answer = {'id': asked['id'], 'result': result}

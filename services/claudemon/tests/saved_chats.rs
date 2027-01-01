@@ -870,6 +870,57 @@ async fn a_claude_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(CLAUDE).await;
 }
 
+/// From the engine's first answer on, a Codex at work reads so, and the chat
+/// has what it said with no engine there: whether it answers or not.
+async fn at_work_through_a_restart(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let (hold, hangs) = (home.join("hold"), home.join("hangs"));
+    std::fs::write(&hold, "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "call_1 shell").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.mode().await, "responding");
+    engine.kill();
+
+    // Its turn goes on while it answers nothing.
+    std::fs::write(&hangs, "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.mode().await, "responding");
+    engine.kill();
+    std::fs::remove_file(&hold).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let began = Instant::now();
+    let engine = Engine::start(home, &shim).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(15), "up after {took:?}");
+    is(&engine, &turn_of(agent, 1)).await;
+    std::fs::remove_file(&hangs).unwrap();
+    comes_to(&engine, &turn_of(agent, 1)).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.mode().await, "input");
+    is(&engine, &turn_of(agent, 1)).await;
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_at_work_reads_so_from_the_first_answer_of_the_next_engine() {
+    at_work_through_a_restart(CODEX).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_at_work_reads_so_from_the_first_answer_of_the_next_engine() {
+    at_work_through_a_restart(CODEX_TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_alone_at_work_reads_so_from_the_first_answer_of_the_next_engine() {
+    at_work_through_a_restart(CODEX_ALONE).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminals_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(TERMINAL).await;

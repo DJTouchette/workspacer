@@ -163,7 +163,10 @@ pub fn reattach_session(
 /// Whether picking up such an agent takes an answer of its own, not only what
 /// its shim kept.
 pub fn must_answer(provider: &str, transport: &str) -> bool {
-    matches!((provider, transport), ("opencode", "serve"))
+    matches!(
+        (provider, transport),
+        ("opencode", "serve") | ("codex", "appserver")
+    )
 }
 
 /// Whether the state of such an agent's shim holds something the chat still

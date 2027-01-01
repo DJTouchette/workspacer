@@ -462,6 +462,7 @@ pub fn start_native_pty(
             cwd.clone(),
             store.spawn_generation(&session_id),
             true,
+            None,
         );
     }
 
@@ -698,6 +699,7 @@ pub fn reattach_native_pty(
             // The same size again: the agent redraws its screen.
             let _ = pty::resize(&handle, cols, rows).await;
         }
+        tracing::info!(session = %session_id, "reattached a terminal agent");
         if tails_rollout(&payload) {
             crate::providers::codex_rollout::spawn_tailer(
                 store.clone(),
@@ -706,10 +708,9 @@ pub fn reattach_native_pty(
                 payload.cwd.clone(),
                 store.spawn_generation(&session_id),
                 false,
+                Some(replayed),
             );
         }
-        tracing::info!(session = %session_id, "reattached a terminal agent");
-        let _ = replayed.send(());
     });
     done
 }
