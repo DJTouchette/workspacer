@@ -19,12 +19,14 @@ mod idle;
 mod import;
 mod reactions;
 mod replay;
+pub mod retention;
 mod rows;
 mod saving;
 mod source;
 mod stored;
 mod tail;
 mod tasks;
+mod trim;
 #[cfg(test)]
 pub(crate) mod tests;
 
