@@ -366,6 +366,13 @@ struct TailLog {
     sealed: bool,
 }
 
+/// Whether a tool call's `input` does not say yet what it does. OpenCode says
+/// where a command will run before what it is.
+pub(crate) fn says_nothing(input: &serde_json::Value) -> bool {
+    let fields = input.as_object();
+    fields.is_some_and(|fields| fields.keys().all(|field| field == "cwd"))
+}
+
 impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
@@ -829,11 +836,15 @@ impl ConversationStore {
         };
         let log = &mut *log;
         let life = log.items.len() - log.this_life().len();
+        // Only a saved log knows where this life begins, and ids may start over
+        // with each: elsewhere it has to be a call that still waits.
+        let any = log.saved.is_some();
         let mut items = log.items[life..].iter_mut().enumerate().rev();
         let found = items.find_map(|(nth, item)| match item {
             ConversationItem::ToolUse { id, input, .. } if id == call => Some((nth, input)),
             _ => None,
         });
+        let found = found.filter(|(_, held)| any || (says_nothing(held) && !says_nothing(input)));
         let Some((nth, held)) = found else {
             return false;
         };
