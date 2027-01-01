@@ -1063,6 +1063,18 @@ impl Parts {
         Ok(Discarded { begun: None, kept })
     }
 
+    /// The sessions here that a move has not let go of.
+    pub fn unfinished(&self) -> std::collections::BTreeSet<String> {
+        let sources = self.store.source.list().into_iter();
+        let sources = sources.filter(|row| row.released.is_none());
+        let targets = self.store.target.list().into_iter();
+        let targets = targets.filter(|row| !row.started || row.untold);
+        sources
+            .map(|row| row.session_id)
+            .chain(targets.filter_map(|row| row.session_id))
+            .collect()
+    }
+
     /// Session `id` here was deleted from History: its finished moves keep
     /// the ids, so that a call that is repeated still gets its answer.
     /// Whether anything else was there.

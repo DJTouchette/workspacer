@@ -1115,6 +1115,22 @@ impl Service {
         }
         Ok(rows)
     }
+    /// The sessions here whose work a job follows, and those an enabled job
+    /// names.
+    pub(crate) fn sessions(&self) -> Result<BTreeSet<String>> {
+        self.schedule()?;
+        let state = self.state.lock().unwrap();
+        let followed = state.following.values().filter(|run| run.peer.is_empty());
+        let mut ids: BTreeSet<String> = followed.map(|run| run.session.clone()).collect();
+        for job in state.jobs.iter().filter(|job| job.enabled) {
+            for named in [&job.action, &job.action["params"]] {
+                for key in ["sessionId", "resumeSessionId"] {
+                    ids.extend(named[key].as_str().map(str::to_owned));
+                }
+            }
+        }
+        Ok(ids)
+    }
     /// In-process dispatch by bus method name (tests and tools). The bus
     /// registers each typed handler directly (see [`install`]).
     pub fn call(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {

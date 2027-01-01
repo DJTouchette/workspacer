@@ -323,6 +323,18 @@ impl SessionOpen {
         document["open"].get(id).is_some() && document["ended"].get(id).is_none()
     }
 
+    /// Every session that runs, or is on the sidebar and not marked ended.
+    pub(crate) fn unended(&self) -> BTreeSet<String> {
+        let document = self.document.lock().unwrap();
+        let open = document["open"].as_object().into_iter().flatten();
+        let mut ids: BTreeSet<String> = open
+            .filter(|(id, _)| document["ended"].get(id.as_str()).is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.extend(self.live_now.lock().unwrap().iter().cloned());
+        ids
+    }
+
     /// Whether `id` is on the sidebar marked ended.
     pub(crate) fn marked_ended(&self, id: &str) -> bool {
         self.document.lock().unwrap()["ended"].get(id).is_some()

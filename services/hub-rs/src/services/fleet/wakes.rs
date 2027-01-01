@@ -333,6 +333,19 @@ impl Wakes {
             (None, _) => None,
         }
     }
+    /// The sessions with something still to tell or to be told.
+    pub(crate) fn owing(&self) -> BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let mut ids: BTreeSet<String> = state.held.keys().cloned().collect();
+        for (child, owed) in &state.owed {
+            ids.extend([child.clone(), owed.parent.clone()]);
+        }
+        for ((_, parent, _), pending) in &state.groups {
+            ids.insert(parent.clone());
+            ids.extend(pending.workers.iter().map(|(id, _)| id.clone()));
+        }
+        ids
+    }
     /// How many children of `id` have work under way: working or waiting on
     /// someone, with children of their own that do, or done and about to tell
     /// `id`, which then works again.

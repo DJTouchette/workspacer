@@ -174,6 +174,20 @@ impl Origin {
         rows.sort_by_key(|row| std::cmp::Reverse(row.opened_at));
         rows
     }
+    /// The sessions here that wait for a worker on a linked machine.
+    pub(crate) fn waiting(&self) -> std::collections::BTreeSet<String> {
+        let rows = self.journal.list().into_iter();
+        let open = rows.filter(|row| {
+            let last = row.last_update.as_ref();
+            !resolved(row) || last.is_some_and(|last| last.seq > row.acked_seq)
+        });
+        let mut ids: std::collections::BTreeSet<String> = open
+            .flat_map(|row| [Some(row.owner_session_id), row.local_session_id])
+            .flatten()
+            .collect();
+        ids.remove("");
+        ids
+    }
     /// Called only at the broker's qualified-call boundary AFTER provenance
     /// sanitization; the peer applies its own execution policy.
     pub(crate) async fn forward_sanitized(

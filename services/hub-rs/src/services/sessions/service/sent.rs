@@ -97,6 +97,14 @@ impl Sent {
         }
     }
 
+    /// The sessions with a message of which nobody knows that it arrived.
+    pub(super) fn unanswered(&self) -> std::collections::BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let open = state.iter().filter(|(_, record)| record.reply.is_none());
+        open.filter_map(|(key, _)| Some(key.split_once(' ')?.0.to_owned()))
+            .collect()
+    }
+
     /// Take the message `uuid` to session `id`, waiting until `deadline` for
     /// a send of it already under way.
     pub(super) async fn admit(

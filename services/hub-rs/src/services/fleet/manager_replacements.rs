@@ -356,6 +356,32 @@ impl ReplacementState {
         })?;
         Ok(true)
     }
+    /// The sessions that a launch or a replacement needs now: one under way,
+    /// or one whose messages are not delivered yet.
+    pub(crate) fn taking_part(&self) -> BTreeSet<String> {
+        let mut ids: BTreeSet<String> = {
+            let active = self.active.lock().unwrap();
+            let active = active.iter().filter(|(_, count)| **count > 0);
+            active.map(|(id, _)| id.to_string()).collect()
+        };
+        let data = self.data.lock().unwrap();
+        for op in &data.operations {
+            let over = matches!(text(&op["phase"]), "complete" | "failed" | "cancelled")
+                && !op["deliveries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|d| matches!(text(&d["status"]), "pending" | "sending" | "uncertain"));
+            if !over {
+                ids.extend(
+                    ["sourceSessionId", "successorSessionId"]
+                        .iter()
+                        .filter_map(|key| op[key].as_str().map(str::to_owned)),
+                );
+            }
+        }
+        ids
+    }
     pub fn metadata(&self, id: &str) -> Option<Value> {
         metadata(&self.data.lock().unwrap(), id)
     }

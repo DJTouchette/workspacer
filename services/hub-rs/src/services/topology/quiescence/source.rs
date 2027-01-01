@@ -121,6 +121,15 @@ impl EvidenceSource for NativeSources {
                 Some(jobs) => jobs.schedule().map_err(|e| e.to_string()),
                 None => Ok(vec![]),
             };
+            if let Some(engine) = &self.engine
+                && let Some(work) = crate::services::sessions::retention::at_work(engine).await
+            {
+                evidence.operations.push(Blocker::new(
+                    "session-working",
+                    format!("chats-{work}"),
+                    "Saved chats are being backed up, imported or removed",
+                ));
+            }
             if let Some(coordinator) = &self.coordinator {
                 let count = coordinator.active_count();
                 if count > 0 {

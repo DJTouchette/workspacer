@@ -10,7 +10,10 @@ use crate::services::{
     launch::review::ReviewSource,
     launch::spawn_plan::{self, Plan},
     platform::paths,
-    sessions::session_references::{self, SessionReferences},
+    sessions::{
+        session_references::{self, SessionReferences},
+        wanted::Wanted,
+    },
     shell::config::Config,
     workspace::git::foreign_code_guard,
     workspace::library::Library,
@@ -118,6 +121,8 @@ pub struct SpawnCoordinator {
     reviews: Mutex<Option<Arc<dyn ReviewSource>>>,
     /// Moves what belongs to a conversation to the session continuing it.
     carry_over: Mutex<Option<CarryOver>>,
+    /// Keeps the sessions a launch reads from expiring under it.
+    wanted: std::sync::OnceLock<Wanted>,
     /// Where a slow launch says what it is doing (`launch.progress`).
     events: Mutex<Option<crate::Handle>>,
     accepting: Mutex<bool>,
@@ -175,6 +180,10 @@ impl SpawnCoordinator {
     pub fn set_carry_over(&self, carry_over: CarryOver) {
         *self.carry_over.lock().unwrap() = Some(carry_over);
     }
+    /// Hold the sessions a launch reads in `wanted`.
+    pub(crate) fn set_wanted(&self, wanted: Wanted) {
+        let _ = self.wanted.set(wanted);
+    }
     /// Let launches review pull requests `source` finds.
     pub fn set_reviews(&self, source: Arc<dyn ReviewSource>) {
         *self.reviews.lock().unwrap() = Some(source);
@@ -202,6 +211,7 @@ impl SpawnCoordinator {
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
             carry_over: Mutex::new(None),
+            wanted: std::sync::OnceLock::new(),
             reviews: Mutex::new(None),
             events: Mutex::new(None),
             accepting: Mutex::new(true),
@@ -968,6 +978,17 @@ impl SpawnCoordinator {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id),
             Some(_) => bail!("sessionId must be a string"),
+        };
+        // What the launch takes up or reads stays while it runs.
+        let _held = match self.wanted.get() {
+            Some(wanted) => Some(wanted.hold(&[
+                text(&params, "resumeSessionId"),
+                text(&params, "continuesFrom"),
+                text(&params, "accountFrom"),
+                text(&params, "parentSessionId"),
+                fork.as_ref().map_or("", |fork| fork.session.as_str()),
+            ])?),
+            None => None,
         };
         // A wire `lookout` key is no spawn key and reaches nothing: the role
         // rides out of band, and a resume keeps it.

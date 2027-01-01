@@ -399,6 +399,14 @@ impl Receiver {
             .and_then(|id| self.journal.get(&id))
             .is_some_and(|row| row.last.is_none_or(|last| !last.terminal))
     }
+    /// The sessions whose hub has not had their result.
+    pub(crate) fn awaited(&self) -> std::collections::BTreeSet<String> {
+        let rows = self.journal.list().into_iter();
+        rows.filter(|row| !row.session.is_empty())
+            .filter(|row| row.last.as_ref().is_none_or(|last| !last.terminal))
+            .map(|row| row.session)
+            .collect()
+    }
     pub fn forget(&self, session: &str) {
         self.by_session.lock().unwrap().remove(session);
     }
