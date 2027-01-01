@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Rows an older engine left (c27, d86), and what the next build makes of them,
+judged only by "is it worse for the user than c27 to c27".
+  rule.py make <flow> [d86]     the older build's part, kept as a snapshot, and
+                                the control: the same rows with c27 again
+  rule.py check <flow> [d86]    the same rows with COV_BIN / H_NEXT, and the verdict
+  rule.py list
+Flows where an agent stays open, or that begin with the newer build, have no
+snapshot: `make` runs them c27 to c27, `check` with the newer build (live).
+Stages: updated, start2, start3, resumed (each session, with what its Claude
+knew), again, deleted (the first session goes, the others stay). See worse.py."""
+from hlib import *
+import tarfile, worse
+STORE = os.environ.get('H_STORE', '/home/user/rev/logs/hidden/rule'); ROOTS_ = '/home/user/rev/roots/hidden-rule'
+FLOWS, LIVE = {}, set()
+def flow(*names, live=False):
+    def put(f):
+        for n in names: FLOWS[n] = f; live and LIVE.add(n)
+        return f
+    return put
+
+
+class F:
+    """What a flow works with: the rig and its sessions, each with all that was
+    said in it (`chat`) and the words of conversations the user took it into (`also`)."""
+    def __init__(s, name, older, fresh=True): s.name, s.older, s.ss, s.out, s.rig, s.hands = name, older, [], {'stages': {}, 'knew': {}}, None, []; rig_module.ROOTS = ROOTS_; s.rig = CRig('%s-%s' % (name, older), fresh=fresh); s.N = {}
+    def add(s, x, label): x.label = label; x.also = []; s.ss.append(x); s.N[x.id] = label; time.sleep(2); return x
+    def new(s, label, t='pty'): return s.add(S(s.rig, label.lower() * 2 if len(label) == 1 else label.lower(), t).begin(), label)
+    def hand(s, n, hooks=True):
+        hooks and not s.hands and global_hooks(s.rig); h = Hand(s.rig, '--session-id', str(uuid.uuid4())); h.n = n; s.hands.append(h); s.hand_say(h); return h
+    def hand_say(s, h): h.ask(h.n); h.n += 1; time.sleep(1)
+    def say(s, x):
+        if not typed(x): raise RuntimeError('no answer in ' + x.label)
+        time.sleep(1.5)
+    def app(s, x, text=None):
+        w, p = x.prompt(); s.rig.say(x.id, text or p)
+        if not text: x.chat += ['ask-' + w, 'said-' + w]; until(lambda: any(r['answer'].get('text') == 'said-' + w for r in s.rig.requests()), 20)
+        time.sleep(3)
+    def cmd(s, x, c, say=True): keys(s.rig, x.id, c); time.sleep(4); say and s.say(x)
+    def together(s, xs, h=None):
+        ts = [threading.Thread(target=keys, args=(s.rig, x.id, '/clear')) for x in xs] + ([threading.Thread(target=h.type, args=('/clear',))] if h else []); [t.start() for t in ts]; [t.join() for t in ts]; time.sleep(4)
+    def kill(s, x): s.rig.http('POST', '/sessions/%s/signal' % x.id, {'signal': 'SIGKILL'}); time.sleep(1.5)
+    def end(s, x): s.rig.end(x.id); time.sleep(.3)
+    def resume(s, x): s.rig.launch('claude', None, resume=x.id, transport='pty'); x.transport = 'pty'; time.sleep(5)
+    def age(s, secs):
+        """All the older build wrote so far is that much older. Only while it is down."""
+        sql(s.rig, 'update events set timestamp=timestamp-%d' % secs, write=True); sql(s.rig, 'update sessions set last_event_at=last_event_at-%d, created_at=created_at-%d, ended_at=ended_at-%d' % (secs, secs, secs), write=True)
+    def days_later(s): s.rig.stop(); s.age(300000); s.rig.start(); time.sleep(18)      # the hooks of ended sessions are trimmed by then
+    def stage(s, name): s.out['stages'][name] = {x.label: {'chat': chat_words(s.rig, x.id), 'said': list(x.chat), 'also': x.also, 'listed': x.id in lists_of(s.rig)} for x in s.ss}
+
+
+def lists_of(rig): return lists(rig)['history']
+
+
+# -- a terminal alone -----------------------------------------------------------
+@flow('clear1', 'clear2', 'clear3', 'slow', 'empty')
+def _(f):
+    t = f.new('T')
+    if f.name == 'slow':
+        p = f.rig.home + '/.claude/settings.json'; d = json.load(open(p)); d['hooks'] = {e: [{'hooks': [{'type': 'command', 'command': 'sleep 12', 'timeout': 30}]}] for e in ('SessionStart', 'SessionEnd')}; json.dump(d, open(p, 'w')); f.kill(t); f.rig.launch('claude', None, resume=t.id, transport='pty'); time.sleep(22); keys(f.rig, t.id, '/clear'); time.sleep(32); f.say(t); d['hooks'] = {}; json.dump(d, open(p, 'w')); return
+    for _ in range({'clear2': 2, 'clear3': 3}.get(f.name, 1)): f.cmd(t, '/clear')
+    if f.name == 'empty': f.cmd(t, '/clear', False)
+@flow('first')
+def _(f):
+    t = S(f.rig, 'tt', 'pty'); t.id = f.rig.launch('claude', None, transport='pty'); time.sleep(6); f.add(t, 'T'); f.cmd(t, '/clear')
+@flow('branch', 'branchclear')
+def _(f): t = f.new('T'); f.cmd(t, '/branch'); f.name == 'branchclear' and f.cmd(t, '/clear')
+@flow('resumeown')
+def _(f): t = f.new('T'); f.cmd(t, '/clear'); f.cmd(t, '/resume ' + t.id)
+@flow('resumehand')
+def _(f): h = f.hand(91, hooks=False); i = list(f.rig.files())[0]; h.quit(); t = f.new('T'); t.also = ['ask-hand-91x', 'said-hand-91x']; f.cmd(t, '/resume ' + i)
+@flow('resumeother')
+def _(f): o = f.new('O'); f.end(o); t = f.new('T'); t.also = o.also = ['ask-oo-01x', 'said-oo-01x', 'ask-tt-02x', 'said-tt-02x']; f.cmd(t, '/resume ' + o.id)
+@flow('clearresume')
+def _(f): t = f.new('T'); f.cmd(t, '/clear'); f.kill(t); f.resume(t); f.say(t); f.cmd(t, '/clear')
+@flow('reopened')
+def _(f): t = f.new('T'); f.cmd(t, '/clear'); f.rig.restart(); time.sleep(3); f.say(t)         # hidden_row.py: a second session of the same words
+
+# -- a folder shared with another terminal or a Claude begun by hand --------------
+def shared(f, ours, who, when):
+    other = None; cmd = {'clear': '/clear', 'branch': '/branch'}
+    def mate(): return f.hand(1) if who == 'hand' else f.new('O')
+    def theirs():
+        if who == 'hand': other.type('/clear'); time.sleep(4); f.hand_say(other)
+        else: f.cmd(other, '/clear')
+    if ours == 'resumehand': h = f.hand(91, hooks=False); i = list(f.rig.files())[0]; h.quit(); f.hands.clear()
+    if who != 'later': other = mate()
+    if when == 'gone': other.type('/exit') if who == 'hand' else keys(f.rig, other.id, '/exit'); time.sleep(15)
+    t = f.new('T')
+    if who == 'later': other = mate()
+    if when == 'before': theirs(); time.sleep(20)
+    if ours == 'resumehand': t.also = ['ask-hand-91x', 'said-hand-91x']; f.cmd(t, '/resume ' + i)
+    elif ours != 'none': f.cmd(t, cmd[ours], when != 'near'); when == 'near' and (theirs(), f.say(t))
+    if when == 'after': time.sleep(20); theirs()
+for c in ('clear-other-idle', 'branch-other-idle', 'clear-other-before', 'clear-other-after', 'clear-other-near', 'clear-other-gone', 'resumehand-other-idle', 'branch-other-after', 'clear-later-idle', 'branch-later-idle', 'resumehand-later-idle', 'clear-hand-idle', 'clear-hand-gone', 'clear-hand-before', 'clear-hand-after', 'branch-hand-gone', 'none-hand-after', 'none-other-after', 'none-later-before'): flow(c)(lambda f: shared(f, *f.name.split('-')))
+flow('clear-other-idle-trim', 'none-other-after-trim', 'resumehand-other-idle-trim', 'clear-other-idle-kill')(lambda f: shared(f, *f.name.split('-')[:3]))
+@flow('two')
+def _(f): a = f.new('A'); b = f.new('B'); f.cmd(a, '/clear'); f.say(b)
+def same(f, k, *o):
+    xs = []; h = None
+    for i in range(k):
+        xs.append(f.new('ABC'[i]))
+        if i == 0 and ('hand' in o or 'handclear' in o): h = f.hand(1)
+    for _ in range(2 if 'twice' in o else 1): f.together([] if 'onlyhand' in o else xs[:1] if 'one' in o else xs, h if 'handclear' in o else None); [f.say(x) for x in xs]; h and f.hand_say(h)
+for c in ('same-1-handclear-onlyhand', 'same-1-handclear', 'same-2', 'same-2-one', 'same-2-twice', 'same-2-hand', 'same-2-handclear', 'same-2-handclear-onlyhand', 'same-3', 'same-3-twice', 'same-3-handclear'): flow(c)(lambda f: same(f, int(f.name.split('-')[1]), *f.name.split('-')[2:]))
+@flow('handfirst')
+def _(f): f.new('T'); f.hand(1)
+
+# -- who was in the folder is not easily seen ---------------------------------------
+@flow('late', 'deleted', 'emptyb', 'olddays', 'olddeleted')
+def _(f):
+    """A is cleared, and B's row gets that."""
+    a = f.new('A'); b = f.new('B'); f.cmd(a, '/clear', f.name != 'emptyb'); f.kill(a)
+    if f.name == 'late': f.resume(a); f.say(a)
+    if f.name.startswith('old'): f.kill(b); f.days_later()
+    if 'deleted' in f.name: forget(f.rig, a.id); f.ss.remove(a)
+@flow('fromapp', 'trimmed', 'outside', 'plainends', 'wrongowner', 'wrongapp')
+def _(f):
+    n = f.name
+    if n in ('fromapp', 'wrongapp'): r = f.new('R', 'stream'); f.end(r)
+    if n in ('trimmed', 'wrongowner'): r = f.new('R'); f.end(r); f.days_later()
+    if n == 'outside': h = f.hand(91, hooks=False); i = list(f.rig.files())[0]; h.quit()
+    a = f.new('A'); f.end(a)
+    if n == 'plainends': r = f.new('R')
+    elif n == 'outside': r = S(f.rig, 'rr', 'pty'); r.chat = ['ask-hand-91x', 'said-hand-91x']; r.id = f.rig.bus('launch.continueOutside', {'provider': 'claude', 'id': i, 'skipPermissions': True, 'transport': 'pty'})['sessionId']; time.sleep(5); f.add(r, 'R')
+    else: f.resume(r)
+    f.say(r); n.startswith('wrong') and f.new('B'); f.cmd(r, '/clear')
+@flow('alone-longago', 'alone-deletedbefore', 'alone-deletedsince', 'alone-app', 'alone-appcleared', 'alone-handnohooks', 'alone-handnohooks-cleared')
+def _(f):
+    """Nobody else can have been in the folder, or it looks so. T is cleared."""
+    n = f.name; h = None
+    if 'app' in n: o = f.new('O', 'stream')
+    elif 'hand' in n: h = f.hand(1, hooks=False)
+    else: o = f.new('O'); f.kill(o)
+    if n == 'alone-longago': f.days_later()
+    if n == 'alone-deletedbefore': forget(f.rig, o.id); f.ss.remove(o)
+    t = f.new('T')
+    if n == 'alone-appcleared': f.app(o, '/clear'); f.app(o)
+    if n.endswith('hooks-cleared'): h.type('/clear'); time.sleep(4); f.hand_say(h)
+    f.cmd(t, '/clear')
+    if n == 'alone-deletedsince': forget(f.rig, o.id); f.ss.remove(o)
+@flow('notours-app')
+def _(f):
+    """With hooks for every Claude, a /clear in the app lands in the terminal's row."""
+    global_hooks(f.rig); o = f.new('O', 'stream'); f.new('T'); f.app(o, '/clear'); f.app(o)
+@flow('notours-appdeleted')
+def _(f): global_hooks(f.rig); o = f.new('O', 'stream'); f.new('T'); f.app(o, '/clear'); f.app(o); f.kill(o); forget(f.rig, o.id); f.ss.remove(o)
+@flow('owned')
+def _(f):
+    a = f.new('A'); b = f.new('B', 'stream'); ids = []
+    for n, of in (('F', b), ('G', None)):
+        of = of or ids[-1]; x = S(f.rig, n.lower() * 2, 'stream'); x.chat = list(of.chat); x.id = f.rig.bus('launch.fork', {'sessionId': of.id})['sessionId']; f.rig.settled(x.id); f.add(x, n); f.app(x); ids.append(x)
+    f.end(b); d = f.new('D'); d.also = b.also = ['ask-bb-01x', 'said-bb-01x', 'ask-dd-02x', 'said-dd-02x']; f.cmd(d, '/resume ' + b.id); e = f.new('E'); f.cmd(e, '/branch')
+
+# -- an agent stays open, or the newer build comes first ------------------------------
+@flow('live-open-clear', 'live-open-late', 'live-open-reopened', live=True)
+def _(f, switch):
+    a = f.new('A')
+    if f.name != 'live-open-reopened': b = f.new('B')
+    f.cmd(a, '/clear')
+    if f.name == 'live-open-reopened': f.rig.restart(); time.sleep(3); f.say(a)
+    if f.name == 'live-open-late': f.kill(a); f.resume(a); f.say(a)
+    f.stage('older'); switch(True); f.stage('open'); [f.say(x) for x in f.ss]; time.sleep(3); f.stage('talked'); [f.kill(x) for x in f.ss]
+@flow('live-back', 'live-backopen', 'live-backtwo', live=True)
+def _(f, switch):
+    """newer, older, newer"""
+    opened = f.name == 'live-backopen'; f.rig.stop(); use(NEXT_); f.rig.start(); t = f.new('T'); f.name == 'live-backtwo' and f.new('B'); f.cmd(t, '/clear')
+    for to in (f.older, NEXT_): opened or [f.kill(x) for x in f.ss]; switch(opened, to); opened or [f.resume(x) for x in f.ss]; f.say(t); to == f.older and f.cmd(t, '/clear'); time.sleep(2); to == NEXT_ and f.stage('back')
+    [f.kill(x) for x in f.ss]
+@flow('live-typed-earlier', 'live-typed-later', live=True)
+def _(f, switch):
+    """hand_resume.py: /resume into a hand-begun conversation that has a row, typed under the newer build"""
+    def begin(): h = f.hand(1); i = [i for i, ws in f.rig.files().items() if any('hand' in w for w in ws)][0]; time.sleep(1); h.quit(); x = S(f.rig, 'hand', 'pty'); x.id = i; x.chat = ['ask-hand-01x', 'said-hand-01x']; return f.add(x, 'HAND')
+    if f.name.endswith('later'): x = begin()
+    t = f.new('T'); f.kill(t); f.rig.restart(hard=False)
+    if f.name.endswith('earlier'): x = begin()
+    switch(False); f.resume(t); t.also = ['ask-hand-01x', 'said-hand-01x']; x.also = ['ask-tt-02x', 'said-tt-02x']; f.cmd(t, '/resume ' + x.id); f.kill(t); f.ss.sort(key=lambda s: s.label != 'T')
+
+
+def after(f, build):
+    """The newer build (or c27) starts on what there is."""
+    rig = f.rig; use(build)
+    for d in (.05, .1, .2, .3, .5) if f.name.endswith('-kill') else ():
+        p = subprocess.Popen(rig.command('serve'), stdout=open(rig.root + '/serve.log', 'a'), stderr=subprocess.STDOUT, env=rig.env(), cwd=rig.root, start_new_session=True); time.sleep(d); p.kill(); p.wait()
+    rig.start(); import_all(rig); time.sleep(1); f.stage('updated')
+    for n in ('start2', 'start3'):
+        rig.stop(); f.name.endswith('-trim') and f.age(200000); rig.start(); time.sleep(15 if f.name.endswith('-trim') else 1); import_all(rig); time.sleep(1); f.stage(n)
+    for x in f.ss:
+        w, p = x.prompt(); w = w[:-3] + '9' + w[-2:]; p = 'ask-%s\nSAY said-%s' % (w, w); x.chat += ['ask-' + w, 'said-' + w]
+        try: rig.launch('claude', p, resume=x.id, transport='pty')
+        except Refused as e: print('resume refused', x.label, str(e)[:200])
+        got = lambda: [r for r in rig.requests() if r['answer'].get('text') == 'said-' + w]
+        f.out['knew'][x.label] = [v for a, b in got()[-1]['turns'] for v in words(a, b) if v != 'ask-' + w] if until(got, 25) else None
+        time.sleep(2)
+    f.stage('resumed'); [f.kill(x) for x in f.ss]; rig.restart(hard=False); import_all(rig); time.sleep(1); f.stage('again')
+    if len(f.ss) > 1: gone = f.ss.pop(0); f.out['forget'] = forget(rig, gone.id)[0]; rig.restart(); import_all(rig); time.sleep(1); f.stage('deleted')
+    f.out['panics'] = open(rig.root + '/serve.log', errors='replace').read().count('panicked at')
+
+
+def snapshot(f, path):
+    rig = f.rig; rig.close(); [h.quit() for h in f.hands]; f.age(120)       # a terminal that ended just now is still being read
+    meta = dict(ports=[rig.model, rig.hook], at=time.time(), ss=[dict(id=x.id, label=x.label, name=x.name, n=x.n, chat=x.chat, also=x.also, transport=x.transport) for x in f.ss])
+    json.dump(meta, open(rig.root + '/meta.json', 'w'))
+    with tarfile.open(path, 'w:gz', compresslevel=1) as t: t.add(rig.root, arcname='.')
+
+
+def restore(name, older, path):
+    root = '%s/%s-%s' % (ROOTS_, name, older); shutil.rmtree(root, ignore_errors=True); os.makedirs(root)
+    with tarfile.open(path) as t: t.extractall(root, filter='fully_trusted')
+    meta = json.load(open(root + '/meta.json')); f = F(name, older, fresh=False)
+    for p in (root + '/home/.claude/settings.json', root + '/home/.codex/config.toml'):
+        s = open(p).read()
+        for was, now in zip(meta['ports'], (f.rig.model, f.rig.hook)): s = s.replace(str(was), str(now))
+        open(p, 'w').write(s)
+    for m in meta['ss']: x = S(f.rig, m['name'], m['transport']); x.id, x.n, x.chat, x.also, x.label = m['id'], m['n'], m['chat'], m['also'], m['label']; f.ss.append(x); f.N[x.id] = x.label
+    late = int(time.time() - meta['at']); late > 3600 and f.age(-late)      # else the hooks are trimmed, which is another flow
+    return f
+
+
+def run(name, older, build, snap=None):
+    """(f, what came of it)"""
+    if name in LIVE:
+        global NEXT_
+        NEXT_ = build; f = F(name, older)
+        try:
+            use(older); f.rig.start()
+            def switch(opened, to=build): f.rig.kill() if opened else f.rig.stop(); use(to); f.rig.start(); time.sleep(3)
+            FLOWS[name](f, switch); f.rig.stop(); f.age(120); after(f, build)
+        finally: f.rig.close(); [h.quit() for h in f.hands]
+    else:
+        f = restore(name, older, snap)
+        try: after(f, build)
+        finally: f.rig.close()
+    f.out['bad'] = list(FAILS); return f
+
+
+if __name__ == '__main__':
+    what = sys.argv[1]
+    if what == 'list': print('\n'.join(FLOWS)); sys.exit()
+    name, older = sys.argv[2], (sys.argv[3:] or ['c27'])[0]; os.makedirs(STORE, exist_ok=True); base = '%s/%s-%s' % (STORE, name, older); NEXT_ = NEXT
+    if what == 'make':
+        if name not in LIVE:
+            f = F(name, older)
+            try: use(older); f.rig.start(); FLOWS[name](f); name_all(f.rig, f.N); show(f.rig, f.N, 'older'); print(events(f.rig, f.N)); [f.kill(x) for x in f.ss]; time.sleep(1); f.rig.stop(); snapshot(f, base + '.tgz')
+            finally: f.rig.close(); [h.quit() for h in f.hands]
+        f = run(name, older, 'c27', base + '.tgz'); json.dump(f.out, open(base + '.c27.json', 'w')); print('made', base)
+    else: f = run(name, older, NEXT, base + '.tgz'); json.dump(f.out, open('%s.%s.json' % (base, NEXT), 'w')); worse.one(base, NEXT)
+    shutil.rmtree(f.rig.root, ignore_errors=True)

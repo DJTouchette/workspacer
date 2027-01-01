@@ -1,18 +1,55 @@
 #!/usr/bin/env python3
-"""Is a build worse than c27 to c27 in the flows of folder.py?
-worse.py <build> [folder with the logs of pairs.sh]: each stage of each flow,
-what it lost, what is another's, doubled, or in no session at all."""
-# hand-91 is the conversation the user went into with /resume: no foreign words.
-import ast, glob, os, re, sys
-b, d = sys.argv[1], (sys.argv[2:] or ['/home/user/rev/logs/hidden'])[0]; bad = n = 0
-def read(f): return {m[1].strip(): [[w for w in ast.literal_eval(x) if 'hand-91' not in w] for x in m.groups()[1:]] for m in re.finditer(r'^(.{10}) lost (\[.*?\]) \| foreign (\[.*?\]) \| twice (\[.*?\]) \| nowhere (\[.*?\]) \| foreign in the other (\[.*?\])$', open(f).read(), re.M)}
-for f in sorted(glob.glob('%s/folder-*-%s.log' % (d, b))):
-    g = re.sub('-%s.log$' % b, '-c27.log', f); new = read(f)
-    if not os.path.exists(g): g = re.sub('-(trim|kill)-', '-', g)
-    if not os.path.exists(g): print('no control', os.path.basename(f)); continue
-    old = read(g); why = [] if len(new) == 6 else ['only %d stages' % len(new)]
-    for s in new:
-        for k, what in enumerate(('lost', 'foreign', 'twice', 'in no session', 'foreign in the other')):
-            if len(new[s][k]) > len(old.get(s, [[]] * 5)[k]): why.append('%s: %s %s (c27 %s)' % (s, what, new[s][k], old.get(s, [[]] * 5)[k]))
-    n += 1; bad += bool(why); print('%-4s %s %s' % ('FAIL' if why else 'ok', os.path.basename(f)[:-4], '; '.join(why)[:700]))
-print('%d flows, %d worse than c27' % (n, bad))
+"""Is a build worse for the user than c27 to c27? Judges what rule.py kept.
+worse.py <build> [flow-older ...]
+At each stage, session by session: a word of its own missing that c27 shows,
+another's word that c27 does not show there, a word twice in one chat, a wrong
+order, not listed where c27 lists it. At the resume: its Claude knows another's
+words where c27's does not, or what it knows is older than what c27's knows.
+Words that stand in two sessions are a written limit and only told."""
+import glob, json, os, sys
+STORE = os.environ.get('H_STORE', '/home/user/rev/logs/hidden/rule')
+LIMITS = {'live-backtwo': 'a downgrade with two terminals is a written limit'}
+
+
+def one(base, build):
+    """Prints a line for each fault; True if there is none."""
+    name = os.path.basename(base); new, old = (json.load(open('%s.%s.json' % (base, b))) for b in (build, 'c27')); bad, told = [], []
+    for stage, all in new['stages'].items():
+        was = old['stages'].get(stage)
+        if was is None: bad.append('%s: the control has no such stage' % stage); continue
+        where = {}
+        for s, n in all.items():
+            c = was.get(s)
+            if c is None: bad.append('%s %s: not in the control' % (stage, s)); continue
+            own = n['said']; got, had = n['chat'], c['chat']; mine = [w for w in own if w in got]
+            for w in set(got): where.setdefault(w, []).append(s)
+            lacks = [w for w in had if w in own and w not in got]; more = [w for w in dict.fromkeys(got) if w not in own and w not in n['also'] and w not in had]; twice = sorted({w for w in got if got.count(w) > 1 and had.count(w) < got.count(w)})
+            if lacks: bad.append('%s %s: lacks %s, which c27 shows' % (stage, s, lacks))
+            if more: bad.append("%s %s: has another's %s, which c27 does not show there" % (stage, s, more))
+            if twice: bad.append('%s %s: twice %s' % (stage, s, twice))
+            if list(dict.fromkeys(w for w in got if w in own)) != mine: bad.append('%s %s: order %s' % (stage, s, [w for w in got if w in own]))
+            if c['listed'] and not n['listed']: bad.append('%s %s: not listed' % (stage, s))
+        two = sorted(w for w, x in where.items() if len(x) > 1 and not any(w in all[s]['also'] for s in x))
+        if two: told.append('%s: in two sessions %s' % (stage, two))
+    last = list(new['stages'].values())[-2 if 'deleted' in new['stages'] else -1]
+    for s, knew in new['knew'].items():
+        c = old['knew'].get(s); own, also = last[s]['said'], last[s]['also']; newest = lambda k: max([own.index(w) for w in k if w in own] + [-1])
+        if knew is None: c is not None and bad.append('resume %s: no answer, c27 has one' % s); continue
+        if c is None: continue
+        foreign = [w for w in knew if w not in own and w not in also and w not in c]
+        if foreign: bad.append("resume %s: its Claude knows another's %s; c27's knows %s" % (s, foreign, c))
+        elif newest(knew) < newest(c):
+            if knew: bad.append("resume %s: its Claude knows %s, c27's %s" % (s, knew, c))
+            else: told.append('resume %s: in a conversation that was cleared and is empty (on purpose)' % s)
+    if new.get('panics'): bad.append('%d panics' % new['panics'])
+    if new['bad'] or old['bad']: told.append("the script's own: %s %s" % (new['bad'], old['bad']))
+    limit = next((v for k, v in LIMITS.items() if name.startswith(k)), None)
+    for b in bad: print('%s %s %s: %s' % ('limit' if limit else 'FAIL', name, build, b[:400]))
+    for t in told: print('told  %s %s: %s' % (name, build, t[:300]))
+    if limit and bad: print('      ' + limit)
+    if not bad: print('ok   %s %s: not worse than c27' % (name, build))
+    return not bad or bool(limit)
+
+
+if __name__ == '__main__':
+    build = sys.argv[1]; bases = [STORE + '/' + n for n in sys.argv[2:]] or sorted(p[:-len('.%s.json' % build)] for p in glob.glob('%s/*.%s.json' % (STORE, build))); good = [one(b, build) for b in bases]; print('%d flows, %d worse than c27' % (len(good), good.count(False)))

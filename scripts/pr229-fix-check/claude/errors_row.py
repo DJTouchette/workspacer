@@ -10,9 +10,11 @@ src = '''plain_mix = decide
 CODES = %r
 def decide(body, path):
     h = turns(body, path); last = h[-1][1] if h else ''
-    if h and h[-1][0] == 'user' and '<task-notification>' in last:
+    behind = last.rsplit('</task-notification>', 1)[-1]
+    if h and h[-1][0] == 'user' and '<task-notification>' in last and 'create a detailed summary' not in last and not re.search(r'(?m)^(SAY|FAIL) ', behind):
         k = re.findall(r'kid(\\d)', last); return dict(text='', slow=0, think='', fail=CODES[int(k[-1])])
-    return plain_mix(body, path)
+    f = re.search(r'(?m)^FAIL (\\d+)\\s*\\Z', behind)
+    return dict(text='', slow=0, think='', fail=int(f[1])) if f else plain_mix(body, path)
 
 
 Server(('127.0.0.1', port), Model).serve_forever()
@@ -46,6 +48,7 @@ try:
         if how in ('kill', 'restart'): rig.restart(hard=how == 'kill')
         look('error %d, then %s' % (n + 1, how))
     for how in last:
+        rig.settled(id, 10); time.sleep(.5)
         was = set(rig.files())
         if how == 'branch': rig.say(id, '/branch'); until(lambda: set(rig.files()) - was, 10); time.sleep(2)
         elif how == 'clear': rig.say(id, '/clear'); time.sleep(3)

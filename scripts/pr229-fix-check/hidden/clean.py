@@ -8,5 +8,5 @@ for pid in filter(str.isdigit, os.listdir('/proc')):
     except OSError: continue
     for v in env:
         v = v.decode(errors='replace')
-        if v.startswith('HOME=/home/user/rev/roots/') and any(x in v for x in ('/h-', '/hidden/', '/strays', '/folder', '/own-')) and (sys.argv[1:] or [''])[0] in v: os.kill(int(pid), signal.SIGKILL); n += 1; break
+        if v.startswith('HOME=/home/user/rev/roots/') and any(x in v for x in ('/h-', '/hidden/', '/strays', '/folder', '/own-', '/given-', '/ways-', '/hidden-rule/')) and (sys.argv[1:] or [''])[0] in v: os.kill(int(pid), signal.SIGKILL); n += 1; break
 print('ended', n)
