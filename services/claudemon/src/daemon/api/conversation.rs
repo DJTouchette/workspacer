@@ -1407,20 +1407,21 @@ mod tests {
     /// knows it, with no path and no copy.
     #[tokio::test]
     async fn a_history_only_session_without_a_recorded_path_still_replays() {
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
+        let (scratch, _) = crate::session::conversation::tests::transcript_of(
+            "history-only",
             &crate::session::conversation::tests::two_turn_rows(),
         );
         crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
         let state = test_state();
-        let mut s = crate::session::SessionState::new("resumable".into(), Some("/work".into()));
+        let mut s = crate::session::SessionState::new("history-only".into(), Some("/work".into()));
         s.mode = crate::session::SessionMode::Stopped;
         s.transport = crate::session::Transport::Stream;
         state
             .db
             .record_history(&[(crate::store::history::HistoryFacts::from_state(&s), true)])
             .unwrap();
-        assert!(state.store.get("resumable").is_none());
-        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        assert!(state.store.get("history-only").is_none());
+        let (_, body) = request(state, get("/sessions/history-only/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }

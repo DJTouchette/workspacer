@@ -27,10 +27,15 @@ impl Drop for Scratch {
 }
 
 pub(crate) fn transcript_fixture(rows: &[Value]) -> (Scratch, String) {
+    transcript_of("resumable", rows)
+}
+
+/// A session that is looked for in every test's folder needs an `id` of its own.
+pub(crate) fn transcript_of(id: &str, rows: &[Value]) -> (Scratch, String) {
     let dir = Scratch::new();
     let project = dir.0.join(".claude/projects/-work");
     std::fs::create_dir_all(&project).unwrap();
-    let path = project.join("resumable.jsonl");
+    let path = project.join(format!("{id}.jsonl"));
     let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
     std::fs::write(&path, body).unwrap();
     (dir, path.to_string_lossy().into_owned())
