@@ -190,6 +190,22 @@ fn ctrl_k_offers_what_the_open_chats_menu_does(cx: &mut TestAppContext) {
     pick("rename", "omni-item-chat-rename");
     workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Session));
 
+    // A word that they are about, but not called, offers none of them.
+    for word in ["end", "hide", "session"] {
+        press(&mut visual, "ctrl-k");
+        visual.simulate_input(word);
+        visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("omni-palette").is_some());
+        for item in ["omni-item-chat-archive", "omni-item-chat-done"] {
+            assert!(visual.debug_bounds(item).is_none(), "{word}: {item}");
+        }
+        press(&mut visual, "escape");
+    }
+
     // A chat whose title was typed still comes before them.
     press(&mut visual, "ctrl-k");
     visual.simulate_input("a");

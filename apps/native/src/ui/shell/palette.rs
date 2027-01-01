@@ -1348,17 +1348,18 @@ impl Workspace {
                 let words = match item {
                     Item::Pin | Item::Unpin => "keep at the top",
                     Item::Later(_) => "snooze postpone remind set aside",
-                    Item::Done => "finished hide",
                     Item::BringBack => "restore undo later done",
                     Item::Rename => "name title",
-                    Item::Archive | Item::Restore => "end hide",
+                    // By name alone: a word meant for a message may not put
+                    // one of these under Enter.
+                    Item::Done | Item::Archive | Item::Restore => "",
                     _ => return None,
                 };
                 if unlisted && item.group() == Item::Pin.group() {
                     return None;
                 }
                 let label = item.label();
-                let rank = match_rank(query, label, &[label, words, "this chat session"])?;
+                let rank = match_rank(query, label, &[label, words])?;
                 Some(OmniItem {
                     id: format!("chat-{}", item.id()),
                     section: OmniSection::ThisChat,
