@@ -2480,7 +2480,12 @@ fn error_responses_to_our_requests_are_surfaced() {
     assert_eq!(d.cur_mode, SessionMode::Input);
     // The tracker let go too: the next send is a fresh start.
     d.send("again", Delivery::Steer);
-    assert_eq!(d.sent()[0]["method"], "turn/start");
+    let start = d.sent().remove(0);
+    assert_eq!(start["method"], "turn/start");
+    d.feed(json!({ "id": start["id"], "error": { "code": -32600, "message": "thread not found: th" } }));
+    assert!(d
+        .conversation_text()
+        .contains("Codex no longer has this conversation"));
 
     let mut d = Driver::new(false);
     send_model_switch(
