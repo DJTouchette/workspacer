@@ -532,6 +532,8 @@ struct Session<'a> {
     random: Random,
     /// What happens to the files.
     spoils: Random,
+    /// When somebody searches.
+    searches: Random,
     /// What a driver is told next.
     told: VecDeque<Value>,
     /// The turns that an engine was not there for all of.
@@ -557,6 +559,7 @@ impl<'a> Session<'a> {
             world,
             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
             spoils: Random::new(world.kind.seed + 1_000_000 * (100 + key.len() as u64)),
+            searches: Random::new(world.kind.seed + 1_000_000 * (200 + key.len() as u64)),
             key,
             lives: plan.lives.into(),
             want: plan.want,
@@ -807,7 +810,7 @@ impl<'a> Session<'a> {
             // What is settled then may take back what has an index.
             index_all_for_good(&engine.conv);
         }
-        if self.random.percent(5) && self.unfound.is_none() {
+        if self.unfound.is_none() && self.searches.percent(5) {
             self.unfound = search_differs(&engine.conv, &self.key);
         }
     }
