@@ -338,7 +338,7 @@ fn why_a_change_failed_stays_until_the_next(cx: &mut TestAppContext) {
         wish: more.clone(),
         shown: Due::default(),
     };
-    assert_eq!(asked(&mut commands), [set.clone()]);
+    assert_eq!(asked(&mut commands), std::slice::from_ref(&set));
     refuse(&workspace, &mut visual, set, 2, "2 chats would go now.");
     assert!(shown(&mut visual, "saved-chats-error"));
     // It is read again what is in force, and the reason stays.
