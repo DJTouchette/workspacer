@@ -194,7 +194,10 @@ splits stay in the file. A delete also empties the log. This holds from SQLite
 unused part of a page they rebuilt, `secure_delete` or not. So a file that an
 older SQLite wrote last (its header says which) is rebuilt once, in the background
 after the start: with 100 MB or less in use, and otherwise once it has become that
-small. The table `rebuild_due` is there until then.
+small. The table `rebuild_due` is there until then. The header only changes when the
+first page is written, so a trigger on `sessions` (`older_deletes`) has an older
+engine note a deleted session in `older_deleted` as well. It asks `sqlite_version()`,
+so this engine's own deletes note nothing.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop

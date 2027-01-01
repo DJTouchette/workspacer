@@ -54,6 +54,8 @@ const LEAVES_NOTHING: i32 = 3_055_000;
 /// An empty table for as long as the file is to be rebuilt, whatever is free in
 /// it.
 const REBUILD: &str = "rebuild_due";
+/// Has a row once an older SQLite deleted a session.
+const OLDER_DELETED: &str = "older_deleted";
 /// How long a statement waits for another process's lock.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -94,9 +96,25 @@ pub(super) fn is_of_older_sqlite(conn: &Connection, path: &std::path::Path) -> b
     read.is_ok() && by.is_ok_and(|by| by < LEAVES_NOTHING)
 }
 
+/// Have an older SQLite note that it deleted a session: it says so in the
+/// header only when it happens to write the first page. Whether one did.
+pub(super) fn older_deleted(conn: &Connection) -> rusqlite::Result<bool> {
+    let minor = LEAVES_NOTHING / 1000 % 1000;
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {OLDER_DELETED} (x INTEGER PRIMARY KEY);
+         CREATE TRIGGER IF NOT EXISTS older_deletes AFTER DELETE ON sessions
+         WHEN CAST(substr(sqlite_version(), 3) AS REAL) < {minor}
+         BEGIN INSERT OR IGNORE INTO {OLDER_DELETED} VALUES (1); END"
+    ))?;
+    conn.prepare(&format!("SELECT 1 FROM {OLDER_DELETED}"))?
+        .exists([])
+}
+
 /// See [`Db::rebuild_mostly_free`].
 pub(super) fn ask_for_rebuild(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {REBUILD} (x)"))
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {REBUILD} (x); DELETE FROM {OLDER_DELETED}"
+    ))
 }
 
 /// Settings of every connection to the database.
@@ -904,6 +922,40 @@ mod tests {
         assert_eq!(number(&db, "SELECT COUNT(*) FROM sessions"), 1);
         drop(db);
         let asked = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rebuild_due'";
+        assert_eq!(number(&open(&dir), asked), 0, "only once");
+    }
+
+    /// The header says so only when the first page was written too.
+    #[test]
+    fn a_session_an_older_sqlite_deleted_has_the_file_rebuilt_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rebuild_due'";
+        let delete = |db: &Db, id: &str| {
+            agent(db, id, 1000, true);
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(&format!(
+                "DELETE FROM events WHERE session_id = '{id}'; DELETE FROM sessions WHERE id = '{id}'"
+            ))
+            .unwrap();
+        };
+        delete(&open(&dir), "here");
+        let db = open(&dir);
+        assert_eq!(number(&db, asked), 0, "this one leaves nothing");
+
+        let mut conn = db.conn.lock().unwrap();
+        let trigger = "SELECT sql FROM sqlite_master WHERE name = 'older_deletes'";
+        let trigger: String = conn.query_row(trigger, [], |r| r.get(0)).unwrap();
+        for (version, times) in [("3.55.0", 0), ("3.100.1", 0), ("3.46.0", 1)] {
+            let as_older = trigger.replace("sqlite_version()", &format!("'{version}'"));
+            conn.execute_batch(&format!("DROP TRIGGER older_deletes; {as_older}"))
+                .unwrap();
+            drop(conn);
+            delete(&db, "there");
+            assert_eq!(number(&open(&dir), asked), times, "{version}");
+            conn = db.conn.lock().unwrap();
+        }
+        drop(conn);
+        db.rebuild_mostly_free().unwrap();
         assert_eq!(number(&open(&dir), asked), 0, "only once");
     }
 

@@ -173,7 +173,8 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         compact::configure(&conn)?;
         schema::migrate(&conn).context("running schema migrations")?;
-        if may_have_deleted {
+        let deleted = compact::older_deleted(&conn)?;
+        if may_have_deleted || deleted {
             compact::ask_for_rebuild(&conn)?;
         }
         Ok(Self {
