@@ -15,6 +15,8 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -90,6 +92,11 @@ struct Row {
     message: u32,
     kind: Kind,
     taken_back: bool,
+    /// [`Self::taken_back`], and the chat was told of it.
+    told: bool,
+    /// Its id, and for a command its time too, as [`TakenBack::with`] has them.
+    id: u64,
+    command: Option<u64>,
     /// Where its line ends: a later line with the same uuid repeats it.
     end: u64,
 }
@@ -183,6 +190,9 @@ impl ClaudeFile {
             message: NONE,
             kind,
             taken_back: false,
+            told: false,
+            id,
+            command: None,
             end,
         };
         if parent != NONE {
@@ -200,11 +210,13 @@ impl ClaudeFile {
             let content = row.message.as_ref().and_then(|message| message.content);
             let command = content.is_some_and(|content| content.get().contains("<command-name"));
             let at = row.timestamp.as_deref().filter(|_| command);
+            new.command = at.map(record_id);
             self.said.entry(new.base).or_default().there.push(Said {
                 row: ix,
                 back: TakenBack {
                     uuid: uuid.to_owned(),
                     at: at.map(str::to_owned),
+                    with: None,
                 },
             });
         }
@@ -260,6 +272,32 @@ impl ClaudeFile {
         }
     }
 
+    /// The messages `back`, with all that is to go from the chat with them. What
+    /// went before is not named again.
+    fn told(&mut self, back: Vec<Said>) -> Vec<TakenBack> {
+        let mut with = HashSet::new();
+        let mut branch: Vec<u32> = back.iter().map(|said| said.row).collect();
+        while let Some(at) = branch.pop() {
+            let row = &mut self.rows[at as usize];
+            if std::mem::replace(&mut row.told, true) {
+                continue;
+            }
+            with.insert(row.id);
+            with.extend(row.command);
+            let mut child = row.child;
+            while child != NONE {
+                branch.push(child);
+                child = self.rows[child as usize].sibling;
+            }
+        }
+        let with = Arc::new(with);
+        let back = back.into_iter().map(|said| TakenBack {
+            with: Some(with.clone()),
+            ..said.back
+        });
+        back.collect()
+    }
+
     /// The messages that the one at `by`, written just now, takes back: all
     /// that follow the same row, but those it comes after itself. Nothing can
     /// have gone on after it.
@@ -286,12 +324,9 @@ impl ClaudeFile {
         }
         messages.there.extend(kept.into_iter().rev().chain(itself));
         messages.in_a_row = true;
-        let back = back.into_iter().rev();
-        back.map(|said| {
-            self.take_back(said.row);
-            said.back
-        })
-        .collect()
+        back.reverse();
+        back.iter().for_each(|said| self.take_back(said.row));
+        self.told(back)
     }
 
     /// The same of one that was looked over. Each is told of once: the chat
@@ -305,7 +340,7 @@ impl ClaudeFile {
         let first = gone.partition_point(|(last, _)| *last > by);
         let mut back: Vec<Said> = gone.drain(first..).map(|(_, said)| said).collect();
         back.sort_unstable_by_key(|said| said.row);
-        back.into_iter().map(|said| said.back).collect()
+        self.told(back)
     }
 }
 
@@ -414,10 +449,57 @@ impl FileReader for ClaudeFile {
 /// `files` of one session, the one in which something was said last at the end
 /// (blocking, a small read of each). Where no time says so they stay as they
 /// are.
-pub fn by_last_words(files: &mut [std::path::PathBuf]) {
+pub fn by_last_words(files: &mut [PathBuf]) {
     if files.len() > 1 {
         files.sort_by_cached_key(|path| last_said(path).unwrap_or_default());
     }
+}
+
+/// The transcripts of one session in the order in which things were said in
+/// them (blocking, reads them all). One that was left and gone back to comes
+/// more than once, each time but the last with the byte to read it up to.
+pub(super) fn in_turns(files: &[PathBuf]) -> Vec<(PathBuf, Option<u64>)> {
+    let (mut sent, mut known) = (Vec::new(), HashSet::new());
+    for (ix, path) in files.iter().enumerate().filter(|_| files.len() > 1) {
+        let (mut from, mut latest) = (0, String::new());
+        // One that cannot be read says so as it is imported.
+        let _ = super::file::for_each_line(path, 0, u64::MAX, |line, end| {
+            let begins = std::mem::replace(&mut from, end);
+            let Ok(row) = serde_json::from_slice::<Place>(line) else {
+                return true;
+            };
+            let itself = row.meta != Some(true) && row.sidechain != Some(true);
+            let content = row.message.as_ref().and_then(|message| message.content);
+            let answers = |content: &RawValue| content.get().contains(r#""type":"tool_result""#);
+            if row.kind.as_deref() != Some("user") || !itself || content.is_some_and(answers) {
+                return true;
+            }
+            if let (Some(uuid), Some(at)) = (row.uuid, row.timestamp) {
+                // What a resume copied into another was said before.
+                if known.insert(record_id(&uuid)) {
+                    latest = latest.as_str().max(&*at).to_owned();
+                    sent.push((latest.clone(), ix, begins));
+                }
+            }
+            true
+        });
+    }
+    sent.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut parts: Vec<(usize, Option<u64>)> = Vec::new();
+    for (_, ix, begins) in sent {
+        if parts.last().is_some_and(|last| last.0 == ix) {
+            continue;
+        }
+        if let Some(before) = parts.iter_mut().rfind(|part| part.0 == ix) {
+            before.1 = Some(begins);
+        }
+        parts.push((ix, None));
+    }
+    let silent = (0..files.len()).filter(|ix| parts.iter().all(|part| part.0 != *ix));
+    let mut all: Vec<_> = silent.map(|ix| (ix, None)).collect();
+    all.append(&mut parts);
+    let named = |(ix, until): (usize, _)| (files[ix].clone(), until);
+    all.into_iter().map(named).collect()
 }
 
 /// When the user or Claude last said something in the transcript at `path`.
@@ -446,6 +528,34 @@ fn last_said(path: &std::path::Path) -> std::io::Result<Option<String>> {
         tail *= 16;
     }
 }
+
+/// When the conversation in the transcript at `path` began, if with a `/clear`
+/// and something was said in it (blocking).
+pub fn began_with_clear(path: &std::path::Path) -> Option<time::OffsetDateTime> {
+    use time::format_description::well_known::Rfc3339;
+    let (mut began, mut says) = (None, false);
+    let read = super::file::for_each_line(path, 0, FIRST_ROWS, |line, _| {
+        let Ok(row) = serde_json::from_slice::<Place>(line) else {
+            return true;
+        };
+        let content = row.message.as_ref().and_then(|message| message.content);
+        let content = content.map_or("", |content| content.get());
+        match row.kind.as_deref() {
+            Some("user") if content.contains("<command-name>/clear</command-name>") => {
+                let at = row.timestamp.as_deref();
+                began = at.and_then(|at| time::OffsetDateTime::parse(at, &Rfc3339).ok());
+            }
+            Some("user") if row.meta != Some(true) => return began.is_some(),
+            Some("assistant") => says = true,
+            _ => {}
+        }
+        !says
+    });
+    began.filter(|_| says && read.is_ok())
+}
+
+/// How much of a file [`began_with_clear`] reads at most.
+const FIRST_ROWS: u64 = 1 << 20;
 
 /// Whether there is anything to show in the transcript at `path` (blocking).
 pub fn claude_says_anything(path: &std::path::Path) -> std::io::Result<bool> {

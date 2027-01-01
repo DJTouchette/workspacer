@@ -7,7 +7,7 @@
 //! time, waits for each part to be on disk, and saves with it how far it got:
 //! one that was stopped anywhere goes on from there.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
+use super::claude_file::in_turns;
 use super::decisions::time_of;
 use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
@@ -48,8 +49,11 @@ pub struct History {
     /// Where the session ran.
     pub cwd: Option<String>,
     pub decisions: Vec<Decision>,
-    /// Another file of the same conversation is read after this one.
+    /// Another file of the same session is read after this one.
     pub more: bool,
+    /// Read the file up to this byte only: the user said something in another
+    /// one before what comes then.
+    pub until: Option<u64>,
     /// Nobody waits: rest as long as it works.
     pub slowly: bool,
     /// Somebody needs all of it: what cannot be written stays in memory.
@@ -231,6 +235,29 @@ impl ConversationStore {
         result
     }
 
+    /// [`Self::import_chat`] for all the transcripts of a session, in the order
+    /// in which things were said in them.
+    pub fn import_files(
+        &self,
+        key: &str,
+        provider: &str,
+        paths: &[PathBuf],
+        reader: impl Fn() -> Box<dyn FileReader>,
+        history: &mut History,
+    ) -> Result<Imported> {
+        let parts = match self.is_up_to_all(key, paths) {
+            true => paths.iter().map(|path| (path.clone(), None)).collect(),
+            false => in_turns(paths),
+        };
+        let (mut done, last) = (Imported::Not, parts.len().saturating_sub(1));
+        for (ix, (path, until)) in parts.iter().enumerate() {
+            history.more = ix < last;
+            history.until = *until;
+            done = self.import_chat(key, provider, path, &reader, history)?;
+        }
+        Ok(done)
+    }
+
     /// Whether somebody runs `key`'s session and adds to its log.
     pub fn is_driven(&self, key: &str) -> bool {
         self.logs.get(key).is_some_and(|log| {
@@ -249,12 +276,12 @@ impl ConversationStore {
 
     /// The same of a session's transcripts, the one it is in last. None of the
     /// others need to be there.
-    pub fn is_up_to_all(&self, key: &str, paths: &[std::path::PathBuf]) -> bool {
+    pub fn is_up_to_all(&self, key: &str, paths: &[PathBuf]) -> bool {
         let (last, others) = match paths {
             [others @ .., last] => (last, others),
             [] => return false,
         };
-        let has = |path: &std::path::PathBuf| self.is_up_to(key, path);
+        let has = |path: &PathBuf| self.is_up_to(key, path);
         others.iter().all(|path| has(path).unwrap_or(true)) && has(last).unwrap_or(false)
     }
 
@@ -329,6 +356,12 @@ impl ConversationStore {
             .context("its file cannot be read")?
         {
             return Ok(Imported::Whole);
+        }
+        if let Some(until) = history.until {
+            let place = self.saved_place(key).unwrap_or_default();
+            if place.in_file(path)?.is_some_and(|file| file.end >= until) {
+                return Ok(Imported::Whole);
+            }
         }
         // What a life that just ended has left to write.
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
@@ -427,7 +460,8 @@ impl ConversationStore {
         fresh: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Imported> {
-        let len = std::fs::metadata(path)?.len();
+        let all = std::fs::metadata(path)?.len();
+        let len = history.until.map_or(all, |until| until.min(all));
         let (mut from, mut last) = (joining.start(), joining.end);
         let mut gains = Vec::new();
         let mut items = 0;
@@ -453,15 +487,16 @@ impl ConversationStore {
                 })?;
             }
             let done = !joining.has_more() && (end == from || end >= len);
-            if done {
+            let whole = done && len == all;
+            if whole {
                 gains.push(joining.finish());
             }
             from = end;
             last = last.max(end);
             items = 0;
-            let mut place = joining.place(path, if done { len } else { 0 })?;
+            let mut place = joining.place(path, if whole { len } else { 0 })?;
             if let Some(file) = &mut place.file {
-                file.part = !done;
+                file.part = !whole;
             }
             let step = self.all_imports.step();
             if !self.is_importing(key) {
@@ -498,6 +533,19 @@ impl ConversationStore {
             None if runs => Ok(Imported::Not),
             None => Ok(Imported::Whole),
         }
+    }
+
+    /// How many messages and commands of the user's are in the saved chat
+    /// (blocking).
+    pub fn prompts_in(&self, session_id: &str) -> Result<u64> {
+        let saver = self.saver().context("no chat is saved")?;
+        saver.db.prompts_in(session_id)
+    }
+
+    /// Whether the saved chat says `notice` anywhere (blocking).
+    pub fn has_notice(&self, session_id: &str, notice: &str) -> Result<bool> {
+        let saver = self.saver().context("no chat is saved")?;
+        saver.db.has_notice(session_id, notice)
     }
 
     /// Whether the user's message `uuid` is in `session_id`'s chat (blocking).
@@ -568,6 +616,12 @@ impl ConversationStore {
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
             held.know(known);
+            for (source, body) in saver.db.turns(session_id, agent_id).unwrap_or_default() {
+                match body.map(|body| super::stored::decode("assistant_text", &body)) {
+                    None => held.follow_message(source),
+                    Some(said) => said.iter().for_each(|item| held.follow(item)),
+                }
+            }
             let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
@@ -583,6 +637,7 @@ impl ConversationStore {
                 .for_each(|item| held.sent(item));
             let there = log.item_ids.partition_point(|id| *id <= in_store);
             held.know(log.items[there..].iter().filter_map(source_of));
+            log.items[there..].iter().for_each(|item| held.follow(item));
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
         }
@@ -609,13 +664,23 @@ impl ConversationStore {
                 .is_some_and(|(place, _)| gain.ends.is_some() && gain.ends == place.tip)
         };
         let (over, mut at) = (gains.iter().rposition(ends), None);
+        let mut amended = false;
         for (nth, gain) in gains.into_iter().enumerate() {
             if !gain.took_back.is_empty() {
                 self.add(key, std::mem::take(&mut new), history, fresh);
+                amended = true;
             }
             // One that shows nothing itself is not in the chat.
-            gain.took_back.iter().any(|back| self.go_back(key, back));
-            new.extend(gain.items);
+            for back in &gain.took_back {
+                self.go_back(key, back);
+            }
+            for item in gain.items {
+                if self.answer(key, &item, &new) {
+                    amended = true;
+                } else {
+                    new.push(item);
+                }
+            }
             if over == Some(nth) {
                 self.add(key, std::mem::take(&mut new), history, fresh);
                 at = Some(self.seq(key));
@@ -630,6 +695,9 @@ impl ConversationStore {
             place.all_found(self.seq(key));
         }
         let known = self.saved_place(key).unwrap_or_default();
+        if amended && !all {
+            place.sent = known.sent;
+        }
         place.at = match at {
             None if place.tip == known.tip => {
                 known.at.or((fresh && place.tip.is_none()).then_some(0))
@@ -709,49 +777,6 @@ impl ConversationStore {
         if !self.is_importing(&delta.session_id) {
             let _ = self.tx.send(delta);
         }
-    }
-
-    /// The user went back to before the message `back`. Whether the chat
-    /// had it.
-    pub(super) fn go_back(&self, key: &str, back: &super::TakenBack) -> bool {
-        let is_it = |item: &ConversationItem| match item {
-            ConversationItem::UserMessage {
-                uuid, receipt_uuid, ..
-            } => uuid.as_ref().or(receipt_uuid.as_ref()) == Some(&back.uuid),
-            ConversationItem::SlashCommand { timestamp, .. } => {
-                timestamp.is_some() && *timestamp == back.at
-            }
-            _ => false,
-        };
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(key) else {
-                return false;
-            };
-            let mut kept = log.items.iter().position(is_it);
-            if kept.is_none() {
-                let (session_id, agent_id) = owner(key);
-                let id = self.saver().and_then(|saver| {
-                    let source = format!("u:{}", back.uuid);
-                    let command = ("slash_command", back.at.as_deref());
-                    let found = saver.db.find(session_id, agent_id, &source, command);
-                    found.ok().flatten()
-                });
-                let first = log.item_ids.first().copied();
-                let (Some(id), Some(saved)) = (id, &mut log.saved) else {
-                    return false;
-                };
-                // One the log would have is gone from it, and soon from the store.
-                if first.map_or(saved.older.is_none(), |first| id >= first) {
-                    return false;
-                }
-                saved.cut_from(id);
-                saved.older = saved.older.filter(|older| *older < id);
-                kept = Some(0);
-            }
-            self.keep_first(key, &mut log, kept.unwrap_or(0))
-        };
-        self.broadcast(delta);
-        true
     }
 
     /// Those of the `known` decisions that the chat lacks. See

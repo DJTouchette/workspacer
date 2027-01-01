@@ -242,12 +242,21 @@ class Claude:
         return rows
 
     def knows(self, rows):
-        self.tip = rows[-1]['uuid']
-        self.said = [(row['parentUuid'], row['message']['content']) for row in rows
-                     if row['type'] == 'user' and isinstance(row['message']['content'], str)]
+        rows = [row for row in rows if 'uuid' in row]
+        self.tip = at = rows[-1]['uuid']
+        parents = {row['uuid']: row.get('logicalParentUuid') or row['parentUuid'] for row in rows}
+        branch = set()
+        while at:
+            branch.add(at)
+            at = parents.get(at)
+        said = [(row, row['message']['content']) for row in rows if row['uuid'] in branch and 'message' in row]
+        self.said = [(row['parentUuid'], text) for row, text in said if row['type'] == 'user' and isinstance(text, str)]
+        blocks = [block for _, content in said if isinstance(content, list) for block in content]
+        answered = [block['tool_use_id'] for block in blocks if block['type'] == 'tool_result']
+        self.cut_off = [block['id'] for block in blocks if block['type'] == 'tool_use' and block['id'] not in answered]
 
     def begin(self, session):
-        self.session, self.tip, self.said, self.copied = session, None, [], []
+        self.session, self.tip, self.said, self.copied, self.cut_off = session, None, [], [], []
         self.path = '%s/%s.jsonl' % (self.folder, session)
 
     def write(self, row):
@@ -264,6 +273,10 @@ class Claude:
 
     def user(self, content, id=None, **more):
         if isinstance(content, str) and not more:
+            # Calls it died in: only its file gets to know.
+            cut_off, self.cut_off = self.cut_off, []
+            for call in cut_off:
+                self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': '[Tool call interrupted]', 'is_error': True}])
             self.said.append((self.tip, content))
         message = {'role': 'user', 'content': content}
         id = self.row('user', id, message=message, **more)
@@ -300,7 +313,8 @@ class Claude:
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
 
     def ask(self, prompt, id=None, frame=lambda value: None, delta=lambda of, word: None):
-        """A short turn, which says what it knows of. One with `kid` is done by a subagent."""
+        """A short turn, which says what it knows of. One with `kid` is done by a subagent, one with `calls`
+        makes two at once and has the result of the first when it works."""
         frame({'type': 'system', 'subtype': 'init', 'session_id': self.session, 'cwd': os.getcwd(), 'tools': [],
                'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
         knows = [said.split()[1] for _, said in self.said if said.startswith('ask ')]
@@ -312,6 +326,13 @@ class Claude:
                                                          'input': {'description': said, 'prompt': said}}))
             self.child(said)
             frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'it did', 'is_error': False}]))
+        if 'calls' in prompt:
+            of, calls = 'msg_' + uuid.uuid4().hex, ['toolu_%s_%s' % (said, part) for part in 'ab']
+            for call in calls:
+                frame(self.block(of, {'type': 'tool_use', 'id': call, 'name': 'Bash', 'input': {'command': call}}))
+            for call in calls:
+                frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out of ' + call, 'is_error': False}]))
+                work()
         of, answer = 'msg_' + uuid.uuid4().hex, ' '.join(['said', said, 'after', *knows])
         delta(of, answer)
         frame(self.block(of, {'type': 'text', 'text': answer}))
@@ -360,7 +381,8 @@ class Claude:
 
     def rewind(self, to):
         """Back to before the message `to`. Its rows stay in the file."""
-        self.tip = next(tip for tip, said in reversed(self.said) if said == to)
+        at = max(n for n, (_, said) in enumerate(self.said) if said == to)
+        self.tip, self.said = self.said[at][0], self.said[:at]
 
 
 def claude_chat():
@@ -388,7 +410,7 @@ def claude_stream():
                 chat.begin(str(uuid.uuid4()))
                 chat.command('clear', '')
                 # Only the next turn's frames name the new one.
-            elif text == 'fail':
+            elif text.startswith('fail'):
                 chat.fail(text, id, line)
             elif text.startswith('ask '):
                 chat.ask(text, id, line, delta)
@@ -451,7 +473,7 @@ def claude_terminal():
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.ask(prompt)
                 hook('Stop')
-            elif prompt == 'fail':
+            elif prompt.startswith('fail'):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.fail(prompt, None, lambda value: None)
                 hook('Stop')

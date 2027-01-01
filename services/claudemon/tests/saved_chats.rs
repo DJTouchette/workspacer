@@ -1529,7 +1529,9 @@ async fn has_asked(engine: &Engine, wanted: &[&str]) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(asks_in(engine).await, wanted);
-    engine.at_its_prompt().await;
+    if engine.mode().await != "stopped" {
+        engine.at_its_prompt().await;
+    }
 }
 
 /// Send a command that a terminal goes on in another transcript with.
@@ -1761,6 +1763,239 @@ async fn a_claude_that_died_after_a_clear_nobody_saw_goes_on_behind_it() {
         ["ask 2", "said 2", "ask 3", "said 3"]
     );
     engine.kill();
+}
+
+/// Claude writes that a call was cut off as it is resumed, and only in its
+/// transcript.
+async fn a_death_in_a_call(agent: Agent) {
+    for with_its_engine in [false, true] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let mut engine = Engine::start(home, &shim).await;
+        engine.launch(agent, home, false, "ask 1").await;
+        shows(&engine, "said 1").await;
+        turn_is_over(&engine).await;
+        std::fs::write(home.join("hold"), "").unwrap();
+        sends(&engine, "ask 2 calls").await;
+        shows(&engine, "out of toolu_2_a").await;
+        if with_its_engine {
+            engine.kill();
+            all_die(home);
+            engine = Engine::start(home, &shim).await;
+        } else {
+            all_die(home);
+        }
+        let gone = async |e: &Engine| e.mode().await == "stopped";
+        engine.until("the agent is gone", gone).await;
+        std::fs::remove_file(home.join("hold")).unwrap();
+        engine.launch(agent, home, true, "ask 3").await;
+        shows(&engine, "said 3 after 1 2").await;
+        turn_is_over(&engine).await;
+        engine.stop().await;
+        shows(&engine, "interrupted").await;
+        let wanted = [
+            "user_message: ask 1",
+            "assistant_text: said 1 after",
+            "user_message: ask 2 calls",
+            "tool_use: call_1 Bash",
+            "tool_use: call_2 Bash",
+            "tool_result: call_1 out of toolu_2_a",
+            "tool_result: call_2 [Tool call interrupted]",
+            "user_message: ask 3",
+            "assistant_text: said .. 2 (5)",
+        ];
+        // What the engine said of the death is its own.
+        let chat = async |e: &Engine| {
+            let mut chat = e.chat().await;
+            chat.retain(|(kind, text)| kind != "assistant_text" || text.starts_with("said"));
+            brief(&chat)
+        };
+        assert_eq!(chat(&engine).await, wanted);
+        engine.kill();
+        without_chats(home);
+        let engine = Engine::start(home, &shim).await;
+        let same = async |e: &Engine| chat(e).await == wanted;
+        engine.until("its transcript says the same", same).await;
+        engine.kill();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_that_died_in_a_call_has_its_result_behind_it() {
+    a_death_in_a_call(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_that_died_in_a_call_has_its_result_behind_it() {
+    a_death_in_a_call(TERMINAL).await;
+}
+
+async fn a_death_right_behind_an_error(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "ask 1").await;
+    let mut wanted = vec!["ask 1", "said 1"];
+    has_asked(&engine, &wanted).await;
+    sends(&engine, "fail").await;
+    wanted.extend(["fail", "overloaded"]);
+    has_asked(&engine, &wanted).await;
+    if agent == CLAUDE {
+        // Saved a moment after the message, so it may be missing beside it.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    engine.kill();
+    all_die(home);
+    if agent == CLAUDE {
+        let chats = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
+        let error = "DELETE FROM items WHERE kind = 'assistant_text' AND body LIKE '%overloaded%'";
+        assert_eq!(chats.execute(error, []).unwrap(), 1);
+    }
+    let engine = Engine::start(home, &shim).await;
+    has_asked(&engine, &wanted).await;
+    engine.launch(agent, home, true, "ask 2").await;
+    wanted.extend(["ask 2", "said 2"]);
+    has_asked(&engine, &wanted).await;
+    engine.stop().await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_asked(&engine, &wanted).await;
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_is_in_the_chat_of_a_claude_that_was_killed_behind_it() {
+    a_death_right_behind_an_error(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_is_in_the_chat_of_a_claude_terminal_that_was_killed_behind_it() {
+    a_death_right_behind_an_error(TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewind_in_one_conversation_of_a_terminal_leaves_the_others_alone() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
+    has_asked(&engine, &["ask 1", "said 1"]).await;
+    sends(&engine, "ask 2").await;
+    has_asked(&engine, &["ask 1", "said 1", "ask 2", "said 2"]).await;
+    moves_on(&engine, "/clear").await;
+    sends(&engine, "ask 3").await;
+    shows(&engine, "said 3").await;
+    moves_on(&engine, &format!("/resume {SESSION}")).await;
+    sends(&engine, "/rewind ask 2").await;
+    sends(&engine, "ask 4").await;
+    let wanted = ["ask 1", "said 1", "ask 3", "said 3", "ask 4", "said 4"];
+    has_asked(&engine, &wanted).await;
+    shows(&engine, "said 4 after 1").await;
+    engine.stop().await;
+    engine.kill();
+    without_chats(home);
+    let engine = Engine::start(home, &shim).await;
+    has_asked(&engine, &wanted).await;
+    engine.kill();
+}
+
+/// As an engine from before it kept chats and the list of transcripts left
+/// it. `row`: the transcript its row names.
+fn by_an_older_engine(home: &Path, row: &str) {
+    without_chats(home);
+    let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    let set = "UPDATE sessions SET earlier_transcripts = NULL, transcript_path = ?1 WHERE id = ?2";
+    db.execute(set, [row, SESSION]).unwrap();
+}
+
+const MAY_BE_MISSING: &str = "A part of this chat may be missing.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_cleared_under_an_older_engine_has_all_of_its_chat_in_order() {
+    for (goes_back, runs_on) in [(false, false), (true, false), (false, true)] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.launch(TERMINAL, home, false, "ask 1").await;
+        let mut wanted = vec!["ask 1", "said 1"];
+        has_asked(&engine, &wanted).await;
+        let first = moves_on(&engine, "/clear").await;
+        sends(&engine, "ask 2").await;
+        wanted.extend(["ask 2", "said 2"]);
+        has_asked(&engine, &wanted).await;
+        let row = engine.get(&format!("/sessions/{SESSION}")).await;
+        let mut latest = row["transcript_path"].as_str().unwrap().to_owned();
+        if goes_back {
+            moves_on(&engine, &format!("/resume {SESSION}")).await;
+            sends(&engine, "ask 3").await;
+            wanted.extend(["ask 3", "said 3"]);
+            has_asked(&engine, &wanted).await;
+            latest = first;
+        }
+        if !runs_on {
+            engine.stop().await;
+        }
+        engine.kill();
+        by_an_older_engine(home, &latest);
+
+        let engine = Engine::start(home, &shim).await;
+        has_asked(&engine, &wanted).await;
+        if runs_on {
+            moves_on(&engine, "/clear").await;
+            sends(&engine, "ask 4").await;
+            wanted.extend(["ask 4", "said 4"]);
+            has_asked(&engine, &wanted).await;
+            engine.stop().await;
+        }
+        engine.launch(TERMINAL, home, true, "ask 5").await;
+        wanted.extend(["ask 5", "said 5"]);
+        let knows = match (goes_back, runs_on) {
+            (true, _) => "said 5 after 1 3",
+            (_, true) => "said 5 after 4",
+            _ => "said 5 after 2",
+        };
+        shows(&engine, knows).await;
+        has_asked(&engine, &wanted).await;
+        engine.stop().await;
+        engine.kill();
+        without_chats(home);
+        let engine = Engine::start(home, &shim).await;
+        has_asked(&engine, &wanted).await;
+        assert!(!brief(&engine.chat().await).concat().contains("missing"));
+        engine.kill();
+    }
+}
+
+/// An engine that kept no list knew nothing of a `/clear` in the app.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_says_once_where_an_older_engine_may_have_lost_a_part_of_it() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CLAUDE, home, false, "ask 1").await;
+    has_asked(&engine, &["ask 1", "said 1"]).await;
+    sends(&engine, "/clear").await;
+    sends(&engine, "ask 2").await;
+    shows(&engine, "said 2 after").await;
+    turn_is_over(&engine).await;
+    engine.stop().await;
+    engine.kill();
+    by_an_older_engine(home, transcript(home).to_str().unwrap());
+    let mut wanted = vec!["ask 1", "said 1", "A part"];
+    for resumes in [false, true] {
+        let engine = Engine::start(home, &shim).await;
+        shows(&engine, MAY_BE_MISSING).await;
+        if resumes {
+            engine.launch(CLAUDE, home, true, "ask 3").await;
+            wanted.extend(["ask 3", "said 3"]);
+        }
+        has_asked(&engine, &wanted).await;
+        if resumes {
+            engine.stop().await;
+            has_asked(&engine, &wanted).await;
+        }
+        engine.kill();
+    }
 }
 
 /// The conversation a subagent had is kept with its session's, also of one
