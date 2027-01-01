@@ -45,4 +45,4 @@ Main reads Codex's and Claude's own files again at a start, so what it shows wro
 ## 3. For later: older, and nothing is lost
 
 - R1's rest, R7, R10, R11; a terminal that stays "responding" and takes no message; the known limits in REPORT.md.
-- Claude terminals cleared in the same second under main, or beside a Claude begun by hand with hooks for every Claude: one has the other's words after the update. Main has stored the wrong file for that terminal and shows the same by itself: 8 of 13 cases on main and 8 of 13 on `cb1d564`, one run each (`hidden/same_second.py`). In two cases, both with two clears in a row, only one of the two was wrong, once each way; these are being repeated.
+- Claude terminals cleared in the same second under main, or beside a Claude begun by hand with hooks for every Claude: one has the other's words after the update. Main has stored the wrong file for that terminal and shows the same by itself: 8 of 13 cases on main and 8 of 13 on `cb1d564`, one run each (`hidden/same_second.py`). With two clears in a row it is chance, by which file main stored: 4 of 8 more runs wrong on main and 4 of 8 on `cb1d564`.
