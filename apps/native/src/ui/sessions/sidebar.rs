@@ -42,6 +42,10 @@ fn session_clear(session: &Session) -> (String, ClearMark) {
     )
 }
 
+/// A session or child in the docked list, and one with a line of its own.
+const ROW_HEIGHT: f32 = 64.;
+const TALL_ROW_HEIGHT: f32 = 82.;
+
 /// Rail rows share one height (it is a uniform_list); sessions take the
 /// larger mark and nested children the smaller.
 const RAIL_ROW: f32 = 44.;
@@ -249,6 +253,17 @@ pub(in crate::ui) enum RowHeight {
     Tall,
 }
 
+impl RowHeight {
+    /// Its height; of a heading, which has several, about the most.
+    fn most(self) -> f32 {
+        match self {
+            Self::Heading => 36.,
+            Self::Row => ROW_HEIGHT,
+            Self::Tall => TALL_ROW_HEIGHT,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::ui) enum SidebarRow {
     /// A group's heading, with how many sessions it holds; `collapsed` is
@@ -393,12 +408,52 @@ impl Workspace {
     pub(in crate::ui) fn reveal_sidebar_session(&self, index: usize, cx: &App) {
         let rows = self.sidebar_rows(cx);
         let panel = self.sidebar_session_position(&rows, index, cx);
-        self.sidebar_list.scroll_to_reveal_item(panel);
+        self.sync_sidebar_list(&rows);
+        self.reveal_sidebar_row(panel);
         let rail: Vec<_> = rows.into_iter().filter(|row| !row.heading()).collect();
         self.sidebar_scroll.scroll_to_item(
             self.sidebar_session_position(&rail, index, cx),
             gpui::ScrollStrategy::Center,
         );
+    }
+
+    /// The same for session `id`, where it is listed.
+    pub(in crate::ui) fn reveal_listed(&self, id: &str, cx: &App) {
+        let roster = &self.view.sessions.roster;
+        let listed = self.visible_sessions(cx);
+        if let Some(index) = listed.iter().position(|&ix| roster[ix].id == id) {
+            self.reveal_sidebar_session(index, cx);
+        }
+    }
+
+    /// Scroll the docked list no further than it takes to show row `ix`. The
+    /// list itself counts a row never drawn as having no height, so a far one
+    /// is found by how tall its kind is.
+    fn reveal_sidebar_row(&self, ix: usize) {
+        let shape = self.sidebar_shape.borrow();
+        let top = self.sidebar_list.logical_scroll_top();
+        let room = self.sidebar_list.viewport_bounds().size.height;
+        let mut to = ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        };
+        if ix > top.item_ix && room > px(0.) {
+            // Up from it, until the rows fill the list: its lower edge ends
+            // at the list's, unless it is in view already.
+            let mut tall = px(0.);
+            for (at, row) in shape.iter().enumerate().take(ix + 1).rev() {
+                tall += px(row.most());
+                if at == top.item_ix && tall - top.offset_in_item <= room {
+                    return;
+                }
+                if tall >= room {
+                    to.item_ix = at;
+                    to.offset_in_item = tall - room;
+                    break;
+                }
+            }
+        }
+        self.sidebar_list.scroll_to(to);
     }
 
     /// Keep the docked list's measurements in step with `rows`: headings and
@@ -724,10 +779,10 @@ impl Workspace {
             );
         }
         let fill = row_fill(shown, p);
-        // The sidebar is a uniform_list: every row takes the 64px session-card
-        // height, so child rows must fit two lines like session cards do.
+        // As tall as a session's row, so child rows must fit two lines like
+        // session cards do.
         div()
-            .h(px(64.))
+            .h(px(ROW_HEIGHT))
             .px_2()
             .pl(px(8. + depth.min(6) as f32 * 16.))
             .pb_1()
@@ -1900,7 +1955,7 @@ impl Workspace {
                                     None => details,
                                 };
                                 div()
-                                    .h(px(if line.is_some() { 82. } else { 64. }))
+                                    .h(px(if line.is_some() { TALL_ROW_HEIGHT } else { ROW_HEIGHT }))
                                     .px_2()
                                     .pl(px(8. + depth.min(6) as f32 * 16.))
                                     .pb_1()

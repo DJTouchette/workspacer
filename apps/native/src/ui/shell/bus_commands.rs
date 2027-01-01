@@ -580,6 +580,7 @@ impl Workspace {
             self.triage.mark = None;
         }
         self.show_screen(Screen::Conversation, window, cx);
+        self.reveal_listed(id.as_str(), cx);
         self.go_to_session(id, window, cx);
         true
     }

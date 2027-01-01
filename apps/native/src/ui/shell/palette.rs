@@ -1464,6 +1464,7 @@ impl Workspace {
             OmniAction::NewSessionInProject(path) => self.new_agent_in_project(path, window, cx),
             OmniAction::SelectSession(id) => {
                 self.show_screen(Screen::Conversation, window, cx);
+                self.reveal_listed(id.as_str(), cx);
                 self.go_to_session(id, window, cx);
                 self.with_chat_in_use(window, cx, |chat, window, cx| {
                     chat.composer

@@ -202,3 +202,50 @@ fn a_chat_started_here_ends_a_search_that_hides_it(cx: &mut TestAppContext) {
     show(&workspace, &mut visual, &view);
     assert!(listed(&workspace, &visual).contains(&"new".to_owned()));
 }
+
+/// Rows never drawn have no measured height: a far-off chat still ends up in
+/// view, and one in view does not move the list.
+#[gpui::test]
+fn a_chat_opened_by_key_is_scrolled_to(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(60);
+    Arc::make_mut(&mut view.sessions.roster)[40].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({"toolName": "Bash"})),
+    );
+    show(&workspace, &mut visual, &view);
+    let in_view = |visual: &VisualTestContext, ix: usize| {
+        workspace.read_with(visual, |this, cx| {
+            // Every heading above the rows counts as an item.
+            let rows = this.sidebar_rows(cx);
+            let id = format!("s{ix}");
+            let at = rows.iter().position(|row| {
+                matches!(row, sessions::sidebar::SidebarRow::Session { index, .. }
+                    if this.view.sessions.roster[*index].id == *id)
+            });
+            let list = this.sidebar_list.viewport_bounds();
+            let row = this.sidebar_list.bounds_for_item(at.unwrap());
+            row.is_some_and(|row| row.top() >= list.top() && row.bottom() <= list.bottom())
+        })
+    };
+    let top = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            let top = this.sidebar_list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    visual.simulate_keystrokes("shift-g");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 59), "the last");
+    visual.simulate_keystrokes("g g");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 0), "the first");
+    let before = top(&visual);
+    view.sessions.selected = Some("s0".into());
+    show(&workspace, &mut visual, &view);
+    visual.simulate_keystrokes("j");
+    visual.run_until_parked();
+    assert_eq!(top(&visual), before, "the next is in view");
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 40), "the next that waits");
+}
