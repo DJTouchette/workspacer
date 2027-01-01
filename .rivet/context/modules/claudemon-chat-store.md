@@ -271,9 +271,13 @@ conversation, no session or row of its own for it). In any other case the list l
 (`may_be_anothers`, also of a row that an earlier engine moved on later): a resume goes by the
 session's own id, and a terminal that still runs is not known by it. Once such a session goes on
 in its own, the chat loses the words of the other one if something says that they are another
-session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. Limits:
-where nothing says so the words stay, as they may be its own; and until then the same words can
-be in two sessions.
+session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. A hook that
+names the first one in the middle of its conversation (no `SessionStart`) says so too: the
+session never left it. Until a hook shows where a terminal is that was open all along, what is
+added to the other one is not read into its chat (`tail_one`). It is in there if its own hooks
+went on there right after they ended the first, and nobody else ended one then
+(`Db::went_on_itself`). Limits: where nothing says so the words stay, as they may be its own; and
+until then the same words can be in two sessions.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the

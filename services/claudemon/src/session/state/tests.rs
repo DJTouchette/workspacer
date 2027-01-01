@@ -274,6 +274,32 @@ fn a_transcript_that_may_be_anothers_is_left_for_good_unless_the_session_is_in_i
 }
 
 #[test]
+fn a_session_whose_hook_names_its_first_transcript_was_not_in_the_other() {
+    for (event, to, others) in [
+        ("UserPromptSubmit", "s1", Some("/p/a.jsonl")),
+        ("SessionEnd", "s1", Some("/p/a.jsonl")),
+        // It may come back from there.
+        ("SessionStart", "s1", None),
+        ("UserPromptSubmit", "a", None),
+        ("UserPromptSubmit", "b", None),
+    ] {
+        let mut state = SessionState::new("s1".into(), None);
+        state.transcript_path = Some("/p/a.jsonl".into());
+        state.earlier_transcripts = vec!["/p/s1.jsonl".into()];
+        state.may_be_anothers = true;
+        let path = Value::String(format!("/p/{to}.jsonl"));
+        state.apply(&HookEvent {
+            event: event.into(),
+            session_id: "s1".into(),
+            cwd: None,
+            timestamp: None,
+            payload: [("transcript_path".into(), path)].into_iter().collect(),
+        });
+        assert_eq!(state.anothers_transcript.as_deref(), others, "{event} {to}");
+    }
+}
+
+#[test]
 fn captures_transcript_path_from_hook() {
     let mut state = SessionState::new("spawn-uuid".into(), Some("/tmp".into()));
     let mut payload = serde_json::Map::new();

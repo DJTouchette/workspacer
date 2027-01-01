@@ -347,6 +347,9 @@ async fn a_terminals_chat_loses_anothers_words_once_it_is_known_to_be_in_its_own
     while tail(&engine, &others).await.len() < 4 {}
     own.says("u3", "two");
     others.says("u4", "theirs too");
+    for _ in 0..4 {
+        assert_eq!(tail(&engine, &others).await.len(), 4);
+    }
     engine
         .0
         .edit_state("s", |state| state.goes_on_in(&path(&own)));
@@ -354,4 +357,28 @@ async fn a_terminals_chat_loses_anothers_words_once_it_is_known_to_be_in_its_own
         tail(&engine, &own).await;
     }
     assert_eq!(said(&engine.1, "s"), ["> one", "first", "> two"]);
+}
+
+#[tokio::test]
+async fn a_terminals_chat_has_all_of_its_transcript_once_it_is_known_to_be_in_it() {
+    let mut now = Transcript::new();
+    now.says("u2", "two");
+    let path = now.path.to_str().unwrap().to_owned();
+    crate::session::transcript::allow_root(now.path.parent().unwrap().to_path_buf());
+    let engine = terminal(&file());
+    engine.0.edit_state("s", |state| {
+        state.transcript_path = Some(path.clone());
+        state.may_be_anothers = true;
+    });
+    while tail(&engine, &now).await.is_empty() {}
+    now.replies("a2", "second");
+    now.says("u3", "three");
+    for _ in 0..4 {
+        assert_eq!(tail(&engine, &now).await, ["> two"]);
+    }
+    engine.0.edit_state("s", |state| state.goes_on_in(&path));
+    for _ in 0..4 {
+        tail(&engine, &now).await;
+    }
+    assert_eq!(said(&engine.1, "s"), ["> two", "second", "> three"]);
 }
