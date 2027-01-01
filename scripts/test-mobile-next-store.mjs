@@ -229,6 +229,20 @@ await settle(100);
 const again = callsOf('sessions.conversation').slice(before);
 check('refreshing a chat rereads its newest page', again.some((c) => c.params.limit === 50 && !c.params.sinceSeq && !c.params.beforeSeq),
   JSON.stringify(again.map((c) => c.params)));
+// The engine built the chat again, and it is as long as before.
+{
+  let said = 'half', epoch = 1;
+  reply('sessions.conversation', (p) => ({ seq: 900, epoch, first_seq: 1, window_first_seq: 1, items: p.sinceSeq ? [] : [{ kind: 'assistant_text', text: said }] }));
+  S.refreshConversation('d');
+  await settle(1_100);
+  said = 'half and whole'; epoch = 2;
+  await settle(16_000);
+  const shown = S.convOf('d').turns.map((t) => t.content).join();
+  check('a chat built again is read again, at the same length too', shown === said, shown);
+  reply('sessions.conversation', quiet);
+  S.refreshConversation('d');
+  await settle(1_100);
+}
 
 // 9. Both parent spellings name a parent.
 check('the engine spelling names a parent too', S.parentOf({ sessionId: 'w2', parent_session_id: 'mgr' }) === 'mgr'
