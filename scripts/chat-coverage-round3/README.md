@@ -5,7 +5,7 @@ Agents: Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6 from npm, in thro
 The machine's own `claude` was off the PATH and `WKS_CLAUDE_BIN=/nonexistent/claude` was set; the npm copy was named in each test's `config.yaml`. `WORKSPACER_USAGE_POLL_ON_BOOT=0`.
 No app code was changed.
 
-**Verdict: five must-fixes.** Every must-fix and R1 to R5 were run twice or more, and once more by a second person than the one who found them.
+**Verdict: five must-fixes.** Every must-fix and R1 to R5 were run twice or more; the runs were repeated by a second tester, for M3 with `/clear` only.
 Paths are under `services/claudemon/src/`. "Cause" is read from the code unless it says otherwise.
 
 ## Must fix
@@ -62,11 +62,11 @@ Neither half is the known limit (words after a `/clear` that was made on the old
 
 ## Should be fixed
 
-- **R1. A healthy chat that was left out after two engine deaths, then resumed: its old words come behind the new ones for good** (Claude in the app 4 of 4, Codex 1 of 1). Until the import is asked for they are not shown, and nothing says so; the agent does remember them. `ida/ida_leftout.py claude|codex stream [grown]`. Cause: daemon/spawn.rs:1202 only logs a failed `bring_up_whole`, so by the code any import that fails at a resume does the same. 27cf9aa59: lacks the old words while it runs, in order after the stop. Close to a must-fix; it is here as it takes two deaths within one import.
+- **R1. A healthy chat that was left out after two engine deaths, then resumed: its old words come behind the new ones for good** (Claude in the app 5 of 5, Codex 1 of 1). Until the import is asked for they are not shown, and nothing says so; the agent does remember them. `ida/ida_leftout.py claude|codex stream [grown]`. Cause: daemon/spawn.rs:1202 only logs a failed `bring_up_whole`, so by the code any import that fails at a resume does the same. 27cf9aa59: lacks the old words while it runs, in order after the stop. Close to a must-fix; it is here as it takes two deaths within one import.
 - **R2. `/resume` in a terminal back to a conversation with an API error adds the error again at the end, each time, for good** (3 of 3). `clara/typed_resume.py back`. The same harm as P3 by another way. Words and memory are right. Cause: reactions.rs:198 takes the error's `message_id` off, the one read from the file has it. 27cf9aa59: no doubled error, but it loses the other conversation's words.
 - **R3. A terminal already cleared under 27cf9aa59, running through the update and cleared again on new, goes on in a second session of the list.** The user's own one never shows it, and its resume goes on before the first `/clear` (3 of 3). `clara/upgrade.py pty`. Near the known limit, but this `/clear` is made on the new version.
 - **R4. A Codex fork loses its beginning when the packed file it builds on can't be unpacked at its import** (cut, over 2 GB, or a full disk). The fork counts as saved, and a repaired file does not bring it back (3 of 3). `ida/ida_base.py`. Needs `local_thread_store_compression`, off by default. Cause: codex_file.rs:481 only logs. 27cf9aa59 reads the file each time (read, not run).
-- **R5. Claude in the app: `/clear` waits behind a running turn, the engine dies, and the agent dies too before the engine is back:** the answer after the `/clear` is missing for good and a resume goes on before it (9 of 12; 27cf9aa59 6 of 6). `clara/killclear.py stream 6 50 'queued behind a turn' dead`. With the agent alive it always held.
+- **R5. Claude in the app: `/clear` waits behind a running turn, the engine dies, and the agent dies too before the engine is back:** the answer after the `/clear` is missing for good and a resume goes on before it (11 of 15; 27cf9aa59 6 of 6). `clara/killclear.py stream 6 50 'queued behind a turn' dead`. With the agent alive it always held.
 - **R6. A message sent behind a `/clear` to a terminal that is working is dropped without a word** (8 of 9; 27cf9aa59 4 of 4). `clara/after_clear.py pty busy`. Cause: the SessionEnd of `/clear` clears the waiting messages (session/store/hooks.rs:247).
 - **R7. The two-deaths count begins anew once a left-out session was used:** the same file then ended the engine twice more (3 of 3). `ida/ida_crasher.py`. Cause: store/chats.rs:772, `far` has the chat's own length in it.
 - **R8. A subagent's file that ended the engine twice is told nowhere but when it is opened** (2 of 2). `ida/ida_count.py`.
