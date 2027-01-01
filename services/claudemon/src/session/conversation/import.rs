@@ -31,12 +31,12 @@ pub(super) mod tests;
 
 /// An import writes what it has once it is this many items, or was read from
 /// this many bytes.
-const PART_ITEMS: usize = 500;
-const PART_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const PART_ITEMS: usize = 500;
+pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 /// An older engine's items are at the end of a chat until this one adds to it.
 const LATEST: usize = 20;
 /// How long one part may take to get to disk.
-const WRITE_WAIT: Duration = Duration::from_secs(60);
+pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
 
 pub(super) type Holds = Arc<DashMap<String, Arc<Mutex<()>>>>;
 
@@ -332,7 +332,7 @@ impl ConversationStore {
         Ok(result)
     }
 
-    fn not_written(&self) -> String {
+    pub(super) fn not_written(&self) -> String {
         self.chats_problem()
             .unwrap_or_else(|| "the disk is too slow".into())
     }
@@ -360,15 +360,23 @@ impl ConversationStore {
         // Lines are read on while a part is written, never more than one ahead.
         loop {
             let started = Instant::now();
-            let end = for_each_line(path, from, len, |line, end| {
-                let gain = joining.read(line, end);
+            while joining.has_more() && items < PART_ITEMS {
+                let gain = joining.more();
                 items += gain.items.len();
-                if !gain.is_nothing() {
-                    gains.push(gain);
-                }
-                items < PART_ITEMS && end < last + PART_BYTES
-            })?;
-            let done = end == from || end >= len;
+                gains.push(gain);
+            }
+            let mut end = from;
+            if !joining.has_more() {
+                end = for_each_line(path, from, len, |line, end| {
+                    let gain = joining.read(line, end);
+                    items += gain.items.len();
+                    if !gain.is_nothing() {
+                        gains.push(gain);
+                    }
+                    items < PART_ITEMS && end < last + PART_BYTES && !joining.has_more()
+                })?;
+            }
+            let done = !joining.has_more() && (end == from || end >= len);
             if done {
                 gains.push(joining.finish());
             }
@@ -387,6 +395,10 @@ impl ConversationStore {
             let gains = std::mem::take(&mut gains);
             self.take_in(key, gains, Some((place, done)), history, fresh);
             drop(step);
+            if self.lost_any(key) {
+                error = Some("it says more at once than can be held".into());
+                break;
+            }
             if done {
                 break;
             }
@@ -543,6 +555,10 @@ impl ConversationStore {
             return;
         };
         if let Some(saved) = &mut log.saved {
+            // What did not get into the chat is to be read again.
+            if saved.importing && saved.lost {
+                return;
+            }
             let cursor = saved.cursor.get_or_insert_default();
             if cursor.files != place {
                 cursor.files = place;

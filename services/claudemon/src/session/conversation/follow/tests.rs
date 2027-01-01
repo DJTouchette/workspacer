@@ -306,6 +306,74 @@ impl Thread {
     }
 }
 
+/// A thread that went back to after its `turns`th turn, and its newest file.
+fn went_back_after(thread: &Thread, turns: usize) -> PathBuf {
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..turns {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    let base = json!({ "thread_id": Thread::ID, "end_byte_offset": rows.len() });
+    rows += &Thread::says(3, "taken back");
+    thread.write(1, false, &rows);
+    let rows = Thread::begins(4, base) + &Thread::says(5, "after it");
+    thread.write(4, true, &rows)
+}
+
+fn turns_and_after(turns: usize) -> Vec<String> {
+    let turns = (0..turns).map(|turn| format!("> turn {turn}"));
+    turns.chain(["> after it".to_owned()]).collect()
+}
+
+#[test]
+fn a_thread_that_builds_on_more_than_a_log_holds_has_all_of_it() {
+    let thread = Thread::new();
+    let turns = super::super::saving::MAX_UNSAVED_ITEMS + 500;
+    let newest = went_back_after(&thread, turns);
+    let conv = chat();
+    assert!(catches_up(&conv, &newest) == turns_and_after(turns));
+    // Of a session nobody runs, too.
+    let conv = engine(&file());
+    let done = conv.import_chat("s", "codex", &newest, reader, &History::default());
+    done.unwrap();
+    assert!(said(&conv) == turns_and_after(turns));
+}
+
+#[test]
+fn a_chat_whose_reading_was_cut_off_is_not_taken_for_whole() {
+    let thread = Thread::new();
+    let newest = went_back_after(&thread, 2000);
+    let long = Scratch::new();
+    let long = long.0.join("rollout.jsonl");
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..2000 {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    rows += &Thread::says(5, "after it");
+    std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+    std::fs::write(&long, rows).unwrap();
+    for path in [&newest, &long] {
+        for reads in [1, 2, 3] {
+            let chats = file();
+            let conv = engine(&chats);
+            open(&conv, "s");
+            let mut following = conv.follow("s", path, reader()).unwrap();
+            for _ in 0..reads {
+                let news = following.read(|_, _| ()).unwrap();
+                conv.take_news("s", &following, news);
+            }
+            assert!(following.behind);
+            assert!(conv.flush_chats(LONG));
+            drop(conv);
+            let conv = engine(&chats);
+            assert!(said(&conv).len() < 2000);
+            assert!(!conv.is_up_to("s", path).unwrap());
+            let done = conv.import_chat("s", "codex", path, reader, &History::default());
+            done.unwrap();
+            assert_eq!(said(&conv), turns_and_after(2000));
+        }
+    }
+}
+
 fn catches_up(conv: &ConversationStore, path: &Path) -> Vec<String> {
     conv.catch_up("s", path, reader()).unwrap();
     said(conv)

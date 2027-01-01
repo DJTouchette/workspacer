@@ -64,7 +64,12 @@ pub struct Record {
     pub unnamed: bool,
     /// It follows what was taken back: that is in the chat again too.
     pub brings_back: bool,
+    /// What the line says after `items`, where that can be a whole other file:
+    /// read as it is asked for, a part at a time.
+    pub rest: Option<Rest>,
 }
+
+pub type Rest = Box<dyn Iterator<Item = Vec<ConversationItem>> + Send + Sync>;
 
 /// A message a rewind took back: everything from it on goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,6 +480,20 @@ pub(super) struct Joining {
     /// The last item with an id was one the chat has. One without an id goes
     /// the way of the item before it.
     with_known: bool,
+    /// The last line read says more than was taken from it yet.
+    rest: Option<Unsaid>,
+}
+
+/// The [`Record::rest`] of a line, which the chat is not past before that is
+/// in it too.
+struct Unsaid {
+    parts: Rest,
+    heard: bool,
+    /// Where the line begins, and [`Joining::last`] and [`Joining::within`]
+    /// there.
+    from: u64,
+    last: Option<u64>,
+    within: Vec<(u64, usize)>,
 }
 
 /// What a line adds to the chat.
@@ -545,6 +564,7 @@ impl Joining {
             found: place.found.clone(),
             undecided: undecided.then(|| (from, Vec::new())),
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
+            rest: None,
         })
     }
 
@@ -556,7 +576,8 @@ impl Joining {
         }
     }
 
-    /// The next line, ending at the byte `end`.
+    /// The next line, ending at the byte `end`. While there
+    /// [is more](Self::has_more) of it, that comes before the next one.
     pub(super) fn read(&mut self, line: &[u8], end: u64) -> Gain {
         let record = self.reader.read(line, end);
         if end <= self.from {
@@ -572,27 +593,61 @@ impl Joining {
         if record.brings_back {
             self.again = self.again.or(Some(self.end));
         }
-        self.end = end;
-        self.last = record.id.or(self.last);
         let heard = matches!(self.tip, Tip::Before(tip) if end <= tip);
         if !heard && matches!(self.tip, Tip::Before(_)) {
             // The first line after what the chat holds.
             self.tip = Tip::Elsewhere;
             self.with_known = false;
         }
+        self.rest = record.rest.map(|parts| Unsaid {
+            parts,
+            heard,
+            from: self.end,
+            last: self.last,
+            within: self.within.clone(),
+        });
+        self.end = end;
+        self.last = record.id.or(self.last);
+        let (items, had) = self.say(record.items, heard, record.unnamed);
+        let mut took_back = record.took_back;
+        // Where the chat has the message that did it, it went back then.
+        if heard || had && record.id.is_some() {
+            took_back.clear();
+        }
+        Gain { items, took_back }
+    }
+
+    pub(super) fn has_more(&self) -> bool {
+        self.rest.is_some()
+    }
+
+    /// The next part of the line last read.
+    pub(super) fn more(&mut self) -> Gain {
+        let mut gain = Gain::default();
+        if let Some(mut rest) = self.rest.take() {
+            if let Some(items) = rest.parts.next() {
+                gain.items = self.say(items, rest.heard, false).0;
+                self.rest = Some(rest);
+            }
+        }
+        gain
+    }
+
+    /// What the chat lacks of `items`, and whether it has any of them.
+    fn say(
+        &mut self,
+        said: Vec<ConversationItem>,
+        heard: bool,
+        unnamed: bool,
+    ) -> (Vec<ConversationItem>, bool) {
         let known = |item: &ConversationItem| {
             let id = source_of(item).filter(|_| !is_counted(item));
             id.is_some_and(|id| self.held.known.contains_key(&record_id(&id)))
         };
         // Up to the last one the chat has, nothing of a record is new.
-        let had = record.items.iter().rposition(known).map_or(0, |ix| ix + 1);
-        let mut took_back = record.took_back;
-        // Where the chat has the message that did it, it went back then.
-        if heard || had > 0 && record.id.is_some() {
-            took_back.clear();
-        }
+        let had = said.iter().rposition(known).map_or(0, |ix| ix + 1);
         let mut items = Vec::new();
-        for (ix, item) in record.items.into_iter().enumerate() {
+        for (ix, item) in said.into_iter().enumerate() {
             self.now_within(&item);
             if let Some((_, first)) = &mut self.undecided {
                 if source_of(&item).is_none() {
@@ -600,7 +655,7 @@ impl Joining {
                     continue;
                 }
             }
-            let new = self.lacking(item, heard || ix + 1 < had, record.unnamed);
+            let new = self.lacking(item, heard || ix + 1 < had, unnamed);
             if let Some((_, first)) = self.undecided.take() {
                 if !self.with_known {
                     items.extend(first);
@@ -608,7 +663,7 @@ impl Joining {
             }
             items.extend(new);
         }
-        Gain { items, took_back }
+        (items, had > 0)
     }
 
     fn now_within(&mut self, item: &ConversationItem) {
@@ -647,21 +702,26 @@ impl Joining {
     }
 
     /// Where the chat is with everything read so far. `seen`: how long the
-    /// file is, once all of it was read.
+    /// file is, once all of it was read, or else 0.
     pub(super) fn place(&self, path: &Path, seen: u64) -> std::io::Result<Place> {
         let waiting = self.undecided.as_ref();
         let waiting = waiting.filter(|(_, items)| !items.is_empty());
         let end = waiting.map_or(self.end, |(from, _)| *from);
         // One further on is still the last the chat holds.
         let ahead = matches!(self.tip, Tip::Before(tip) if end < tip);
-        let last = self.last.filter(|_| !ahead && waiting.is_none());
-        let (end, seen) = match self.again {
+        let rest = self.rest.as_ref();
+        let last = rest.map_or(self.last, |rest| rest.last);
+        let last = last.filter(|_| !ahead && waiting.is_none());
+        let again = [self.again, rest.map(|rest| rest.from)];
+        let (end, seen) = match again.into_iter().flatten().min() {
             Some(again) => (end.min(again), 0),
             None => (end, seen),
         };
         let mut file = FilePlace::at(path, end, seen.max(end))?;
         file.within = match waiting {
-            None if self.again.is_none() => self.within.clone(),
+            None if self.again.is_none() => {
+                rest.map_or(&self.within, |rest| &rest.within).clone()
+            }
             _ => self.began_within.clone(),
         };
         Ok(Place {

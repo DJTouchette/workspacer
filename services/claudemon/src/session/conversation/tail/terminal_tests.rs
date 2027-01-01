@@ -58,6 +58,22 @@ async fn a_terminals_chat_is_the_same_whenever_its_engine_is_killed() {
 }
 
 #[tokio::test]
+async fn a_chat_whose_engine_was_killed_while_it_read_is_not_taken_for_whole() {
+    let mut transcript = Transcript::new();
+    for n in 0..1000 {
+        transcript.says(&format!("u{n}"), &format!("ask {n}"));
+        transcript.replies(&format!("a{n}"), &format!("answer {n}"));
+    }
+    let chats = file();
+    let read = tail(&terminal(&chats), &transcript).await;
+    assert!(!read.is_empty() && read.len() < 2000, "{}", read.len());
+    let conv = engine(&chats);
+    assert!(!conv.is_up_to("s", &transcript.path).unwrap());
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s").len(), 2000);
+}
+
+#[tokio::test]
 async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
     let chats = file();
     let engine = terminal(&chats);

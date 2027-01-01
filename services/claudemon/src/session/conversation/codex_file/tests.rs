@@ -27,7 +27,10 @@ pub(in crate::session::conversation) fn records(path: &Path, child: bool) -> Vec
     .unwrap();
     file.looked_over();
     for_each_line(path, 0, len, |line, end| {
-        records.push(file.read(line, end));
+        let mut record = file.read(line, end);
+        let rest = record.rest.take().into_iter().flatten();
+        record.items.extend(rest.flatten());
+        records.push(record);
         true
     })
     .unwrap();

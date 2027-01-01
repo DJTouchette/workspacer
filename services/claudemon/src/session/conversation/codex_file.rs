@@ -31,6 +31,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
+use super::import::{PART_BYTES, PART_ITEMS};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
 use crate::providers::codex_rollout::rollout_by_id;
@@ -150,6 +151,8 @@ struct Part {
     path: PathBuf,
     file: CodexFile,
     kept: u64,
+    /// How far it was read.
+    at: u64,
     /// The thread went back to before the rest.
     went_back: bool,
 }
@@ -482,6 +485,7 @@ impl CodexFile {
                 went_back: file.thread == thread,
                 file,
                 kept: base.end_byte_offset,
+                at: 0,
             });
         }
         parts.reverse();
@@ -497,16 +501,25 @@ impl Part {
         first.map(|sent| sent.back.clone())
     }
 
-    fn items(&mut self) -> Vec<ConversationItem> {
-        let mut items = Vec::new();
-        let read = for_each_line(&self.path, 0, self.kept, |line, end| {
+}
+
+/// What is said in it, a part at a time.
+impl Iterator for Part {
+    type Item = Vec<ConversationItem>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (from, mut items) = (self.at, Vec::new());
+        let read = for_each_line(&self.path, from, self.kept, |line, end| {
             items.extend(self.file.read(line, end).items);
-            true
+            items.len() < PART_ITEMS && end < from + PART_BYTES
         });
-        if let Err(err) = read {
-            tracing::warn!(?err, path = %self.path.display(), "the start of a Codex conversation could not be read");
+        match read {
+            Ok(end) => self.at = end,
+            Err(err) => {
+                tracing::warn!(?err, path = %self.path.display(), "the start of a Codex conversation could not be read");
+            }
         }
-        items
+        (self.at > from).then_some(items)
     }
 }
 
@@ -549,10 +562,9 @@ impl FileReader for CodexFile {
                 record.took_back.extend(self.began_again(line));
                 return record;
             };
-            for mut part in self.parts(base) {
-                record.took_back.extend(part.back());
-                record.items.extend(part.items());
-            }
+            let parts = self.parts(base);
+            record.took_back.extend(parts.iter().filter_map(Part::back));
+            record.rest = Some(Box::new(parts.into_iter().flatten()));
             return record;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
@@ -649,6 +661,7 @@ pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
     parts.push(Part {
         path: path.to_owned(),
         kept: file.seen,
+        at: 0,
         file,
         went_back: false,
     });

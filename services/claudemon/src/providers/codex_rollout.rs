@@ -1010,6 +1010,11 @@ async fn tail(
         if !apply_for_generation(store, session_id, generation, || {}) {
             return Ok(());
         }
+        // The disk does not keep up: the rollout waits, its rows would be lost.
+        if following.as_ref().is_some_and(|now| now.behind) && !conv.has_room(session_id) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
         let (owner, id) = (conv.clone(), session_id.to_owned());
         let (thread, path) = (thread.clone(), path.clone());
         let read = tokio::task::spawn_blocking(move || {

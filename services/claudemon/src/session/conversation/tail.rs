@@ -304,10 +304,14 @@ pub(super) async fn tail_catching_up(
     path: &str,
     deadline: std::time::Instant,
 ) -> std::io::Result<()> {
+    let behind = || conv.tails.get(session_id).is_some_and(|tail| tail.behind);
     loop {
+        // The disk does not keep up: the file waits, its rows would be lost.
+        if behind() && !conv.has_room(session_id) {
+            return Ok(());
+        }
         tail_one(store, conv, session_id, path).await?;
-        let behind = conv.tails.get(session_id).is_some_and(|tail| tail.behind);
-        if !behind || std::time::Instant::now() >= deadline {
+        if !behind() || std::time::Instant::now() >= deadline {
             return Ok(());
         }
         // Let the other sessions' passes and the runtime's other work in.
@@ -526,7 +530,8 @@ async fn read_on(
         decisions: conv.known_decisions(session_id),
         ..History::default()
     };
-    let place = tail.joining.place(&tail.path, tail.seen)?;
+    let seen = if tail.behind { 0 } else { tail.seen };
+    let place = tail.joining.place(&tail.path, seen)?;
     let place = Some((place, !tail.behind));
     conv.take_in(session_id, batch.gains, place, &history, tail.fresh);
     if !tail.behind {

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::file::{for_each_line, FileReader, Gain, Joining, Place};
-use super::import::History;
+use super::import::{History, PART_ITEMS, WRITE_WAIT};
 use super::tail::MAX_TAIL_READ_BYTES;
 use super::ConversationStore;
 
@@ -43,17 +43,25 @@ impl Following {
         let until = self.offset + MAX_TAIL_READ_BYTES;
         let mut gains = Vec::new();
         let joining = &mut self.joining;
-        self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
-            let held = joining.held_line(end);
-            let gain = joining.read(line, end);
-            if !gain.is_nothing() {
-                gains.push(gain);
-            }
-            each(line, held);
-            end < until
-        })?;
-        self.behind = self.offset < len && self.offset >= until;
-        let place = joining.place(&self.path, len)?;
+        let mut items = 0;
+        while joining.has_more() && items < PART_ITEMS {
+            let gain = joining.more();
+            items += gain.items.len();
+            gains.push(gain);
+        }
+        if !joining.has_more() {
+            self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
+                let held = joining.held_line(end);
+                let gain = joining.read(line, end);
+                if !gain.is_nothing() {
+                    gains.push(gain);
+                }
+                each(line, held);
+                end < until && !joining.has_more()
+            })?;
+        }
+        self.behind = joining.has_more() || self.offset < len && self.offset >= until;
+        let place = joining.place(&self.path, if self.behind { 0 } else { len })?;
         Ok(News { gains, place })
     }
 }
@@ -98,6 +106,12 @@ impl ConversationStore {
     ) -> std::io::Result<()> {
         let mut following = self.follow(session_id, path, reader)?;
         while following.behind {
+            if !self.has_room(session_id) {
+                self.flush_chats(WRITE_WAIT);
+                if !self.has_room(session_id) {
+                    return Err(std::io::Error::other(self.not_written()));
+                }
+            }
             let news = following.read(|_, _| ())?;
             self.take_news(session_id, &following, news);
         }
