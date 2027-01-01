@@ -1,0 +1,12 @@
+{"timestamp":"2026-12-31T14:55:04.529Z","type":"session_meta","payload":{"id":"01a2cc98-ef33-7283-ad95-9dc8019d6687","timestamp":"2026-12-31T14:55:04.499Z","cwd":"/work","cli_version":"0.132.0","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01a2cc98-eef7-7242-8e84-101c7ca6dec6","depth":1,"agent_path":null,"agent_nickname":"Poincare","agent_role":null}}}}}
+{"timestamp":"2026-12-31T14:55:04.529Z","type":"event_msg","payload":{"type":"task_started","turn_id":"01a2cc98-ef4c-7843-bc0f-b4cedef7c0e2","model_context_window":258400,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-31T14:55:04.535Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/work</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-31</current_date>\n  <timezone>Etc/UTC</timezone>\n</environment_context>"}]}}
+{"timestamp":"2026-12-31T14:55:04.540Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"child work 5 usetool"}]}}
+{"timestamp":"2026-12-31T14:55:04.541Z","type":"event_msg","payload":{"type":"user_message","message":"child work 5 usetool","images":[],"local_images":[]}}
+{"timestamp":"2026-12-31T14:55:04.563Z","type":"event_msg","payload":{"type":"agent_message","message":"First text 7.","phase":"commentary","memory_citation":null}}
+{"timestamp":"2026-12-31T14:55:04.563Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First text 7."}],"phase":"commentary"}}
+{"timestamp":"2026-12-31T14:55:04.563Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\": \"echo hi-7\"}","call_id":"call_d01b764db8e349cb8618"}}
+{"timestamp":"2026-12-31T14:55:04.611Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_d01b764db8e349cb8618","output":"Chunk ID: 062998\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nhi-7\n"}}
+{"timestamp":"2026-12-31T14:55:04.637Z","type":"event_msg","payload":{"type":"agent_message","message":"After the tool 8.","phase":null,"memory_citation":null}}
+{"timestamp":"2026-12-31T14:55:04.637Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"After the tool 8."}]}}
+{"timestamp":"2026-12-31T14:55:04.643Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"01a2cc98-ef4c-7843-bc0f-b4cedef7c0e2","last_agent_message":"After the tool 8."}}

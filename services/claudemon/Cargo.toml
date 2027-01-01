@@ -19,7 +19,7 @@ axum = { version = "0.7", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "cors"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -56,6 +56,10 @@ workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Agent shims: the protocol and journal format `wks-shim` speaks (see
 # src/agent_shim.rs). Only the library; the binary ships separately.
 workspacer-shim = { path = "../../crates/workspacer-shim" }
+# Reads rollouts that Codex compressed.
+ruzstd = "0.9"
+# Takes the shell off the commands Codex reports.
+shell-words = "1"
 
 # Real POSIX signal delivery (SIGTERM) to PTY children. Unix only; on Windows
 # the portable-pty kill() path (TerminateProcess) is used instead.

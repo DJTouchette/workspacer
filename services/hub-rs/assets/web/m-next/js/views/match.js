@@ -2,7 +2,7 @@
 // words, not its place, so earlier pages are read until the message its turn
 // began with is held, and the words are looked for in that turn.
 import { notice } from '../ui.js';
-import { countWords, findText, saysAll, wordsIn } from '../search.js';
+import { countWords, placesOf, saysAll, wordsIn } from '../search.js';
 
 // Pages read on the way to a match; past them the chat says it is further back.
 const MAX_PAGES = 25;
@@ -41,10 +41,10 @@ export function mountMatch({ at, q, scroll, tx, pin, reveal, elementOf, loadOlde
     const nodes = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let node = walk.nextNode(); node; node = walk.nextNode()) nodes.push(node);
     const drawn = nodes.map((node) => {
-      const word = words.find((w) => findText(node.data, w) >= 0);
-      if (!word) return null;
-      const range = document.createRange(), i = findText(node.data, word);
-      range.setStart(node, Math.min(i, node.data.length)); range.setEnd(node, Math.min(i + word.length, node.data.length));
+      const [place] = placesOf(node.data, words);
+      if (!place) return null;
+      const range = document.createRange();
+      range.setStart(node, place[0]); range.setEnd(node, place[1]);
       return { node, box: range.getBoundingClientRect() };
     }).filter((it) => it && it.box.height);
     const best = most(drawn, (it) => it.node.data);

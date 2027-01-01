@@ -804,6 +804,15 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "description": "read the chat of this subagent of the session instead: the agent_id of a search_conversations match",
+            "type": "string"
+          },
+          "beforeSeq": {
+            "description": "return only items before this sequence number; with limit, the ones just before it",
+            "minimum": 1,
+            "type": "integer"
+          },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
@@ -839,6 +848,36 @@
         "type": "object"
       },
       "name": "get_conversation"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its session_id (and hub, and agent_id when a subagent said it), a snippet and its seq. To read there: get_conversation with these ids, a beforeSeq a little past the seq, and a limit. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 30)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
     },
     {
       "annotations": {
@@ -3563,6 +3602,15 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "description": "read the chat of this subagent of the session instead: the agent_id of a search_conversations match",
+            "type": "string"
+          },
+          "beforeSeq": {
+            "description": "return only items before this sequence number; with limit, the ones just before it",
+            "minimum": 1,
+            "type": "integer"
+          },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
@@ -3598,6 +3646,36 @@
         "type": "object"
       },
       "name": "get_conversation"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its session_id (and hub, and agent_id when a subagent said it), a snippet and its seq. To read there: get_conversation with these ids, a beforeSeq a little past the seq, and a limit. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 30)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
     },
     {
       "annotations": {
@@ -3902,6 +3980,15 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "description": "read the chat of this subagent of the session instead: the agent_id of a search_conversations match",
+            "type": "string"
+          },
+          "beforeSeq": {
+            "description": "return only items before this sequence number; with limit, the ones just before it",
+            "minimum": 1,
+            "type": "integer"
+          },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
@@ -3937,6 +4024,36 @@
         "type": "object"
       },
       "name": "get_conversation"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find what was said in any chat, earlier or running, on this machine and the ones linked to it: the messages people and agents wrote, not tool calls or their output. Best matches first, each with its session_id (and hub, and agent_id when a subagent said it), a snippet and its seq. To read there: get_conversation with these ids, a beforeSeq a little past the seq, and a limit. Not for code or files: search_project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "the next of an earlier answer, for further matches",
+            "type": "string"
+          },
+          "limit": {
+            "description": "how many matches to return (default 30)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "words that must all be in one message, in any order, each whole or as part of a word; quotes keep words together. Case and accents do not matter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_conversations"
     },
     {
       "annotations": {

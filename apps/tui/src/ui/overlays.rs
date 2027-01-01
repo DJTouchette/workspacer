@@ -5,6 +5,7 @@
 //! there about why clamping to the frame is not optional.
 
 use super::*;
+use workspacer_kernel::search_text::Words;
 
 /// The sidebar-cleanup chooser: the hub's three actions, one key each.
 pub(super) fn render_cleanup(f: &mut Frame, area: Rect, app: &App) {
@@ -402,88 +403,107 @@ pub(super) fn render_picker(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-/// The cross-agent content-search modal: a query line plus matching transcript
-/// lines (agent name + snippet), with an indexing-progress note in the title.
+/// The search in chats: a query line, then the messages found, each with its
+/// session (and machine), and what was not searched.
 pub(super) fn render_search(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let Some(s) = app.search.as_ref() else { return };
 
     let w = area.width.saturating_sub(8).clamp(36, 100).min(area.width);
-    let max_rows = area.height.saturating_sub(6).clamp(3, 16);
-    let shown = (s.matched.len() as u16).min(max_rows);
-    let body_rows = if s.matched.is_empty() { 1 } else { shown };
-    let h = body_rows + 4;
+    let inner_w = w.saturating_sub(2) as usize;
+    let dim = Style::default().fg(t.dim);
+    let note = s
+        .note
+        .as_deref()
+        .map(crate::alerts::plain)
+        .unwrap_or_default();
+    let note = crate::render::wrap::wrap_plain(&note, inner_w.saturating_sub(2));
+    let max_rows = area.height.saturating_sub(6).clamp(3, 16) as usize;
+    let shown = s.hits.len().min(max_rows);
+    let h = (shown.max(1) + note.len() + 3) as u16;
     let rect = modal_rect(area, w, h, ModalY::Top(2));
     f.render_widget(ratatui::widgets::Clear, rect);
 
-    const NAME_COL: usize = 16;
-    let inner_w = w.saturating_sub(2) as usize;
+    const NAME_COL: usize = 22;
     let mut lines = vec![Line::from(vec![
         Span::styled("/ ", Style::default().fg(t.accent)),
         Span::raw(s.query.clone()),
         Span::styled("▏", Style::default().fg(t.accent)),
     ])];
-
-    let start = s.selected.saturating_sub(shown.saturating_sub(1) as usize);
-    for (offset, &idx) in s
-        .matched
-        .iter()
-        .skip(start)
-        .take(shown as usize)
-        .enumerate()
-    {
-        let i = start + offset;
-        let hit = &s.entries[idx];
+    let words = Words::new(&s.query);
+    let start = s.selected.saturating_sub(shown.saturating_sub(1));
+    for (i, hit) in s.hits.iter().enumerate().skip(start).take(shown) {
         let selected = i == s.selected;
         let marker = if selected { "❯ " } else { "  " };
-        let room = inner_w.saturating_sub(NAME_COL + 4);
-        let snippet = crate::types::truncate(hit.line.trim(), room.max(8));
-        let snippet_style = if selected {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(t.fg)
+        let mut name = crate::alerts::plain(&hit.name);
+        if let Some(hub) = &hit.hub {
+            name = format!("{hub}: {name}");
+        }
+        let name = crate::types::truncate(&name, NAME_COL);
+        let snippet = crate::alerts::plain(&hit.snippet);
+        // The match, not what leads up to it, is what fits.
+        let more = if hit.more { "  +more" } else { "" };
+        let room = inner_w.saturating_sub(NAME_COL + 4 + more.len()).max(8);
+        let snippet = around(&snippet, words.places(&snippet).first(), room);
+        let style = match selected {
+            true => Style::default().add_modifier(Modifier::BOLD),
+            false => Style::default().fg(t.fg),
         };
-        lines.push(Line::from(vec![
+        let mut row = vec![
             Span::styled(marker, Style::default().fg(t.accent)),
             Span::styled(
-                format!(
-                    "{:<width$}",
-                    crate::types::truncate(&hit.name, NAME_COL),
-                    width = NAME_COL
-                ),
+                format!("{name:<NAME_COL$}  "),
                 Style::default().fg(t.accent),
             ),
-            Span::styled(format!("  {snippet}"), snippet_style),
-        ]));
+        ];
+        let mut at = 0;
+        for place in words.places(&snippet) {
+            row.push(Span::styled(snippet[at..place.start].to_owned(), style));
+            let found = style.fg(t.warn);
+            row.push(Span::styled(snippet[place.clone()].to_owned(), found));
+            at = place.end;
+        }
+        row.push(Span::styled(snippet[at..].to_owned(), style));
+        row.push(Span::styled(more, dim));
+        lines.push(Line::from(row));
     }
-    if s.query.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "type to search every agent's transcript",
-            Style::default().fg(t.dim),
-        )));
-    } else if s.matched.is_empty() {
-        let msg = if s.pending > 0 {
-            "indexing…"
-        } else {
-            "no matches"
+    if s.hits.is_empty() {
+        let hint = match (s.query.trim().chars().count(), s.searching()) {
+            (0 | 1, _) => "type to search in every chat, stopped sessions too",
+            (_, true) => "searching…",
+            (_, false) => "nothing found",
         };
-        lines.push(Line::from(Span::styled(msg, Style::default().fg(t.dim))));
+        lines.push(Line::from(Span::styled(hint, dim)));
     }
+    let notes = note.into_iter();
+    lines.extend(notes.map(|line| Line::from(Span::styled(format!("  {line}"), dim))));
 
-    let title = if s.pending > 0 {
-        format!(" search · indexing {} more… ", s.pending)
-    } else {
-        format!(" search · {} matches ", s.matched.len())
+    let title = match (s.hits.len(), s.searching()) {
+        (0, _) => " search in chats ".to_owned(),
+        (n, true) => format!(" search in chats · {n} · searching… "),
+        (n, false) => format!(" search in chats · {n} "),
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
         .title_bottom(Line::from(Span::styled(
-            " ↑↓ move · enter open transcript · esc close ",
-            Style::default().fg(t.dim),
+            " ↑↓ move · enter open at the message · esc close ",
+            dim,
         )))
         .border_style(Style::default().fg(t.accent));
     f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// `room` characters of `text` with the place in them.
+fn around(text: &str, place: Option<&std::ops::Range<usize>>, room: usize) -> String {
+    let before = place.map_or(0, |place| text[..place.start].chars().count());
+    let skip = match before + 12 > room {
+        true => before.saturating_sub(room / 3),
+        false => 0,
+    };
+    let rest: String = text.chars().skip(skip).collect();
+    let lead = if skip > 0 { "…" } else { "" };
+    crate::types::truncate(&format!("{lead}{rest}"), room)
 }
 
 // ── help / keybindings overlay ────────────────────────────────────────────────

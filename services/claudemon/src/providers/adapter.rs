@@ -42,7 +42,7 @@ use axum::http::StatusCode;
 
 use super::{Facade, ModelInfo};
 use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
-use crate::session::conversation::{ConversationItem, Replay};
+use crate::session::conversation::FileReader;
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -72,15 +72,6 @@ pub struct ManagedLaunch<'a> {
     /// The row generation claimed with the spawn; `Some` exactly for an
     /// adapter whose [`ProviderAdapter::claims_generation_at_spawn`] is true.
     pub generation: Option<u64>,
-}
-
-/// A provider-owned child agent's conversation, as the subagent route
-/// returns it. `first_seq` is absent for providers whose replay has no window
-/// (Codex rollouts), and the reply then omits it.
-pub struct SubagentReplay {
-    pub seq: usize,
-    pub first_seq: Option<usize>,
-    pub items: Vec<ConversationItem>,
 }
 
 /// One provider driver's answers to the engine. Defaults are the
@@ -135,15 +126,6 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
-    /// The session's chat is saved in `chats.db` and read from there
-    /// ([`ConversationStore::open_chat`]), and its driver, picking up an agent
-    /// of an earlier engine, pushes only what the chat does not hold
-    /// (`session::conversation::source`). Off where the chat is still read
-    /// from the provider's own transcript.
-    fn saves_chats(&self) -> bool {
-        false
-    }
-
     /// `GET /providers/:provider/models` is served for this provider.
     fn lists_models(&self) -> bool {
         false
@@ -167,6 +149,7 @@ pub trait ProviderAdapter: Send + Sync {
         &self,
         _store: &'a SessionStore,
         _conv: &'a ConversationStore,
+        _db: &'a crate::store::Db,
         _payload: &'a SpawnManagedPayload,
         _source: &'a str,
         _before: Option<&'a str>,
@@ -236,7 +219,7 @@ pub trait ProviderAdapter: Send + Sync {
     // ---- conversation -------------------------------------------------
 
     /// The session writes a Claude `~/.claude/projects` JSONL transcript
-    /// (`/transcript`, and a stopped session's replay, read it).
+    /// (`/transcript` reads it).
     fn writes_claude_transcript(&self) -> bool {
         false
     }
@@ -247,28 +230,45 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// Replay a transcript found by [`Self::source_transcript`] (or its
-    /// history copy) into conversation items. Empty when there is none.
-    fn replay_transcript<'a>(&self, _path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
+    /// How the provider's file of a conversation is read into its saved chat
+    /// ([`FileReader`]); `child`: a subagent's file. With this a session that
+    /// nobody runs has its chat brought up to that file, or our copy of it,
+    /// before it is read, and all of History is imported
+    /// (`daemon::chat_import`). `None` for a provider whose chats are not read
+    /// from a file.
+    fn chat_file(&self, _child: bool) -> Option<Box<dyn FileReader>> {
+        None
+    }
+
+    /// The provider's file for a session that has none recorded, or whose
+    /// recorded one is gone. `everywhere`: also where a look is expensive.
+    fn find_transcript<'a>(
+        &self,
+        state: &'a SessionState,
+        _everywhere: bool,
+    ) -> BoxFuture<'a, Option<PathBuf>> {
+        self.source_transcript(state)
+    }
+
+    /// For as long as what it returns is there, this provider's compressed
+    /// files are found as well, unpacked into `dir` (blocking).
+    fn unpacks(&self, _dir: &Path) -> Option<super::codex_rollout::Unpacking> {
+        None
+    }
+
+    /// The files of a session's subagents by their ids, given its own.
+    fn child_chat_files<'a>(&self, _main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(async { Vec::new() })
     }
 
-    /// [`Self::replay_transcript`] for a view of a stopped session: every
-    /// item is within reach, not only the recent ones, and those held are
-    /// shared with the provider's replay cache when it keeps one.
-    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
-        let replay = self.replay_transcript(path);
-        Box::pin(async move { std::sync::Arc::new(replay.await).into() })
-    }
-
-    /// The conversation of a child agent the parent's snapshot exposes.
-    /// `None` when the provider has no subagent conversations.
-    fn subagent_conversation<'a>(
-        &self,
-        _state: &'a SessionState,
-        _agent_id: &'a str,
-    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
-        None
+    /// [`Self::child_chat_files`] of a session as its row has it.
+    fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        Box::pin(async move {
+            match self.source_transcript(state).await {
+                Some(main) => self.child_chat_files(&main).await,
+                None => Vec::new(),
+            }
+        })
     }
 }
 
@@ -370,7 +370,6 @@ mod tests {
         let which = |flag: &dyn Fn(&dyn ProviderAdapter) -> bool| -> Vec<&str> {
             names.into_iter().filter(|name| flag(row(name))).collect()
         };
-        let state = SessionState::new("s".into(), None);
 
         assert_eq!(
             which(&|a| a.lists_models()),
@@ -382,11 +381,11 @@ mod tests {
         );
         assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
         assert_eq!(
-            which(&|a| a.saves_chats()),
-            ["copilot", "antigravity", "opencode", "pi", "acp"]
+            which(&|a| a.chat_file(false).is_some()),
+            ["claude", "codex"]
         );
         assert_eq!(
-            which(&|a| a.subagent_conversation(&state, "a").is_some()),
+            which(&|a| a.chat_file(true).is_some()),
             ["claude", "codex", "antigravity"]
         );
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
@@ -419,6 +418,6 @@ mod tests {
         assert_eq!(claude_pty.image_use(), ImageUse::Inline);
         assert!(claude_pty.bills_claude_account());
         assert!(claude_pty.post_switch_context_confirmation().is_none());
-        assert!(claude_pty.subagent_conversation(&state, "a").is_some());
+        assert!(claude_pty.chat_file(true).is_some());
     }
 }

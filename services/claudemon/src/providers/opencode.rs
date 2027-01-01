@@ -535,10 +535,6 @@ impl super::adapter::ProviderAdapter for OpenCodeAdapter {
         )
     }
 
-    fn saves_chats(&self) -> bool {
-        true
-    }
-
     fn lists_models(&self) -> bool {
         true
     }
@@ -919,6 +915,14 @@ impl ServerNow {
             busy: kind.is_some_and(|kind| kind == "busy" || kind == "retry"),
             permissions: list(permissions),
         }
+    }
+
+    /// When its last turn ended (epoch ms), and what went wrong in it.
+    fn turn_end(&self) -> Option<(i64, Option<AgentUpdate>)> {
+        let last = &self.messages.last().filter(|_| !self.busy)?["info"];
+        let at = last["time"]["completed"].as_i64();
+        let at = at.filter(|_| last["role"] == "assistant")?;
+        Some((at, failure(&last["error"])))
     }
 }
 
@@ -1375,6 +1379,17 @@ async fn run_session(
             }
         }
         outbox.heard_all(&now.messages, running);
+        // A turn that ended while nobody listened.
+        let ended = now.turn_end().filter(|(at, _)| {
+            replayed.is_some() && outbox.waiting().is_empty() && !store.knows_end(session_id, *at)
+        });
+        let past = ended.as_ref().map(|(at, _)| {
+            let past = store.reading_back(session_id);
+            past.happened_at(*at);
+            let begun = vec![AgentUpdate::Busy];
+            apply_updates(store, conv, session_id, begun, &mut cur_mode, &mut acc);
+            past
+        });
         let missed = taken.missed(&now.messages, now.busy);
         let nothing = missed.is_empty();
         let take_in = || take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
@@ -1382,6 +1397,16 @@ async fn run_session(
             Some(first) => conv.before_message(session_id, first, take_in),
             None => take_in(),
         }
+        if let Some((_, how)) = ended {
+            match how {
+                Some(AgentUpdate::Error(why)) => store.note_turn_fault(session_id, Some(&why)),
+                Some(_) => store.note_stop_asked(session_id),
+                None => {}
+            }
+            let over = vec![AgentUpdate::Idle];
+            apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
+        }
+        drop(past);
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }

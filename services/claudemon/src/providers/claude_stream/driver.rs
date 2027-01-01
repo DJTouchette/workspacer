@@ -4,7 +4,7 @@
 use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,7 +19,9 @@ use super::*;
 use crate::providers::elicitation::{self, FormError};
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
 use crate::session::background_tasks;
-use crate::session::conversation::{ConversationItem, Outcome, TaskFold};
+use crate::session::conversation::{
+    record_id, ApiErrorMarking, ClaudeFile, ConversationItem, Step, TaskFold,
+};
 use crate::session::evidence::SessionUse;
 use crate::session::inventory::enrich_inventory;
 use crate::session::state::{Pending, SessionMode};
@@ -109,21 +111,18 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
     let generation = store.claim_generation(&cfg.session_id);
     tokio::spawn(async move {
         let session_id = cfg.session_id.clone();
-        // A resume's history is read while its CLI boots: the process start
-        // is the long pole, and the seed (a tail replay plus a walk of the
-        // whole transcript for task state) used to run ahead of it. The
-        // driver still starts only once both are done, so the history is in
-        // the log, and the task fold whole, before the first frame is read
-        // or the queued message is sent: nothing this life says can land
-        // ahead of, or be replayed into, the history it follows.
+        // A resume's task state is read, by a walk of the whole transcript,
+        // while its CLI boots: the process start is the long pole. The driver
+        // still starts only once both are done, so the task fold is whole
+        // before the first frame is read.
         let seed = cfg.resume.is_some().then(|| {
             let (store, conv, session_id) = (store.clone(), conv.clone(), session_id.clone());
             tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 #[cfg(test)]
                 seed_hold::wait(&session_id).await;
-                let tasks = seed_resumed_history(&store, &conv, &session_id).await;
-                tracing::info!(session = %session_id, provider = "claude", stage = "history_seeded",
+                let tasks = resumed_tasks(&store, &conv, &session_id).await;
+                tracing::info!(session = %session_id, provider = "claude", stage = "tasks_seeded",
                     elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");
                 tasks
             })
@@ -256,17 +255,12 @@ fn last_words(lines: &VecDeque<String>) -> Option<String> {
     Some(crate::session::provider_status::clip(line))
 }
 
-/// A resumed session's driver only narrates new turns, so seed the pane with
-/// the prior life's history from its transcript (Codex resume does the same
-/// from its rollout). Only into an empty log, so a resume within one daemon
-/// life never duplicates; the tailer skips stream sessions, so nothing else
-/// replays it.
-///
-/// Returns the prior life's task-tool state for the live fold to continue
-/// (see [`crate::session::conversation::replay_transcript_plan`]) and restores
-/// the row's plan from it. That part runs even when the log is already
-/// populated: each driver life starts its fold empty.
-pub(super) async fn seed_resumed_history(
+/// The task-tool state of the lives before this one, from the transcript, for
+/// the live fold to continue (see
+/// [`crate::session::conversation::replay_transcript_plan`]), with the row's
+/// plan restored from it: each driver life starts its fold empty. What was said
+/// then is in the session's saved chat already.
+pub(super) async fn resumed_tasks(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
@@ -281,23 +275,13 @@ pub(super) async fn seed_resumed_history(
     let Some(path) = path else {
         return TaskFold::default();
     };
-    if !conv.has_conversation(session_id) {
-        match crate::session::conversation::replay_transcript(&path).await {
-            Ok(items) if !items.is_empty() && !conv.has_conversation(session_id) => {
-                conv.push(session_id, items)
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::debug!(?err, session = %session_id, "resume history seed skipped")
-            }
-        }
-    }
     match crate::session::conversation::replay_transcript_plan(&path).await {
         Ok((tasks, plan)) => {
             if let Some(plan) = plan {
                 let current = store.get(session_id).and_then(|s| s.plan);
                 if current.as_ref().map(|p| &p.steps) != Some(&plan.steps) {
-                    store.set_plan(conv, session_id, plan);
+                    // The chat has it from when it was made.
+                    store.set_plan(&conv.silent(session_id), session_id, plan);
                 }
             }
             tasks
@@ -723,6 +707,7 @@ pub(super) async fn drive(
     startup: Startup,
 ) -> anyhow::Result<Ended> {
     let session_id = cfg.session_id.clone();
+    let conv = &conv.from_source(&session_id, &group.life());
     let mut ended = Ended {
         // A CLI taken back spoke to the engine before this one.
         spoke: reattach.is_some(),
@@ -876,8 +861,17 @@ pub(super) async fn drive(
     {
         let started = std::time::Instant::now();
         let count = records.len();
+        let mut held = HashSet::new();
+        if !conv.goes_on() {
+            let (conv, id) = (conv.clone(), session_id.clone());
+            let reader = ClaudeFile::new(false, ApiErrorMarking::Driver);
+            let read =
+                tokio::task::spawn_blocking(move || conv.records_held(&id, Box::new(reader)));
+            held = read.await.unwrap_or_default();
+        }
         let initialized = replay_journal(
             records,
+            &held,
             store,
             conv,
             &session_id,
@@ -930,24 +924,21 @@ pub(super) async fn drive(
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
-                    let line = line.trim();
-                    if line.is_empty() { continue; }
-                    let Ok(value) = serde_json::from_str::<Value>(line) else {
-                        tracing::debug!(session = %session_id, line = %line, "claude stream: unparsed stdout line");
-                        continue;
-                    };
-                    ended.spoke = true;
-                    store.note_sign(&session_id);
-                    first_reply.observe(&value, &session_id, startup.prewarmed);
-                    if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
-                        continue;
+                    conv.begin(Step::Said);
+                    if let Some(value) = parsed(&line, &session_id) {
+                        ended.spoke = true;
+                        store.note_sign(&session_id);
+                        first_reply.observe(&value, &session_id, startup.prewarmed);
+                        if !live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
+                            handle_line(
+                                &value, store, conv, &session_id, &out_tx,
+                                &mut cur_mode, &mut acc, &mut totals,
+                                &yolo_live, &mut parked,
+                                &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
+                            );
+                        }
                     }
-                    handle_line(
-                        &value, store, conv, &session_id, &out_tx,
-                        &mut cur_mode, &mut acc, &mut totals,
-                        &yolo_live, &mut parked,
-                        &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
-                    );
+                    conv.end();
                 }
                 Ok(None) => {
                     // stdout EOF — child is exiting
@@ -958,35 +949,15 @@ pub(super) async fn drive(
             },
             msg = rx.recv() => match msg {
                 Some(ManagedPrompt { text, delivery, sender, uuid, images }) => {
-                    // Echo the user's message; it is also exactly what is
-                    // sent (the role instructions ride the system prompt, see
-                    // `with_system_prompt`). A message invoking a known slash command echoes as the
-                    // same SlashCommand item the transcript tailer emits for
-                    // the CLI's echo row (clients dedup the pair), so the GUI
-                    // shows a command card immediately instead of a raw
-                    // "/foo" bubble.
-                    // The echo carries the uuid the frame is sent with: the
-                    // id `rewind_files` and a fork point name this message by.
-                    // NOT for a message sent while a turn runs: the CLI folds
-                    // a steer into the running turn under a uuid of its own
-                    // (observed live on 2.1.299: our stamped uuid never
-                    // reached the transcript), so no rewind or fork can name
-                    // it, and an echo without a uuid offers neither.
                     // The caller's uuid when it named one (so it can match
                     // this message's receipts), else a fresh one: the frame,
                     // the echo (when it carries one) and the uuid reported
                     // back to the hub are always this same value.
                     let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                     let steering = mid_turn(cur_mode);
-                    let echo = slash_command_send_item(&text, &acc)
-                        .unwrap_or(ConversationItem::UserMessage {
-                            text: text.clone(),
-                            uuid: (!steering).then(|| uuid.clone()),
-                            // It still has receipts, under the uuid sent.
-                            receipt_uuid: steering.then(|| uuid.clone()),
-                            message_id: None, timestamp: crate::providers::updates::now_rfc3339(),
-                        });
-                    conv.push(&session_id, vec![echo]);
+                    conv.begin(Step::Sent);
+                    conv.push(&session_id, vec![echo_of(&text, &uuid, steering, &acc)]);
+                    conv.end();
                     // Busy only decides the older-CLI fallback (interrupt, then
                     // send). Every send of ours flips the mode to Responding
                     // (`note_user_send`) until a `result` idles it, and the
@@ -1128,19 +1099,19 @@ pub(super) async fn drive(
                 // they aren't silently dropped. The child is gone, so its
                 // stdout hits EOF instead of blocking.
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let line = line.trim();
-                    if line.is_empty() { continue; }
-                    let Ok(value) = serde_json::from_str::<Value>(line) else { continue; };
-                    ended.spoke = true;
-                    if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
-                        continue;
+                    conv.begin(Step::Said);
+                    if let Some(value) = parsed(&line, &session_id) {
+                        ended.spoke = true;
+                        if !live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
+                            handle_line(
+                                &value, store, conv, &session_id, &out_tx,
+                                &mut cur_mode, &mut acc, &mut totals,
+                                &yolo_live, &mut parked,
+                                &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
+                            );
+                        }
                     }
-                    handle_line(
-                        &value, store, conv, &session_id, &out_tx,
-                        &mut cur_mode, &mut acc, &mut totals,
-                        &yolo_live, &mut parked,
-                        &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
-                    );
+                    conv.end();
                 }
                 by_itself = true;
                 break;
@@ -1150,7 +1121,11 @@ pub(super) async fn drive(
 
     // Closing stdin is the CLI's own wind-down signal: it flushes its
     // transcript (what a later resume reads) and stops its MCP servers. Then
-    // the group goes, so nothing it started outlives the session.
+    // the group goes, so nothing it started outlives the session. What it says
+    // meanwhile is in its transcript.
+    if !by_itself {
+        store.said_last_words(&session_id);
+    }
     drop(out_tx);
     let teardown = group.shutdown(STREAM_EXIT_GRACE).await;
     tracing::info!(session = %session_id, ?teardown, "claude stream provider torn down");
@@ -1169,9 +1144,9 @@ pub(super) async fn drive(
 
 /// Pick up a CLI a previous engine left running under an agent shim.
 ///
-/// Revives the session row as a live stream session, seeds the pane from the
-/// CLI's transcript (everything it has flushed), reconnects to the shim and
-/// replays its journal into a fresh driver before going live. The receiver
+/// Revives the session row as a live stream session, reconnects to the shim and
+/// replays its journal into a fresh driver before going live; what of it the
+/// saved chat lacks goes into the chat. The receiver
 /// resolves once the replay is done, or is dropped if reattaching failed (the
 /// shim then stops its CLI once its orphan timeout passes).
 pub fn reattach_session(
@@ -1199,19 +1174,7 @@ pub fn reattach_session(
             )),
         );
         let generation = store.claim_generation(&session_id);
-        // Seeded before reconnecting: a line the CLI writes after the replay
-        // ends would otherwise show twice (in the transcript and live).
-        let _ = seed_resumed_history(&store, &conv, &session_id).await;
-        // A copy nothing was said in yet has no transcript: its history is
-        // still the original's.
-        if let Some(outside) = cfg.outside.as_ref().filter(|_| cfg.fork_session) {
-            if !conv.has_conversation(&session_id) {
-                let read = crate::session::conversation::replay_transcript(&outside.transcript);
-                if let Ok(items) = read.await {
-                    conv.push(&session_id, items);
-                }
-            }
-        }
+        let _ = resumed_tasks(&store, &conv, &session_id).await;
         let attached = crate::agent_shim::attach_condensed::<WithoutSpentDeltas>(&found).await;
         let result = match attached {
             Ok((group, records)) => {
@@ -1252,13 +1215,13 @@ const DELTA: &[u8] = br#"{"type":"stream_event","event":{"type":"content_block_d
 const MESSAGE_START: &[u8] = br#"{"type":"stream_event","event":{"type":"message_start""#;
 
 /// A journal without the streamed deltas [`replay_journal`] has no use for:
-/// they are most of its bytes, and the text in them goes to a conversation
-/// nobody reads. One record per stdout line, each where its line ended.
+/// they are most of its bytes, and the text in them is in their message's
+/// `assistant` frames too. One record per stdout line, each where its line
+/// ended; a blank one for each that is left out, since a chat counts them.
 ///
 /// The deltas of the message still streaming are kept. That a message's text
-/// or thinking has begun to stream is state the live driver goes on from
-/// ([`StreamTotals::message_began`], [`StreamTotals::thinking_streamed`]);
-/// the next message's start replaces it. Lines are told apart by how the CLI
+/// has begun to stream is state the live driver goes on from
+/// ([`StreamTotals::message_began`]); the next message's start replaces it. Lines are told apart by how the CLI
 /// begins them, unparsed: one written any other way is simply kept.
 #[derive(Default)]
 pub(super) struct WithoutSpentDeltas {
@@ -1297,7 +1260,7 @@ impl WithoutSpentDeltas {
         }
         self.message = Some(id.to_owned());
         for spent in self.deltas.drain(..) {
-            self.kept[spent].data = Vec::new();
+            self.kept[spent].data = b"\n".to_vec();
         }
     }
 }
@@ -1318,7 +1281,16 @@ impl crate::agent_shim::Condense for WithoutSpentDeltas {
     }
 
     fn finish(mut self) -> Vec<Record> {
-        self.kept.retain(|record| !record.data.is_empty());
+        self.kept.dedup_by(|record, before| {
+            let blank = |record: &Record| {
+                record.stream == Stream::Stdout && record.data.iter().all(|b| *b == b'\n')
+            };
+            let spent = blank(record) && blank(before);
+            if spent {
+                before.data.append(&mut record.data);
+            }
+            spent
+        });
         if !self.line.is_empty() {
             self.kept.push(Record {
                 stream: Stream::Stdout,
@@ -1329,17 +1301,135 @@ impl crate::agent_shim::Condense for WithoutSpentDeltas {
     }
 }
 
+/// How many of the CLI's lines after a message are looked at for its time.
+const REPLY_WITHIN: usize = 50;
+
+/// How many of a journal's lines from and to the CLI the chat holds, for a life
+/// it never heard: an engine from before chats were saved drove it, or one that
+/// died at once. Then the chat was read from the transcript, and has `records`
+/// of it: the CLI writes most of them on its output too, in that order. What it
+/// was sent it repeats later, or puts into a record of its own, so that is told
+/// apart by the messages.
+pub(super) fn in_transcript(
+    lines: &[(Stream, Vec<u8>)],
+    records: &HashSet<u64>,
+    conv: &ConversationStore,
+    session_id: &str,
+) -> (u64, u64) {
+    let (mut said, mut sent, mut found) = (0, 0, (0, 0));
+    for (stream, line) in lines {
+        let uuid = || -> Option<String> {
+            let value: Value = serde_json::from_slice(line).ok()?;
+            let own = value["parent_tool_use_id"].is_null();
+            own.then(|| value["uuid"].as_str().map(str::to_owned))?
+        };
+        let uuid = uuid();
+        match stream {
+            Stream::Stdin => {
+                let user = serde_json::from_slice::<Value>(line)
+                    .is_ok_and(|value| value["type"] == "user");
+                sent += u64::from(user);
+                if uuid.is_some_and(|uuid| conv.has_message(session_id, &uuid)) {
+                    found.1 = sent;
+                }
+            }
+            _ => {
+                said += 1;
+                if uuid.is_some_and(|uuid| records.contains(&record_id(&uuid))) {
+                    found.0 = said;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What the chat lacks of the message block an `assistant` frame brings whole.
+/// Its text has streamed before it, and is only left out of a journal
+/// ([`WithoutSpentDeltas`]), or where the CLI did not stream it. Also: this
+/// record is in the transcript, so the chat holds that up to it.
+fn complete_message(
+    value: &Value,
+    totals: &mut StreamTotals,
+    conv: &ConversationStore,
+    session_id: &str,
+    updates: &mut Vec<AgentUpdate>,
+) {
+    if !value["parent_tool_use_id"].is_null() {
+        return;
+    }
+    let kind = value["type"].as_str().unwrap_or_default();
+    let boundary = kind == "system" && value["subtype"] == "compact_boundary";
+    if let Some(uuid) = value["uuid"].as_str() {
+        if boundary || matches!(kind, "assistant" | "user") {
+            conv.heard(uuid);
+        }
+    }
+    // An error the CLI worded comes with the `result`.
+    let message = &value["message"];
+    if kind != "assistant" || message["model"] == "<synthetic>" {
+        return;
+    }
+    let (Some(id), Some(blocks)) = (message["id"].as_str(), message["content"].as_array()) else {
+        return;
+    };
+    if totals.blocks_done.message != id {
+        totals.blocks_done = BlocksDone {
+            message: id.to_owned(),
+            ..BlocksDone::default()
+        };
+    }
+    let done = &mut totals.blocks_done;
+    let mut missing = Vec::new();
+    for block in blocks {
+        let index = done.blocks;
+        done.blocks += 1;
+        let (text, thinking) = (block["text"].as_str(), block["thinking"].as_str());
+        let Some(whole) = text.or(thinking).filter(|text| !text.trim().is_empty()) else {
+            continue;
+        };
+        let count = if text.is_some() {
+            &mut done.text
+        } else {
+            &mut done.thinking
+        };
+        let (rest, begun) = conv.rest_of_message(session_id, id, text.is_some(), *count, whole);
+        *count += whole.chars().filter(|c| !c.is_whitespace()).count();
+        if begun {
+            totals.message_began = false;
+        }
+        if rest.trim().is_empty() {
+            continue;
+        }
+        if text.is_none() {
+            missing.push(AgentUpdate::Reasoning {
+                // As it is named while it streams.
+                item_id: format!("{id}:{index}"),
+                text: rest,
+            });
+            continue;
+        }
+        if totals.text_message.as_deref() != Some(id) {
+            missing.push(AgentUpdate::Message(id.to_owned()));
+            totals.text_message = Some(id.to_owned());
+        }
+        missing.push(AgentUpdate::AssistantText(rest));
+    }
+    updates.splice(0..0, missing);
+}
+
 /// Rebuild the driver's in-memory state from a reattached shim's journal:
 /// the session's mode and card, parked requests, usage, background tasks,
 /// and the control requests still owed an answer.
 ///
-/// Stdout lines go through the same [`handle_line`] the live loop uses, but
-/// against a scratch conversation (the pane was seeded from the transcript)
-/// and a scratch outbox (the CLI already got every answer the previous engine
-/// sent). Stdin lines are what that engine sent: a user message marks the
+/// Stdout lines go through the same [`handle_line`] the live loop uses (`conv`
+/// is the driver's own handle, which adds only what the saved chat lacks), but
+/// against a scratch outbox (the CLI already got every answer the previous
+/// engine sent). Stdin lines are what that engine sent: a user message marks the
 /// session busy; a `control_response` unparks the request it answered; a
 /// `control_request` of ours is remembered so its response is understood.
-/// Finally, any answer the replay produced that never reached the CLI (the
+/// `held`: the records of its transcript that a chat has which never heard this
+/// life. Finally, any answer the replay produced that never reached the CLI (the
 /// engine stopped between deciding and writing) is sent now.
 ///
 /// Returns whether the journal holds the `initialize` handshake: whether
@@ -1347,6 +1437,7 @@ impl crate::agent_shim::Condense for WithoutSpentDeltas {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn replay_journal(
     records: Vec<Record>,
+    held: &HashSet<u64>,
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
@@ -1363,77 +1454,70 @@ pub(super) fn replay_journal(
     idle_suppressed: &mut bool,
 ) -> bool {
     let mut initialized = false;
-    let scratch_conv = ConversationStore::new();
     let (scratch_tx, mut scratch_rx) = mpsc::unbounded_channel::<Value>();
     let mut answered = std::collections::HashSet::new();
-    let (mut stdout, mut stdin) = (Vec::new(), Vec::new());
-    for record in records {
-        let buffer = match record.stream {
-            Stream::Stdout => &mut stdout,
-            Stream::Stdin => &mut stdin,
-            Stream::Stderr => continue,
-        };
-        buffer.extend_from_slice(&record.data);
-        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = buffer.drain(..=end).collect();
-            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-                continue;
-            };
-            if record.stream == Stream::Stdin {
-                initialized |= value["type"] == "control_request"
-                    && value["request"]["subtype"] == "initialize";
-                replay_sent(
-                    &value,
-                    store,
-                    session_id,
-                    cur_mode,
-                    totals,
-                    parked,
-                    pending_controls,
-                    next_ctl,
-                    &mut answered,
-                );
-                continue;
+    let lines = crate::agent_shim::journal_lines(records);
+    if !conv.goes_on() {
+        let (said, sent) = in_transcript(&lines, held, conv, session_id);
+        conv.holds_already(said, sent);
+    }
+    let time = |line: &[u8]| -> Option<String> {
+        let value: Value = serde_json::from_slice(line).ok()?;
+        Some(value["timestamp"].as_str()?.to_owned())
+    };
+    for (ix, (stream, line)) in lines.iter().enumerate() {
+        let value = serde_json::from_slice::<Value>(line);
+        if *stream == Stream::Stdin {
+            let Ok(value) = value else { continue };
+            initialized |=
+                value["type"] == "control_request" && value["request"]["subtype"] == "initialize";
+            if value["type"] == "user" {
+                conv.begin(Step::Sent);
+                let later = lines[ix..].iter().filter(|(s, _)| *s == Stream::Stdout);
+                conv.happened_at(later.take(REPLY_WITHIN).find_map(|(_, line)| time(line)));
+                let uuid = value["uuid"].as_str().unwrap_or_default();
+                let echo = echo_of(&sent_text(&value), uuid, mid_turn(*cur_mode), acc);
+                conv.push(session_id, vec![echo]);
+                conv.end();
             }
-            if live_status.observe(
+            replay_sent(
                 &value,
                 store,
-                &scratch_conv,
                 session_id,
-                &totals.protocol,
-                &scratch_tx,
-            ) {
-                continue;
-            }
-            handle_line(
-                &value,
-                store,
-                &scratch_conv,
-                session_id,
-                &scratch_tx,
                 cur_mode,
-                acc,
                 totals,
-                yolo_live,
                 parked,
                 pending_controls,
-                bg_tasks_active,
-                idle_suppressed,
+                next_ctl,
+                &mut answered,
             );
+            continue;
         }
-    }
-    // What was refused while no engine looked is in no transcript, nor stored.
-    for item in scratch_conv
-        .snapshot(session_id)
-        .map_or(Vec::new(), |(_, items)| items)
-    {
-        match item {
-            ConversationItem::Decision(decision) if decision.outcome == Outcome::Blocked => {
-                conv.keep_decision(session_id, decision)
+        conv.begin(Step::Said);
+        if let Ok(value) = value {
+            conv.happened_at(value["timestamp"].as_str().map(str::to_owned));
+            let protocol = &totals.protocol;
+            if !live_status.observe(&value, store, conv, session_id, protocol, &scratch_tx) {
+                handle_line(
+                    &value,
+                    store,
+                    conv,
+                    session_id,
+                    &scratch_tx,
+                    cur_mode,
+                    acc,
+                    totals,
+                    yolo_live,
+                    parked,
+                    pending_controls,
+                    bg_tasks_active,
+                    idle_suppressed,
+                );
             }
-            _ => {}
         }
+        conv.end();
     }
+    conv.caught_up();
     while let Ok(owed) = scratch_rx.try_recv() {
         if owed["type"] == "control_response" {
             let id = pending_id(&owed["response"]["request_id"]);
@@ -1444,6 +1528,41 @@ pub(super) fn replay_journal(
         }
     }
     initialized
+}
+
+/// A line of the CLI's output, if it is one of its frames.
+fn parsed(line: &str, session_id: &str) -> Option<Value> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    serde_json::from_str(line)
+        .inspect_err(
+            |_| tracing::debug!(session = %session_id, %line, "claude stream: unparsed stdout line"),
+        )
+        .ok()
+}
+
+/// The user's message as it is shown when it is sent; it is also exactly what
+/// is sent (the role instructions ride the system prompt, see
+/// `with_system_prompt`). A message invoking a known slash command echoes as the
+/// same SlashCommand item the transcript has for it, so the GUI shows a command
+/// card immediately instead of a raw "/foo" bubble.
+///
+/// The echo carries the uuid the frame is sent with: the id `rewind_files` and a
+/// fork point name this message by. NOT for a message sent while a turn runs:
+/// the CLI folds a steer into the running turn under a uuid of its own (observed
+/// live on 2.1.299: our stamped uuid never reached the transcript), so no rewind
+/// or fork can name it, and an echo without a uuid offers neither.
+fn echo_of(text: &str, uuid: &str, steering: bool, acc: &UsageAcc) -> ConversationItem {
+    slash_command_send_item(text, acc).unwrap_or_else(|| ConversationItem::UserMessage {
+        text: text.to_owned(),
+        uuid: (!steering).then(|| uuid.to_owned()),
+        // It still has receipts, under the uuid sent.
+        receipt_uuid: steering.then(|| uuid.to_owned()),
+        message_id: None,
+        timestamp: crate::providers::updates::now_rfc3339(),
+    })
 }
 
 /// A turn is under way, whether at work or holding a card.
@@ -1773,14 +1892,16 @@ pub(super) fn session_control(
                 Some(args) => format!("/compact {args}"),
                 None => "/compact".to_string(),
             };
+            conv.begin(Step::Sent);
             conv.push(
                 session_id,
                 vec![ConversationItem::SlashCommand {
                     name: "compact".into(),
                     args,
-                    timestamp: None,
+                    timestamp: crate::providers::updates::now_rfc3339(),
                 }],
             );
+            conv.end();
             let uuid = uuid::Uuid::new_v4().to_string();
             let busy = mid_turn(*cur_mode);
             let (_, frame) = user_frame(
@@ -2257,6 +2378,7 @@ pub(super) fn handle_line(
                 }
             }
             let mut updates = translate(value, totals);
+            complete_message(value, totals, conv, session_id, &mut updates);
             // The calls a Code Mode script made are main-thread work too, and
             // only `translate` knows which progress frames are theirs.
             let mut scripted = false;

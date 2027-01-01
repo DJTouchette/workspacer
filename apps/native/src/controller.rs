@@ -1325,6 +1325,7 @@ impl ControllerLoop {
             FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::MovesChanged => self.read_moves(),
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
+            FollowUp::AskLinked(request) => self.request(request),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());

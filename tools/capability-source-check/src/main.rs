@@ -71,6 +71,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &report,
             &dropped,
             &surface.renamed_methods,
+            &surface.dropped_parameters,
         ));
         let spawn_keys = serde_json::from_slice(&std::fs::read(
             root.join("contracts/spawn-parameter-keys.json"),

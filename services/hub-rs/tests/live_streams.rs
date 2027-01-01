@@ -16,7 +16,10 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
     let project = account.join("projects/project");
     std::fs::create_dir_all(&project).unwrap();
     let transcript = project.join("stream-fixture.jsonl");
-    std::fs::write(&transcript, "").unwrap();
+    let line = |id: &str, text: &str| {
+        json!({"type":"assistant","message":{"id":id,"role":"assistant","content":[{"type":"text","text":text}]}}).to_string()
+    };
+    std::fs::write(&transcript, line("turn-zero", "said before") + "\n").unwrap();
     claudemon::session::transcript::allow_root(account.join("projects"));
     let mut engine = EmbeddedDaemon::start_with_options(
         ServeConfig {
@@ -35,13 +38,13 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
     let mut original = engine_client.subscribe_conversations().unwrap();
     let http = reqwest::Client::new();
     http.post(format!("http://{}/hook",ready.hook_addr)).json(&json!({"event":"SessionStart","session_id":"stream-fixture","cwd":dir.path(),"transcript_path":transcript})).send().await.unwrap().error_for_status().unwrap();
-    // The tailer opens the live log on its own clock, with one empty reset.
-    // Waiting for it fixes where the log stands when the topics are taken.
+    // The tailer reads the file on its own clock. Waiting for it fixes where
+    // the log stands when the topics are taken.
     let opened = tokio::time::timeout(Duration::from_secs(5), original.recv())
         .await
         .unwrap()
         .unwrap();
-    assert!(opened.reset && opened.items.is_empty());
+    assert_eq!((opened.seq, opened.items.len()), (1, 1));
     let mut options = Options::default();
     options.engine = Some(engine_client.clone());
     let hub = Hub::start(options).unwrap();
@@ -64,17 +67,17 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .unwrap()
         .unwrap();
     assert_eq!(handshake.topic, "sessions.conversation.stream-fixture");
-    // Ready says where the engine's live log stood: opened and still empty,
-    // so everything the transcript goes on to hold follows on this topic.
+    // Ready says where the engine's live log stood: everything the transcript
+    // goes on to hold follows on this topic.
     assert_eq!(
         handshake.data.unwrap(),
-        json!({"session_id":"stream-fixture","ready":true,"seq":0,"epoch":opened.epoch})
+        json!({"session_id":"stream-fixture","ready":true,"seq":1,"epoch":opened.epoch})
     );
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&transcript)
         .unwrap();
-    writeln!(file,"{}",json!({"type":"assistant","message":{"id":"turn-one","role":"assistant","content":[{"type":"text","text":"real typed fixture delta"}]}})).unwrap();
+    writeln!(file, "{}", line("turn-one", "real typed fixture delta")).unwrap();
     file.sync_all().unwrap();
     let delta = tokio::time::timeout(Duration::from_secs(5), original.recv())
         .await
@@ -115,7 +118,7 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
     assert_eq!(row["statusLine"]["modelDisplay"], "fixture-model");
     client.topics(Default::default()).await.unwrap();
     client.call("sessions.snapshots", json!({})).await.unwrap();
-    writeln!(file,"{}",json!({"type":"assistant","message":{"id":"turn-two","role":"assistant","content":[{"type":"text","text":"not demanded"}]}})).unwrap();
+    writeln!(file, "{}", line("turn-two", "not demanded")).unwrap();
     file.sync_all().unwrap();
     tokio::time::timeout(Duration::from_secs(4), original.recv())
         .await

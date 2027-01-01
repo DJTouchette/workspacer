@@ -117,19 +117,10 @@ of a Claude chat and no client read them. An engine before this one still sends
 Context size, cost and spend are folded from the transcripts by
 `session::usage`, child agents' included.
 
-A stopped Claude chat is served from its transcript, numbered from 1 at the
-start of the file. The last 8 MiB are parsed and cached; the rest is walked once
-to index it (`session/conversation/head.rs`), and a `before` page parses only the
-rows around it. Decisions take part in the numbering on both sides of that seam.
+A stopped chat is served from the saved chat ([saved chats](../modules/claudemon-chat-store.md)),
+first brought up to its provider's file, under the numbers it had while it ran.
 A read without `limit` gets at most the 5,000 items a live log would hold, so
-`window_first_seq`, not `first_seq`, says where it starts. Resuming, forking and
-searching still use the last 2,000 items of that tail, so they never pay for the
-walk; a fork from before an older message streams the file for its seed. A long
-Codex rollout is not indexed: it is its tail, with `older_omitted`.
-
-`GET /search` parses a stopped session's transcript only when its raw rows could
-match (`daemon/api/search/prefilter.rs`). Text an item adds, joins or rewrites
-relative to its row must be accounted for in `Prefilter::doubtful`.
+`window_first_seq`, not `first_seq`, says where it starts.
 
 Approval and answer endpoints still require their corresponding pending mode
 and can reject stale actions with 409. Treat each endpoint's response contract
@@ -202,15 +193,20 @@ current caller.
 
 ## Searching what was said
 
-`GET /search` looks through every session and `GET /sessions/:id/find` through all
-of one. Both match by `workspacer_kernel::search_text::Words` (any order, any
-case, quotes for a phrase, whole numbers), which clients use to mark the words
+`GET /search` looks through every saved chat, by an index
+([saved chats](../modules/claudemon-chat-store.md)), for what people and agents
+said. `GET /sessions/:id/find` looks through all of one chat, what tools did too.
+Both match by `workspacer_kernel::search_text::Words` (any order, any case or
+accent, quotes for a phrase, whole numbers), which clients use to mark the words
 too. A match of `find` names an item by its sequence, as `/conversation`'s
 `item_ids` do, so the desktop app can read back to it (`Command::LoadBack`,
-`Transcript::row_at`). `row` is the item a client draws the match with: a tool
-result is folded into its call. Sequences of a stopped session are positions in
-its transcript and change when it starts again, so a client that keeps a match
-across that compares kind, time and snippet instead.
+`Transcript::row_at`). It names the newest 500, and the one asked for with `item`.
+A match in a subagent's chat has `agent_id`: that chat is
+`/sessions/:id/subagents/:agent/conversation`, which pages with `before` and `limit`
+like `/conversation`. `row` is the item a client draws the match with: a tool
+result is folded into its call. A saved chat keeps its sequences for good. An
+engine without saved chats numbers a resumed session anew, so a client that keeps
+a match across that compares kind, time and snippet instead.
 
 ## Route contracts and validation
 

@@ -364,7 +364,7 @@
       } catch { /* fall through to transcript */ }
       if (!items.length) {
         try {
-          const t = await call('sessions.transcript', { sessionId, cwd: selected.cwd });
+          const t = await call('sessions.transcript', { sessionId });
           items = fromTranscript(t && t.messages);
         } catch (e) { setStatus(`transcript: ${e.message}`, true); }
       }

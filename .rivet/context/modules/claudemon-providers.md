@@ -44,7 +44,7 @@ when publishing state and cleaning up failed or superseded starts.
 | --- | --- |
 | `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
 | `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
-| `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
+| `codex_rollout.rs` | Finding a thread's rollout, the terminal's tailer, and the Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
@@ -94,9 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `writes_claude_transcript`, `source_transcript` and
-  `replay_transcript` (history copy and replay), `subagent_conversation`
-  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+- **Conversation.** `chat_file`, `find_transcript`, `child_chat_files` and
+  `children_of` (what the saved chats of a session and of its subagents lack of the
+  provider's files: [saved chats](claudemon-chat-store.md)),
+  `writes_claude_transcript`, `source_transcript`.
 
 Controls that depend on a *registered channel* (permission mode, model
 confirmation, Codex extras) still check the channel, not the adapter: a
@@ -496,14 +497,13 @@ stays: the native app takes an earlier `startedAt` for an older run. Parent Inpu
 not completion evidence for a detached child.
 
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
-Codex. Claude replay rejects redirected paths and files over 4 MiB, retains
-normalized tool/result blocks and preserves sequence offsets when its 2,000-event
-window clips older events. With `sinceSeq` (the engine's `?since=`) the reply is
+Codex. A Claude child's conversation is a saved chat of its own, brought up to its
+file first when it can still be read. With `sinceSeq` (the engine's `?since=`) the reply is
 only the items after it and echoes `since`; without the echo (an older hub or
 engine, or a transcript that no longer continues from there) it is whole. The
 native app polls a running child that way, and reads it whole on entering it, on
 a new connection and on Refresh. Child replays number items one by one, which is
-what makes that a plain slice: a replay that folds items must not echo `since`.
+what makes that a plain slice: a reply that folds items must not echo `since`.
 Native previews are bounded, read-only snapshots with
 explicit refresh; they do not create independent Workspacer sessions for native
 provider children.
@@ -520,8 +520,8 @@ must not be mistaken for the one-time thread-start reply.
 The adapter switches model/settings with `thread/settings/update` and interrupts
 with the structural turn control. Requested context-window configuration is
 passed at spawn; it is not a live context-capacity switch. A resumed native
-thread is found through `codex_rollout::thread_for` and can seed history by
-replaying its rollout. In daemon spawn logic a known resume thread forces stream
+thread is found through `codex_rollout::thread_for`, and its chat is brought up to
+its rollout ([saved chats](claudemon-chat-store.md)). In daemon spawn logic a known resume thread forces stream
 mode; a requested resume with no recorded thread warns and starts fresh.
 
 The desktop’s explicit Windows PTY choice uses `spawnCodexHybrid`; Windows stream

@@ -61,7 +61,7 @@
       "source": "services/hub/examples/transcript-timeline/README.md",
       "destination": "plugins/examples/transcript-timeline/README.md",
       "sha256": "335bf6a17ac5a8fde8e512aa6192531035f52c5071e9ff259268ba3633e6f489",
-      "destinationSha256": "88de8e9ec45f5f6faba6b6e7b35ee89ea34f5a2d0abe6e01f6d8bf7d34f93cb3",
+      "destinationSha256": "36bf4049edb00f84e28f2ed7bfa934da0e8fe2d158ba082b689c220e735ee992",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
     },
     {
@@ -75,7 +75,7 @@
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "7ebba7c56c1a3beacad6891d6bab1c922e676b9d43c57a40c83a637a7f8e77ba",
+      "destinationSha256": "8879add7c12da52fcd00a4b0b22030fc8ce64c7d076d7c30f9bdf17bbc21946b",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
     }
   ]

@@ -234,6 +234,8 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     // What it used (`Used` JSON) and its last plan (`Plan` JSON).
     ("used", "TEXT"),
     ("plan", "TEXT"),
+    // Its subagents (`SubagentInfo` JSON, an array).
+    ("subagents", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

@@ -223,8 +223,7 @@ The app's `@` menu offers sessions by these rules (`apps/native/src/workspace/se
 
 - A session's own credential may call `get_conversation` with `hub: <peer>`, one hop.
   What a linked hub is itself linked to is not known here.
-- A stopped session reads back only for Claude and Codex: the other adapters keep no
-  `replay_transcript`, so their conversation goes with the live log.
+- A stopped session reads back whatever its provider, from its saved chat.
 - Pi gets no facade and the hub starts no OpenCode. A session whose tools must ask
   (`settings.toolsAsk`) gets one only on Claude and Codex. An ACP agent gets the tools only when
   it says it takes HTTP MCP servers; the engine logs that and no row reports it.

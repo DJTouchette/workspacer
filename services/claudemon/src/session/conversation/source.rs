@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, TailLog};
+use super::{file, ConversationStore, TailLog};
 
 #[cfg(test)]
 mod tests;
@@ -66,11 +66,15 @@ pub enum Step {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Cursor {
-    life: String,
+    pub(super) life: String,
     /// The chat's last sequence when this life began.
     pub(super) from: u64,
     said: u64,
     sent: u64,
+    /// How much of the provider's own files the chat holds (see
+    /// [`super::file`]). Not of one life.
+    #[serde(skip_serializing_if = "file::Place::is_none")]
+    pub(super) files: file::Place,
 }
 
 impl Cursor {
@@ -82,6 +86,14 @@ impl Cursor {
     /// one.
     pub(super) fn from_json(json: &str) -> Option<Self> {
         serde_json::from_str(json).ok()
+    }
+
+    /// Of no life yet, for a chat that holds its files up to `files`.
+    pub(super) fn of_files(files: file::Place) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
     }
 
     fn count(&mut self, step: Step) -> &mut u64 {
@@ -156,15 +168,22 @@ impl ConversationStore {
             let log = &mut *log;
             had_messages = log.items.iter().any(|item| item.message_id().is_some());
             if let Some(saved) = &mut log.saved {
+                // The chat was brought up to its file before this.
+                let at = log.seq;
                 match &saved.cursor {
                     Some(cursor) if cursor.life == life => {
                         place.now.from = cursor.from;
+                        place.now.files = cursor.files.clone();
+                        place.now.files.at.get_or_insert(at);
                         place.saved = Some(cursor.clone());
                         saved.life_from = cursor.from;
                         // The agent goes on with what it was saying.
                         log.sealed = false;
                     }
-                    _ => {
+                    before => {
+                        place.now.files =
+                            before.as_ref().map(|b| b.files.clone()).unwrap_or_default();
+                        place.now.files.at.get_or_insert(at);
                         place.now.from = log.seq;
                         saved.life_from = log.seq;
                         saved.messages_before_life = saved.messages;
@@ -183,6 +202,25 @@ impl ConversationStore {
                 logs: self.logs.clone(),
             })),
             ..self.clone()
+        }
+    }
+
+    /// Whether the chat already held something of this life.
+    pub fn goes_on(&self) -> bool {
+        let source = self.source.as_ref();
+        source.is_some_and(|source| source.place().saved.is_some())
+    }
+
+    /// The chat holds this much of a life it never heard: it was read from the
+    /// provider's own file. Before the first record.
+    pub fn holds_already(&self, said: u64, sent: u64) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            place.saved = Some(Cursor {
+                said,
+                sent,
+                ..place.now.clone()
+            });
         }
     }
 
@@ -247,6 +285,27 @@ impl ConversationStore {
     pub fn happened_at(&self, at: Option<String>) {
         if let Some(source) = &self.source {
             source.place().at = at;
+        }
+    }
+
+    /// The record being taken in is this one of the provider's own file, which
+    /// need not be read up to there any more.
+    pub fn heard(&self, record: &str) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            if !place.muted {
+                place.now.files.tip = Some(file::record_id(record));
+                place.now.files.at = Some(self.seq(&source.session_id));
+            }
+        }
+    }
+
+    /// The chat of `session_id` was read from its provider's files up to
+    /// `files`.
+    pub(super) fn reads_files(&self, session_id: &str, files: &file::Place) {
+        let source = self.source.as_ref();
+        if let Some(source) = source.filter(|source| source.session_id == session_id) {
+            source.place().now.files = files.clone();
         }
     }
 

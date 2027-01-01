@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
-use crate::session::state::{Plan, Used};
+use crate::session::state::{Plan, SubagentInfo, Used};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -71,6 +71,7 @@ pub struct HistoryFacts {
     /// `None` for Claude, whose transcript tells.
     pub used: Option<Used>,
     pub plan: Option<Plan>,
+    pub subagents: Vec<SubagentInfo>,
 }
 
 /// What a session's row showed that neither its chat nor its transcript is
@@ -114,6 +115,7 @@ impl HistoryFacts {
                 .filter(|_| !state.provider.is_claude())
                 .map(Used::from),
             plan: state.plan.clone(),
+            subagents: state.subagents.clone(),
         }
     }
 }
@@ -183,9 +185,22 @@ pub struct HistoryRow {
     pub user_prompts: u64,
     pub first_prompt: Option<String>,
     pub copy: Option<CopyRecord>,
+    /// How its last turn ended is on record.
+    pub had_turn: bool,
 }
 
 impl HistoryRow {
+    /// Whether something says that it was used. Not all that were do: a Codex
+    /// session's prompts are not counted.
+    pub fn was_used(&self) -> bool {
+        let named = self.first_prompt.is_some() || self.title.is_some();
+        named
+            || self.user_prompts > 0
+            || self.tool_calls > 0
+            || self.copy.is_some()
+            || self.had_turn
+    }
+
     /// Hook-born rows predate the provider column; only Claude fires hooks.
     pub fn provider(&self) -> &str {
         self.provider.as_deref().unwrap_or("claude")
@@ -280,7 +295,7 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy, s.stop_reason";
+    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -325,6 +340,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         first_prompt: text(17)?,
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
+        had_turn: r.get(20)?,
     })
 }
 
@@ -351,7 +367,8 @@ const RECORD_SET: &str = "
     last_turn = ?19,
     surfaced_at = COALESCE(?20, sessions.surfaced_at),
     used = COALESCE(?21, sessions.used),
-    plan = COALESCE(?22, sessions.plan)";
+    plan = COALESCE(?22, sessions.plan),
+    subagents = COALESCE(?23, sessions.subagents)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -704,6 +721,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.surfaced_at,
         as_json(f.used.as_ref()),
         as_json(f.plan.as_ref()),
+        as_json((!f.subagents.is_empty()).then_some(&f.subagents)),
     ];
     if create {
         tx.execute_cached(
@@ -713,11 +731,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at, used, plan
+                    surfaced_at, used, plan, subagents
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
                            CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20,
-                           ?21, ?22)
+                           ?21, ?22, ?23)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -925,24 +943,6 @@ fn inside_copies(db: &Db, copy: &Path) -> bool {
     copy.starts_with(root) && copy.is_file()
 }
 
-/// The readable transcript for a session: its original when present, else its
-/// copy. `None` when neither exists.
-pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
-    let row = db.history_row(id).ok()??;
-    if let Some(record) = &row.copy {
-        let original = PathBuf::from(&record.original);
-        if original.is_file() {
-            return Some((original, row));
-        }
-        let copy = PathBuf::from(&record.copy);
-        if inside_copies(db, &copy) {
-            return Some((copy, row));
-        }
-    }
-    let original = PathBuf::from(row.transcript_path.as_deref()?);
-    original.is_file().then_some((original, row))
-}
-
 /// Whether the history of `id` shows the agent answered in it: a tool call, a
 /// finished turn, or a transcript once copied. Blocking.
 pub fn went_on(db: &Db, id: &str) -> bool {
@@ -1049,7 +1049,8 @@ fn whole_lines(copy: &mut std::fs::File, recorded: u64) -> std::io::Result<u64> 
 }
 
 /// A restore writes where the provider reads: Claude's projects roots, or the
-/// Codex home's `sessions` tree. Anything else recorded on a row is refused.
+/// folders a Codex home keeps rollouts in. Anything else recorded on a row is
+/// refused.
 fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -1057,8 +1058,7 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
     match provider {
         "claude" => crate::session::transcript::path_is_allowed(path),
-        "codex" => crate::providers::codex_rollout::codex_home()
-            .is_some_and(|home| path.starts_with(home.join("sessions"))),
+        "codex" => crate::providers::codex_rollout::is_rollout_path(path),
         _ => false,
     }
 }
@@ -1207,6 +1207,28 @@ mod tests {
         assert_eq!(kept().unwrap().outcome, TurnOutcome::Interrupted);
         assert!(db.end_idle_stopped("s").unwrap());
         assert_eq!(kept(), None);
+    }
+
+    #[test]
+    fn a_sessions_subagents_are_listed_after_a_restart_and_none_still_runs() {
+        use crate::session::state::SubagentStatus;
+        let db = db();
+        let mut row = state("s", "codex", SessionMode::Responding, 100);
+        row.subagents = serde_json::from_value(json!([
+            {"id": "a", "type": "worker", "status": "complete", "startedAt": 5, "completedAt": 9},
+            {"id": "b", "type": "worker", "status": "running", "startedAt": 7, "description": "looks"},
+        ]))
+        .unwrap();
+        record(&db, &row, true);
+        // An older entry of the same session knows none.
+        record(&db, &state("s", "codex", SessionMode::Input, 101), false);
+        let store = crate::session::SessionStore::new();
+        store.hydrate(db.load_recent_sessions(10).unwrap());
+        let listed = store.get("s").unwrap().subagents;
+        assert_eq!(listed[0], row.subagents[0]);
+        assert_eq!(listed[1].status, SubagentStatus::Complete);
+        assert_eq!(listed[1].description.as_deref(), Some("looks"));
+        assert_eq!(listed[1].completed_at, Some(101_000));
     }
 
     /// Why a session stopped is kept with the stop, and only with it: a
@@ -1410,17 +1432,14 @@ mod tests {
         // Present original: nothing is restored or touched.
         assert!(restore_before_resume(&db, "resumable").unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        // The provider deleted it: reads fall back to the copy, and a resume
-        // puts the copy back where the provider looks.
+        // The provider deleted it: a resume puts the copy back where the
+        // provider looks.
         std::fs::remove_file(&original).unwrap();
-        let (readable, _) = readable_transcript(&db, "resumable").unwrap();
-        assert_eq!(readable, PathBuf::from(&second.copy));
         let restored = restore_before_resume(&db, "resumable")
             .unwrap()
             .expect("restored");
         assert_eq!(restored, original);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        assert_eq!(readable_transcript(&db, "resumable").unwrap().0, original);
     }
 
     /// A session whose transcript was copied once, for tests of what the next

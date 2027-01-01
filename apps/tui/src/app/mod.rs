@@ -30,6 +30,7 @@ use base64::Engine as _;
 use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
+pub use search::{subagent, Landing, SearchState};
 pub use state::*;
 use state::{fuzzy_match, ALERT_TTL, TOAST_TTL};
 
@@ -65,6 +66,7 @@ mod nodes;
 mod providers;
 mod roster;
 mod runs;
+pub mod search;
 mod session;
 mod terminal;
 
@@ -125,7 +127,7 @@ pub struct App {
     /// Last-read runs per session. Read off disk on a refresh tick while the
     /// overlay is open (see [`crate::runs`]) — nothing is read for a session
     /// nobody is looking at.
-    pub runs: std::collections::HashMap<SessionId, crate::runs::SessionRuns>,
+    pub runs: std::collections::HashMap<SessionId, Vec<crate::runs::WorkflowRun>>,
     /// The note going with a refusal, while it is typed.
     pub deny_note: Option<DenyForm>,
     /// The rename overlay, when open.
@@ -249,6 +251,8 @@ pub struct App {
     pub cmdline: Option<String>,
     /// The cross-agent content-search modal; `Some` while it's open.
     pub search: Option<SearchState>,
+    /// The match opened last, until its message is on the screen.
+    pub landing: Option<Landing>,
     /// A pending vim count prefix (e.g. `3` before `j`), applied to the next
     /// motion and then cleared. `None` when no count is being typed.
     pub count: Option<usize>,
@@ -292,6 +296,8 @@ pub struct App {
     /// Rows for launches this client asked for and is already showing, until
     /// the daemon lists the session itself (see [`App::show_starting`]).
     pub starting: Vec<Agent>,
+    /// Stopped sessions in no list, opened from a search.
+    pub past: Vec<Agent>,
     /// Ids in `starting` whose launch has not been answered yet. Nothing is
     /// attached to, read from or sent to a session the daemon may not know:
     /// the terminal and transcript wait for the confirmation, actions on it
@@ -461,6 +467,8 @@ impl App {
             transcript_cache: None,
             transcript_parked: Vec::new(),
             starting: Vec::new(),
+            landing: None,
+            past: Vec::new(),
             launching: HashSet::new(),
             launch_held: HashMap::new(),
             launch_deadline: crate::bus::LAUNCH_DEADLINE,
@@ -754,6 +762,7 @@ impl App {
                 if current {
                     if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
                         self.retire_echo();
+                        self.seek_landing(session_id.as_str());
                     }
                     return;
                 }
@@ -769,6 +778,7 @@ impl App {
                 if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
+                    self.seek_landing(session_id.as_str());
                 }
             }
             AppMsg::TranscriptFailed {
@@ -790,7 +800,7 @@ impl App {
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),
             AppMsg::Runs { session_id, runs } => {
-                self.runs.insert(session_id, *runs);
+                self.runs.insert(session_id, runs);
             }
             AppMsg::Toast(t) => self.set_toast(t),
             AppMsg::SendFailed {
@@ -813,25 +823,8 @@ impl App {
                 agent_id,
                 session_id,
             } => self.add_shell_tab(agent_id, session_id),
-            AppMsg::SearchEntries {
-                session_id,
-                name,
-                lines,
-            } => {
-                // Fold a session's lines into the open search index (ignore if
-                // the modal was closed before the fetch returned).
-                if let Some(s) = self.search.as_mut() {
-                    for line in lines {
-                        s.entries.push(SearchHit {
-                            session_id: session_id.clone(),
-                            name: name.clone(),
-                            line,
-                        });
-                    }
-                    s.pending = s.pending.saturating_sub(1);
-                    s.rematch();
-                }
-            }
+            AppMsg::Searched { query, reply, last } => self.searched(&query, *reply, last),
+            AppMsg::PastSession(row) => self.past_session(*row),
             AppMsg::PermissionMode { session_id, mode } => {
                 let codex = self.provider_for(session_id.as_str()) == Provider::Codex;
                 for agent in self.all_agents.iter_mut().chain(&mut self.agents) {

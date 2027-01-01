@@ -1082,29 +1082,22 @@ fn apply_updates_plan_stores_state_and_pushes_conversation_item() {
         .any(|i| matches!(i, ConversationItem::Plan { steps, .. } if steps.len() == 2)));
 }
 
-/// Reasoning lands as its own items; a provider's completed copy of a
-/// block that already streamed is dropped.
+/// Reasoning lands as its own items, one for each block.
 #[test]
-fn apply_updates_reasoning_streams_and_never_repeats_a_block() {
+fn apply_updates_reasoning_streams_into_an_item_for_each_block() {
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.register_managed("s-r", "/tmp/proj", "codex");
     let mut mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
-    let reasoning = |id: &str, text: &str, complete| AgentUpdate::Reasoning {
+    let reasoning = |id: &str, text: &str| AgentUpdate::Reasoning {
         item_id: id.into(),
         text: text.into(),
-        complete,
     };
     let mut apply = |updates| apply_updates(&store, &conv, "s-r", updates, &mut mode, &mut acc);
-    apply(vec![
-        reasoning("r1", "Plan", false),
-        reasoning("r1", "ning.", false),
-    ]);
-    apply(vec![reasoning("r1", "Planning.", true)]);
-    // A block that never streamed is shown from its completed item.
-    apply(vec![reasoning("r2", "Whole block.", true)]);
-    apply(vec![reasoning("r3", "", false)]);
+    apply(vec![reasoning("r1", "Plan"), reasoning("r1", "ning.")]);
+    apply(vec![reasoning("r2", "Whole block.")]);
+    apply(vec![reasoning("r3", "")]);
     let (_, items) = conv.snapshot("s-r").unwrap();
     let texts: Vec<_> = items
         .iter()

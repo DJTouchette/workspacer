@@ -177,7 +177,7 @@ impl Controls {
             .and_then(|receipt| receipt["chat_left"].as_str())
         {
             bail!(
-                "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer deletes it when it starts and can open the file."
+                "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer tries again each time it starts."
             );
         }
         Ok(json!({

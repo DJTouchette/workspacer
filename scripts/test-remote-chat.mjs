@@ -27,6 +27,8 @@ function fakeBus() {
   for (let i = 1; i <= 500; i++) window.__messages.push({ role: i % 2 ? 'user' : 'assistant', content: `message ${i}` });
   // Message text is data: markup in it must reach the screen as text.
   window.__messages[497] = { role: 'user', content: '<img src=x onerror="window.__xss=1"> message 498' };
+  // What Workspacer says itself must not pass for the agent's reply.
+  window.__messages[495] = { role: 'assistant', content: [{ type: 'text', text: 'message 496', notice: true }] };
   // A second agent, with a transcript of its own, for the cases that move
   // between chats.
   window.__other = [];
@@ -96,6 +98,7 @@ try {
   check(await page.locator('#msgs img').count() === 0, 'markup in a message is not parsed');
   check(await page.evaluate(() => window.__xss) === undefined, 'markup in a message does not run');
   check(await page.getByText('<img src=x onerror="window.__xss=1"> message 498').count() === 1, 'the markup is shown as text');
+  check(await page.locator('#msgs .notice').allTextContents().then((all) => all.join()) === 'message 496', 'a notice, and only that, is drawn as one');
 
   // A poll that adds messages while the reader is scrolled up appends them:
   // the window keeps its start, so no bubble already drawn is re-parsed or

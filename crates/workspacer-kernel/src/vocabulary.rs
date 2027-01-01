@@ -208,6 +208,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_SEND_MESSAGE,
     methods::SESSIONS_FOR_DIRECTORY,
     methods::SESSIONS_OUTSIDE,
+    methods::SESSIONS_CHAT_IMPORT,
+    methods::SESSIONS_IMPORT_CHATS,
     methods::SESSIONS_SET_EFFORT,
     methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
@@ -794,6 +796,10 @@ pub mod methods {
     pub const SESSIONS_FOR_DIRECTORY: &str = "sessions.forDirectory";
     /// `sessions.outside`
     pub const SESSIONS_OUTSIDE: &str = "sessions.outside";
+    /// `sessions.chatImport`
+    pub const SESSIONS_CHAT_IMPORT: &str = "sessions.chatImport";
+    /// `sessions.importChats`
+    pub const SESSIONS_IMPORT_CHATS: &str = "sessions.importChats";
     /// `sessions.setEffort`
     pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
     /// `sessions.setFastMode`

@@ -20,8 +20,9 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::spawn::{ForkPlan, SpawnManagedPayload};
+use super::spawn::{ForkPlan, ForkedChat, SpawnManagedPayload};
 use crate::providers::codex_rollout;
+use crate::session::conversation::{claude_says_anything, codex_says_anything};
 use crate::session::state::{TurnEnd, TurnOutcome};
 use crate::session::{Provider, SessionState, SessionStore};
 use crate::store::Db;
@@ -217,28 +218,20 @@ pub(super) async fn fork_plan(
 ) -> Result<ForkPlan, (StatusCode, String)> {
     let refuse = |problem: &str| (StatusCode::CONFLICT, problem.to_string());
     let path = Path::new(&outside.transcript);
-    let named = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem == source || stem.ends_with(&format!("-{source}")));
+    let name = path.file_stem().and_then(|stem| stem.to_str());
+    let named = name.is_some_and(|name| match provider {
+        Provider::Codex => codex_rollout::thread_in(path).as_deref() == Some(source),
+        _ => name == source,
+    });
     if outside.session != source || !named {
         return Err((
             StatusCode::BAD_REQUEST,
             "the transcript is not that conversation's".into(),
         ));
     }
-    let seed = match provider {
-        Provider::Claude => {
-            crate::session::conversation::replay_transcript(&outside.transcript).await
-        }
-        Provider::Codex => {
-            let path = path.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                std::fs::metadata(&path).map(|_| codex_rollout::replay_conversation(&path))
-            })
-            .await
-            .unwrap_or_else(|err| Err(std::io::Error::other(err)))
-        }
+    let says_anything = match provider {
+        Provider::Claude => claude_says_anything,
+        Provider::Codex => codex_says_anything,
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -246,16 +239,20 @@ pub(super) async fn fork_plan(
             ))
         }
     };
-    let seed = seed.map_err(|err| {
+    let file = path.to_path_buf();
+    let says = tokio::task::spawn_blocking(move || says_anything(&file)).await;
+    let says = says.unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    let says = says.map_err(|err| {
         tracing::warn!(?err, transcript = %outside.transcript, "an outside conversation could not be read");
         refuse("the original conversation could not be read; it may have been deleted")
     })?;
-    if seed.is_empty() {
+    if !says {
         return Err(refuse("the original conversation has nothing to continue"));
     }
+    // Its chat is started from the file, once nothing refuses the start.
     Ok(ForkPlan {
         thread: (*provider == Provider::Codex).then(|| source.to_owned()),
-        seed,
+        history: Some(ForkedChat::File(path.to_path_buf())),
         ..ForkPlan::default()
     })
 }
@@ -282,7 +279,11 @@ pub(super) async fn post_known(
             .map(|state| state.session_id.as_str())
             .collect();
         let mut known = db.history_ids()?;
-        known.extend(codex_rollout::recorded_threads());
+        known.extend(
+            codex_rollout::recorded_threads()
+                .into_iter()
+                .map(|(_, thread)| thread),
+        );
         for state in &live {
             known.insert(state.session_id.clone());
             known.extend(
@@ -335,7 +336,10 @@ mod tests {
             transcript: path.clone(),
         };
         let plan = fork_plan(&Provider::Claude, &id, &source).await.unwrap();
-        assert_eq!(plan.seed.len(), 2);
+        let Some(ForkedChat::File(history)) = plan.history else {
+            panic!("its chat is read from the file");
+        };
+        assert_eq!(history, Path::new(&path));
         assert_eq!(plan.thread, None);
         // Another conversation's file, one that has gone, one with nothing in it.
         assert_eq!(
@@ -377,7 +381,7 @@ mod tests {
         };
         let plan = fork_plan(&Provider::Codex, &thread, &source).await.unwrap();
         assert_eq!(plan.thread.as_deref(), Some(thread.as_str()));
-        assert_eq!(plan.seed.len(), 1);
+        assert!(matches!(plan.history, Some(ForkedChat::File(file)) if file == path));
     }
 
     /// A copy nothing was said in has no transcript: resuming it copies the

@@ -192,7 +192,7 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     assert!(
         effects(&mut commands).iter().any(|c| matches!(
             c,
-            Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query }))
+            Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query, linked: false }))
                 if query == "flaky parser"
         )),
         "the palette asks the hub what was said"
@@ -203,13 +203,16 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
          "snippet": "please fix the flaky parser test"},
         {"session_id": "old-1", "cwd": "/w/api", "title": "Parser rewrite",
          "kind": "assistant", "snippet": "…the flaky parser was the cache"},
-    ]});
+        {"session_id": "s9", "hub": "studio", "cwd": "/w", "kind": "user", "item": 4,
+         "snippet": "flaky parser there"},
+    ], "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "slow"}]});
     let search = |visual: &mut VisualTestContext, number| {
         request_state(
             &workspace,
             visual,
             ContextRequest::Sessions(SessionsRequest::Search {
                 query: "flaky parser".into(),
+                linked: true,
             }),
             number,
             reply.clone(),
@@ -219,6 +222,9 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     search(&mut visual, 31);
     assert!(visual.debug_bounds("omni-item-message-0-b").is_some());
     assert!(visual.debug_bounds("omni-item-message-1-old-1").is_some());
+    let there = "omni-item-message-2-hub:studio/s9";
+    assert!(visual.debug_bounds(there).is_some());
+    assert!(visual.debug_bounds("omni-missing").is_some());
 
     // A session in the sidebar is selected.
     click(&mut visual, "omni-item-message-0-b");
@@ -295,7 +301,7 @@ fn ctrl_k_finds_a_session_by_a_pasted_id_and_asks_about_ticket_keys(cx: &mut Tes
     visual.run_until_parked();
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query }))
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query, linked: false }))
             if query == "PROJ-7"
     )));
 }

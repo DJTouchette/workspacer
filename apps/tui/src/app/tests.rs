@@ -1360,43 +1360,84 @@ async fn vim_count_repeats_and_jumps() {
     assert_eq!(app.selected, 2);
 }
 
-#[tokio::test]
-async fn content_search_indexes_and_matches() {
-    let mut app = test_app();
-    app.set_agents(vec![
-        agent_cwd("s1", "/a", "responding"),
-        agent_cwd("s2", "/b", "responding"),
-    ]);
-    app.open_search();
-    assert_eq!(app.search.as_ref().unwrap().pending, 2);
-
-    // Simulate the per-session index results streaming in.
-    app.apply_msg(AppMsg::SearchEntries {
-        session_id: "s1".into(),
-        name: "alpha".into(),
-        lines: vec!["hello world".into(), "foo bar".into()],
-    });
-    app.apply_msg(AppMsg::SearchEntries {
-        session_id: "s2".into(),
-        name: "beta".into(),
-        lines: vec!["another world entirely".into()],
-    });
-    {
-        let s = app.search.as_ref().unwrap();
-        assert_eq!(s.pending, 0);
-        assert_eq!(s.entries.len(), 3);
-        assert!(s.matched.is_empty(), "empty query matches nothing");
+/// An answer of `sessions.search` with one match a session.
+fn searched(query: &str, sessions: &[&str], last: bool) -> AppMsg {
+    let hits = sessions
+        .iter()
+        .map(|id| serde_json::json!({"session_id": id, "snippet": query, "cwd": "/w/repo"}));
+    let hits: Vec<_> = hits.collect();
+    let reply = serde_json::json!({"results": hits, "machines": [{"hub": "barn", "state": "off"}]});
+    AppMsg::Searched {
+        query: query.into(),
+        reply: Box::new(Ok(reply)),
+        last,
     }
+}
 
-    // A query greps across both agents' transcripts.
-    let s = app.search.as_mut().unwrap();
-    s.query = "world".into();
-    s.rematch();
-    assert_eq!(s.matched.len(), 2);
-    s.query = "foo".into();
-    s.rematch();
-    assert_eq!(s.matched.len(), 1);
-    assert_eq!(s.chosen().unwrap().session_id, "s1");
+/// A subagent's chat is one of its own: a row that is only read.
+#[tokio::test]
+async fn a_match_of_a_subagent_opens_its_chat_at_the_message() {
+    use crossterm::event::KeyCode;
+    let mut app = test_app();
+    app.open_search();
+    for c in "world".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    let hit = serde_json::json!({"session_id": "s1", "agent_id": "kid", "title": "Fix",
+        "snippet": "world 2", "seq": 2, "more": true, "cwd": "/w/repo"});
+    app.apply_msg(AppMsg::Searched {
+        query: "world".into(),
+        reply: Box::new(Ok(serde_json::json!({"results": [hit]}))),
+        last: true,
+    });
+    let chosen = app.search.as_ref().unwrap().chosen().unwrap().clone();
+    assert_eq!(subagent(&chosen.session_id), Some(("s1", "kid")));
+    assert_eq!(
+        (chosen.name.as_str(), chosen.more),
+        ("subagent of Fix", true)
+    );
+    key(&mut app, KeyCode::Enter);
+    let id = app.chat_session_id().unwrap();
+    assert_eq!(id, chosen.session_id);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: id.as_str().into(),
+        snapshot: window(&["hello", "world 2"], 1),
+        limit: app.conv_limit(&id),
+    });
+    assert!(app.landing.as_ref().unwrap().ready);
+    assert!(app.blocked(&id));
+    assert!(app.toast().unwrap().contains("parent session"));
+}
+
+#[tokio::test]
+async fn a_search_shows_only_answers_to_what_is_typed_and_says_what_was_left_out() {
+    use crossterm::event::KeyCode;
+    let mut app = test_app();
+    app.open_search();
+    for c in "world".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    app.apply_msg(searched("worl", &["s9"], true));
+    assert!(app.search.as_ref().unwrap().hits.is_empty(), "an older one");
+    app.apply_msg(searched("world", &["s1", "s2"], false));
+    assert!(app.search.as_ref().unwrap().searching());
+    key(&mut app, KeyCode::Down);
+    // The linked machines' matches come in between: the selection stays put.
+    app.apply_msg(searched("world", &["s1", "s3", "s2"], true));
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.chosen().unwrap().session_id, "s2");
+    assert_eq!(search.chosen().unwrap().name, "repo");
+    assert!(!search.searching());
+    assert_eq!(
+        search.note.as_deref(),
+        Some("Not searched: barn (not connected).")
+    );
+    // One letter is not searched for.
+    for _ in 0..4 {
+        key(&mut app, KeyCode::Backspace);
+    }
+    let search = app.search.as_ref().unwrap();
+    assert!(search.hits.is_empty() && !search.searching());
 }
 
 #[tokio::test]
@@ -4325,4 +4366,32 @@ fn past_sessions_are_read_from_recent_rows() {
     assert_eq!(past.label.as_deref(), Some("Last week"));
     let shell = serde_json::json!({"sessionId": "sh", "mode": "unknown", "transport": "pty"});
     assert!(crate::federation::past_agent(&shell).is_none());
+}
+
+/// Whoever the agent is, and with no look at its provider's files.
+#[tokio::test]
+async fn the_runs_overlay_shows_the_subagents_the_engine_knows() {
+    let mut app = test_app();
+    let row = serde_json::json!({"session_id": "s", "mode": "responding", "provider": "codex",
+    "subagents": [
+        {"id": "a", "type": "Explore", "status": "complete", "startedAt": 1},
+        {"id": "b", "type": "worker", "status": "running", "startedAt": 2,
+         "description": "Trace the boot flow", "lastToolName": "Read"},
+    ]});
+    app.all_agents = vec![serde_json::from_value(row).unwrap()];
+    app.runs_open = Some("s".into());
+    let (_, runs, subagents) = app.open_runs_view().unwrap();
+    assert!(runs.is_empty());
+    let shown: Vec<_> = subagents
+        .iter()
+        .map(|(state, sub)| (*state, sub.agent_type.as_str(), sub.last_tool_name.as_str()))
+        .collect();
+    use crate::runs::RunState;
+    assert_eq!(
+        shown,
+        [
+            (RunState::Running, "worker", "Read"),
+            (RunState::Done, "Explore", "")
+        ]
+    );
 }

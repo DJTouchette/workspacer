@@ -117,6 +117,7 @@
               border: 1px solid rgba(110,168,254,.28); }
   .msg.assistant { align-self: flex-start; background: var(--panel);
                    border: 1px solid var(--line); }
+  .msg.notice { background: none; border-style: dashed; color: var(--dim); }
   .msg pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
              padding: 8px 10px; overflow-x: auto; font-size: 12.5px; margin: 6px 0;
              white-space: pre; }
@@ -938,7 +939,7 @@
     for (const t of turns) {
       const tools = t.parts.filter(p => p.kind === 'tool');
       const texts = t.parts.filter(p => p.kind === 'text');
-      for (const p of texts) all.push({ cls: `msg ${t.role}`, html: mdLite(p.text) });
+      for (const p of texts) all.push({ cls: `msg ${t.role}${p.notice ? ' notice' : ''}`, html: mdLite(p.text) });
       if (tools.length) {
         all.push({ cls: 'tools', html: tools.map(p =>
           `<div class="tool"><b>${esc(p.name)}</b>${p.summary ? ' · ' + esc(p.summary) : ''}</div>`
@@ -1034,7 +1035,7 @@
         if (b.type === 'text' && typeof b.text === 'string') {
           const text = (role === 'user' ? userWords(b.text) : b.text).trim();
           if (!text || /^<(local-command|command-name|command-message|system-reminder)/.test(text)) continue;
-          parts.push({ kind: 'text', text });
+          parts.push({ kind: 'text', text, notice: b.notice === true });
         } else if (b.type === 'tool_use' && role === 'assistant') {
           parts.push({ kind: 'tool', name: b.name || 'tool', summary: toolSummary(b.input) });
         }

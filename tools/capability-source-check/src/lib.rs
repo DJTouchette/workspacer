@@ -19,6 +19,14 @@ pub struct Bound {
     pub sources: BTreeSet<String>,
 }
 impl Bound {
+    /// Whether the handler reads a field of this name, at any depth.
+    pub fn reads(&self, field: &str) -> bool {
+        self.fields.iter().any(|path| {
+            path.rsplit('.')
+                .next()
+                .is_some_and(|leaf| leaf.eq_ignore_ascii_case(field))
+        })
+    }
     pub(crate) fn merge(&mut self, other: Self) {
         self.fields.extend(other.fields);
         self.opaque.extend(other.opaque);

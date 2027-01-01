@@ -73,6 +73,8 @@ pub enum Command {
     },
     /// Print an agent's transcript
     Logs(agents::LogsArgs),
+    /// Find what was said in any chat, earlier ones and linked machines' too
+    Search(agents::SearchArgs),
     /// Send an agent a message
     Send(agents::SendArgs),
     /// Start a paused or ended agent again, with a message or none
@@ -125,6 +127,14 @@ pub enum Command {
     Service {
         #[command(subcommand)]
         command: service::ServiceCommand,
+    },
+    /// Save the chats of earlier sessions from their transcripts. The hub does
+    /// so by itself; this looks again now, also at what could not be read, and
+    /// waits
+    ImportChats {
+        /// Only say how far it is
+        #[arg(long)]
+        status: bool,
     },
     /// Reclaim generated artifacts from stopped agent worktrees (dry run
     /// unless --apply); prints a JSON report.
@@ -589,6 +599,7 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
     match &args.command {
         Command::Run(run) => settle(agents::run(args, run, out, err).await, err),
         Command::Ps { all } => settle(agents::ps(args, *all, out).await, err),
+        Command::Search(search) => settle(agents::search(args, search, out, err).await, err),
         Command::Logs(logs) => settle(agents::logs(args, logs, out, err).await, err),
         Command::Send(send) => settle(agents::send(args, send, out, err).await, err),
         Command::Wait(wait) => settle(agents::wait(args, wait, out, err).await, err),
@@ -687,6 +698,10 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::Status { claudemon_api_port } => {
             admin::status(args, *claudemon_api_port, out).await
         }
+        Command::ImportChats { status } => match admin::import_chats(args, *status, out).await {
+            Err(error) if error.is::<target::Stop>() => settle(Err(error), err),
+            result => result,
+        },
         Command::Jobs { command } => match admin::jobs(args, command, out).await {
             Err(error) if error.is::<target::Stop>() => settle(Err(error), err),
             result => result,

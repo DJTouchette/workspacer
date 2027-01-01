@@ -386,11 +386,7 @@ pub fn translate_update(
                 }
                 let item_id = state.next_thought_id();
                 out.extend(state.show_held());
-                out.push(AgentUpdate::Reasoning {
-                    item_id,
-                    text,
-                    complete: false,
-                });
+                out.push(AgentUpdate::Reasoning { item_id, text });
             }
         }
         "user_message_chunk" => {

@@ -222,7 +222,8 @@ impl App {
         }
         // What comes after this read. The hub sends a conversation only to who
         // asks for it; without a hub the engine's feed has them all.
-        if let Some(bus) = &self.bus {
+        let bus = self.bus.as_ref();
+        if let Some(bus) = bus.filter(|_| subagent(&session_id).is_none()) {
             let _ = bus.subscribe(vec![format!(
                 "{}{session_id}",
                 events::SESSIONS_CONVERSATION_PREFIX
@@ -797,19 +798,28 @@ impl App {
         if self.chat_mode != ChatMode::Transcript || !self.chat_has_older() {
             return;
         }
-        let held = self.conv_limit(&sid);
-        let limit = held.saturating_mul(2).min(CONVERSATION_LIMIT_MAX);
-        if limit <= held {
+        if !self.read_back_to(&sid, self.conv_limit(&sid).saturating_mul(2)) {
             self.set_toast("the earliest messages are past what this view reads");
-            return;
         }
+    }
+
+    /// Read the newest `items` of an open chat, more than it holds. False when
+    /// the view holds as many as it reads.
+    pub(in crate::app) fn read_back_to(&mut self, session_id: &str, items: usize) -> bool {
+        let held = self.conv_limit(session_id);
+        let limit = items.min(CONVERSATION_LIMIT_MAX);
+        if limit <= held {
+            return false;
+        }
+        let sid = session_id.to_owned();
         // One read in flight per session, shared with the gap resync.
         if !self.begin_resync(&sid) {
-            return;
+            return true;
         }
         self.older_loading = Some((sid.clone(), limit));
         self.wide_reads.insert(SessionId::from(sid.as_str()), limit);
         self.load_transcript_with(sid, limit);
+        true
     }
 
     pub(in crate::app) fn maybe_load_transcript(&self) {

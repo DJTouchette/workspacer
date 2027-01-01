@@ -14,6 +14,7 @@ import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js'
 import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
 import { mountMatch } from './match.js';
+import { chatHash, childHash } from '../search.js';
 import { unsentHtml, unsentClick, backToDraft } from './unsent.js';
 import { submit as post, leaving, onSent, pendingSends, saidTimes } from '../outbox.js';
 import { simpleChat } from '../simple.js';
@@ -87,11 +88,12 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
   // With a few blocks above it, so arriving does not itself load more.
   const reveal = (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } };
+  const on = params.get('on') || '';
   const match = mountMatch({ at: Number(params.get('at')) || 0, q: params.get('q') || '', scroll, tx, pin, elementOf, reveal, loadOlder: () => loadOlder(sessionId), connected: () => linkFor(sessions.get(sessionId)).connected, again: () => renderTranscript() });
   // Capturing: before the pill moves the reader itself.
   dock.addEventListener('click', (e) => { if (e.target.closest('.turnnav')) match.stop(); }, true);
   // It opens there once: Back to this chat, or a reload, is not another search.
-  if (match.seeking) history.replaceState(history.state, '', '#/s/' + encodeURIComponent(sessionId));
+  if (match.seeking) history.replaceState(history.state, '', chatHash(sessionId, on));
   const nav = mountTurnNav({
     dock, scroll, pin, elementOf, reveal,
     older: () => convOf(sessionId),
@@ -147,7 +149,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       return;
     }
     if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
-    if (t.dataset.childOpen) { ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`); return; }
+    if (t.dataset.childOpen) { ctx.go(childHash(t.dataset.childOpen, t.dataset.agent, on)); return; }
     if (t.dataset.mention) { setDraft((input.value ? input.value + ' ' : '') + `session:${t.dataset.mention} `); return; }
     if (t.dataset.copy !== undefined && t.dataset.copy) { notice((await copyText(t.dataset.copy)) ? 'Copied' : 'Copy failed'); return; }
     if (t.hasAttribute('data-copy-code')) { const code = t.closest('.codeblock').querySelector('code').textContent; notice((await copyText(code)) ? 'Copied' : 'Copy failed'); return; }
@@ -898,7 +900,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     renderDock();
   }
 
-  watchConversation(sessionId);
+  watchConversation(sessionId, on);
   renderAtts();
   render();
   if (!match.landed) pin.pin();

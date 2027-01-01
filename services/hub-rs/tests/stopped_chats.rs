@@ -3,8 +3,14 @@
 //! every read, find and handoff a running one has, and what it is picked up
 //! with.
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
+use futures_util::FutureExt;
 use serde_json::{Value, json};
-use std::{os::unix::fs::PermissionsExt, time::Duration};
+use std::{
+    os::unix::fs::PermissionsExt,
+    panic::{AssertUnwindSafe, resume_unwind},
+    path::Path,
+    time::Duration,
+};
 use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 /// Answers every prompt with one message.
@@ -53,7 +59,7 @@ async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {
 }
 
 /// The folders of a test, its `config`, and the agent `script` at `agent`.
-fn folders(root: &std::path::Path, script: &str, config: Value) {
+fn folders(root: &Path, script: &str, config: Value) {
     for folder in ["home", "config", "project"] {
         std::fs::create_dir(root.join(folder)).unwrap();
     }
@@ -65,7 +71,7 @@ fn folders(root: &std::path::Path, script: &str, config: Value) {
         .unwrap();
 }
 
-async fn start(root: &std::path::Path) -> Backend {
+async fn with_a_backend(root: &Path, check: impl AsyncFnOnce(&Backend)) {
     let mut options = Options::default();
     options.token = "owner".into();
     options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -88,12 +94,21 @@ async fn start(root: &std::path::Path) -> Backend {
     )
     .await
     .unwrap();
-    until("the hub launches", async || {
-        let health = backend.handle().health().await;
-        health.is_ok_and(|health| health["launchReady"] == true)
-    })
-    .await;
-    backend
+    // The engine is gone before the next test starts one, whatever fails here.
+    let checked = async {
+        until("the hub launches", async || {
+            let health = backend.handle().health().await;
+            health.is_ok_and(|health| health["launchReady"] == true)
+        })
+        .await;
+        check(&backend).await;
+    };
+    let checked = AssertUnwindSafe(checked).catch_unwind().await;
+    let stopped = backend.shutdown().await;
+    if let Err(panic) = checked {
+        resume_unwind(panic);
+    }
+    stopped.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -104,7 +119,11 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     let project = root.join("project");
     let walrus = json!({"id":"walrus","name":"Walrus","command":root.join("agent")});
     folders(&root, AGENT, json!({"acp":{"agents":[walrus]}}));
-    let backend = start(&root).await;
+    let check = async |backend: &Backend| read_found_and_handed_on(backend, &project).await;
+    with_a_backend(&root, check).await;
+}
+
+async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     let address = backend.handle().ready().await.unwrap().unwrap();
     let client = Client::connect_remote(&format!("ws://{address}/bus"), "owner")
         .await
@@ -137,27 +156,35 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     let chat = call("sessions.conversation", named.clone()).await;
     assert!(chat.to_string().contains("The walrus is fixed"), "{chat}");
     let transcript = call("sessions.transcript", named.clone()).await;
-    // The engine's own notice comes first.
-    let said = transcript["messages"].as_array().unwrap()[1..]
+    // The engine's own notice is told apart from what was said.
+    let (notices, said): (Vec<_>, Vec<_>) = transcript["messages"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|m| (m["role"].as_str(), m["content"][0]["text"].as_str()));
+        .map(|m| (m["role"].as_str().unwrap(), &m["content"][0]))
+        .partition(|(_, block)| block["notice"] == true);
+    let said = said.iter().map(|(role, block)| (*role, &block["text"]));
     assert_eq!(
         said.collect::<Vec<_>>(),
         [
-            (Some("user"), Some("fix the walrus")),
-            (Some("assistant"), Some("The walrus is fixed")),
+            ("user", &json!("fix the walrus")),
+            ("assistant", &json!("The walrus is fixed")),
         ]
     );
+    assert_eq!(notices.len(), 1, "{transcript}");
     let listed = call("sessions.forDirectory", json!({"cwd":project})).await;
     assert!(listed.to_string().contains(id), "{listed}");
     let found = call("sessions.search", json!({"query":"walrus is fixed"})).await;
     assert_eq!(found["results"][0]["session_id"], id, "{found}");
+    // Nothing here has a transcript an earlier chat could be read from.
+    for method in ["sessions.chatImport", "sessions.importChats"] {
+        let import = call(method, json!({})).await;
+        assert_eq!(import["saved"], 0, "{import}");
+        assert_eq!(import["summary"], "", "{import}");
+    }
     let brief = call("launch.handoffBrief", named).await;
     let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
     assert!(brief.contains("The walrus is fixed"), "{brief}");
-
-    drop(client);
-    backend.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -173,7 +200,11 @@ async fn the_assistant_picks_up_a_stopped_copilot() {
         json!({"profiles":[own]}).to_string(),
     )
     .unwrap();
-    let backend = start(&root).await;
+    let check = async |backend: &Backend| is_picked_up(backend, &root).await;
+    with_a_backend(&root, check).await;
+}
+
+async fn is_picked_up(backend: &Backend, root: &Path) {
     let client = Client::connect(&backend.handle()).await.unwrap();
     let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
 
@@ -214,7 +245,4 @@ async fn the_assistant_picks_up_a_stopped_copilot() {
         .await;
     assert!(resumed.is_ok(), "{resumed:?}");
     answers("walrus number 2").await;
-
-    drop(client);
-    backend.shutdown().await.unwrap();
 }

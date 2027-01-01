@@ -12,6 +12,16 @@
   "routes": [
     {
       "method": "GET",
+      "pattern": "/chats/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
       "pattern": "/conversation/stream",
       "server": "claudemon-api"
     },

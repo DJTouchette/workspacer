@@ -688,10 +688,11 @@ impl Lookout {
                     whole: is_root,
                 }
             } else {
+                let since = cursors.get(member).copied();
                 Read {
-                    since: cursors.get(member).copied(),
+                    since,
                     exchanges: 1,
-                    whole: false,
+                    whole: is_root && since.is_none(),
                 }
             };
             let reading = source
@@ -713,7 +714,7 @@ impl Lookout {
             let task = if is_root {
                 // Only a rebuild that reached the start read the whole
                 // thread; otherwise its newest pages.
-                let heading = match (rebuild, reading.unread) {
+                let heading = match (read.whole, reading.unread) {
                     (true, 0) => "in the whole thread",
                     (true, _) => "made most recently",
                     (false, _) => "since the last summary",

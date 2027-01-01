@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::providers::AgentUpdate;
+use crate::session::conversation::{CodexTurns, ConversationItem};
 use crate::session::store::{ManagedSessionControl, SessionControlAction};
 use crate::session::Delivery;
 
@@ -126,6 +127,37 @@ impl TurnTracker {
     }
 }
 
+/// What the user sent, and the id it has in the chat. Codex is given that
+/// (`clientUserMessageId`), names it on the message it makes of this, and keeps
+/// it in the rollout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Prompt {
+    pub(super) uuid: String,
+    pub(super) text: String,
+}
+
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        Self {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            text: text.to_owned(),
+        }
+    }
+}
+
+impl Prompt {
+    /// The message as the chat shows it.
+    pub(super) fn echo(&self) -> ConversationItem {
+        ConversationItem::UserMessage {
+            text: self.text.clone(),
+            uuid: Some(self.uuid.clone()),
+            receipt_uuid: None,
+            message_id: None,
+            timestamp: crate::providers::updates::now_rfc3339(),
+        }
+    }
+}
+
 /// One of our own requests awaiting its response, so a JSON-RPC error to it is
 /// surfaced — or, for a steer, recovered — instead of silently dropped.
 #[derive(Debug)]
@@ -136,7 +168,7 @@ pub(super) enum Inflight {
         switch: Option<crate::session::ModelSwitch>,
     },
     Steer {
-        text: String,
+        prompt: Prompt,
         /// Attached uploads (`localImage` items), re-sent with a refused steer.
         images: Vec<crate::session::images::ImageInput>,
         expected: String,
@@ -152,7 +184,7 @@ pub(super) enum Inflight {
 /// A user message waiting for a turn that can take it.
 #[derive(Debug)]
 pub(super) struct Held {
-    pub(super) text: String,
+    pub(super) prompt: Prompt,
     /// Uploads to send as `localImage` items ahead of the text.
     pub(super) images: Vec<crate::session::images::ImageInput>,
     /// Deliver only once no turn is running (`turn/start`), never as a steer:
@@ -186,10 +218,11 @@ pub(super) const HISTORY_KEPT: usize = 256;
 ///
 /// A user message is named by the uuid on its conversation echo. Codex names
 /// the turn only later, on the `userMessage` item it creates for the input
-/// (`item/started {turnId, item: {type: "userMessage", content}}`), so sends
-/// wait in `expected` until an item with the same text claims them, oldest
-/// first. Only this driver life's turns are known: a resumed session's
-/// earlier turns have no uuids here.
+/// (`item/started {turnId, item: {type: "userMessage", clientId, content}}`),
+/// so sends wait in `expected` until an item with their id claims them, or in a
+/// Codex before 0.142, which names none, the same text, oldest first. What was
+/// before this driver is learned from the rollout when it is asked about
+/// ([`Self::learn`]).
 #[derive(Debug, Default)]
 pub(super) struct HistoryControls {
     /// (echo uuid, text as sent), oldest first.
@@ -225,12 +258,43 @@ pub(super) fn bounded_push<T>(queue: &mut VecDeque<T>, value: T) {
 }
 
 impl HistoryControls {
-    pub(super) fn expect(&mut self, uuid: String, sent: String) {
-        bounded_push(&mut self.expected, (uuid, sent));
+    pub(super) fn expect(&mut self, sent: Prompt) {
+        bounded_push(&mut self.expected, (sent.uuid, sent.text));
     }
 
-    /// Learn turns and user-message placement from one notification.
-    pub(super) fn observe(&mut self, method: &str, params: &Value) {
+    /// Whether `action` is about a message or turn not heard of here.
+    pub(super) fn is_new(&self, action: &SessionControlAction) -> bool {
+        match action {
+            SessionControlAction::ForkPoint { user_message_id } => {
+                self.turn_of(user_message_id).is_none()
+            }
+            SessionControlAction::Revert {
+                user_message_id: Some(uuid),
+                before_turn_id: None,
+            } => self.turn_of(uuid).is_none(),
+            _ => false,
+        }
+    }
+
+    /// Take in the turns the thread's rollout has.
+    pub(super) fn learn(&mut self, known: CodexTurns) {
+        let live = std::mem::take(&mut self.turns);
+        self.turns.extend(known.turns);
+        for turn in live {
+            if !self.turns.contains(&turn) {
+                self.turns.push_back(turn);
+            }
+        }
+        for (uuid, turn) in known.sent.into_iter().rev() {
+            if self.turn_of(&uuid).is_none() {
+                self.user_turns.push_front((uuid, turn));
+            }
+        }
+    }
+
+    /// Learn turns and user-message placement from one notification. Returns
+    /// a user's message that was not sent from here, by its id.
+    pub(super) fn observe(&mut self, method: &str, params: &Value) -> Option<Prompt> {
         match method {
             "turn/started" => {
                 if let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) {
@@ -242,11 +306,9 @@ impl HistoryControls {
             "item/started" | "item/completed" => {
                 let item = params.get("item").unwrap_or(&Value::Null);
                 if item.get("type").and_then(Value::as_str) != Some("userMessage") {
-                    return;
+                    return None;
                 }
-                let Some(turn) = params.get("turnId").and_then(Value::as_str) else {
-                    return;
-                };
+                let turn = params.get("turnId").and_then(Value::as_str)?;
                 // One codex item claims ONE send, once: `item/started` claims
                 // it, and the same item's `item/completed` only stands in when
                 // the start was missed. Claiming on both let one item take two
@@ -254,7 +316,7 @@ impl HistoryControls {
                 let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
                 if !item_id.is_empty() {
                     if self.claimed.iter().any(|seen| seen == item_id) {
-                        return;
+                        return None;
                     }
                     bounded_push(&mut self.claimed, item_id.to_string());
                 }
@@ -270,14 +332,28 @@ impl HistoryControls {
                             .join("\n")
                     })
                     .unwrap_or_default();
-                if let Some(at) = self.expected.iter().position(|(_, sent)| *sent == text) {
-                    if let Some((uuid, _)) = self.expected.remove(at) {
-                        bounded_push(&mut self.user_turns, (uuid, turn.to_string()));
-                    }
+                let client_id = item.get("clientId").and_then(Value::as_str);
+                let sent = self.expected.iter().position(|(uuid, sent)| {
+                    client_id.map_or(*sent == text, |client_id| client_id == uuid)
+                });
+                let ours = sent.and_then(|at| self.expected.remove(at));
+                let is_ours = ours.is_some();
+                let uuid = ours.map_or(client_id.unwrap_or(item_id).to_owned(), |(uuid, _)| uuid);
+                if uuid.is_empty() {
+                    return None;
                 }
+                bounded_push(&mut self.user_turns, (uuid.clone(), turn.to_string()));
+                // Only pictures were sent.
+                let text = if text.trim().is_empty() {
+                    "[Image]".into()
+                } else {
+                    text
+                };
+                return (!is_ours).then_some(Prompt { uuid, text });
             }
             _ => {}
         }
+        None
     }
 
     pub(super) fn turn_of(&self, user_message_id: &str) -> Option<&str> {
@@ -300,7 +376,7 @@ impl HistoryControls {
     /// (`lastTurnId`, inclusive).
     pub(super) fn fork_point(&self, user_message_id: &str) -> Result<Value, String> {
         let turn = self.turn_of(user_message_id).ok_or_else(|| {
-            "that message's turn is unknown to this session (sent before a resume or not yet started)".to_string()
+            "that message's turn is unknown to this session (it has not started yet)".to_string()
         })?;
         let at = self
             .turns
@@ -308,7 +384,11 @@ impl HistoryControls {
             .position(|t| t == turn)
             .ok_or_else(|| "that message's turn is unknown to this session".to_string())?;
         match at.checked_sub(1).and_then(|i| self.turns.get(i)) {
-            Some(previous) => Ok(json!({ "lastTurnId": previous })),
+            // A turn goes as a whole: with what was sent into it before.
+            Some(previous) => Ok(json!({
+                "lastTurnId": previous,
+                "before": self.first_user_in(turn),
+            })),
             None => Err("nothing comes before that message: start a fresh session instead".into()),
         }
     }
@@ -363,12 +443,14 @@ impl HistoryControls {
                 };
                 let Some(turn) = turn else {
                     let _ = reply.send(Err(
-                        "that message's turn is unknown to this session (sent before a resume or not yet started); name the turn with beforeTurnId".into(),
+                        "that message's turn is unknown to this session (it has not started yet); name the turn with beforeTurnId".into(),
                     ));
                     return;
                 };
-                let from_user =
-                    user_message_id.or_else(|| self.first_user_in(&turn).map(str::to_owned));
+                let from_user = self
+                    .first_user_in(&turn)
+                    .map(str::to_owned)
+                    .or(user_message_id);
                 *req_id += 1;
                 self.waiting.insert(
                     *req_id,
@@ -567,7 +649,7 @@ impl TurnInput {
         out_tx: &mpsc::UnboundedSender<Value>,
         req_id: &mut u64,
         thread_id: &str,
-        text: String,
+        prompt: Prompt,
         delivery: Delivery,
         policy: &TurnPolicy,
     ) {
@@ -575,7 +657,7 @@ impl TurnInput {
             out_tx,
             req_id,
             thread_id,
-            text,
+            prompt,
             Vec::new(),
             delivery,
             policy,
@@ -590,7 +672,7 @@ impl TurnInput {
         out_tx: &mpsc::UnboundedSender<Value>,
         req_id: &mut u64,
         thread_id: &str,
-        text: String,
+        prompt: Prompt,
         images: Vec<crate::session::images::ImageInput>,
         delivery: Delivery,
         policy: &TurnPolicy,
@@ -602,7 +684,7 @@ impl TurnInput {
             self.turns.running()
         };
         self.held.push_back(Held {
-            text,
+            prompt,
             images,
             after_turn,
             attempts: 0,
@@ -638,7 +720,7 @@ impl TurnInput {
             out_tx,
             *req_id,
             thread_id,
-            &held.text,
+            &held.prompt,
             &held.images,
             policy,
             switch.as_ref(),
@@ -687,14 +769,14 @@ impl TurnInput {
                 *req_id,
                 thread_id,
                 &turn,
-                &held.text,
+                &held.prompt,
                 &held.images,
             ));
             self.sent_images.extend(held.images.iter().cloned());
             self.track(
                 *req_id,
                 Inflight::Steer {
-                    text: held.text,
+                    prompt: held.prompt,
                     images: held.images,
                     expected: turn,
                     attempts: held.attempts + 1,
@@ -789,7 +871,7 @@ impl TurnInput {
                 updates
             }
             Inflight::Steer {
-                text,
+                prompt,
                 images,
                 expected,
                 attempts,
@@ -818,7 +900,7 @@ impl TurnInput {
                     false
                 };
                 self.held.push_front(Held {
-                    text,
+                    prompt,
                     images,
                     after_turn,
                     attempts,
@@ -864,12 +946,12 @@ pub(super) fn send_turn(
     out_tx: &mpsc::UnboundedSender<Value>,
     id: u64,
     thread_id: &str,
-    text: &str,
+    prompt: &Prompt,
     images: &[crate::session::images::ImageInput],
     policy: &TurnPolicy,
     switch: Option<&crate::session::ModelSwitch>,
 ) {
-    let mut request = turn_start_request_with(id, thread_id, text, images, policy);
+    let mut request = turn_start_request_with(id, thread_id, prompt, images, policy);
     if let Some(switch) = switch {
         stamp_switch(&mut request["params"], switch);
     }
@@ -973,6 +1055,13 @@ mod tests {
 
     use serde_json::json;
 
+    fn sent(uuid: &str, text: &str) -> Prompt {
+        Prompt {
+            uuid: uuid.into(),
+            text: text.into(),
+        }
+    }
+
     fn user_item(turn: &str, text: &str) -> Value {
         user_item_id(&format!("{turn}/{text}"), turn, text)
     }
@@ -987,9 +1076,9 @@ mod tests {
     #[test]
     fn identical_sends_are_placed_in_their_own_turns() {
         let mut h = HistoryControls::default();
-        h.expect("m1".into(), "again".into());
-        h.expect("m2".into(), "again".into());
-        h.expect("m3".into(), "again".into());
+        h.expect(sent("m1", "again"));
+        h.expect(sent("m2", "again"));
+        h.expect(sent("m3", "again"));
         h.observe("turn/started", &json!({"turn":{"id":"t1"}}));
         h.observe("item/started", &user_item_id("i1", "t1", "again"));
         h.observe("item/completed", &user_item_id("i1", "t1", "again"));
@@ -1002,7 +1091,10 @@ mod tests {
         assert_eq!(h.turn_of("m1"), Some("t1"));
         assert_eq!(h.turn_of("m2"), Some("t2"));
         assert_eq!(h.turn_of("m3"), Some("t3"));
-        assert_eq!(h.fork_point("m3"), Ok(json!({"lastTurnId":"t2"})));
+        assert_eq!(
+            h.fork_point("m3"),
+            Ok(json!({"lastTurnId":"t2","before":"m3"}))
+        );
     }
 
     /// Each sent message is placed in the turn codex put it in; the fork
@@ -1010,9 +1102,9 @@ mod tests {
     #[test]
     fn history_controls_place_messages_in_turns() {
         let mut h = HistoryControls::default();
-        h.expect("m1".into(), "first".into());
-        h.expect("m2".into(), "second".into());
-        h.expect("m3".into(), "steered".into());
+        h.expect(sent("m1", "first"));
+        h.expect(sent("m2", "second"));
+        h.expect(sent("m3", "steered"));
         h.observe("turn/started", &json!({"turn":{"id":"t1"}}));
         h.observe("item/started", &user_item("t1", "first"));
         h.observe("turn/started", &json!({"turn":{"id":"t2"}}));
@@ -1024,7 +1116,10 @@ mod tests {
         assert_eq!(h.turn_of("m2"), Some("t2"));
         assert_eq!(h.turn_of("m3"), Some("t2"));
         assert_eq!(h.first_user_in("t2"), Some("m2"));
-        assert_eq!(h.fork_point("m2"), Ok(json!({"lastTurnId":"t1"})));
+        assert_eq!(
+            h.fork_point("m2"),
+            Ok(json!({"lastTurnId":"t1","before":"m2"}))
+        );
         assert!(h
             .fork_point("m1")
             .unwrap_err()
@@ -1040,8 +1135,8 @@ mod tests {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
         let mut req_id = 10;
         let mut h = HistoryControls::default();
-        h.expect("m1".into(), "first".into());
-        h.expect("m2".into(), "second".into());
+        h.expect(sent("m1", "first"));
+        h.expect(sent("m2", "second"));
         h.observe("turn/started", &json!({"turn":{"id":"t1"}}));
         h.observe("item/started", &user_item("t1", "first"));
         h.observe("turn/started", &json!({"turn":{"id":"t2"}}));

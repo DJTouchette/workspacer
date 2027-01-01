@@ -4,6 +4,7 @@
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
+use workspacer_kernel::linked::Reach;
 
 use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Reply, Settled};
@@ -28,6 +29,9 @@ pub enum Request {
     /// `{history: true, sessions, next}`; a hub without it answers the bare
     /// `sessions.recent` array instead.
     Recent,
+    /// The same with what the linked machines have, which follows by itself
+    /// when there are any.
+    RecentLinked,
     /// One more page of `sessions.history`: `cursor` set loads older rows for
     /// the list already shown (its own `recent-more` slot); `None` is a
     /// server-side search for `query` (the `recent-search` slot), kept apart
@@ -35,6 +39,8 @@ pub enum Request {
     HistoryPage {
         query: String,
         cursor: Option<String>,
+        /// Ask the linked machines too, once this one has answered.
+        linked: bool,
     },
     /// Conversations started in a terminal outside Workspacer
     /// (`sessions.outside`) that match `query`: the newest, or with a
@@ -47,10 +53,18 @@ pub enum Request {
     /// The ports the sessions' and terminals' programs listen on
     /// (`sessions.servers`).
     Servers,
+    /// How far the hub is with saving the chats of earlier sessions
+    /// (`sessions.chatImport`), or with `again` having it look through
+    /// history again (`sessions.importChats`).
+    ChatImport {
+        again: bool,
+    },
     /// Text said in any session (`sessions.search`), for the `Ctrl+K`
-    /// palette's Messages. A newer query supersedes one in flight.
+    /// palette's Messages. A newer query supersedes one in flight. `linked` as
+    /// in [`Self::HistoryPage`].
     Search {
         query: String,
+        linked: bool,
     },
     /// Delete one stopped session from history for good
     /// (`sessions.forget`): its row, events and transcript copy. The only
@@ -394,10 +408,12 @@ impl Policy for Request {
             | Self::UndoCleanup { sessions } => sessions.iter().map(String::as_str).collect(),
             Self::ChangeTriage { change } => change.sessions(),
             Self::Recent
+            | Self::RecentLinked
             | Self::HistoryPage { .. }
             | Self::Outside { .. }
             | Self::Search { .. }
             | Self::Servers
+            | Self::ChatImport { .. }
             | Self::Archive
             | Self::OpenSessions
             | Self::Unseen
@@ -418,7 +434,7 @@ impl Policy for Request {
 
     fn key(&self) -> &'static str {
         match self {
-            Self::Recent => "recent",
+            Self::Recent | Self::RecentLinked => "recent",
             Self::HistoryPage {
                 cursor: Some(_), ..
             } => "recent-more",
@@ -429,6 +445,7 @@ impl Policy for Request {
             } => "outside-more",
             Self::Search { .. } => "session-search",
             Self::Servers => "running-servers",
+            Self::ChatImport { .. } => "chat-import",
             Self::ForgetSession { .. } => "session-forget",
             Self::Archive => "archive",
             Self::OpenSessions => "session-open",
@@ -512,6 +529,8 @@ impl Policy for Request {
             Self::Outside { .. } => Some(methods::SESSIONS_OUTSIDE),
             Self::Search { .. } => Some(methods::SESSIONS_SEARCH),
             Self::Servers => Some(methods::SESSIONS_SERVERS),
+            Self::ChatImport { again: false } => Some(methods::SESSIONS_CHAT_IMPORT),
+            Self::ChatImport { again: true } => Some(methods::SESSIONS_IMPORT_CHATS),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
             _ => None,
@@ -535,7 +554,29 @@ impl Policy for Request {
 
     /// Read again while on screen: the list stays until the next arrives.
     fn keeps(&self, before: &Self, _before_failed: bool) -> bool {
-        matches!((self, before), (Self::Servers, Self::Servers))
+        matches!(
+            (self, before),
+            (Self::Servers, Self::Servers)
+                | (Self::ChatImport { .. }, Self::ChatImport { .. })
+                | (Self::RecentLinked, _)
+        ) || match (self, before) {
+            (
+                Self::Search {
+                    query,
+                    linked: true,
+                },
+                Self::Search { query: held, .. },
+            )
+            | (
+                Self::HistoryPage {
+                    query,
+                    linked: true,
+                    cursor: None,
+                },
+                Self::HistoryPage { query: held, .. },
+            ) => query == held,
+            _ => false,
+        }
     }
 
     /// Every archive and triage change, and every end, settles its own
@@ -565,8 +606,21 @@ impl Request {
                     None => backend.call(methods::SESSIONS_RECENT, json!({})).await,
                 }
             }
-            Self::HistoryPage { query, cursor } => {
+            Self::RecentLinked => {
+                let params = json!({"limit": HISTORY_PAGE, "linked": true});
+                let page = backend.call(methods::SESSIONS_HISTORY, params).await?;
+                history_page(page, "", None)
+                    .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
+            }
+            Self::HistoryPage {
+                query,
+                cursor,
+                linked,
+            } => {
                 let mut params = json!({"limit": HISTORY_PAGE});
+                if *linked {
+                    params["linked"] = json!(true);
+                }
                 if !query.trim().is_empty() {
                     params["query"] = json!(query.trim());
                 }
@@ -578,6 +632,14 @@ impl Request {
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
             }
             Self::Servers => backend.call(methods::SESSIONS_SERVERS, json!({})).await,
+            Self::ChatImport { again } => {
+                let method = if *again {
+                    methods::SESSIONS_IMPORT_CHATS
+                } else {
+                    methods::SESSIONS_CHAT_IMPORT
+                };
+                backend.call(method, json!({})).await
+            }
             Self::Outside { query, cursor } => {
                 let query = query.trim();
                 let mut params = json!({"limit": OUTSIDE_PAGE});
@@ -591,12 +653,14 @@ impl Request {
                 outside_page(page, query)
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid list."))
             }
-            Self::Search { query } => backend
-                .call(
-                    methods::SESSIONS_SEARCH,
-                    json!({"query": query.trim(), "limit": crate::sessions::search::SEARCH_LIMIT}),
-                )
-                .await,
+            Self::Search { query, linked } => {
+                let limit = crate::sessions::search::SEARCH_LIMIT;
+                let mut params = json!({"query": query.trim(), "limit": limit});
+                if *linked {
+                    params["linked"] = json!(true);
+                }
+                backend.call(methods::SESSIONS_SEARCH, params).await
+            }
             Self::ForgetSession { session } => {
                 backend
                     .call(methods::SESSIONS_FORGET, json!({"sessionId": session}))
@@ -1036,6 +1100,29 @@ pub fn apply(
         }
         Request::Lookout => {
             state.adopt_lookout_read(reply);
+        }
+        Request::Recent if Reach::of(reply).unasked() => {
+            return Some(FollowUp::AskLinked(Request::RecentLinked));
+        }
+        Request::HistoryPage {
+            query,
+            cursor: None,
+            linked: false,
+        } if Reach::of(reply).unasked() => {
+            return Some(FollowUp::AskLinked(Request::HistoryPage {
+                query: query.clone(),
+                cursor: None,
+                linked: true,
+            }));
+        }
+        Request::Search {
+            query,
+            linked: false,
+        } if Reach::of(reply).unasked() => {
+            return Some(FollowUp::AskLinked(Request::Search {
+                query: query.clone(),
+                linked: true,
+            }));
         }
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.

@@ -468,7 +468,7 @@ impl App {
             picker.rematch();
         } else if let Some(search) = self.search.as_mut() {
             search.query.push_str(&line);
-            search.rematch();
+            self.search_typed();
         } else if let Some(form) = self.deny_note.as_mut() {
             form.input.push_str(&line);
         } else if let Some(form) = self.rename.as_mut() {

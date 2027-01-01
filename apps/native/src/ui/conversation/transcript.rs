@@ -77,10 +77,9 @@ impl Workspace {
     /// until the deferred reparse.
     pub(in crate::ui) fn chat_owner(&self) -> String {
         let session = self.view.sessions.selected.clone().unwrap_or_default();
-        match &self.view.sessions.child {
-            Some(child) => format!("{session}/{}", child.agent),
-            None => session.to_string(),
-        }
+        let child = self.view.sessions.child.as_ref();
+        let agent = child.map(|child| child.agent.as_str());
+        wks_native::sessions::search::chat_of(session.as_str(), agent)
     }
     /// Opening or switching to a conversation always lands on the latest message.
     pub(in crate::ui) fn land_on_latest(&mut self) {
