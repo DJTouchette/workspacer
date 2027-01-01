@@ -2975,11 +2975,12 @@ impl Workspace {
         // it, resumes a session stopped for idleness, or refuses it as ended
         // (then a plain resumable session resumes from here:
         // `resume_after_refusal`). A refused send keeps its draft.
-        if self
+        let nothing = self
             .selected_session()
-            .is_some_and(|s| self.nothing_to_resume(s))
-        {
-            self.extras.notice = kept::NOTHING_TO_RESUME.into();
+            .filter(|s| self.nothing_to_resume(s))
+            .map(|s| self.why_nothing_to_resume(s));
+        if let Some(why) = nothing {
+            self.extras.notice = why.into();
             cx.notify();
             return;
         }

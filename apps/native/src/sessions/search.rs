@@ -5,11 +5,16 @@ use serde_json::Value;
 use crate::requests::Reply;
 use crate::topology::federation;
 use workspacer_kernel::linked::Reach;
+use workspacer_kernel::search_text::Words;
 
 /// Matches the palette asks for: a screenful, the best first.
 pub const SEARCH_LIMIT: u64 = 30;
-/// Shorter queries are not sent: the hub answers them with nothing.
-pub const MIN_QUERY_CHARS: usize = 2;
+
+/// Whether `query` is sent. Of two characters that are not enough, such as
+/// `#1`, the hub knows a ticket.
+pub fn is_asked(query: &str) -> bool {
+    query.chars().count() >= 2 || Words::new(query).is_enough()
+}
 
 /// One place a query was found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

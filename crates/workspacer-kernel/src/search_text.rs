@@ -485,9 +485,11 @@ mod tests {
 
     #[test]
     fn the_short_way_for_ascii_folds_the_same() {
-        let parts = ["A", "b", " ", "\n\t", "\0", "\u{1c}", "\u{b}", "-", "é", "\u{301}", "\u{a0}"]
-            .into_iter()
-            .chain(["\u{200b}", "\u{2011}", "搜", "ß", "\u{fb03}", "👩\u{200d}"]);
+        let parts = [
+            "A", "b", " ", "\n\t", "\0", "\u{1c}", "\u{b}", "-", "é", "\u{301}", "\u{a0}",
+        ]
+        .into_iter()
+        .chain(["\u{200b}", "\u{2011}", "搜", "ß", "\u{fb03}", "👩\u{200d}"]);
         let parts: Vec<&str> = parts.collect();
         let mut n = 7u64;
         for _ in 0..20_000 {

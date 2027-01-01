@@ -335,7 +335,7 @@ impl Workspace {
     fn find_words(&self, cx: &App) -> Words {
         let text = self.find.input.read(cx).value();
         let words = Words::new(&text);
-        if words.chars() == 1 && text.is_ascii() {
+        if text.trim().len() == 1 {
             return Words::new("");
         }
         words

@@ -569,6 +569,16 @@ mod republish_tests {
         let ix = conversation.transcript.row_at(500).unwrap();
         assert_eq!(conversation.transcript.rows[ix].text, "m500");
 
+        // A read that reconciles the chat holds less: the rest stays, and can
+        // still be paged on from.
+        let whole = Completion::Conversation(ctl.epoch, ctl.selection, page(2001, 2100, None));
+        ctl.conversation_pending = true;
+        ctl.complete(whole).await;
+        let transcript = &ctl.view.conversation.transcript;
+        assert_eq!(transcript.rows[ix].text, "m500");
+        assert_eq!(transcript.rows.back().unwrap().text, "m4100");
+        assert_eq!(transcript.page_cursor(), Some(before));
+
         ctl.in_flight.clear();
         ctl.handle_command(back(3)).await;
         while end(&ctl).is_none() {
@@ -1606,10 +1616,10 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, "a"), "Working");
     }
 
-    /// The engine's `never_written` on a whole read is kept with the
-    /// transcript it read, and a read without it clears it.
+    /// The engine's `never_written` and `deleted` on a whole read are kept with
+    /// the transcript it read, and a read without them clears them.
     #[tokio::test]
-    async fn a_whole_read_carries_the_engines_never_written() {
+    async fn a_whole_read_carries_why_the_engine_says_it_is_empty() {
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
         ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
@@ -1617,14 +1627,19 @@ mod republish_tests {
         for (reply, said) in [
             (
                 json!({"seq":0,"first_seq":0,"items":[],"never_written":true}),
-                true,
+                [true, false],
             ),
-            (json!({"seq":0,"first_seq":0,"items":[]}), false),
+            (
+                json!({"seq":0,"first_seq":0,"items":[],"deleted":true}),
+                [false, true],
+            ),
+            (json!({"seq":0,"first_seq":0,"items":[]}), [false; 2]),
         ] {
             ctl.conversation_pending = true;
             let read = Completion::Conversation(ctl.epoch, ctl.selection, Ok(reply));
             ctl.complete(read).await;
-            assert_eq!(ctl.view.conversation.transcript.never_written, said);
+            let transcript = &ctl.view.conversation.transcript;
+            assert_eq!([transcript.never_written, transcript.deleted], said);
         }
     }
 
