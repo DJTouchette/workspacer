@@ -84,3 +84,42 @@ fn junos_row_shows_a_turn_that_went_wrong(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// The collapsed sidebar shows of Juno's own turn what her row shows.
+#[gpui::test]
+fn the_rail_shows_what_juno_is_at(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    workspace.update(&mut visual, |this, _| this.sidebar_collapsed = true);
+    let mut shown = |mode: &str, outcome: Option<TurnOutcome>, seen: bool| {
+        let mut view = roster_with_lookout();
+        let own = &mut Arc::make_mut(&mut view.sessions.roster)[2];
+        own.mode = Some(mode.into());
+        own.last_turn = outcome.and_then(ended);
+        let unseen: &[&str] = if seen { &[] } else { &["look"] };
+        view.sessions
+            .set_unseen(super::finished_turns::unseen(1, unseen));
+        let idle = serde_json::json!({"sessionId": "look", "state": "idle"});
+        view.sessions.set_lookout(status(idle));
+        live(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| {
+            this.lookout_mark()
+                .map(|mark| format!("sidebar-lookout-rail-{}", mark.id()))
+        })
+    };
+    let marks = [
+        shown("input", None, true),
+        shown("responding", None, true),
+        shown("input", Some(TurnOutcome::Finished), false),
+        shown("input", Some(TurnOutcome::Failed), false),
+    ];
+    let expected = [None, Some("working"), Some("finished"), Some("failed")]
+        .map(|mark| mark.map(|mark| format!("sidebar-lookout-rail-{mark}")));
+    assert_eq!(marks, expected);
+    for selector in [
+        "sidebar-lookout-rail-working",
+        "sidebar-lookout-rail-finished",
+        "sidebar-lookout-rail-failed",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+}

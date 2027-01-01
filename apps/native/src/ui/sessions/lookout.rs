@@ -3,6 +3,7 @@
 //! (`lookout.status`, `lookout.changed`); a click opens the Lookout's
 //! Session, or starts one (`lookout.open`) when it is off. The Lookout's own
 //! session row is not listed again below it.
+use super::sidebar::{rail_mark, rail_spinner};
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
@@ -154,7 +155,7 @@ impl Workspace {
 
     /// What the Lookout's own Session is marked with, as an ordinary row is.
     /// Not its question: the dot and the second line say that.
-    fn lookout_mark(&self) -> Option<Mark> {
+    pub(in crate::ui) fn lookout_mark(&self) -> Option<Mark> {
         self.lookout_session()
             .and_then(|own| self.row_mark(own))
             .filter(|_| !self.lookout_needs_answer())
@@ -560,7 +561,7 @@ impl Workspace {
     }
 
     /// The collapsed rail's Lookout mark: its dot in a ring, the row's
-    /// second line as its tooltip.
+    /// second line as its tooltip, and what its own Session is marked with.
     pub(in crate::ui) fn render_lookout_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let summary = self.lookout_summary(cx)?;
         let status = self.view.sessions.lookout()?;
@@ -572,22 +573,45 @@ impl Workspace {
             chrome::interactive_control(div().id("sidebar-lookout-rail"), p, true)
                 .debug_selector(|| "sidebar-lookout-rail".into())
                 .flex_shrink_0()
+                .relative()
                 .w(px(RAIL_MARK))
                 .h(px(RAIL_MARK))
                 .rounded_full()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(if active { p.selected } else { p.base }))
-                .hover(move |s| s.bg(rgb(p.selected)))
                 .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if self.lookout_starting() {
-                    brand_spinner(10., p)
-                } else {
-                    self.lookout_dot(state, RAIL_DOT)
-                })
+                // Its ring is a layer of its own, under the mark: a border is
+                // painted over the children. Out to the edge, over the room
+                // the focus ring keeps.
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(-2.))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(if active { p.selected } else { p.base }))
+                                .hover(move |s| s.bg(rgb(p.selected)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(if self.lookout_starting() {
+                                    brand_spinner(10., p)
+                                } else {
+                                    self.lookout_dot(state, RAIL_DOT)
+                                }),
+                        )
+                        .when_some(self.lookout_mark(), |d, mark| {
+                            let shown = match mark {
+                                Mark::Working => rail_spinner(p),
+                                mark => rail_mark(mark, p),
+                            };
+                            d.child(shown.debug_selector(move || {
+                                format!("sidebar-lookout-rail-{}", mark.id())
+                            }))
+                        }),
+                )
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(
                     MouseButton::Right,

@@ -135,8 +135,21 @@ fn rail_avatar(
     )
 }
 
+/// What a session is marked with, on its rail mark's upper right.
+pub(super) fn rail_mark(mark: Mark, p: Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(-2.))
+        .right(px(-2.))
+        .size(px(9.))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(p.base))
+        .bg(rgb(tone_color(mark.tone(), p)))
+}
+
 /// The working loader, tucked under a rail mark's lower edge.
-fn rail_spinner(p: Palette) -> Div {
+pub(super) fn rail_spinner(p: Palette) -> Div {
     div()
         .absolute()
         .bottom(px(-6.))
@@ -1316,17 +1329,7 @@ impl Workspace {
                                             p,
                                         )
                                         .when_some(mark, |d, mark| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .top(px(-2.))
-                                                    .right(px(-2.))
-                                                    .size(px(9.))
-                                                    .rounded_full()
-                                                    .border_2()
-                                                    .border_color(rgb(p.base))
-                                                    .bg(rgb(tone_color(mark.tone(), p))),
-                                            )
+                                            d.child(rail_mark(mark, p))
                                         })
                                         .map(|d| {
                                             // Working shows the loader; otherwise
