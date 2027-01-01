@@ -26,6 +26,19 @@ impl Drop for Scratch {
     }
 }
 
+/// Puts something at `path` that is there and cannot be read.
+pub(crate) fn cannot_be_read(path: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(path, path).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(path).unwrap();
+}
+
+/// Takes away what is at `path`, if there is anything.
+pub(crate) fn is_away(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+}
+
 pub(crate) fn transcript_fixture(rows: &[Value]) -> (Scratch, String) {
     let dir = Scratch::new();
     let project = dir.0.join(".claude/projects/-work");

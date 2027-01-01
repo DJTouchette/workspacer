@@ -172,6 +172,7 @@ mod tests {
             requested_selection: None,
             transcript_path: Some(transcript.into()),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,

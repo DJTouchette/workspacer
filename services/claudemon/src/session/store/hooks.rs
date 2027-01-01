@@ -130,7 +130,8 @@ impl SessionStore {
         }
         let is_in = |row: &SessionState| {
             let id = crate::session::state::transcript_id(row.transcript_path.as_deref()?);
-            Some(id? == event.session_id && self.wrapper(&row.session_id).is_some())
+            let is_it = id? == event.session_id && !row.may_be_anothers;
+            Some(is_it && self.wrapper(&row.session_id).is_some())
         };
         if let [one] = &self.list_where(|row| is_in(row).unwrap_or(false))[..] {
             return Some(one.session_id.clone());

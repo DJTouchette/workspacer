@@ -16,7 +16,12 @@
 //! - What only the chat has stays behind what it followed. If the file may not
 //!   have got there yet (an answer that is being written), it is the last of
 //!   its turn. A message that waits for its turn is the last of all.
-//! - What was taken back in the file goes. Nothing else does.
+//! - What was taken back in the file goes, and what an engine that stopped had
+//!   added twice. Nothing else does.
+//! - And that only where all the files of the thread were read whole
+//!   ([`Conversation::is_whole`]). With one missing or cut, what the others say
+//!   is added and put in order, and nothing goes: once the file is there again,
+//!   all of the chat is settled again.
 //!
 //! All that is behind the chat's [`Place`] is settled so: behind the end of the
 //! last turn that the chat and the file both have. Where the place is not good
@@ -32,7 +37,7 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 
-use super::codex_file::{Conversation, Told};
+use super::codex_file::{Conversation, Others, Told};
 use super::decisions::time_of;
 use super::file::{
     hear_words, is_counted, record_id, rest_of, words_of, FilePlace, FileReader, Gain, Place,
@@ -138,12 +143,20 @@ impl ConversationStore {
                 ..Settled::default()
             }));
         }
-        let from = from.filter(|_| !(known.lacks && importing));
+        let others = known.settled_with.as_ref();
+        let may_be_more =
+            || others.is_some_and(|others| !others.were_whole() || !others.are_as_they_were(path));
+        let from = from.filter(|_| !importing || !known.lacks && !may_be_more());
         let len = std::fs::metadata(path)?.len();
         let Some(mut file) = reader.conversation(path, from.and(known.tip))? else {
             return Ok(None);
         };
         let from = from.filter(|_| file.is_behind).unwrap_or(0);
+        if from == 0 {
+            file.is_to_have(known.files())?;
+        }
+        // What is before that was not proven whole then, and is not looked at.
+        file.is_whole &= from == 0 || others.is_none_or(Others::were_whole);
         let tip = known.tip.and_then(|tip| file.own_end_of(tip));
         let had = known.in_file(path)?.map_or(0, |place| place.end);
         let mut settled = Settled {
@@ -154,7 +167,13 @@ impl ConversationStore {
             told: file.told(),
             problem: file.problem.take(),
         };
+        let others = file.others.take().filter(|_| from == 0);
+        let mut settled_with = others.or(known.settled_with.clone());
+        if !file.is_whole && settled_with.as_ref().is_none_or(Others::were_whole) {
+            settled_with.get_or_insert_default().lack_more();
+        }
         let mut place = Place {
+            settled_with,
             tip: known.tip.filter(|_| from > 0),
             at: known.at.filter(|_| from > 0),
             lacks: known.lacks && from > 0 || settled.problem.is_some(),
@@ -172,6 +191,8 @@ impl ConversationStore {
         let fresh = from == 0 && since.items.is_empty();
         if !since.items.is_empty() {
             let (begin, end) = (file.place(), last_of(&mut file, &since.items)?);
+            // One that is cut may end before what the chat has last.
+            let end = end.filter(|_| file.is_whole);
             file.go_to(begin);
             let mut turns = Vec::new();
             while end != Some(file.place()) {
@@ -190,7 +211,8 @@ impl ConversationStore {
             // Others add to the chat meanwhile: a decision, a notice.
             loop {
                 let since = self.since(key, from)?;
-                let changes = self.changes(key, &since, &turns, history, from == 0 && !place.lacks);
+                let changes =
+                    self.changes(key, &since, &turns, history, (from == 0, file.is_whole));
                 place.at = changes.over.or(place.at);
                 settled.told.writing.clone_from(&changes.writing);
                 let _step = importing.then(|| self.all_imports.step());
@@ -332,9 +354,9 @@ impl ConversationStore {
         since: &Since,
         turns: &[Turn],
         history: &History,
-        is_settled: bool,
+        (is_all, is_whole): (bool, bool),
     ) -> Changes {
-        let (entries, over, writing) = in_order(&since.items, turns, is_settled);
+        let (entries, over, writing) = in_order(&since.items, turns, (is_all, is_whole));
         let stays = |(nth, entry): &(usize, &Entry)| matches!(entry, Entry::Held(at) if at == nth);
         let same = entries.iter().enumerate().take_while(stays).count();
         let as_was = match entries.last() {
@@ -608,10 +630,12 @@ struct Matching<'a> {
     windows: Vec<Option<usize>>,
     /// The ids that are there once in a turn, in the file and in the chat.
     once: HashSet<(usize, String)>,
+    /// [`Conversation::is_whole`]: only then something may go.
+    is_whole: bool,
 }
 
 impl<'a> Matching<'a> {
-    fn new(chat: &'a [ConversationItem], turns: &'a [Turn]) -> Self {
+    fn new(chat: &'a [ConversationItem], turns: &'a [Turn], is_whole: bool) -> Self {
         let file = turns.iter().enumerate().flat_map(|(turn, all)| {
             all.items.iter().map(move |(item, unnamed)| Said {
                 item,
@@ -629,6 +653,7 @@ impl<'a> Matching<'a> {
             found: vec![Vec::new(); file.len()],
             windows: Vec::new(),
             once: HashSet::new(),
+            is_whole,
             file,
         };
         it.find_messages();
@@ -720,8 +745,13 @@ impl<'a> Matching<'a> {
             }
         }
         let mut window = None;
-        let windows = self.taken.iter().map(|taken| {
+        let windows = self.taken.iter().zip(self.chat).map(|(taken, item)| {
             let begins = taken.filter(|at| begins.get(&self.file[*at].turn) == Some(at));
+            // It may begin a turn that the file lacks.
+            let is_other = taken.is_none() && !self.is_whole;
+            if is_other && matches!(item, ConversationItem::UserMessage { .. }) {
+                window = None;
+            }
             window = begins.map(|at| self.file[at].turn).or(window);
             window
         });
@@ -755,6 +785,31 @@ impl<'a> Matching<'a> {
         self.windows[held] == Some(said.turn) && id.is_some_and(|id| self.once.contains(&id))
     }
 
+    /// Whether an item of the chat is from before the turn of the file's item
+    /// that it could be by its id. Its own turn may be in a file that is missing.
+    fn is_elsewhere(&self, held: usize, said: usize) -> bool {
+        let began = self.turns[self.file[said].turn].began_at();
+        let times = began.zip(time_of(&self.chat[held]));
+        !self.is_whole
+            && is_counted(&self.chat[held])
+            && times.is_some_and(|(began, at)| is_after(began, at))
+    }
+
+    /// What `item` is known by, if it has no id. Where something is missing not
+    /// the one that comes next, but only the very same.
+    fn key_without_id(&self, item: &ConversationItem) -> Key {
+        match item {
+            ConversationItem::Compaction { timestamp, .. } if !self.is_whole => {
+                let key = record_id(&format!("compaction {timestamp:?}"));
+                Key {
+                    id: key,
+                    exact: key,
+                }
+            }
+            _ => key_of(item, None, None),
+        }
+    }
+
     /// Everything but the user's messages.
     fn find_others(&mut self) {
         let is_sent =
@@ -778,7 +833,7 @@ impl<'a> Matching<'a> {
             }
             let Some(id) = self.ids[at].as_deref() else {
                 if others.contains(&std::mem::discriminant(item)) {
-                    held.push((vec![at], key_of(item, None, None)));
+                    held.push((vec![at], self.key_without_id(item)));
                 }
                 continue;
             };
@@ -812,7 +867,10 @@ impl<'a> Matching<'a> {
                     .id
                     .as_deref()
                     .filter(|id| words.is_none() || is_known(id));
-                (at, key_of(said.item, id, words))
+                match said.id {
+                    None => (at, self.key_without_id(said.item)),
+                    Some(_) => (at, key_of(said.item, id, words)),
+                }
             })
             .collect();
         let mut pairs = Vec::new();
@@ -822,7 +880,8 @@ impl<'a> Matching<'a> {
                 continue;
             }
             let exact = |key: &Key| key.exact;
-            let mut same = only_ones(&held, &said, (&of_chat, &of_file), exact, |_, _| true);
+            let is_here = |h: usize, s: usize| !self.is_elsewhere(held[h].0[0], said[s].0);
+            let mut same = only_ones(&held, &said, (&of_chat, &of_file), exact, is_here);
             if same.is_empty() {
                 let by_id = |key: &Key| key.id;
                 let may_be = |h: usize, s: usize| self.may_be(held[h].0[0], said[s].0);
@@ -833,7 +892,9 @@ impl<'a> Matching<'a> {
                     let (at, one) = (held[h].0[0], &held[h].1);
                     let (of, other) = (said[s].0, &said[s].1);
                     let here = u32::from(self.windows[at] == Some(self.file[of].turn));
-                    if one.exact == other.exact {
+                    if self.is_elsewhere(at, of) {
+                        0
+                    } else if one.exact == other.exact {
                         8 + here
                     } else if one.id == other.id && self.may_be(at, of) && self.ids[at].is_some()
                         || self.file[of].unnamed
@@ -865,14 +926,24 @@ impl<'a> Matching<'a> {
         for (s, (_, key)) in said.iter().enumerate().rev().filter(|(s, _)| !is[*s]) {
             by_id.entry(key.id).or_default().push(s);
         }
+        let times_of = |keys: &mut dyn Iterator<Item = u64>| {
+            let mut times = HashMap::<u64, usize>::new();
+            keys.for_each(|key| *times.entry(key).or_default() += 1);
+            times
+        };
+        let times_held = times_of(&mut held.iter().map(|(_, key)| key.exact));
+        let times_said = times_of(&mut said.iter().map(|(_, key)| key.exact));
         for (h, (at, key)) in held.iter().enumerate().filter(|(h, _)| !has[*h]) {
+            // Only these two say that.
+            let is_only =
+                [&times_held, &times_said].map(|times| times.get(&key.exact)) == [Some(&1); 2];
             let Some(all) = by_id.get_mut(&key.id).filter(|_| self.ids[at[0]].is_some()) else {
                 continue;
             };
             let is_it = |s: &usize| {
                 let is_exact = said[*s].1.exact == key.exact;
                 let is_here = self.windows[at[0]] == Some(self.file[said[*s].0].turn);
-                self.may_be(at[0], said[*s].0) || is_exact && is_here
+                self.may_be(at[0], said[*s].0) || is_exact && (is_here || is_only)
             };
             if let Some(nth) = all.iter().rposition(is_it) {
                 pairs.push((h, all.remove(nth)));
@@ -892,6 +963,23 @@ impl<'a> Matching<'a> {
             hear_words(&mut words, words_of(&self.chat[*at])?);
         }
         Some(words)
+    }
+
+    /// Whether the chat is to have the file's item `said`: of a turn that is
+    /// gone only if something is missing, and the chat has it. What has no id and
+    /// may be one that the chat has is added once nothing is missing.
+    fn is_shown(&self, said: usize) -> bool {
+        let one = &self.file[said];
+        if self.turns[one.turn].gone.is_some() {
+            return !self.is_whole && !self.found[said].is_empty();
+        }
+        let may_be = |(held, taken): (&ConversationItem, &Option<usize>)| {
+            taken.is_none() && std::mem::discriminant(held) == std::mem::discriminant(one.item)
+        };
+        self.is_whole
+            || one.id.is_some()
+            || !self.found[said].is_empty()
+            || !self.chat.iter().zip(&self.taken).any(may_be)
     }
 
     /// The file's item `said` as the chat is to have it.
@@ -923,9 +1011,9 @@ impl<'a> Matching<'a> {
         Entry::New(Box::new(item))
     }
 
-    /// Where the items go that only the chat has. `is_settled`: what it says it
-    /// lacks is there.
-    fn spots(&self, is_settled: bool) -> HashMap<Spot, Vec<usize>> {
+    /// Where the items go that only the chat has. `is_all`: what it says it lacks
+    /// is there, if the file is whole.
+    fn spots(&self, is_all: bool) -> HashMap<Spot, Vec<usize>> {
         let is_sent = |at: usize| matches!(self.chat[at], ConversationItem::UserMessage { .. });
         let mut spots = HashMap::<Spot, Vec<usize>>::new();
         // What both have next, and whether a message of the user's is among
@@ -938,6 +1026,9 @@ impl<'a> Matching<'a> {
             };
         }
         let (mut spot, mut before) = (None, None);
+        // Those with nothing before them go with the next one that says where it
+        // belongs.
+        let mut first_ones = Vec::new();
         let taken = self.taken.iter().zip(self.chat).zip(&self.ids);
         let taken = taken.filter(|((taken, _), id)| taken.is_some() && id.is_some());
         let taken = taken.map(|((_, item), id)| key_of(item, id.as_deref(), None).exact);
@@ -965,11 +1056,16 @@ impl<'a> Matching<'a> {
         };
         for (at, item) in self.chat.iter().enumerate() {
             if let Some(said) = self.taken[at] {
+                if !first_ones.is_empty() {
+                    let first = Spot::BeforeTurn(self.file[said].turn);
+                    spots.entry(first).or_default().append(&mut first_ones);
+                }
                 (spot, before) = (Some(Spot::After(said)), Some(said));
                 continue;
             }
             let says_it_lacks = |item: &ConversationItem| matches!(item, ConversationItem::AssistantNotice { text, .. } if text.contains(MISSING));
-            if is_settled && says_it_lacks(item) || is_twice(at) || is_told_again(at) {
+            let goes = || is_all && says_it_lacks(item) || is_twice(at) || is_told_again(at);
+            if self.is_whole && goes() {
                 continue;
             }
             let (next, is_passed) = next[at];
@@ -982,12 +1078,12 @@ impl<'a> Matching<'a> {
             } else if is_sent(at) || self.ids[at].is_some() && spot != Some(Spot::Last) {
                 spot = Some(self.spot(at, before, next));
             }
-            let first = next.map_or(Spot::Last, |next| Spot::BeforeTurn(self.file[next].turn));
-            spots
-                .entry(*spot.get_or_insert(first))
-                .or_default()
-                .push(at);
+            first_ones.push(at);
+            if let Some(spot) = spot {
+                spots.entry(spot).or_default().append(&mut first_ones);
+            }
         }
+        spots.entry(Spot::Last).or_default().append(&mut first_ones);
         spots
     }
 
@@ -1057,7 +1153,7 @@ impl<'a> Matching<'a> {
     /// Whether the chat's item `at`, which is in a part that was taken back in
     /// `turn`, stays: it is from after that, or the file never had it.
     fn stays(&self, turn: usize, at: usize) -> bool {
-        let Some(gone) = &self.turns[turn].gone else {
+        let Some(gone) = self.turns[turn].gone.as_ref().filter(|_| self.is_whole) else {
             return true;
         };
         let item = &self.chat[at];
@@ -1172,15 +1268,18 @@ fn most_alike(
 
 /// `chat`, all it has behind its place, as it is to be for `turns`; and how
 /// many of it are of turns that are over by now; and the message it ends with if
-/// the file does not have that.
+/// the file does not have that. `is_all`: nothing is before its place.
 fn in_order(
     chat: &[ConversationItem],
     turns: &[Turn],
-    is_settled: bool,
+    (is_all, is_whole): (bool, bool),
 ) -> (Vec<Entry>, usize, Option<String>) {
-    let matching = Matching::new(chat, turns);
-    let mut spots = matching.spots(is_settled);
+    let matching = Matching::new(chat, turns, is_whole);
+    let mut spots = matching.spots(is_all);
     let (mut all, mut over) = (Vec::new(), 0);
+    // Behind the last one that the file has. What only the chat has may be of a
+    // later turn, which the file will have.
+    let mut proven = 0;
     let mut held = |all: &mut Vec<Entry>, turn: Option<usize>, spot: Spot| {
         let there = spots.remove(&spot).unwrap_or_default().into_iter();
         let there = there.filter(|at| turn.is_none_or(|turn| matching.stays(turn, *at)));
@@ -1191,15 +1290,16 @@ fn in_order(
         held(&mut all, None, Spot::BeforeTurn(nth));
         for _ in &turn.items {
             held(&mut all, Some(nth), Spot::Before(said));
-            if turn.gone.is_none() {
+            if matching.is_shown(said) {
                 all.push(matching.entry(said));
+                proven = all.len();
             }
             held(&mut all, Some(nth), Spot::After(said));
             said += 1;
         }
         held(&mut all, Some(nth), Spot::LastOf(nth));
         if turn.over.is_some() && turn.gone.is_none() {
-            over = all.len();
+            over = proven;
         }
     }
     held(&mut all, None, Spot::Last);
