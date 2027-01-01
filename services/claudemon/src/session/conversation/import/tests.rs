@@ -1038,6 +1038,27 @@ fn a_file_that_ends_the_engine_again_and_again_is_left_out() {
     assert!(conv.hold_writer().begin_reading("s", 0, 1).unwrap());
 }
 
+/// The session goes on, so its chat grows. Its file is no better for it.
+#[test]
+fn a_file_that_was_left_out_stays_so_once_its_session_was_used() {
+    let transcript = Transcript::conversation();
+    let conv = engine(&file());
+    for _ in 0..2 {
+        conv.hold_writer().begin_reading("s", 0, 2).unwrap();
+    }
+    for used in [false, true] {
+        if used {
+            open(&conv, "s");
+            conv.push("s", vec![super::super::saving::tests::user("more")]);
+            conv.end_saved("s");
+        }
+        let why = transcript.import_with(&conv, "s", &History::default());
+        let why = why.unwrap_err().to_string();
+        assert!(why.starts_with("Workspacer stopped 2 times"), "{why}");
+    }
+    assert_eq!(said(&conv, "s"), ["> more"]);
+}
+
 /// A queued message that also has a row of its own, many parts later.
 #[test]
 fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
