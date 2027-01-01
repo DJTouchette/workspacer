@@ -41,7 +41,7 @@ use super::state::PlanStep;
 pub use crate::store::chats::child_chat;
 pub use claude_file::{claude_says_anything, ClaudeFile};
 pub use codex_file::{
-    codex_row_item, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
+    codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
     CodexTurns,
 };
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};

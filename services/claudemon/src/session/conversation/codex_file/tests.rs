@@ -2,6 +2,8 @@
 //! Codex that wrote them, without what is not read here (instructions,
 //! settings, usage).
 
+use serde_json::json;
+
 use super::*;
 use crate::providers::codex_rollout::{child_rollouts, rollout_for_thread, HomeInUse};
 
@@ -95,7 +97,7 @@ fn a_thread_that_went_back_reads_on_from_the_file_it_builds_on() {
     let mut want = vec![
         "> one usetool",
         "First text 58.",
-        "[exec_command]",
+        "[shell]",
         "[error: false]",
         "After the tool 59.",
     ];
@@ -151,7 +153,7 @@ fn a_rollback_in_an_old_rollout_drops_its_turns() {
         [
             "> one usetool",
             "First text 68.",
-            "[exec_command]",
+            "[shell]",
             "[error: false]",
             "After the tool 69.",
             "> two",
@@ -444,6 +446,282 @@ fn an_output_is_shown_without_codexs_wrapping_and_says_if_it_failed() {
     ] {
         assert_eq!(output(json!(said)), is(said, false));
     }
+}
+
+/// The tool calls in the rollout at `path`, and what came of them.
+fn tools_told(path: &Path) -> Vec<String> {
+    let told = items(path, false)
+        .into_iter()
+        .filter_map(|item| match item {
+            ConversationItem::ToolUse {
+                id, name, input, ..
+            } => Some(format!("{id} {name} {input}")),
+            ConversationItem::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                ..
+            } => Some(format!("{tool_use_id} {content:?} {is_error}")),
+            _ => None,
+        });
+    told.collect()
+}
+
+/// What an older Codex wrote, and what it told of the same calls.
+#[test]
+fn a_tool_call_reads_as_it_was_told_live() {
+    let asked = |name: &str, namespace: Option<&str>, id: &str, arguments: Value| {
+        let mut call = json!({"type": "function_call", "name": name, "call_id": id,
+            "arguments": arguments.to_string()});
+        if let Some(namespace) = namespace {
+            call["namespace"] = json!(namespace);
+        }
+        row("response_item", call)
+    };
+    let answered = |id: &str, output: Value| {
+        let kind = "function_call_output";
+        row(
+            "response_item",
+            json!({"type": kind, "call_id": id, "output": output}),
+        )
+    };
+    let ran = |how: &str, said: &str| {
+        json!(format!(
+            "Chunk ID: 50a130\nWall time: 0.0001 seconds\nProcess {how}\n\
+             Original token count: 2\nOutput:\n{said}"
+        ))
+    };
+    let agents = Some("multi_agent_v1");
+    let file = written(&[
+        asked(
+            "exec_command",
+            None,
+            "c1",
+            json!({"cmd": "echo oops; exit 3"}),
+        ),
+        answered("c1", ran("exited with code 3", "oops\n")),
+        asked("exec_command", None, "c2", json!({"cmd": "true"})),
+        answered("c2", ran("exited with code 0", "")),
+        // One that goes on beside another.
+        asked(
+            "exec_command",
+            None,
+            "c3",
+            json!({"cmd": "slow", "yield_time_ms": 300}),
+        ),
+        answered("c3", ran("running with session ID 78414", "early\n")),
+        asked("exec_command", None, "c4", json!({"cmd": "never ends"})),
+        answered("c4", ran("running with session ID 7", "up\n")),
+        asked(
+            "write_stdin",
+            None,
+            "c5",
+            json!({"session_id": 78414, "chars": ""}),
+        ),
+        answered("c5", ran("running with session ID 78414", "")),
+        asked(
+            "write_stdin",
+            None,
+            "c6",
+            json!({"session_id": 78414, "chars": ""}),
+        ),
+        answered("c6", ran("exited with code 0", "late\n")),
+        asked("list_agents", Some("mcp__workspacer"), "c7", json!({})),
+        answered(
+            "c7",
+            json!([{"type": "input_text", "text": "Wall time: 0.0357 seconds\nOutput:"},
+                {"type": "input_text", "text": "[]"}]),
+        ),
+        asked("spawn_agent", agents, "c8", json!({"message": "look"})),
+        answered(
+            "c8",
+            json!("{\"agent_id\":\"kid\",\"nickname\":\"Parfit\"}"),
+        ),
+        asked("wait_agent", agents, "c9", json!({"targets": ["kid"]})),
+        answered(
+            "c9",
+            json!("{\"status\":{\"kid\":{\"completed\":\"done\"}},\"timed_out\":false}"),
+        ),
+        asked("close_agent", agents, "c10", json!({"target": "kid"})),
+        answered(
+            "c10",
+            json!("{\"previous_status\":{\"completed\":\"more\"}}"),
+        ),
+        // Older versions.
+        asked(
+            "shell",
+            None,
+            "c11",
+            json!({"command": ["bash", "-lc", "ls"]}),
+        ),
+        answered(
+            "c11",
+            json!("Exit code: 1\nWall time: 0.1 seconds\nOutput:\nno"),
+        ),
+        asked("mcp__workspacer__list_agents", None, "c12", json!({})),
+        answered("c12", json!("Wall time: 0.1 seconds\nOutput:\n[]")),
+        row(
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t"}),
+        ),
+        asked(
+            "write_stdin",
+            None,
+            "c13",
+            json!({"session_id": 7, "chars": ""}),
+        ),
+        answered("c13", ran("running with session ID 7", "up still\n")),
+        row(
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t"}),
+        ),
+    ]);
+    assert_eq!(
+        tools_told(file.path()),
+        [
+            r#"c1 shell {"command":"echo oops; exit 3"}"#,
+            r#"c1 "oops\n" true"#,
+            r#"c2 shell {"command":"true"}"#,
+            r#"c2 "exit code 0" false"#,
+            r#"c3 shell {"command":"slow"}"#,
+            r#"c4 shell {"command":"never ends"}"#,
+            r#"c3 "early\nlate\n" false"#,
+            r#"c7 list_agents {}"#,
+            r#"c7 "[]" false"#,
+            r#"c8 Agent {"prompt":"look","receiverThreadIds":[],"tool":"spawnAgent"}"#,
+            r#"c8 "kid: pendingInit" false"#,
+            r#"c9 codex_agent {"receiverThreadIds":["kid"],"tool":"wait"}"#,
+            r#"c9 "kid: completed — done" false"#,
+            r#"c10 codex_agent {"receiverThreadIds":["kid"],"tool":"closeAgent"}"#,
+            r#"c10 "kid: completed — more" false"#,
+            r#"c11 shell {"command":"ls"}"#,
+            r#"c11 "no" true"#,
+            r#"c12 list_agents {}"#,
+            r#"c12 "[]" false"#,
+            r#"c4 "up\n" false"#,
+            r#"c13 write_stdin {"chars":"","session_id":7}"#,
+            r#"c13 "up still\n" false"#,
+        ]
+    );
+}
+
+/// What 0.180 wrote, and what it told of the same calls: its items, and not
+/// what the model asked for and was answered.
+#[test]
+fn a_rollout_with_items_shows_those() {
+    let call = |id: &str, name: &str, arguments: Value| {
+        let call = json!({"type": "function_call", "name": name, "call_id": id,
+            "arguments": arguments.to_string()});
+        row("response_item", call)
+    };
+    let answer = |id: &str, kind: &str, output: &str| {
+        let answer = json!({"type": kind, "call_id": id, "output": output});
+        row("response_item", answer)
+    };
+    let output = |id: &str, output: &str| answer(id, "function_call_output", output);
+    let item = |item: Value| row("event_msg", json!({"type": "item_completed", "item": item}));
+    let ran = |id: &str, script: &str, said: &str, code: i32| {
+        item(
+            json!({"type": "CommandExecution", "id": id, "command": ["/bin/bash", "-lc", script],
+            "status": if code == 0 { "completed" } else { "failed" },
+            "aggregated_output": said, "exit_code": code}),
+        )
+    };
+    let agent = |id: &str, tool: &str, state: Value| {
+        item(
+            json!({"type": "CollabAgentToolCall", "id": id, "tool": tool,
+            "status": "completed", "receiver_thread_ids": ["kid"], "agents_states": {"kid": state}}),
+        )
+    };
+    let goes_on = "Chunk ID: 1\nWall time: 0.3 seconds\nProcess running with session ID 7\n\
+                   Original token count: 2\nOutput:\nearly\n";
+    let ended = "Chunk ID: 2\nWall time: 1.2 seconds\nProcess exited with code 3\nOutput:\nlate\n";
+    let patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: b\n+one\n*** End Patch\nEOF";
+    let script = json!({"type": "custom_tool_call", "name": "exec", "call_id": "s",
+        "input": "await Promise.all([tools.exec_command({cmd: 'one'}), tools.exec_command({cmd: 'two'})])"});
+    let rows = [
+        item(json!({"type": "UserMessage", "id": "u", "client_id": "c",
+            "content": [{"type": "text", "text": "hi"}]})),
+        call(
+            "c1",
+            "exec_command",
+            json!({"cmd": "echo early; sleep 2; echo late; exit 3"}),
+        ),
+        output("c1", goes_on),
+        call("c2", "write_stdin", json!({"session_id": 7, "chars": ""})),
+        call("c3", "view_image", json!({"path": "/w/p.png"})),
+        item(json!({"type": "ImageView", "id": "c3", "path": "file:///w/p.png"})),
+        output("c3", ""),
+        ran(
+            "c1",
+            "echo early; sleep 2; echo late; exit 3",
+            "early\nlate\n",
+            3,
+        ),
+        output("c2", ended),
+        call("c4", "exec_command", json!({"cmd": patch})),
+        item(
+            json!({"type": "FileChange", "id": "c4", "status": "completed", "changes": {
+            "/w/b": {"type": "add", "content": "one\n"},
+            "/w/c": {"type": "update", "unified_diff": "@@ -1 +1 @@", "move_path": "/w/d"}}}),
+        ),
+        output("c4", "Wall time: 0.0 seconds\nOutput:\nSuccess."),
+        // A script has no item, and what it runs no call.
+        row("response_item", script),
+        ran("exec-2", "two", "2\n", 0),
+        ran("exec-1", "one", "", 0),
+        answer(
+            "s",
+            "custom_tool_call_output",
+            "Script completed\nOutput:\n",
+        ),
+        item(
+            json!({"type": "McpToolCall", "id": "exec-3", "server": "s", "tool": "look",
+            "arguments": {"at": "it"}, "status": "failed",
+            "result": {"content": [{"type": "text", "text": "no"}], "isError": true}}),
+        ),
+        call("c5", "spawn_agent", json!({"message": "dig"})),
+        agent("c5", "spawn_agent", json!("pending_init")),
+        output("c5", "{\"agent_id\":\"kid\"}"),
+        call("c6", "wait_agent", json!({"targets": ["kid"]})),
+        agent("c6", "wait", json!({"completed": "dug"})),
+        output("c6", "{}"),
+        item(json!({"type": "WebSearch", "id": "w", "query": "why"})),
+        // It did not come to run.
+        call("c7", "view_image", json!({"path": "/nowhere"})),
+        output("c7", "unable to locate image"),
+    ];
+    let diff = r"one\n\n@@ -1 +1 @@\n\nMoved to: /w/d";
+    let patched = [
+        r#"c4 apply_patch {"changes":[{"diff":"one\n","kind":{"type":"add"},"path":"/w/b"},"#,
+        r#"{"diff":"@@ -1 +1 @@\n\nMoved to: /w/d","kind":{"move_path":"/w/d","type":"update"},"#,
+        &format!(r#""path":"/w/c"}}],"diff":"{diff}","path":"/w/b"}}"#),
+    ];
+    assert_eq!(
+        tools_told(written(&rows).path()),
+        [
+            r#"c1 shell {"command":"echo early; sleep 2; echo late; exit 3"}"#,
+            r#"c3 view_image {"path":"/w/p.png"}"#,
+            r#"c3 "" false"#,
+            r#"c1 "early\nlate\n" true"#,
+            &patched.concat(),
+            r#"c4 "Success. Updated the following files:\nA /w/b\nM /w/c" false"#,
+            r#"exec-2 shell {"command":"two"}"#,
+            r#"exec-2 "2\n" false"#,
+            r#"exec-1 shell {"command":"one"}"#,
+            r#"exec-1 "exit code 0" false"#,
+            r#"exec-3 look {"at":"it"}"#,
+            r#"exec-3 "no" true"#,
+            r#"c5 Agent {"prompt":"dig","receiverThreadIds":[],"tool":"spawnAgent"}"#,
+            r#"c5 "kid: pendingInit" false"#,
+            r#"c6 codex_agent {"receiverThreadIds":["kid"],"tool":"wait"}"#,
+            r#"c6 "kid: completed — dug" false"#,
+            r#"w web_search {"query":"why"}"#,
+            r#"w "" false"#,
+            r#"c7 view_image {"path":"/nowhere"}"#,
+            r#"c7 "unable to locate image" false"#,
+        ]
+    );
 }
 
 #[test]

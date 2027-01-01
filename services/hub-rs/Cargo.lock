@@ -595,6 +595,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "shell-words",
  "syntect",
  "thiserror 1.0.69",
  "time",

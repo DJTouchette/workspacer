@@ -22,7 +22,7 @@ use workspacer_kernel::search_text::Words;
 
 use super::searchable;
 use crate::session::conversation::{
-    codex_row_item, items_from_row, ApiErrorMarking, ConversationItem,
+    codex_row_items, items_from_row, ApiErrorMarking, ConversationItem,
 };
 use crate::session::Provider;
 
@@ -51,7 +51,7 @@ impl Rows {
             Self::Claude => serde_json::from_str::<Value>(row)
                 .map(|value| items_from_row(&value, ApiErrorMarking::Tailer))
                 .unwrap_or_default(),
-            Self::CodexRollout => codex_row_item(row).into_iter().collect(),
+            Self::CodexRollout => codex_row_items(row),
         }
     }
 }

@@ -297,8 +297,13 @@ Easy to get wrong:
 
 - The file says most things twice, as `event_msg` and as `response_item`. What the user and
   the agent said is what an event names: the folder, instructions, summaries and a subagent's
-  end are `response_item`s of role `user` that no event names. Tools are read from the
-  `response_item`, which has the same ids in every version.
+  end are `response_item`s of role `user` that no event names.
+- Tools are shown in the form of the app-server's items, live and from the file
+  (`codex_file/tools.rs`, through the driver's `translate_item`). Since 0.155 the file has those
+  items too (`item_completed`): a call stands where the model made it, and the item says how it
+  went. What a script ran (`exec`, the code mode) has only items; the script is not shown. An
+  older file has what the model asked for and was answered, which is converted; there a script is
+  shown, since nothing else says what it did.
 - Going back: before 0.155 a `thread_rolled_back {num_turns}` in the same file. Since then a
   new file, `rollout-<time>-<thread>_<own id>.jsonl`, whose `session_meta.history_base` names
   the earlier file and the byte up to which it counts, or which has none when the thread went
@@ -323,7 +328,9 @@ What is not covered:
 - Before 0.142, turns heard live and then taken back outside of Workspacer can stay in the
   chat.
 - If a file that another builds on is gone, only the later part is there.
-- Web searches are not read from the file; a call Codex refuses as unsupported is only there.
+- A call that did not come to run (bad arguments, a picture that is not there) is only in the
+  file. Before 0.155, web searches are not read from it, a patch in a shell command is the
+  command there, and the end of a command that outlived its turn is not in it.
   The text of a failed turn's error is only heard live, and so is the part of a reply that was
   cut off: both are saved as they come, but an import cannot know them.
 - `/new` or `/resume` typed into Codex's own terminal is not followed. The chat gets a notice

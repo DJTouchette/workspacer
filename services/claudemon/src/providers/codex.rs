@@ -62,8 +62,8 @@ pub use models::list_models;
 pub use reattach::reattach_session;
 pub use rpc::CodexFork;
 pub use spawn::spawn_session;
-pub(crate) use translate::async_questions;
 pub use translate::translate;
+pub(crate) use translate::{async_questions, command_as_written, translate_item};
 pub(crate) use tui::thread_id_of;
 
 /// Declared in `contracts/context-health-cases.json` as the

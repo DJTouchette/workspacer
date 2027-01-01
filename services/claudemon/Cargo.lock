@@ -373,6 +373,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "shell-words",
  "syntect",
  "tempfile",
  "thiserror 1.0.69",

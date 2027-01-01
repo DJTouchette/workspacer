@@ -23,17 +23,18 @@
 //! if it went back to its start. A fork does the same.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
 use crate::providers::codex_rollout::rollout_by_id;
+use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
 /// last one a fork keeps are found in a file.
@@ -69,6 +70,12 @@ struct Payload<'a> {
     name: Option<Cow<'a, str>>,
     #[serde(borrow)]
     call_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    namespace: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    arguments: Option<&'a RawValue>,
+    #[serde(borrow)]
+    output: Option<&'a RawValue>,
     num_turns: Option<usize>,
     #[serde(borrow)]
     message: Option<Cow<'a, str>>,
@@ -85,14 +92,6 @@ struct Base {
     thread_id: String,
     end_byte_offset: u64,
 }
-
-/// Tools that are no calls in the chat: the plan it shows, and messages, which
-/// the events tell.
-const TOLD_OTHERWISE: [&str; 3] = [
-    "update_plan",
-    "send_message_to_user_async",
-    "request_user_input_async",
-];
 
 /// Where the file is in a review. An older Codex writes what was asked twice,
 /// and the answer as an event only after it was written as a message.
@@ -112,7 +111,13 @@ enum Says {
     Words(String, bool),
     /// A reply around a proposed plan, which is told by itself; the same.
     Around(String, bool),
+    /// A tool's call or its output.
     Tool,
+    /// How calls went, as these items of the app-server's.
+    Went(Vec<Value>),
+    /// The app-server's item on the line, and whether the call is not shown
+    /// yet.
+    Item(bool),
     Compacted,
     Began(Option<Base>),
 }
@@ -167,8 +172,7 @@ pub struct CodexFile {
     counted: usize,
     /// How many things without an id the turn has.
     unnamed: usize,
-    /// Calls that are not shown, whose outputs come later.
-    unshown: HashSet<String>,
+    tools: Tools,
     review: Review,
     /// Replies an event told of, whose `response_item` comes next.
     replies: VecDeque<String>,
@@ -225,18 +229,23 @@ impl CodexFile {
             ("response_item", "reasoning") => self.words(payload.id).into(),
             ("response_item", "function_call" | "custom_tool_call") => {
                 let name = payload.name.as_deref().unwrap_or_default();
-                if TOLD_OTHERWISE.contains(&name) {
-                    self.unshown.extend(payload.call_id.map(Cow::into_owned));
-                    return Step::default();
+                let id = payload.call_id.as_deref().unwrap_or_default();
+                let namespace = payload.namespace.as_deref().unwrap_or_default();
+                let arguments = payload.arguments.map_or("null", RawValue::get);
+                let arguments: String = serde_json::from_str(arguments).unwrap_or_default();
+                match self.tools.call(id, name, namespace, &arguments) {
+                    true => Says::Tool.into(),
+                    false => Step::default(),
                 }
-                Says::Tool.into()
             }
             ("response_item", "function_call_output" | "custom_tool_call_output") => {
                 let call = payload.call_id.as_deref().unwrap_or_default();
-                if self.unshown.remove(call) {
-                    return Step::default();
+                let output = payload.output.map_or("null", RawValue::get);
+                match self.tools.output(call, output) {
+                    Ok(Some(item)) => Says::Went(vec![item]).into(),
+                    Ok(None) => Says::Tool.into(),
+                    Err(()) => Step::default(),
                 }
-                Says::Tool.into()
             }
             _ => Step::default(),
         }
@@ -257,8 +266,11 @@ impl CodexFile {
             }
             "task_complete" | "turn_complete" | "turn_aborted" => {
                 let turn = payload.turn_id.as_deref().unwrap_or(&self.turn);
+                let id = (!turn.is_empty()).then(|| record_id(&turn_end(turn)));
+                let left = self.tools.turn_ended();
                 Step {
-                    id: (!turn.is_empty()).then(|| record_id(&turn_end(turn))),
+                    id,
+                    says: (!left.is_empty()).then_some(Says::Went(left)),
                     ..Step::default()
                 }
             }
@@ -280,6 +292,7 @@ impl CodexFile {
                     if review == Review::Entered {
                         self.review = Review::Asked;
                     }
+                    self.tools.has_items = false;
                     self.user(payload.client_id, None, row, end).into()
                 }
             },
@@ -292,8 +305,14 @@ impl CodexFile {
                 let item = payload.item.map_or("null", RawValue::get);
                 let item: Payload = serde_json::from_str(item).unwrap_or_default();
                 match item.kind.as_deref() {
-                    Some("UserMessage") => self.user(item.client_id, item.id, row, end).into(),
+                    Some("UserMessage") => {
+                        self.tools.has_items = true;
+                        self.user(item.client_id, item.id, row, end).into()
+                    }
                     Some("AgentMessage" | "Plan") => self.words(item.id).into(),
+                    Some(kind) if TOOLS.contains(&kind) => {
+                        Says::Item(self.tools.item(item.id.as_deref().unwrap_or_default())).into()
+                    }
                     _ => Step::default(),
                 }
             }
@@ -538,7 +557,20 @@ impl FileReader for CodexFile {
                     timestamp: at,
                 })
             }
-            Says::Tool => Some(tool(&row["payload"], at)),
+            Says::Tool => tool(&row["payload"], at),
+            Says::Went(items) => {
+                let items = items.iter().flat_map(|item| shown(ENDED, item, at.clone()));
+                record.items.extend(items);
+                None
+            }
+            Says::Item(begins) => {
+                let item = as_sent(&row["payload"]["item"]).unwrap_or_default();
+                if begins {
+                    record.items.extend(shown(STARTED, &item, at.clone()));
+                }
+                record.items.extend(shown(ENDED, &item, at));
+                None
+            }
             Says::Compacted => Some(ConversationItem::Compaction {
                 trigger: None,
                 pre_tokens: None,
@@ -618,18 +650,25 @@ pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
 }
 
 /// What `row` of a rollout is in the chat, if the rest of the file lets it.
-pub fn codex_row_item(row: &str) -> Option<ConversationItem> {
-    let row: Value = serde_json::from_str(row).ok()?;
+pub fn codex_row_items(row: &str) -> Vec<ConversationItem> {
+    let Ok(row) = serde_json::from_str::<Value>(row) else {
+        return Vec::new();
+    };
     let payload = &row["payload"];
-    let kind = payload["type"].as_str()?;
-    match row["type"].as_str()? {
-        "response_item" if kind.contains("_call") => Some(tool(payload, None)),
-        "response_item" => words(payload, String::new(), None),
-        "event_msg" if matches!(kind, "user_message" | "item_completed") => {
-            words(payload, String::new(), None)
-        }
+    let said = || words(payload, String::new(), None);
+    let item = match (row["type"].as_str(), payload["type"].as_str()) {
+        (Some("response_item"), Some(kind)) if kind.contains("_call") => tool(payload, None),
+        (Some("response_item"), Some(_)) | (Some("event_msg"), Some("user_message")) => said(),
+        (Some("event_msg"), Some("item_completed")) => match as_sent(&payload["item"]) {
+            Some(item) => {
+                let of = [STARTED, ENDED].map(|method| shown(method, &item, None));
+                return of.into_iter().flatten().collect();
+            }
+            None => said(),
+        },
         _ => None,
-    }
+    };
+    item.into_iter().collect()
 }
 
 /// The message or the thought in `payload`, by the id `id`.
@@ -730,103 +769,7 @@ pub fn injected_context(text: &str) -> bool {
     .any(|start| text.trim_start().starts_with(start))
 }
 
-/// A tool's call or its output.
-fn tool(payload: &Value, timestamp: Option<String>) -> ConversationItem {
-    let text = |key: &str| payload[key].as_str().unwrap_or_default();
-    let id = text("call_id").to_owned();
-    if text("type").ends_with("_output") {
-        let (content, is_error) = output_text(&payload["output"]);
-        return ConversationItem::ToolResult {
-            tool_use_id: id,
-            content,
-            is_error,
-            timestamp,
-        };
-    }
-    let name = payload["name"].as_str().unwrap_or("tool").to_owned();
-    let input = if text("type") == "custom_tool_call" {
-        // The raw "*** Begin Patch …" of `apply_patch`, which is no JSON.
-        match name.as_str() {
-            "apply_patch" => patch_input(text("input")),
-            _ => json!({ "input": text("input") }),
-        }
-    } else {
-        // `arguments` is JSON in a string.
-        let input = &payload["arguments"];
-        let parsed = input.as_str().and_then(|s| serde_json::from_str(s).ok());
-        let input: Value = parsed.unwrap_or_else(|| input.clone());
-        let patch = ["input", "patch"]
-            .iter()
-            .find_map(|key| input[key].as_str());
-        match patch.or(input.as_str()) {
-            Some(patch) if name == "apply_patch" => patch_input(patch),
-            _ => input,
-        }
-    };
-    ConversationItem::ToolUse {
-        id,
-        name,
-        input,
-        timestamp,
-    }
-}
-
-/// The input of an `apply_patch` call from its patch: the files it touches as
-/// `path` (and `paths`), and all of it as `diff`, as the app-server has them.
-fn patch_input(patch: &str) -> Value {
-    let paths: Vec<&str> = patch
-        .lines()
-        .filter_map(|line| {
-            ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|start| line.strip_prefix(start))
-        })
-        .map(str::trim)
-        .collect();
-    let mut input = json!({ "diff": patch });
-    if let Some(first) = paths.first() {
-        input["path"] = json!(first);
-    }
-    if paths.len() > 1 {
-        input["paths"] = json!(paths);
-    }
-    input
-}
-
-/// A tool's output as text, and whether it says that the tool failed: a
-/// string, an object with `content`/`output`/`text` and a success flag, or
-/// that object in a string.
-fn output_text(output: &Value) -> (String, bool) {
-    let of_object = |map: &serde_json::Map<String, Value>| {
-        let succeeded = map.get("success").and_then(Value::as_bool);
-        let code = || map.get("metadata")?.get("exit_code")?.as_i64();
-        let failed = succeeded.map(|ok| !ok).or_else(|| Some(code()? != 0));
-        let text = ["content", "output", "text"]
-            .iter()
-            .find_map(|key| map.get(*key)?.as_str());
-        let text = text.map_or_else(|| Value::Object(map.clone()).to_string(), str::to_owned);
-        (text, failed.unwrap_or(false))
-    };
-    match output {
-        Value::String(text) => {
-            // Only exactly `{"output": "…", "metadata": {…}}` is Codex's own
-            // wrapping. Any other JSON is what the tool answered, and is shown
-            // as it is.
-            match serde_json::from_str(text) {
-                Ok(Value::Object(map))
-                    if map.get("output").is_some_and(Value::is_string)
-                        && map.get("metadata").is_some_and(Value::is_object) =>
-                {
-                    of_object(&map)
-                }
-                _ => (text.clone(), false),
-            }
-        }
-        Value::Object(map) => of_object(map),
-        Value::Null => (String::new(), false),
-        other => (other.to_string(), false),
-    }
-}
+mod tools;
 
 #[cfg(test)]
 pub(super) mod tests;

@@ -302,7 +302,7 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
 /// Assistant text and reasoning stream, and what is missing at their end is
 /// for [`super::messages::Messages`]; an async message never streams (see
 /// [`async_agent_message`]).
-pub(super) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpdate>) {
+pub(crate) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpdate>) {
     let ty = item
         .get("type")
         .and_then(Value::as_str)
@@ -410,7 +410,7 @@ pub(super) fn translate_item_started(
         "commandExecution" => {
             let input = item
                 .get("command")
-                .cloned()
+                .and_then(command_as_written)
                 .map(|c| json!({ "command": c }))
                 .unwrap_or(Value::Null);
             out.push(AgentUpdate::ToolUse {
@@ -440,16 +440,11 @@ pub(super) fn translate_item_started(
                 .unwrap_or(Value::Null);
             out.push(AgentUpdate::ToolUse { id, name, input });
         }
-        "webSearch" => {
-            let input = item
-                .get("query")
-                .cloned()
-                .map(|q| json!({ "query": q }))
-                .unwrap_or(Value::Null);
+        "imageView" => {
             out.push(AgentUpdate::ToolUse {
                 id,
-                name: "web_search".into(),
-                input,
+                name: "view_image".into(),
+                input: json!({ "path": item["path"] }),
             });
         }
         "collabAgentToolCall" => {
@@ -585,7 +580,9 @@ pub(super) fn translate_item_completed(
                         .iter()
                         .filter_map(|c| {
                             let path = c.get("path").and_then(Value::as_str)?;
-                            let mark = match c.get("kind").and_then(Value::as_str) {
+                            let kind = c.get("kind")?;
+                            let kind = kind.get("type").unwrap_or(kind);
+                            let mark = match kind.as_str() {
                                 Some("add") => "A",
                                 Some("delete") => "D",
                                 _ => "M",
@@ -619,7 +616,15 @@ pub(super) fn translate_item_completed(
                 is_error: failed || is_error,
             });
         }
-        "webSearch" => {
+        "webSearch" | "imageView" => {
+            // Only now is it known what was searched for.
+            if ty == "webSearch" {
+                out.push(AgentUpdate::ToolUse {
+                    id: id.clone(),
+                    name: "web_search".into(),
+                    input: json!({ "query": item["query"] }),
+                });
+            }
             // No result payload on the wire — the empty result still marks the
             // call complete in the GUI card.
             out.push(AgentUpdate::ToolResult {
@@ -770,9 +775,9 @@ pub(super) fn collab_input(item: &Value) -> Value {
         "tool": item.get("tool").cloned().unwrap_or(Value::Null),
         "receiverThreadIds": item.get("receiverThreadIds").cloned().unwrap_or(Value::Null),
     });
-    for key in ["prompt", "model", "reasoningEffort"] {
-        if let Some(value) = item.get(key) {
-            input[key] = value.clone();
+    for key in ["prompt", "model"] {
+        if let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) {
+            input[key] = json!(value);
         }
     }
     input
@@ -930,6 +935,33 @@ pub(super) fn mcp_result_text(item: &Value) -> (String, bool) {
         return (sc.to_string(), false);
     }
     (result.to_string(), false)
+}
+
+/// The command as the model wrote it, which is all a rollout has of it: without
+/// the shell Codex runs it in (`/bin/bash -lc '…'`).
+pub(crate) fn command_as_written(command: &Value) -> Option<String> {
+    let (whole, parts) = match command {
+        Value::String(command) => (command.clone(), shell_words::split(command).ok()),
+        Value::Array(parts) => {
+            let parts: Option<Vec<&str>> = parts.iter().map(Value::as_str).collect();
+            let parts = parts?;
+            (
+                parts.join(" "),
+                Some(parts.into_iter().map(str::to_owned).collect()),
+            )
+        }
+        _ => return None,
+    };
+    let is_shell = |path: &str| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        ["bash", "sh", "zsh", "dash", "powershell", "pwsh"].contains(&name)
+    };
+    let is_how = |how: &str| ["-lc", "-c", "-Command"].contains(&how);
+    match parts.as_deref() {
+        Some([shell, how, script]) if is_shell(shell) && is_how(how) => Some(script.clone()),
+        _ => Some(whole),
+    }
 }
 
 /// The command string for an approval request, whether it's a plain string or a
@@ -1212,7 +1244,7 @@ mod tests {
             vec![AgentUpdate::ToolUse {
                 id: "i1".into(),
                 name: "shell".into(),
-                input: json!({ "command": ["bash", "-c", "ls"] }),
+                input: json!({ "command": "ls" }),
             }]
         );
     }
@@ -1320,15 +1352,24 @@ mod tests {
     }
 
     #[test]
-    fn web_search_completed_emits_empty_result() {
+    fn a_web_search_is_shown_once_it_says_what_it_searched_for() {
+        let p = json!({ "item": { "type": "webSearch", "id": "w1", "query": "" } });
+        assert_eq!(translate("item/started", &p), vec![]);
         let p = json!({ "item": { "type": "webSearch", "id": "w1", "query": "rust patterns" } });
         assert_eq!(
             translate("item/completed", &p),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "w1".into(),
-                content: String::new(),
-                is_error: false,
-            }]
+            vec![
+                AgentUpdate::ToolUse {
+                    id: "w1".into(),
+                    name: "web_search".into(),
+                    input: json!({ "query": "rust patterns" }),
+                },
+                AgentUpdate::ToolResult {
+                    tool_use_id: "w1".into(),
+                    content: String::new(),
+                    is_error: false,
+                }
+            ]
         );
     }
 
