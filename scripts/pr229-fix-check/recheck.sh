@@ -2,7 +2,7 @@
 # recheck.sh <build> [runs=3] [jobs=3]: every finding of REPORT.md again on /home/user/rev/bin/<build>; the last lines are the runs that failed.
 # Not in it, as they take long: settle/huge_turn.py 10400 (P6), claude/all.sh (the whole Claude part), walks/walk.py.
 B=$1; N=${2:-3}; J=${3:-3}; H=$(cd "$(dirname "$0")" && pwd); export COV_BIN=/home/user/rev/bin/$B; L=/home/user/rev/logs/recheck-$B
-run() { echo "rc-$B-$1-$k|$3 cd $H/$2"; }
+run() { echo "rc-$B-$1-$k|export COV_BIN=$COV_BIN; $3 cd $H/$2"; }
 for k in $(seq $N); do
   for t in stream pty; do
     run p1-$t "walks; python3 interrupted.py $t unique 2"; run p1t-$t "walks; python3 interrupted.py $t turn 2"; run late-$t "walks; python3 late_item.py $t unique"

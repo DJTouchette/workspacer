@@ -50,7 +50,7 @@ try:
         o = Outside(r, th)
         if way != 'outback1' and way != 'outcompact': o.turn('Q60 z\nTOOL echo m-60\nSAY end-60')
         if way == 'outcompact': o.compact()
-        if way.startswith('outback'): o.back(); o.turn('Q61 z\nTOOL echo m-61\nSAY end-61')
+        if way.startswith('outback'): o.back('Q50 ' if way == 'outback1' else 'Q60 '); o.turn('Q61 z\nTOOL echo m-61\nSAY end-61')
         o.close(); r.start(); a = cut(a) if way == 'outback1' else a
     time.sleep(1); check('%s %s: nothing is lost' % (t, way), lost(a, x(chat()))); print('after ', show(x(chat()), 44))
     if way == 'outback1': check('what was taken back is gone', '' if 'end-50' not in str(chat()) else '      it is there')

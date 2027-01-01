@@ -418,6 +418,14 @@ class Walk:
             a, b = [[x for x in l if x[1] in later and x[0] == 'user_message'] for l in (chat, want)]
             if a and sorted(a) == sorted(b):
                 allowed.append('%d steered' % len(a)); chat, want = [x for x in chat if x not in a], [x for x in want if x not in b]; pairs(chat); pairs(want)
+        def runs(l):    # a result among calls that ran side by side: not past a word
+            out, run = [], []
+            for x in l + [('end', '', '')]:
+                if x[0] in ('tool_use', 'tool_result'): run.append(x); continue
+                out += [y for y in run if y[0] == 'tool_use']
+                out += sorted(y for y in run if y[0] == 'tool_result'); run = []; out.append(x)
+            return out
+        if chat != want and runs(chat) == runs(want): allowed.append('results among calls side by side'); chat = want
         return ('' if chat == want and not bad_ else '\n'.join('      ' + x for x in bad_) + (self.show(chat, want) or raw)), allowed
 
     def run(self):
@@ -440,6 +448,9 @@ class Walk:
             if not self.compare('turn %d' % q): print('      turn: %r\n      events: %s' % (turn['send'], ' | '.join(self.events)))
             for how in turn.get('rest', []):
                 before = self.last; self.act(how, 0); time.sleep(1.5); self.rest(15); now = flat(whole(r, self.id))
+                # A command that still ran ends with the agent, or by itself.
+                was = [x for x in before]; new = [x for x in now if x not in was]
+                if all(x[0] == 'tool_result' for x in new) and [x for x in now if x not in new] == was: before = now
                 if now != before: check('%s turn %d: nothing changes by a %s at rest' % (self.name, q, how), self.show(now, before, 'before', 'after'))
         self.joined = True
         if r.row(self.id).get('mode') not in ('stopped', None): r.end(self.id); time.sleep(1)

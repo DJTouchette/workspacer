@@ -100,10 +100,10 @@ class Sess:
         if self.oldclear or self.anyorder:                           # words of two versions: each conversation in order is enough
             at = {t: n for n, t in enumerate(got)}
             for c in {id(e.conv): e.conv for e in self.chat}.values():
-                mine = [at[t] for e in self.chat if e.conv is c and not e.free for t in e.tokens if t != 'ERR']
+                mine = [at[t] for e in self.chat if e.conv is c and not e.free for t in e.tokens if t != 'ERR' and t in at]
                 if mine != sorted(mine): break
             else:
-                mine = [at[t] for e in self.chat if not e.old and not e.free for t in e.tokens if t != 'ERR']
+                mine = [at[t] for e in self.chat if not e.old and not e.free for t in e.tokens if t != 'ERR' and t in at]
                 if mine == sorted(mine) or self.anyorder:
                     if self.anyorder == 1: self.anyorder = 2; print('  .. %s: the import has its conversations in another order than they were said in (later)' % self.name, flush=True)
                     return None
@@ -160,7 +160,8 @@ class Sess:
     def came(self, w, *between, wait=40, check=True):
         wait = 15 if now['build'] != 'new' else wait
         """The answer to w came: where did it go, and did the agent know what it should?"""
-        if self.unsure and now['build'] == 'new':
+        if now['build'] != 'new': self.unsure = None                # its file will tell
+        if self.unsure:
             until(lambda: self.sent(w), wait); r = self.sent(w)
             if r and len([x for role, t in r['turns'] for x in words(role, t)]) > 1: self.cur = self.unsure
             self.unsure = None
@@ -168,6 +169,7 @@ class Sess:
         ok = until(lambda: self.sent(w), wait); e = self.add(w, 'ask-' + w, *between, 'said-' + w)
         if not ok and e.old:                                        # the old version's own failure: its words may be anywhere
             print('  .. the old version did not get %s to the agent' % w, flush=True); e.free = True; self.cur.since.remove(e); self.handerrs += 1; self.cur.loose = True; self.alive = self.row().get('mode') not in ('stopped', None); return True
+        if not ok and self.forkof and 'No message found' in str(rig.chat(self.id)[-1:]): print('  .. told: the place this unsaid fork was made at was taken back in its source (fork_gone.py)', flush=True); self.aside = 'unsaid'; return True
         if not ok: self.chat.remove(e); self.cur.since.remove(e); return fail(self, 'the message %s' % w, 'never reached the agent; mode %s, chat ends %s' % (self.row().get('mode'), self.tokens()[-5:]), 'undelivered')
         if now['build'] == 'new': rig.has(self.id, 'said-' + w, 12)
         else: time.sleep(.5)
@@ -188,7 +190,7 @@ class Sess:
 
     def say(self, *lines, between=(), wait=40): w, t = self.prompt(*lines); rig.say(self.id, t); return self.came(w, *between, wait=wait)
 
-    def fresh(self): self.cur = Conv(); self.convs.append(self.cur); self.cleared = True
+    def fresh(self): self.unsure = None; self.cur = Conv(); self.convs.append(self.cur); self.cleared = True
 
     def typed(self, text, wait=10):
         """Types a command that takes the terminal to another conversation."""
@@ -294,7 +296,7 @@ def queue(s, n='1'):
     if s.came(w): [s.fresh() for _ in range(int(n))]; s.came(v)
 def queuedead(s, gap):
     """/clear and a message behind a running turn; the engine dies, then the agent too; then a start."""
-    s.need(now['build'] == 'new'); w, t = s.prompt('SLOW 2'); rig.say(s.id, t); time.sleep(.6); rig.say(s.id, '/clear'); v, u = s.prompt(); time.sleep(.1); rig.say(s.id, u); time.sleep(float(gap)); rig.kill(); time.sleep(4); dead(s); rig.start(); time.sleep(1.5); s.settle()
+    s.need(now['build'] == 'new'); before = s.cur; w, t = s.prompt('SLOW 2'); rig.say(s.id, t); time.sleep(.6); rig.say(s.id, '/clear'); v, u = s.prompt(); time.sleep(.1); rig.say(s.id, u); time.sleep(float(gap)); rig.kill(); time.sleep(4); dead(s); rig.start(); time.sleep(1.5); s.settle()
     for x in (w, v):                                                # what the agent's files have is to be in the chat
         f = next((k for k, ws in rig.files().items() if 'ask-' + x in ws), None); got = [t + x for t in ('ask-', 'said-') if f and t + x in rig.files()[f]]
         if x == v: s.fresh()
@@ -302,7 +304,7 @@ def queuedead(s, gap):
         else: print('  .. %s never reached the agent (known: a message before a kill)' % x)
     s.alive = False
     if not until(lambda: s.row().get('mode') in ('stopped', None), 15): fail(s, 'the row of a dead agent', 'still says %s' % s.row().get('mode'), 'row'); return
-    if not s.cur.since: s.unsure = s.convs[-2]                       # did the /clear come to be? what it knows next will tell
+    if not s.cur.since: s.unsure = before                       # did the /clear come to be? what it knows next will tell
 def mid(s, gap):
     """A message into a running turn."""
     s.need(); w, t = s.prompt('SLOW 2'); rig.say(s.id, t); time.sleep(float(gap)); v, u = s.prompt(); rig.say(s.id, u)
@@ -352,7 +354,7 @@ def branch(s):
     if usd() > was + 1e-6: fail(s, 'the cost at a /branch', '%s, before it %s' % (usd(), was), 'cost')
 def fork(s, name, at=None):
     """A fork of it all, or at a message."""
-    if s.aside or now['build'] != 'new' or not s.chat: raise Skip
+    if s.aside or now['build'] != 'new' or not s.chat or s.unsure: raise Skip   # unsure: nobody knows yet whether the /clear before the kill came to be
     if s.alive: s.settle()
     p = {'sessionId': s.id}; k = len(s.chat)
     if at:
@@ -496,7 +498,7 @@ def finish():
             try: rig.end(s.id)
             except Refused as e:
                 print('  .. %s has no agent any more, its row says %s' % (s.name, s.row().get('mode')), flush=True)
-                if 'no wrapper' not in str(e) or not any(t.startswith('old') for t in trace): fail(s, 'the stop', e, 'row')
+                if not ('no wrapper' in str(e) or '410 Gone' in str(e)) or not any(t.startswith('old') for t in trace): fail(s, 'the stop', e, 'row')
     time.sleep(.5); mine = [s for s in sessions if not s.aside]
     for s in mine: s.look('once stopped') and s.look_kids('once stopped')
     if A.no_end: return

@@ -2,11 +2,11 @@
 """A fork of a session made while it is in a turn. With `joined` the engine was killed in that turn before.
    midfork.py <stream|pty> [joined] [at: at the message of that turn] [next: a turn in the fork] [nextjoin: one with a kill in it]
    [ended: the source was ended in that turn, and is forked then] [idle: the fork is stopped and resumed, without a turn] [twice: the fork is forked]
-   [kill: the engine is killed once, the fork has no turn] [stopres: the fork is only stopped and resumed]"""
+   [kill: the engine is killed once, the fork has no turn] [stopres: the fork is only stopped and resumed] [early: forked right behind the first call]"""
 from hist_lib import *
 t = sys.argv[1]; joined, at = 'joined' in sys.argv, 'at' in sys.argv; r = HistRig('midfork' + '-'.join(sys.argv[2:]), t); END = ' '.join('v%d' % i for i in range(30)) + ' end-2'
 try:
-    r.start(); id = r.first(); r.say(id, 'Q2 b\nTOOL echo m-2\nSAY between\nTOOL echo m-3\nSLOW 14\nSAY ' + END); r.has(id, 'v3 ', 30)
+    r.start(); id = r.first(); early = 'early' in sys.argv; r.say(id, 'Q2 b\nTOOL echo m-2\n%sSAY between' % ('WAIT 6\n' if early else '') + '\nTOOL echo m-3\nSLOW 14\nSAY ' + END); r.has(id, 'v3 ', 30) if not early else time.sleep(1.5)
     if joined: r.restart(); time.sleep(1)
     if 'ended' in sys.argv: r.end(id); time.sleep(1)
     f = r.bus('launch.fork', dict({'sessionId': id}, **({'atMessageId': r.mid(id, 'Q2')} if at else {})))['sessionId']; time.sleep(2)

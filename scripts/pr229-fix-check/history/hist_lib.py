@@ -1,6 +1,7 @@
 """What the history_*.py probes share: cody_lib's rig with hist_model.py, the chat in one plain form, and its comparison
 with an import of the same rollouts into an empty chats.db (`judge`)."""
 import os, sys
+os.environ.setdefault('COV_BIN', '/home/user/rev/bin/p6'); os.environ.setdefault('COV_NO_CLAUDE', '1'); os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/history/one')
 sys.path.insert(0, '/home/user/rev/cody')
 import cody_lib
 from cody_lib import *
@@ -88,26 +89,29 @@ class Outside:
     def __init__(self, r, thread, resume=True):
         self.r, self.thread, self.n = r, thread, 1; self.p = subprocess.Popen([rig_module.CLIS + '/codex', 'app-server'], cwd=r.project, env=r.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.ask('initialize', {'clientInfo': {'name': 'x', 'version': '1'}, 'capabilities': {'experimentalApi': True}}); self.p.stdin.write('{"method":"initialized"}\n'); self.p.stdin.flush()
-        if resume: m = self.ask('thread/resume', {'threadId': thread, 'approvalPolicy': 'never', 'sandbox': 'danger-full-access'}); assert 'result' in m
+        for n in range(20 * resume):   # Codex 0.180 lets one write at a time
+            self.back_ = m = self.ask('thread/resume', {'threadId': thread, 'approvalPolicy': 'never', 'sandbox': 'danger-full-access'}, quiet=n < 19)
+            if 'result' in m: break
+            time.sleep(1)
+        self.is_in = not resume or 'result' in m
 
     def until(self, ok):
         for l in self.p.stdout:
             m = json.loads(l)
             if ok(m): return m
 
-    def ask(self, method, params):
+    def ask(self, method, params, quiet=False):
         self.n += 1; n = self.n; self.p.stdin.write(json.dumps({'id': n, 'method': method, 'params': params}) + '\n'); self.p.stdin.flush(); m = self.until(lambda m: m.get('id') == n)
-        if m is None or 'error' in m: print('  outside', method, str(m)[:300])
+        if (m is None or 'error' in m) and not quiet: print('  outside', method, str(m)[:300])
         return m
 
     def turn(self, text): self.ask('turn/start', {'threadId': self.thread, 'input': [{'type': 'text', 'text': text}]}); return self.until(lambda m: m.get('method') == 'turn/completed')
 
-    def back(self, turns=1):
-        """The last `turns` are taken back: as the versions before 0.155 do, or to before the turn."""
-        m = self.ask('thread/rollback', {'threadId': self.thread, 'numTurns': turns})
-        if 'error' in (m or {'error': 1}):
-            t = self.ask('thread/read', {'threadId': self.thread, 'includeTurns': True})['result']['thread']['turns']; m = self.ask('thread/revert', {'threadId': self.thread, 'beforeTurnId': t[-turns]['id']})
-        return m
+    def back(self, text):
+        """The turn that says `text` and all behind it are taken back: as the versions before 0.155 do, or to before the turn."""
+        t = self.ask('thread/read', {'threadId': self.thread, 'includeTurns': True})['result']['thread']['turns']; at = next(n for n, x in enumerate(t) if text in json.dumps(x['items']))
+        m = self.ask('thread/rollback', {'threadId': self.thread, 'numTurns': len(t) - at}, quiet=True)
+        return self.ask('thread/revert', {'threadId': self.thread, 'beforeTurnId': t[at]['id']}) if 'error' in (m or {'error': 1}) else m
 
     def compact(self): self.ask('thread/compact/start', {'threadId': self.thread}); return self.until(lambda m: m.get('method') == 'turn/completed')
 
