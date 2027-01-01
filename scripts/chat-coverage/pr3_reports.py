@@ -24,7 +24,7 @@ def spawned(provider, word, task):
 def told(id, word, wait=40):
     """Her messages that name that agent, after she started it."""
     def look():
-        items = rig.items(juno.id); at = max((n for n, i in enumerate(items) if i['kind'] == 'assistant_text' and 'spawned-' + word in str(i.get('text'))), default=0)
+        items = rig.items(juno.id); at = max((n for n, i in enumerate(items) if i['kind'] == 'assistant_text' and 'spawned-' + word in str(i.get('text'))), default=-1)
         return [i['text'] for i in items[at + 1:] if i['kind'] == 'user_message' and id in i['text']]
     return until(look, wait) or []
 

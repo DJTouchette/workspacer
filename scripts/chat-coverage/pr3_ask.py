@@ -33,7 +33,9 @@ def looks(phase, id, ns, gone=(), source=None):
     check(phase, 'a question to the thread', asked)
     def mentioned():
         since = len(rig.items(reader)); mark = 'read-%d' % since
-        rig.say(reader, 'CALL get_conversation %s\nSAY %s' % (json.dumps({'sessionId': id}), mark)); rig.has(reader, mark); rig.settled(reader)
+        # Claude Code keeps MCP tools aside until it searched for them.
+        first = '' if provider == 'claude' else 'CALL ToolSearch {"query": "select:mcp__workspacer__get_conversation"}\n'
+        rig.say(reader, first + 'CALL get_conversation %s\nSAY %s' % (json.dumps({'sessionId': id}), mark)); rig.has(reader, mark); rig.settled(reader)
         got = json.dumps([i for i in rig.items(reader)[since:] if i['kind'] == 'tool_result'])
         return not [w for w in words(ns) if w not in got], got[-400:]
     check(phase, 'an agent reads it, as an @ mention asks', mentioned)

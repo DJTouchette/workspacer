@@ -6,7 +6,7 @@ from linked_lib import *
 
 providers = sys.argv[1:] or ['claude', 'codex', 'copilot', 'antigravity', 'pi']
 MOVES = ('claude', 'codex', 'copilot', 'antigravity')
-SUB = {'claude': ('Agent', {'description': 'look', 'prompt': 'SAY child-said', 'subagent_type': 'general-purpose', 'run_in_background': False}), 'codex': ('spawn_agent', {'message': 'SAY child-said'})}
+SUB = {'claude': ('Agent', {'description': 'look', 'prompt': 'SAY child-said', 'subagent_type': 'general-purpose', 'run_in_background': False}), 'codex': ('own@spawn_agent', {'message': 'SAY child-said'})}
 pair = Pair('extra-' + providers[0]); a, b = pair.a, pair.b
 check = Checks('extra-' + '-'.join(providers))
 def far(method, **p): return a.bus('hub:b/' + method, p)

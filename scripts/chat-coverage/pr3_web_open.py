@@ -4,6 +4,7 @@ both against how it read live. pr3_web_open.py <part> <provider>
   rich    failed command, long output, edit, several lines, quotes: live, killed, stopped, files gone
   sub     a subagent's chat, its page left open: running, killed, done, files gone
   cuts    engine killed at five moments of an answer, page left open
+  misses  killed twelve times in an answer that ends while the engine is down, page left open (N6)
   revert  a turn taken back while the page is open (Codex)
   far     over 500 items, scrolled up past the loaded ones, over a kill
   import  History and an open chat while 40 old sessions are saved from their files, the row and its retry"""
@@ -22,7 +23,7 @@ def lose_files():
 
 def plain(text):
     """Without what tells the time."""
-    return re.sub(r'(Worked for|Took) [\dhmrsecin ]+', r'\1 T', re.sub(r'\b(now|\d+ ?(s|m|min|h)( ago)?|yesterday)\b', 'T', text))
+    return re.sub(r'(Worked for|Took) [\dhmrsecin ]+', r'\1 T', re.sub(r'\b(now|\d+ ?(s|m|min|h)( ago)?|yesterday|\d+:\d\d\s[AP]M)\b', 'T', text))
 
 
 def same(a, b):
@@ -77,8 +78,8 @@ def rich(b):
 
 def sub(b):
     P = 'inner-question-lemon\nTOOL echo $((70+7))-date\nTOOL echo bad-fig >&2; exit 3\nSLOW 25\nSAY %s inner-answer-pear' % ' '.join('ii%02d' % i for i in range(40))
-    call = {'claude': 'CALL Agent ' + json.dumps({'description': 'Look around', 'prompt': P, 'subagent_type': 'general-purpose', 'run_in_background': False}), 'codex': 'CALL spawn_agent ' + json.dumps({'message': P, 'agent_type': 'default'})}[provider]
-    id = rig.launch(provider, 'question-1-mango\n%s%s\nSAY answer-1-kiwi' % (call, '\nCALL wait_agent {"timeout_ms": 40000}' if provider == 'codex' else ''))
+    call = {'claude': 'CALL Agent ' + json.dumps({'description': 'Look around', 'prompt': P, 'subagent_type': 'general-purpose', 'run_in_background': False}), 'codex': 'OWN\nCALL spawn_agent ' + json.dumps({'message': P})}[provider]   # OWN: agents_model.py
+    id = rig.launch(provider, 'question-1-mango\n%s\nSAY answer-1-kiwi' % call)
     def kids(): return rig.bus('sessions.snapshot', {'sessionId': id}).get('subagents') or []
     end = time.time() + 40
     while not kids() and time.time() < end: time.sleep(0.3)
@@ -91,7 +92,9 @@ def sub(b):
     print('     grows:', grown, '|', n.text('[data-line]').replace('\n', ' ')); n.shot(provider + '-sub-running')
     rig.restart(); time.sleep(6); n.expand(); c('killed in its answer', 'left open: the chat is there', lambda: (holds(n.tx(), 'inner-question-lemon', '77-date')[0] and bool(kids()), n.text()[:500] + str(kids())))
     print('     status', kids(), n.text('[data-line]').replace('\n', ' '))
-    rig.has(id, 'answer-1-kiwi', 90); rig.settled(id); time.sleep(13)
+    rig.has(id, 'answer-1-kiwi', 90); end = time.time() + 60
+    while time.time() < end and json.dumps(rig.bus('sessions.subagentConversation', {'sessionId': id, 'agentId': kid})).count('inner-answer-pear') < 2: time.sleep(1)
+    rig.settled(id); time.sleep(13)
     def good(t): return (t.count('inner-answer-pear') >= 1 and '77-date' in t and not said(t), 'pear %d, words off %s: %s' % (t.count('inner-answer-pear'), said(t)[:5], t[-500:]))
     live = [None]
     def look(phase):
@@ -101,7 +104,7 @@ def sub(b):
         if live[0]: c(phase, 'reads as when it ended', lambda: same(live[0], t))
         live[0] = live[0] or t
         m.hash('#/'); time.sleep(.5); m.chat(id); m.shows('answer-1-kiwi', 15, '[data-tx]'); m.expand(); time.sleep(.4); c(phase, 'its card in the parent opens it', lambda: (bool(m.eval("const e = document.querySelector('[data-child-open]'); if (e) e.click(); return !!e")) and m.shows('inner-question-lemon', 10, '[data-tx]') and '/a/' in m.eval('return location.hash'), m.text()[:600])); m.close()
-        c(phase, "the parent's page has no word of the child", lambda: (p.expand(), 'ii07' not in p.tx().replace(P, '').split('SAY answer-1')[-1], p.tx()[-400:])[1:])
+        c(phase, "the parent's page has no word of the child", lambda: (p.expand(), 'SAY ii' not in p.tx().split('answer-1-kiwi')[-1] and p.tx().count('ii39') < 2, p.tx()[-600:])[1:])
     look('done'); rig.restart(); rig.settled(id); time.sleep(11); look('killed+up'); rig.end(id); time.sleep(11); look('stopped')
     rig.kill(); lose_files(); rig.start(); time.sleep(11); look('files gone')
 
@@ -115,6 +118,20 @@ def cuts(b):
         c('kill %d at %.1f s, %d s away' % (i - 1, at, away), 'left open: whole after 3 s', lambda: seen(n.tx())); time.sleep(16)
         c('kill %d at %.1f s, %d s away' % (i - 1, at, away), 'left open: whole after 20 s', lambda: seen(n.tx())); n.shot('%s-cuts-%d' % (provider, i))
         m, t = fresh(b, id, 'answer-%d-kiwi' % i); c('kill %d at %.1f s, %d s away' % (i - 1, at, away), 'loaded anew: whole', lambda: seen(t)); c('kill %d' % (i - 1), 'left open reads as loaded anew', lambda: same(t, whole_tx(n))); m.close()
+
+
+def misses(b):
+    """N6: the seq after the restart is the one the page held, so it never asks for the end of the answer."""
+    id = rig.launch(provider, ask(1)); rig.has(id, 'answer-1-kiwi'); rig.settled(id); n = Next(b, 'open'); n.chat(id); bad = []
+    seq = lambda: (lambda r: (r.get('seq'), r.get('epoch')))(rig.http('GET', '/sessions/%s/conversation?limit=1' % id)[1])
+    for i in range(2, 14):
+        words = ['w%02d%02d' % (i, k) for k in range(40)]; n.send('question-%d-mango\nSLOW 8\nSAY %s answer-%d-kiwi' % (i, ' '.join(words), i)); time.sleep(2.5 + i * 0.17); was = seq()
+        rig.kill(); time.sleep(8); rig.start(); rig.has(id, 'answer-%d-kiwi' % i, 60); rig.settled(id); time.sleep(19)
+        t = n.tx().split('question-%d-mango' % i)[-1]; lost = [w for w in words if t.count(w) != 2]; bad += [i] if lost else []
+        print('     kill %d: seq %s, then %s; words missing on the open page: %d' % (i - 1, was, seq(), len(lost)), flush=True)
+        if lost: n.shot('%s-misses-%d' % (provider, i))
+    c('killed in an answer, 8 s away', 'left open: whole, 12 times', lambda: (not bad, 'short after kills %s' % [i - 1 for i in bad]))
+    if bad: rig.say(id, ask(20)); rig.has(id, 'answer-20-kiwi'); rig.settled(id); time.sleep(3); t = n.tx().split('question-%d-mango' % bad[0])[1].split('question-%d-mango' % (bad[0] + 1))[0]; c('a turn later', 'the page healed by itself', lambda: (t.count('w%02d39' % bad[0]) == 2, t[-300:]))
 
 
 def revert(b):
@@ -170,6 +187,7 @@ def importing(b):
         if 'no transcript' in t or ('saved' in t and 'to go' not in t and 'still' not in t and time.time() > end - 25): break
         time.sleep(0.5)
     c('imported', 'the row says two had no transcript', lambda: (note().find('2 sessions had no transcript') >= 0, note()))
+    print('      engine:', json.dumps(rig.bus('sessions.chatImport', {}))[:400], '| history row:', [{k: r.get(k) for k in ('firstPrompt', 'title', 'userPrompts', 'toolCalls')} for r in rig.bus('sessions.history', {})['sessions'] if r['sessionId'] == ids[3]])
     m.hash('#/s/' + ids[3]); time.sleep(3); m.shot(provider + '-import-gone-chat'); c('imported', 'a chat whose file is gone says so', lambda: (not m.shows('Loading', 0.1) and len(m.tx()) > 0, m.text())); print('     its page:', m.text()[:400].replace('\n', ' / '))
     for p in gone: os.rename(p + '.away', p)
     n.eval("document.querySelector('[data-import-again]')?.click()"); c('files back, retry', 'all are saved', lambda: (n.wait("const t = document.querySelector('[data-import]').innerText; return t.includes('12 sessions are saved') && !t.includes('no transcript')", 30), note())); n.shot(provider + '-import-after-retry')
@@ -180,5 +198,7 @@ def importing(b):
 
 
 if __name__ == '__main__':
-    try: rig.start(); rig.bus('config.save', {'ui': {'simpleChat': False}}); {'import': importing}.get(what, globals().get(what))(Browser(rig)); out.save()
+    try:
+        if what == 'sub': rig.fake = subprocess.Popen(['python3', HERE + '/agents_model.py', str(rig.model), rig.log])
+        rig.start(); rig.bus('config.save', {'ui': {'simpleChat': False}}); {'import': importing}.get(what, globals().get(what))(Browser(rig)); out.save()
     finally: rig.close()

@@ -59,6 +59,9 @@ def lengthened(path, turns):
             text = json.dumps(r).replace('question-1-mango', 'question-%d-mango' % n).replace('answer-1-kiwi', 'answer-%d-kiwi' % n)
             for old in set(re.findall(r'msg_\d{8}|toolu_\d{8}|call_\d{8}|fc_\d{8}', text)): text = text.replace(old, '%s-%d' % (old, n))
             if r.get('payload', {}).get('turn_id'): text = text.replace(r['payload']['turn_id'], str(uuid.uuid5(uuid.NAMESPACE_OID, '%s%d' % (r['payload']['turn_id'], n))))
+            # Codex names a message by the id Workspacer sent it with: another turn has another.
+            own = r.get('payload', {}).get('item', {})
+            for old in [own.get(k) for k in ('client_id', 'id') if own.get('type') == 'UserMessage' and own.get(k)]: text = text.replace(old, str(uuid.uuid5(uuid.NAMESPACE_OID, '%s%d' % (old, n))))
             r = json.loads(text)
             if r.get('uuid'): r['uuid'], r['parentUuid'] = str(uuid.uuid4()), parent; parent = r['uuid']
             new.append(r)

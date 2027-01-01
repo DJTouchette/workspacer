@@ -68,6 +68,8 @@ def turns(body, path):
 def tools(body):
     found = {}
     def add(name, schema):
+        # A name of both the CLI and an MCP server: the CLI's own is `own@<name>`.
+        if name in found: found.setdefault('own@' + name, found[name])
         if name: found[name] = schema or {}
     for t in body.get('tools') or []:
         if 'functionDeclarations' in t:
@@ -107,7 +109,7 @@ def decide(body, path):
             suffix, _, given = value.partition(' ')
             name = next((n for n in have if n.endswith(suffix)), None)
             if name:
-                return dict(tool=name, args=json.loads(given or '{}'), slow=0, think=think, space=have[name].get('_namespace'))
+                return dict(tool=name.split('@')[-1], args=json.loads(given or '{}'), slow=0, think=think, space=have[name].get('_namespace'))
         return dict(text='no tool for: %s (have %s)' % (value, ' '.join(have)[:600]), slow=0, think='')
     say = '\n'.join(v for k, v in lines if k == 'SAY')
     if not say:

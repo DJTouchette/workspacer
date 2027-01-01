@@ -116,14 +116,13 @@ def cli(text, *argv):
 
 def own_id(id):
     if provider == 'claude': return id
-    return json.load(open(glob.glob(rig.home + '/**/codex-threads/%s.json' % id, recursive=True)[0]))
+    return json.load(open(rig.home + '/.workspacer/codex-threads/%s.json' % id))['thread_id']
 
 
 def outside():
     """Used in Workspacer, then in a terminal, then in Workspacer again."""
     rig.phase = 'then in a terminal'; id = four(2); rig.end(id); time.sleep(1)
     o = own_id(id); rig.tell('its own id', o)
-    if provider == 'codex': o = o.get('thread') or o.get('thread_id') or o.get('threadId')
     cli(ask(3), *(['--resume', id] if provider == 'claude' else ['resume', o])); time.sleep(1)
     all_readers(id, 1, 2, 3)
     rig.resume(provider, id); turn(id, 4, (1, 2, 3)); all_readers(id, 1, 2, 3, 4)

@@ -7,14 +7,14 @@ import difflib, glob, sys
 from apps_lib import *
 
 p = sys.argv[1]; pty = 'pty' in sys.argv
-rig = Rig('pr3-same-%s%s' % (p, '-pty' if pty else ''))
+rig = Rig('%s-%s%s' % (os.path.basename(sys.argv[0])[:-3], p, '-pty' if pty else ''))  # pr3_native_rich.py has the same chat
 folder = rig.project + '/' + row(p); f = folder + '/changed-file.txt'
 PATCH = "*** Begin Patch\n*** Update File: changed-file.txt\n@@\n-alpha\n+beta\n+gamma\n*** End Patch"
 INNER = 'inner-question-lemon\nTOOL echo $((70+7))-date\nSAY inner-answer-pear'
 EDIT = {'claude': ['CALL Read ' + json.dumps({'file_path': f}), 'CALL Edit ' + json.dumps({'file_path': f, 'old_string': 'alpha', 'new_string': 'beta\ngamma'})],
         'codex': ['CALL exec_command ' + json.dumps({'cmd': "apply_patch <<'EOF'\n%s\nEOF" % PATCH})]}[p]
 SUB = {'claude': 'CALL Agent ' + json.dumps({'description': 'look-around', 'prompt': INNER, 'subagent_type': 'general-purpose', 'run_in_background': False}),
-       'codex': 'CALL spawn_agent ' + json.dumps({'message': INNER})}[p]
+       'codex': 'OWN\nCALL spawn_agent ' + json.dumps({'message': INNER})}[p]
 PLAN = {'claude': 'TodoWrite {"todos":[{"content":"step-olive","status":"pending","activeForm":"x"}]}', 'codex': 'update_plan {"plan":[{"step":"step-olive","status":"pending"}]}'}[p]
 seen = {}
 
@@ -52,7 +52,10 @@ def look(id, phase):
         check(p, phase, "the subagent's chat", '77-date' in said and 'inner-answer-pear' in said, said[:600])
 
 
-def main():
+def build():
+    """The chat; its id."""
+    from rig import HERE
+    rig.fake = subprocess.Popen(['python3', HERE + '/agents_model.py', str(rig.model), rig.log])  # Codex's own spawn_agent, not Workspacer's
     os.makedirs(folder); open(f, 'w').write('alpha\n'); up(rig)
     id = named(rig, p, 'question-1-mango\nTOOL echo $((1000+1))-ran\nSAY answer-1-kiwi', **({'transport': 'pty'} if pty else {})); rig.has(id, 'answer-1-kiwi'); rig.settled(id)
     turn(id, 'question-2-mango\nTOOL echo oops-fig >&2; exit 3\nSAY answer-2-kiwi', 'answer-2-kiwi')
@@ -65,15 +68,25 @@ def main():
     turn(id, 'question-6-mango\nCALL %s\nSAY answer-6-kiwi' % PLAN, 'answer-6-kiwi')
     rig.say(id, 'question-7-mango\nSLOW 30\nSAY ' + ' '.join('zz%02d' % i for i in range(40))); time.sleep(5); rig.bus('sessions.signal', {'sessionId': id, 'signal': 'SIGINT'}); rig.settled(id, 20); time.sleep(2)
     turn(id, 'question-9-mango\nSAY answer-9-kiwi', 'answer-9-kiwi')
+    return id
+
+
+def lose(*folders):
+    """Moves files of the install away; the engine is down."""
+    kept = rig.root + '/kept'; os.makedirs(kept, exist_ok=True)
+    for d in folders:
+        for x in glob.glob(d): shutil.move(x, '%s/%d-%s' % (kept, len(os.listdir(kept)), os.path.basename(x)))
+
+
+OURS, THEIRS = (rig.root + '/data/chats.db*',), (rig.home + '/.claude/projects', rig.home + '/.codex/sessions')
+
+
+def main():
+    id = build()
     look(id, 'running'); rig.restart(); rig.settled(id); time.sleep(2); look(id, 'killed+up')
     rig.end(id); time.sleep(1.5); look(id, 'stopped'); rig.restart(); time.sleep(1); look(id, 'stopped+up')
-    rig.stop(); saved = rig.root + '/kept'; os.makedirs(saved)
-    for x in glob.glob(rig.root + '/data/chats.db*'): shutil.move(x, saved)
-    up(rig); time.sleep(1); look(id, 'imported')
-    rig.stop()
-    for d in ('/.claude/projects', '/.codex/sessions'):
-        if os.path.exists(rig.home + d): shutil.move(rig.home + d, saved + d.replace('/', '_'))
-    up(rig); time.sleep(1); look(id, 'files gone')
+    rig.stop(); lose(*OURS); up(rig); time.sleep(1); look(id, 'imported')
+    rig.stop(); lose(*THEIRS); up(rig); time.sleep(1); look(id, 'files gone')
     json.dump(seen['items'], open(rig.root + '/items.json', 'w'), indent=1)
     done(rig, 'pr3_apps_same')
 

@@ -27,9 +27,8 @@ def compare(name, was, now):
 
 def main():
     rig.start()
-    edit = ("TOOL apply_patch <<'EOF'\\n*** Begin Patch\\n*** Add File: new.txt\\n+hello\\n*** End Patch\\nEOF" if provider == 'codex' else
+    edit = ('CALL exec_command ' + json.dumps({'cmd': "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: new.txt\n+hello\n*** End Patch\nEOF\n"}) if provider == 'codex' else
             'CALL Write {"file_path": "%s/new.txt", "content": "hello\\n"}\nCALL Edit {"file_path": "%s/new.txt", "old_string": "hello", "new_string": "bye"}' % (rig.project, rig.project))
-    if provider == 'codex': open(rig.project + '/p.sh', 'w').write("apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: new.txt\n+hello\n*** End Patch\nEOF\n"); edit = 'TOOL bash p.sh'
     id = rig.launch(provider, 'first ö <b>tag</b>\n\n  indented `code`\nTHINK hmm-reason\nTOOL echo ok-1\nTOOL echo bad; echo err >&2; exit 3\nTOOL printf "a\\nb\\n\\n"\nSAY done-one', **({'transport': transport} if transport else {}))
     def turn(text, mark, wait=40):
         rig.settled(id); rig.say(id, text + '\nSAY ' + mark); print('    ', mark, rig.has(id, mark, wait), flush=True); rig.settled(id)
@@ -37,7 +36,7 @@ def main():
     turn(edit, 'done-two')
     turn('TOOL seq 1 30000\nTOOL no-such-command-x\nTOOL true', 'done-three')
     if provider == 'claude': turn('CALL Read {"file_path": "/nope"}\nCALL TodoWrite {"todos":[{"content":"c","status":"pending","activeForm":"a"}]}', 'done-four')
-    else: turn('CALL update_plan {"plan":[{"step":"look","status":"in_progress"},{"step":"go","status":"pending"}]}', 'done-four')
+    else: turn('CALL view_image {"path": "/nope.png"}\nCALL update_plan {"plan":[{"step":"look","status":"in_progress"},{"step":"go","status":"pending"}]}', 'done-four')
     rig.say(id, 'cut me\nSLOW 15\nSAY ' + ' '.join('cut%d' % n for n in range(30))); time.sleep(5)
     try: print('     interrupt', rig.bus('sessions.signal', {'sessionId': id, 'signal': 'SIGINT'}))
     except Refused as e: print('     interrupt refused', e)
