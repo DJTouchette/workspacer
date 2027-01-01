@@ -7,7 +7,7 @@
 //! time, waits for each part to be on disk, and saves with it how far it got:
 //! one that was stopped anywhere goes on from there.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
-use super::claude_file::in_turns;
+use super::claude_file::still_there;
 use super::decisions::time_of;
 use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
@@ -49,11 +49,11 @@ pub struct History {
     /// Where the session ran.
     pub cwd: Option<String>,
     pub decisions: Vec<Decision>,
-    /// Another file of the same session is read after this one.
+    /// The transcripts of a Claude session, if there are several: what was
+    /// taken back in one stays as long as another has it.
+    pub files: Vec<std::path::PathBuf>,
+    /// Another file of the same conversation is read after this one.
     pub more: bool,
-    /// Read the file up to this byte only: the user said something in another
-    /// one before what comes then.
-    pub until: Option<u64>,
     /// Nobody waits: rest as long as it works.
     pub slowly: bool,
     /// Somebody needs all of it: what cannot be written stays in memory.
@@ -235,29 +235,6 @@ impl ConversationStore {
         result
     }
 
-    /// [`Self::import_chat`] for all the transcripts of a session, in the order
-    /// in which things were said in them.
-    pub fn import_files(
-        &self,
-        key: &str,
-        provider: &str,
-        paths: &[PathBuf],
-        reader: impl Fn() -> Box<dyn FileReader>,
-        history: &mut History,
-    ) -> Result<Imported> {
-        let parts = match self.is_up_to_all(key, paths) {
-            true => paths.iter().map(|path| (path.clone(), None)).collect(),
-            false => in_turns(paths),
-        };
-        let (mut done, last) = (Imported::Not, parts.len().saturating_sub(1));
-        for (ix, (path, until)) in parts.iter().enumerate() {
-            history.more = ix < last;
-            history.until = *until;
-            done = self.import_chat(key, provider, path, &reader, history)?;
-        }
-        Ok(done)
-    }
-
     /// Whether somebody runs `key`'s session and adds to its log.
     pub fn is_driven(&self, key: &str) -> bool {
         self.logs.get(key).is_some_and(|log| {
@@ -276,12 +253,12 @@ impl ConversationStore {
 
     /// The same of a session's transcripts, the one it is in last. None of the
     /// others need to be there.
-    pub fn is_up_to_all(&self, key: &str, paths: &[PathBuf]) -> bool {
+    pub fn is_up_to_all(&self, key: &str, paths: &[std::path::PathBuf]) -> bool {
         let (last, others) = match paths {
             [others @ .., last] => (last, others),
             [] => return false,
         };
-        let has = |path: &PathBuf| self.is_up_to(key, path);
+        let has = |path: &std::path::PathBuf| self.is_up_to(key, path);
         others.iter().all(|path| has(path).unwrap_or(true)) && has(last).unwrap_or(false)
     }
 
@@ -356,12 +333,6 @@ impl ConversationStore {
             .context("its file cannot be read")?
         {
             return Ok(Imported::Whole);
-        }
-        if let Some(until) = history.until {
-            let place = self.saved_place(key).unwrap_or_default();
-            if place.in_file(path)?.is_some_and(|file| file.end >= until) {
-                return Ok(Imported::Whole);
-            }
         }
         // What a life that just ended has left to write.
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
@@ -460,8 +431,7 @@ impl ConversationStore {
         fresh: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Imported> {
-        let all = std::fs::metadata(path)?.len();
-        let len = history.until.map_or(all, |until| until.min(all));
+        let len = std::fs::metadata(path)?.len();
         let (mut from, mut last) = (joining.start(), joining.end);
         let mut gains = Vec::new();
         let mut items = 0;
@@ -487,16 +457,15 @@ impl ConversationStore {
                 })?;
             }
             let done = !joining.has_more() && (end == from || end >= len);
-            let whole = done && len == all;
-            if whole {
+            if done {
                 gains.push(joining.finish());
             }
             from = end;
             last = last.max(end);
             items = 0;
-            let mut place = joining.place(path, if whole { len } else { 0 })?;
+            let mut place = joining.place(path, if done { len } else { 0 })?;
             if let Some(file) = &mut place.file {
-                file.part = !whole;
+                file.part = !done;
             }
             let step = self.all_imports.step();
             if !self.is_importing(key) {
@@ -533,19 +502,6 @@ impl ConversationStore {
             None if runs => Ok(Imported::Not),
             None => Ok(Imported::Whole),
         }
-    }
-
-    /// How many messages and commands of the user's are in the saved chat
-    /// (blocking).
-    pub fn prompts_in(&self, session_id: &str) -> Result<u64> {
-        let saver = self.saver().context("no chat is saved")?;
-        saver.db.prompts_in(session_id)
-    }
-
-    /// Whether the saved chat says `notice` anywhere (blocking).
-    pub fn has_notice(&self, session_id: &str, notice: &str) -> Result<bool> {
-        let saver = self.saver().context("no chat is saved")?;
-        saver.db.has_notice(session_id, notice)
     }
 
     /// Whether the user's message `uuid` is in `session_id`'s chat (blocking).
@@ -671,11 +627,14 @@ impl ConversationStore {
                 amended = true;
             }
             // One that shows nothing itself is not in the chat.
-            for back in &gain.took_back {
-                self.go_back(key, back);
+            if !gain.took_back.is_empty() {
+                let there = still_there(&history.files);
+                for back in &gain.took_back {
+                    self.go_back(key, back, &there);
+                }
             }
             for item in gain.items {
-                if self.answer(key, &item, &new) {
+                if self.answer(key, &item, &mut new) {
                     amended = true;
                 } else {
                     new.push(item);

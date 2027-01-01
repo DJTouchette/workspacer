@@ -635,8 +635,14 @@ impl Joining {
             }
         }
         if end <= self.from {
-            let back = self.back.contains(&end).then_some(record.items);
-            let items = back.into_iter().flatten();
+            let is_back = self.back.contains(&end);
+            if !is_back && !self.names_turns {
+                // What is in the chat for it is for no later one.
+                for text in record.items.iter().filter_map(error_in) {
+                    self.has_error(text);
+                }
+            }
+            let items = record.items.into_iter().filter(|_| is_back);
             let items: Vec<_> = items
                 .filter_map(|item| self.lacking(item, false, record.unnamed))
                 .collect();
@@ -899,15 +905,19 @@ impl Joining {
         new.then_some(item)
     }
 
-    /// Whether the chat lacks an error, which the file has in the turn it is at.
-    fn lacks_error(&mut self, text: &str, heard: bool) -> bool {
+    /// Whether the chat has one more such error in the turn that the file is at.
+    fn has_error(&mut self, text: &str) -> bool {
         let says = failure(text);
         let failed = &mut self.held.failed;
-        let is_it = |turn: &u64| {
+        self.turn.iter().any(|turn| {
             let times = failed.get_mut(&(*turn, says)).filter(|times| **times > 0);
             times.map(|times| *times -= 1).is_some()
-        };
-        let known = self.turn.iter().any(is_it);
+        })
+    }
+
+    /// Whether the chat lacks an error, which the file has in the turn it is at.
+    fn lacks_error(&mut self, text: &str, heard: bool) -> bool {
+        let known = self.has_error(text);
         // An older one that its driver did not tell has no place at the end.
         let new = !known && (!heard || self.turn.contains(&self.held.last));
         self.with_known = !new;

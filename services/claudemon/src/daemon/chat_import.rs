@@ -23,9 +23,9 @@ use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
-    began_with_clear, by_last_words, child_chat, ConversationStore, History, Imported,
+    by_last_words, child_chat, ConversationStore, History, Imported,
 };
-use crate::session::state::{Provider, Transport};
+use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
 use crate::store::chats::ImportNote;
 use crate::store::history::HistoryRow;
@@ -55,8 +55,6 @@ struct Files {
     all: Vec<PathBuf>,
     /// Something was said in it.
     used: bool,
-    /// Of one whose agent is gone.
-    row: Option<HistoryRow>,
     unpacks: Option<Unpacking>,
     /// Why there is none, if there is one that cannot be unpacked.
     problem: Option<String>,
@@ -81,7 +79,7 @@ pub(crate) async fn bring_up_as(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, (false, false, false)).await
+    bring_up_or_hold(conv, db, id, state, (false, false)).await
 }
 
 /// [`bring_up_as`] for somebody who needs all of the chat now, to show it or
@@ -92,18 +90,7 @@ pub(crate) async fn bring_up_whole(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, (true, false, false)).await
-}
-
-/// [`bring_up_whole`] for a session whose agent still runs, and may yet say
-/// where it is.
-pub(crate) async fn bring_up_picked_up(
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-    state: Option<SessionState>,
-) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, (true, false, true)).await
+    bring_up_or_hold(conv, db, id, state, (true, false)).await
 }
 
 /// [`bring_up_whole`] for a session that is being resumed. What of its chat
@@ -115,64 +102,20 @@ pub(crate) async fn bring_up_to_go_on(
     (id, provider): (&str, &str),
     state: Option<SessionState>,
 ) {
-    if let Err(why) = bring_up_or_hold(conv, db, id, state, (true, true, false)).await {
+    if let Err(why) = bring_up_or_hold(conv, db, id, state, (true, true)).await {
         tracing::warn!(session = %id, %why, "a session goes on without all of its history");
         let missing = format!("Some of what was said before is missing here: {why}");
         let (conv, id, provider) = (conv.clone(), id.to_owned(), provider.to_owned());
         let said = tokio::task::spawn_blocking(move || {
-            add_notice(&conv, (&id, &provider), missing);
+            // Nobody runs it yet, and what is said in a chat that is not open
+            // is not saved.
+            let chat = conv.load_chat(&id);
+            conv.open_chat(&id, &provider, None, chat);
+            crate::providers::say(&conv, &id, missing);
+            conv.forget(&id);
         });
         let _ = said.await;
     }
-}
-
-/// Put a notice into the chat of a session that nobody runs (blocking). What is
-/// said in a chat that is not open is not saved.
-fn add_notice(conv: &ConversationStore, (id, provider): (&str, &str), notice: String) {
-    let chat = conv.load_chat(id);
-    conv.open_chat(id, provider, None, chat);
-    crate::providers::say(conv, id, notice);
-    conv.forget(id);
-}
-
-/// What a chat says where a part of it may be in a file nobody knows of.
-const WENT_ON_UNSEEN: &str = "A part of this chat may be missing. An earlier version of Workspacer did not keep track of where it went on after a /clear.";
-
-/// Whether the Claude session `row` seems to have gone on in a file that is
-/// none of its `paths` (blocking): an engine that kept no list of them heard
-/// more messages than the chat has, or took the terminal for another session
-/// after a `/clear`, and there is a conversation that began with one then and
-/// is no other session's. Said once. `is_new`: the chat just got more, and its
-/// whole folder is worth a look.
-fn went_on_unseen(
-    conv: &ConversationStore,
-    db: &Db,
-    row: &HistoryRow,
-    paths: &[PathBuf],
-    is_new: bool,
-) -> bool {
-    if row.provider() != "claude" {
-        return false;
-    }
-    let while_it_ran = row.created_at..=row.last_event_at + 2;
-    let began = |path: &Path| {
-        let is_others = |path: &str| db.is_a_sessions(path).unwrap_or(true);
-        began_with_clear(path).is_some_and(|at| while_it_ran.contains(&at.unix_timestamp()))
-            && !paths.iter().any(|known| known == path)
-            && !path.to_str().is_none_or(is_others)
-    };
-    let begun = db.begun_by_a_clear(&row.id).unwrap_or_default();
-    let mut unseen = begun.iter().any(|path| began(Path::new(path)));
-    let has_all = |said: u64| said >= row.user_prompts;
-    if !unseen && is_new && !conv.prompts_in(&row.id).is_ok_and(has_all) {
-        let folder = paths.last().and_then(|path| path.parent());
-        let files = folder.and_then(|folder| std::fs::read_dir(folder).ok());
-        unseen = files.into_iter().flatten().flatten().any(|file| {
-            let path = file.path();
-            path.extension().is_some_and(|ext| ext == "jsonl") && began(&path)
-        });
-    }
-    unseen && !conv.has_notice(&row.id, WENT_ON_UNSEEN).unwrap_or(true)
 }
 
 async fn bring_up_or_hold(
@@ -180,7 +123,7 @@ async fn bring_up_or_hold(
     db: &Db,
     id: &str,
     state: Option<SessionState>,
-    (hold, goes_on, runs): (bool, bool, bool),
+    (hold, goes_on): (bool, bool),
 ) -> Result<(), String> {
     if conv.is_deleting(id) {
         return Ok(());
@@ -220,11 +163,9 @@ async fn bring_up_or_hold(
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
-    let files = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await;
-    let Some(mut files) = files else {
+    let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
-    files.row.take_if(|_| runs);
     import(conv, db, id, files, (false, hold, goes_on)).await?;
     // Who reads it along may have opened it meanwhile.
     if conv.is_driven(id) && !wait.is_zero() {
@@ -280,11 +221,18 @@ async fn files_of(
     let adapter = adapter_for(&probe.provider, &probe.transport);
     adapter.chat_file(false)?;
     let unpacks = unpack_into.and_then(|dir| adapter.unpacks(&dir));
+    // An earlier engine may have copied another session's.
+    let copy = row.as_ref().and_then(|row| {
+        let copy = row.copy.as_ref()?;
+        let of = transcript_id(&copy.original)?;
+        let own = row.earlier_transcripts.iter().chain(&row.transcript_path);
+        let mut own = own.filter_map(|path| transcript_id(path)).chain([id]);
+        own.any(|own| own == of).then_some(copy)
+    });
     let recorded = [
         probe.transcript_path.take(),
         row.as_ref().and_then(|row| row.transcript_path.clone()),
-        row.as_ref()
-            .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
+        copy.map(|copy| copy.original.clone()),
     ];
     let mut earlier = std::mem::take(&mut probe.earlier_transcripts);
     earlier.extend(row.iter().flat_map(|row| row.earlier_transcripts.clone()));
@@ -317,7 +265,6 @@ async fn files_of(
     if main.is_none() {
         let unpacks = unpacks.as_ref();
         problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
-        let copy = row.as_ref().and_then(|row| row.copy.as_ref());
         let copy = copy.map(|copy| PathBuf::from(&copy.copy));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
@@ -338,7 +285,6 @@ async fn files_of(
         provider: probe.provider,
         all,
         used,
-        row,
         unpacks,
         problem,
     })
@@ -374,7 +320,7 @@ async fn import(
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
     let _unpacks = files.unpacks;
-    let (paths, row) = (files.all, files.row);
+    let paths = files.all;
     let result = tokio::task::spawn_blocking(move || {
         let mut history = History {
             preambles: db.launch_preambles(&key),
@@ -383,14 +329,14 @@ async fn import(
             slowly,
             hold,
             goes_on,
-            ..History::default()
+            files: paths.clone(),
+            more: true,
         };
         let reader = || adapter.chat_file(false).expect("asked above");
-        let is_new = !owner.is_up_to_all(&key, &paths);
-        let done = owner.import_files(&key, provider.as_str(), &paths, reader, &mut history)?;
-        let row = row.filter(|_| done == Imported::Whole);
-        if row.is_some_and(|row| went_on_unseen(&owner, &db, &row, &paths, is_new)) {
-            add_notice(&owner, (&key, provider.as_str()), WENT_ON_UNSEEN.to_owned());
+        let mut done = Imported::Not;
+        for (ix, path) in paths.iter().enumerate() {
+            history.more = ix + 1 < paths.len();
+            done = owner.import_chat(&key, provider.as_str(), path, reader, &history)?;
         }
         owner.note_read(&key, &paths);
         let children = import_children(&owner, adapter, &key, cwd, children, slowly);
@@ -563,7 +509,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             if let Some(files) = files_of(
                 &id,
                 state,
-                history_row(db, &id).await,
+                Some(row),
                 everywhere,
                 unpack_into(conv, db, &id),
             )

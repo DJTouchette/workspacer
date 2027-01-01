@@ -10,6 +10,7 @@ pub mod chats;
 mod compact;
 mod forgotten;
 pub mod history;
+mod mixed_up;
 pub mod schema;
 
 pub(crate) use compact::{HookTrim, HOOKS_KEPT_SECS};
@@ -91,9 +92,8 @@ pub struct HeartbeatRow {
 /// Decisions kept per session; a chat's log holds fewer items of all kinds.
 const MAX_DECISIONS: i64 = 1000;
 
-fn recent_sessions() -> String {
-    format!(
-        "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
+const RECENT_SESSIONS: &str =
+    "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
             MAX(COALESCE(s.user_prompt_count, 0),
                 (SELECT COUNT(*) FROM events e
                    WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
@@ -102,10 +102,7 @@ fn recent_sessions() -> String {
             s.provider, s.transport,
             (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> ''),
             s.last_turn, s.surfaced_at, s.subagents, s.earlier_transcripts
-     FROM sessions s WHERE {} ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1",
-        history::IS_ITSELF
-    )
-}
+     FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
 
 impl Db {
     /// Same SQLite owner as session history. Kept separate because native
@@ -344,7 +341,7 @@ impl Db {
         // agents' hooks; `trim_archived_events` always keeps
         // `UserPromptSubmit` rows) and the recorder's column (stream sessions,
         // whose prompts never arrive as hooks).
-        let mut stmt = guard.prepare_cached(&recent_sessions())?;
+        let mut stmt = guard.prepare_cached(RECENT_SESSIONS)?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             let cwd: String = r.get(1)?;
             let requested_model = r.get::<_, Option<String>>(7)?.filter(|m| !m.is_empty());
@@ -408,13 +405,8 @@ impl Db {
                 ),
             })
         })?;
-        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        for row in &mut rows {
-            let who = (row.id.as_str(), row.provider.as_deref().unwrap_or("claude"));
-            let now = row.transcript_path.as_deref();
-            history::add_known(&guard, who, now, &mut row.earlier_transcripts)?;
-        }
-        Ok(rows)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// Record the exact instructions a prepending driver was handed for
@@ -2330,7 +2322,7 @@ mod tests {
                 .unwrap();
             steps.join("\n")
         };
-        let restore = plan(&recent_sessions(), &[&100]);
+        let restore = plan(RECENT_SESSIONS, &[&100]);
         assert!(
             restore.contains(
                 "e USING COVERING INDEX events_session_type (session_id=? AND event_type=?)"

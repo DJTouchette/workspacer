@@ -51,6 +51,8 @@ struct Walk {
     /// How many were sent at all.
     count: usize,
     what: Vec<String>,
+    /// Only the transcripts say it, not in which order they were gone to.
+    afresh: bool,
 }
 
 impl Walk {
@@ -101,7 +103,7 @@ impl Walk {
             return;
         }
         let (path, row) = (file.path.clone(), std::fs::read(&file.path).unwrap());
-        let written = before.len() + self.dice.below(row.len() - before.len());
+        let written = before.len() + self.dice.below(row.len() - before.len() - 1);
         std::fs::write(&path, &row[..written]).unwrap();
         match self.dice.below(3) {
             0 => self.reads().await,
@@ -129,6 +131,10 @@ impl Walk {
         let gone = self.sent[at].split_off(first);
         self.files[at].0.tip = gone[0].0.clone();
         for (_, words) in gone {
+            // Another one may be a branch that has it still.
+            if (self.sent.iter().flatten()).any(|sent| sent.1 == words) {
+                continue;
+            }
             let of_it = [format!("> ask {words}"), answer(words)];
             self.said.retain(|said| !of_it.contains(said));
         }
@@ -147,7 +153,25 @@ impl Walk {
 
     fn is_whole(&mut self) {
         assert!(self.engine.1.flush_chats(LONG));
-        assert_eq!(said(&self.engine.1, "s"), self.said, "{:?}", self.what);
+        let chat = said(&self.engine.1, "s");
+        if self.afresh {
+            // One transcript after the other, each in order.
+            for sent in &self.sent {
+                let own = |said: &&String| {
+                    let is_it = |words: usize| **said == format!("> ask {words}");
+                    sent.iter().any(|sent| is_it(sent.1))
+                };
+                let asked: Vec<&String> = self.said.iter().filter(own).collect();
+                let has: Vec<&String> = chat.iter().filter(own).collect();
+                assert_eq!(has, asked, "{:?}", self.what);
+            }
+            let (mut all, mut wanted) = (chat.clone(), self.said.clone());
+            all.sort();
+            wanted.sort();
+            assert_eq!(all, wanted, "{:?}", self.what);
+        } else {
+            assert_eq!(chat, self.said, "{:?}", self.what);
+        }
         self.unread = None;
     }
 
@@ -181,7 +205,7 @@ impl Walk {
     }
 
     async fn step(&mut self) {
-        let what = self.dice.below(14);
+        let what = self.dice.below(15);
         self.what.push(format!("{what} in {}", self.now));
         match what {
             0..=2 => self.says(self.now).await,
@@ -231,6 +255,14 @@ impl Walk {
                     self.rewinds(other).await;
                 }
             }
+            13 if self.files[self.now].1 && self.files[self.now].0.path.exists() => {
+                // A `/branch` has all of it, with the same ids.
+                let name = format!("c{}.jsonl", self.files.len());
+                let branch = self.files[self.now].0.copied(&name);
+                self.files.push((branch, true));
+                self.sent.push(self.sent[self.now].clone());
+                self.goes_on_in(self.files.len() - 1);
+            }
             _ => {
                 // Gone for a while.
                 if let Some(lost) = self.another().filter(|lost| self.unread != Some(*lost)) {
@@ -268,6 +300,7 @@ async fn walk(seed: u64) {
         sent: vec![Vec::new()],
         count: 0,
         what: vec![format!("seed {seed}")],
+        afresh: false,
     };
     walk.goes_on_in(0);
     for _ in 0..40 {
@@ -276,6 +309,7 @@ async fn walk(seed: u64) {
     walk.reads().await;
     walk.is_read_stopped().await;
     // An engine that has nothing of it yet.
+    walk.afresh = true;
     for runs in [false, true] {
         walk.chats = file();
         walk.killed();

@@ -223,6 +223,12 @@ async fn run_controlled(
     // (a driver removes its own on exit).
     tokio::task::spawn_blocking(crate::providers::codex_terminal_logs::sweep_stale);
 
+    if let Err(err) = db.settle_transcripts() {
+        tracing::warn!(
+            ?err,
+            "looking where an earlier engine left its sessions failed"
+        );
+    }
     match db.load_recent_sessions(SESSION_HYDRATE_LIMIT) {
         Ok(sessions) if !sessions.is_empty() => {
             let count = sessions.len();
@@ -519,7 +525,7 @@ async fn open_picked_up(
         // An engine that did not save this chat started or drove the agent:
         // what was said before it did is only in the file.
         if let Err(why) =
-            chat_import::bring_up_picked_up(conv, db, session_id, store.get(session_id)).await
+            chat_import::bring_up_whole(conv, db, session_id, store.get(session_id)).await
         {
             tracing::warn!(session = %session_id, %why, "an agent goes on without all of its history");
         }

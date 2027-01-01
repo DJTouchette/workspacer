@@ -239,8 +239,9 @@ transcript.
    message it came after and by being one of the API's, else by its text (`Held::failed`): a
    driver hears of it apart from its record.
 
-What is new goes to the end, but the result of a call behind that call (`amend.rs`, which also
-takes back only what a rewind took back in its own file). For Codex that is not enough, see "Turns heard in part" below.
+What is new goes to the end, but a result that comes late in front of the next message of the
+user (`amend.rs`, which also takes back only what a rewind took back in its own file, and no
+file of the set still has). For Codex that is not enough, see "Turns heard in part" below.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
@@ -253,19 +254,17 @@ The transcripts of a Claude session are a set: `transcript_path` is the current 
 `earlier_transcripts` all of them, the current one included, as an earlier engine moves
 `transcript_path` and keeps no list. Any of them may be missing, grow or come back (a
 `/resume` typed back, an earlier engine that goes on in the first file). `file::Place` keeps
-how far each was read, told apart by its content. What was said in them by turns is read by
-turns (`in_turns`: a file up to where the user said something in another, then that one). The tail of a terminal looks at the others
+how far each was read, told apart by its content, and each is read to its end once, in the
+order of their last words (`by_last_words`). The tail of a terminal looks at the others
 whenever their length changed (`Tail::past`). `tail/walk_tests.rs` walks through all of this
 at random. Subagents' files are beside each of them (`claude_subagents::artifacts`), and the
 usage is one fold over all, as `/branch` copies messages with their ids.
 
-An earlier engine kept no list. `history::add_known` adds what there is to know: the
-transcripts its hooks named (`keep_known` writes them down before the hooks are trimmed) and
-`<session id>.jsonl` beside the current one. A conversation that such an engine made a session
-of its own is left out of every list where another session has its transcript (`IS_ITSELF`). In
-the app no hook told it of a `/clear`, and after a second one in a terminal it took the new
-conversation for another session. Where there seems to be such a part, the chat says once that
-it may be missing (`went_on_unseen`).
+An earlier engine gave what a `/clear` began to the terminal of the folder that was started
+last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. One
+that is in another session's transcript, or in one that its hooks do not show to be its own, is
+taken back to the last that is known to be; any other is listed with the session's first. What
+else such a session went through is not looked for.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
@@ -428,10 +427,13 @@ What is not covered:
   (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
 - A message that Claude or Codex did not get yet is on no record: one sent with a launch or
   a resume is lost when the engine goes before the agent is up (Codex: has its thread).
-- The files of a Claude session do not name the one before them. What an engine without
-  `earlier_transcripts` went on in after a `/clear` in the app is not known, nor after a second
-  one in a terminal: the chat says that a part may be missing, and a resume goes on in the last
-  one that is known. Words of a rewound message can make it say so without a reason.
+- If `chats.db` is lost, the transcripts of a Claude session are read one after the other:
+  a conversation that was gone back to stands in one piece.
+- Which transcripts a Claude session went through is known only for a `/clear` that an engine
+  with `earlier_transcripts` heard. The files themselves do not name the one before them, so
+  an older session has its first one and what its row names, and the chat does not say what it
+  lacks. A terminal that runs through the update in a conversation that is a session of its own
+  goes on in that session's chat until it is resumed.
 - An error that the chat lacks for an earlier turn than its last one stays out of it where the
   driver had heard the record.
 - A message sent into a running turn less than half a second before the engine is killed can

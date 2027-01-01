@@ -430,6 +430,63 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
     }
 }
 
+/// Two background agents came back, and each time the API refused.
+#[test]
+fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
+    let why = "API Error: 400 no";
+    for rewound in [false, true] {
+        for reads in 0..8 {
+            let conv = chat();
+            let mut transcript = Transcript::new();
+            transcript.says("u0", "first");
+            if rewound {
+                let there = transcript.tip.clone();
+                transcript.says("u1", "no");
+                transcript.tip = there;
+            }
+            transcript.says("u2", "go on");
+            for nth in 0..3 {
+                transcript.fails(&format!("a{nth}"), why);
+                if reads & 1 << nth != 0 {
+                    transcript.import(&conv, "s");
+                }
+            }
+            transcript.import(&conv, "s");
+            let error = format!("⚠️ Error: {why}\n");
+            let whole = ["> first> go on", &error, &error, &error].concat();
+            assert_eq!(said(&conv, "s").concat(), whole, "{rewound} {reads}");
+        }
+    }
+}
+
+/// The results of calls that run side by side come as each is done.
+#[test]
+fn a_result_stands_where_it_came_whoever_reads_the_file_and_when() {
+    for reads in 0..32 {
+        let conv = chat();
+        let mut transcript = Transcript::new();
+        transcript.says("u", "both of you");
+        let steps: [&dyn Fn(&mut Transcript); 5] = [
+            &|it| it.calls("t1"),
+            &|it| it.replies("a", "between"),
+            &|it| it.calls("t2"),
+            &|it| it.answers("t2"),
+            &|it| it.answers("t1"),
+        ];
+        for (nth, step) in steps.iter().enumerate() {
+            step(&mut transcript);
+            if reads & 1 << nth != 0 {
+                transcript.import(&conv, "s");
+            }
+        }
+        transcript.says("end", "on");
+        transcript.import(&conv, "s");
+        let whole = ["> both of you", "call t1", "between", "call t2"];
+        let whole = [&whole[..], &["out of t2", "out of t1", "> on"]].concat();
+        assert_eq!(said(&conv, "s"), whole, "{reads}");
+    }
+}
+
 /// The CLI writes the results of calls that were cut off as it is resumed, and
 /// tells its driver of none.
 #[test]
