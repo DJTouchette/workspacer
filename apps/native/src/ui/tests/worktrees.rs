@@ -166,6 +166,8 @@ fn deleting_a_session_names_the_work_its_worktree_still_holds(cx: &mut TestAppCo
         json!({"path": "/trees/shop/fix", "branch": "wks/fix", "exists": true,
                "changes": 2, "ahead": 1, "unpushed": 1}),
     );
+    // The agent's own file is not this delete's to take.
+    bounds_of(&mut visual, "recent-delete-keeps-0");
     bounds_of(&mut visual, "recent-delete-warning-0");
     workspace.read_with(&visual, |this, _| {
         let session = this.selected_session().unwrap();
