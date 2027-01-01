@@ -1655,6 +1655,21 @@ async fn drive(
             },
             _ = agent.exited() => {
                 tracing::info!(session = %session_id, "pi rpc exited");
+                // What it said last may not be read yet. Something it left
+                // running can hold the pipe open.
+                while let Ok(Ok(Some(line))) =
+                    tokio::time::timeout(RPC_EXIT_GRACE, lines.next_line()).await
+                {
+                    conv.begin(Step::Said);
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        unread -= usize::from(unread > 0 && takes_message(&value));
+                        handle_message(
+                            &value, store, conv, session_id, &mut stdin,
+                            &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
+                        ).await;
+                    }
+                    conv.end();
+                }
                 break;
             }
         }
