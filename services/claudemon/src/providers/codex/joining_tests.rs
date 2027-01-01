@@ -1061,7 +1061,9 @@ impl<'a> Session<'a> {
         };
         let is_twice = |of: &Shown| times(of).0 > times(of).1;
         // A result stands before the second mark of a compaction, then.
-        let is_marked_twice = had.iter().any(|item| item.0 == "compaction" && is_twice(item));
+        let is_marked_twice = had
+            .iter()
+            .any(|item| item.0 == "compaction" && is_twice(item));
         let is_again = |item: &Shown| {
             let may_be = match item.0 {
                 "compaction" => true,

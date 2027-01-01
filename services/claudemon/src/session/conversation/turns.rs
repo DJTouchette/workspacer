@@ -176,7 +176,11 @@ impl ConversationStore {
         }
         let mut place = Place {
             settled_with,
-            read_as: if from == 0 { ReadAs::default() } else { known.read_as },
+            read_as: if from == 0 {
+                ReadAs::default()
+            } else {
+                known.read_as
+            },
             tip: known.tip.filter(|_| from > 0),
             at: known.at.filter(|_| from > 0),
             lacks: known.lacks && from > 0 || settled.problem.is_some(),
