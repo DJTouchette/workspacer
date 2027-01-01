@@ -130,11 +130,7 @@ pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
         database: if serve.hub_only {
             serve.claudemon_db_path.clone().unwrap_or_default()
         } else {
-            super::launcher_paths::database(
-                serve.claudemon_db_path.as_deref(),
-                std::env::var_os("XDG_DATA_HOME").as_deref(),
-                || home.join(".claudemon/state.db"),
-            )?
+            database(serve.claudemon_db_path.as_deref(), &home)?
         },
         home,
         listen: SocketAddr::new(host, args.hub_port),
@@ -142,6 +138,13 @@ pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
         hook_port: serve.claudemon_hook_port,
         mcp: (!serve.no_mcp).then(|| SocketAddr::from(([127, 0, 0, 1], serve.mcp_port))),
         tls,
+    })
+}
+/// The engine's database, where `serve` was given none in `explicit`.
+pub(super) fn database(explicit: Option<&Path>, home: &Path) -> Result<PathBuf> {
+    let xdg = std::env::var_os("XDG_DATA_HOME");
+    super::launcher_paths::database(explicit, xdg.as_deref(), || {
+        home.join(".claudemon/state.db")
     })
 }
 fn push_directory(selected: &Path, explicit: Option<&Path>) -> PathBuf {
