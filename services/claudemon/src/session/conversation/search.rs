@@ -1,9 +1,9 @@
 //! Finding what was said, in every saved chat.
 //!
-//! Searched is what the user and the agent said to each other: messages, the
+//! Searched is what the user and the agents said to each other: messages, the
 //! questions an agent asked with what was answered, the note to a refusal and
 //! commands the user typed. Not what tools were given or answered, notices,
-//! thinking, or what Workspacer put into a message.
+//! thinking, or what Workspacer or a provider wrote as the user.
 //! [`said`] decides.
 //!
 //! The thread `chat-index` keeps the index (`store/chats/index.rs`) up to the
@@ -20,8 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
+use workspacer_kernel::agent_message::agent_message;
 use workspacer_kernel::hub_blocks;
 use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
+use workspacer_kernel::user_request::is_user_request;
 
 use super::decisions;
 use super::saving::Saver;
@@ -55,7 +57,16 @@ const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
     let (who, text) = match item {
         ConversationItem::UserMessage { text, .. } => {
-            ("user", hub_blocks::user_words(text).to_owned())
+            let text = hub_blocks::user_words(text);
+            match agent_message(text) {
+                Some(message) => ("assistant", message.text.to_owned()),
+                // A command typed in Claude's terminal is theirs, though no
+                // request.
+                None if is_user_request(text) || text.starts_with("<bash-input") => {
+                    ("user", text.to_owned())
+                }
+                None => return None,
+            }
         }
         ConversationItem::AssistantText { text, .. }
         | ConversationItem::AssistantQuestions { text, .. } => ("assistant", text.clone()),
@@ -824,7 +835,11 @@ impl Saver {
             }
         }
         if !self.index.old_dropped.swap(true, Ordering::Relaxed) {
-            self.db.writer().drop_old_indexes()?;
+            let started = Instant::now();
+            if self.db.writer().drop_old_indexes()? {
+                tracing::info!(elapsed = ?started.elapsed(), "wrote the saved chats anew without a damaged search index");
+                self.tidy_in(Duration::ZERO);
+            }
         }
         Ok(if later { Next::Later } else { Next::Written })
     }

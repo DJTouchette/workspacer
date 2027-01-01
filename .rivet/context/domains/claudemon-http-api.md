@@ -208,6 +208,10 @@ result is folded into its call. A saved chat keeps its sequences for good. An
 engine without saved chats numbers a resumed session anew, so a client that keeps
 a match across that compares kind, time and snippet instead.
 
+An empty `/conversation` with `deleted: true` is of a session that neither runs nor is in
+History: it was deleted there. A client that opened it from an older list says so and offers no
+resume. An older engine does not say it.
+
 ## Route contracts and validation
 
 `contracts/claudemon-routes.json` and the cross-language caller sweeps pin

@@ -28,7 +28,9 @@
 //!
 //! SQLite cannot drop a table with a damaged page. Such an index is given up
 //! under another name ([`OLD`]) and a new one made beside it; until that is
-//! whole, the chats are read instead.
+//! whole, the chats are read instead. Then the file is written anew without the
+//! old one ([`Writer::drop_old_indexes`]), as it may have words of chats that
+//! are deleted since.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -36,13 +38,13 @@ use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use workspacer_kernel::search_text::{fold, Words};
+use workspacer_kernel::search_text::{fold, stands_alone, Words};
 
 use super::{number, owner, ChatDb, Writer};
 
-/// Counted up when [`fold`], [`pieces`] or what is searched changes:
+/// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
 /// a chat indexed by another version is indexed anew.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
 /// This many messages are a part, however short they are: a search reads the
@@ -133,6 +135,9 @@ const NAMES: &str = "('search_index', 'search_parts', 'search_chats',
 /// An index that is no longer one: damaged so that SQLite cannot drop it, it
 /// only got other names (`search_index_old_1`).
 const OLD: &str = "_old_";
+/// There is such a table while the file still has pages of an old index that are
+/// in no table any more.
+const REBUILD: &str = "search_rebuild";
 
 /// The damage is in the index, not in the chats. Beside it is SQLite's error.
 #[derive(Debug)]
@@ -145,7 +150,7 @@ impl std::fmt::Display for IndexDamaged {
 }
 
 /// A chat is deleted, but an old index that is damaged still has pieces of what
-/// was said in it. Beside it is SQLite's error.
+/// was said in it, until there is a whole new one. Beside it is SQLite's error.
 #[derive(Debug)]
 pub struct PiecesLeft;
 
@@ -181,7 +186,14 @@ pub(super) fn open(conn: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
-    if there == 6 {
+    // Emptied by somebody else: it would find nothing and not say so.
+    let is_hollow = there == 6
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM search_parts) AND NOT EXISTS (SELECT 1 FROM search_index)",
+            [],
+            |r| r.get(0),
+        )?;
+    if there == 6 && !is_hollow {
         return Ok(());
     }
     make_anew(conn)
@@ -246,40 +258,44 @@ fn pair(a: char, b: char) -> i64 {
 }
 
 /// Every two characters of `folded` next to each other within a word, and the
-/// one after them, `'\0'` at the end of the word.
+/// one after them, `'\0'` at the end of the word. A last one that can be all
+/// that is looked for has `'\0'` beside it, so that each such character is the
+/// first of some pair.
 fn pieces(folded: &str, mut each: impl FnMut(i64, char)) {
-    let mut chars = folded.chars().map(|c| if c == ' ' { '\0' } else { c });
-    let (mut a, mut b) = (chars.next().unwrap_or('\0'), '\0');
-    let mut next = chars.next();
-    if let Some(c) = next {
-        b = c;
-        next = chars.next();
-    }
-    while b != '\0' || next.is_some() {
+    let chars = folded.chars().map(|c| if c == ' ' { '\0' } else { c });
+    let (mut a, mut b) = ('\0', '\0');
+    for c in chars.chain(['\0'; 2]) {
         if a != '\0' && b != '\0' {
-            each(pair(a, b), next.unwrap_or('\0'));
+            each(pair(a, b), c);
+        } else if stands_alone(a) {
+            each(pair(a, '\0'), '\0');
         }
-        (a, b) = (b, next.unwrap_or('\0'));
-        next = chars.next();
+        (a, b) = (b, c);
     }
 }
 
-/// The pieces every message with all of some words has.
+/// The pieces every message with all of some words has: pairs from one to
+/// another, and what comes after them, if that is known.
 #[derive(Debug, Clone)]
-pub struct Pieces(Vec<(i64, Option<char>)>);
+pub struct Pieces(Vec<(i64, i64, Option<char>)>);
 
 impl Pieces {
     pub fn of(words: &Words) -> Self {
         let mut all = Vec::new();
         for word in words.iter().flat_map(|word| word.split(' ')) {
-            pieces(word, |pair, third| {
-                // The end of what was typed is not the end of the word.
-                if third != '\0' {
-                    all.push((pair, Some(third)));
-                } else if word.chars().count() == 2 {
-                    all.push((pair, None));
+            let mut chars = word.chars();
+            match (chars.next(), chars.next(), chars.next()) {
+                (Some(a), None, _) if stands_alone(a) => {
+                    all.push((pair(a, '\0'), pair(a, char::MAX), None));
                 }
-            });
+                (Some(a), Some(b), None) => all.push((pair(a, b), pair(a, b), None)),
+                _ => pieces(word, |pair, third| {
+                    // The end of what was typed is not the end of the word.
+                    if third != '\0' {
+                        all.push((pair, pair, Some(third)));
+                    }
+                }),
+            }
         }
         all.sort_unstable();
         all.dedup();
@@ -346,9 +362,15 @@ fn rows_of(first: u64, messages: &[(u64, String)]) -> Vec<(i64, Vec<u8>)> {
     rows
 }
 
-/// The messages of a row that have `third`, or any; `None` for a damaged row.
-fn messages_of(first: u64, mut items: &[u8], third: Option<char>) -> Option<Vec<u64>> {
-    let (mut found, mut at) = (Vec::new(), 0);
+/// Add the messages of a row that have `third`, or any, to `found`; `None` for a
+/// damaged row.
+fn messages_of(
+    first: u64,
+    mut items: &[u8],
+    third: Option<char>,
+    found: &mut Vec<u64>,
+) -> Option<()> {
+    let mut at = 0;
     while !items.is_empty() {
         at += take(&mut items)?;
         let length = usize::try_from(take(&mut items)?).ok()?;
@@ -363,11 +385,7 @@ fn messages_of(first: u64, mut items: &[u8], third: Option<char>) -> Option<Vec<
             found.push(id);
         }
     }
-    if third.is_none() {
-        found.sort_unstable();
-        found.dedup();
-    }
-    Some(found)
+    Some(())
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────
@@ -640,20 +658,28 @@ impl Snapshot<'_> {
             return Ok(ids.collect::<rusqlite::Result<_>>()?);
         }
         let mut read = self.0.prepare_cached(
-            "SELECT items FROM search_index WHERE chat = ?1 AND first = ?2 AND pair = ?3",
+            "SELECT items FROM search_index
+              WHERE chat = ?1 AND first = ?2 AND pair BETWEEN ?3 AND ?4",
         )?;
-        let mut rows: HashMap<i64, Vec<u8>> = HashMap::new();
+        let mut rows: HashMap<i64, Vec<Vec<u8>>> = HashMap::new();
         let mut all: Option<Vec<u64>> = None;
         for ix in 0..pieces.0.len() {
-            let (pair, third) = pieces.0[ix];
+            let (pair, last, third) = pieces.0[ix];
             if let std::collections::hash_map::Entry::Vacant(place) = rows.entry(pair) {
                 let items = read
-                    .query_row(params![chat.chat, number(first), pair], |r| r.get(0))
-                    .optional();
-                place.insert(of_index(items)?.unwrap_or_default());
+                    .query_map(params![chat.chat, number(first), pair, last], |r| r.get(0))
+                    .and_then(Iterator::collect);
+                place.insert(of_index(items)?);
             }
-            let found = messages_of(first, &rows[&pair], third).ok_or_else(damaged);
-            let found = of_index(found)?;
+            let mut found = Vec::new();
+            for items in &rows[&pair] {
+                let read = messages_of(first, items, third, &mut found);
+                of_index(read.ok_or_else(damaged))?;
+            }
+            if third.is_none() {
+                found.sort_unstable();
+                found.dedup();
+            }
             let both = match all {
                 None => found,
                 Some(mut all) => {
@@ -835,15 +861,49 @@ impl Writer<'_> {
         made
     }
 
-    /// Delete what is left of old indexes. One that is damaged stays.
-    pub fn drop_old_indexes(&mut self) -> Result<()> {
+    /// Delete what is left of old indexes. Whether the file was written anew
+    /// for one that is damaged: [`Self::empty_log`] has how it was.
+    pub fn drop_old_indexes(&mut self) -> Result<bool> {
+        let mut damaged = Vec::new();
         for table in old_tables(&self.conn, "search_*")? {
             let dropped = self.conn.execute_batch(&format!("DROP TABLE {table}"));
             match dropped.map_err(anyhow::Error::from) {
-                Err(err) if !super::is_damage(&err) => return Err(err),
-                _ => {}
+                Err(err) if super::is_damage(&err) => damaged.push(table),
+                dropped => dropped?,
             }
         }
-        Ok(())
+        let is_due = {
+            self.conn
+                .prepare("SELECT 1 FROM sqlite_master WHERE name = ?1")?
+        }
+        .exists([REBUILD])?;
+        if damaged.is_empty() && !is_due {
+            return Ok(false);
+        }
+        self.give_up(&damaged)?;
+        self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        // It reads every chat, and none of the pages that belong to nobody.
+        self.conn.execute_batch("VACUUM")?;
+        self.conn.execute_batch(&format!("DROP TABLE {REBUILD}"))?;
+        Ok(true)
+    }
+
+    /// Take `tables` off the file's list without a look at their pages, and
+    /// note that the file is to be written anew without those.
+    fn give_up(&mut self, tables: &[String]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {REBUILD} (x)"))?;
+        tx.pragma_update(None, "writable_schema", true)?;
+        let listed = tables.iter().try_for_each(|table| {
+            tx.execute("DELETE FROM sqlite_master WHERE tbl_name = ?1", [table])
+                .map(drop)
+        });
+        tx.pragma_update(None, "writable_schema", false)?;
+        listed?;
+        tx.commit()?;
+        // Forget what was read of them.
+        Ok(self.conn.execute_batch("PRAGMA writable_schema = RESET")?)
     }
 }

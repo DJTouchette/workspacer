@@ -58,6 +58,12 @@ fn sql(path: &Path, statement: &str) {
     conn.execute_batch(statement).unwrap();
 }
 
+fn text(path: &Path, what: &str) -> String {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row(&format!("SELECT {what}"), [], |r| r.get(0))
+        .unwrap()
+}
+
 fn count(path: &Path, what: &str) -> i64 {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.query_row(&format!("SELECT COUNT(*) FROM {what}"), [], |r| r.get(0))
@@ -161,18 +167,29 @@ fn only_what_somebody_said_is_found() {
             item(json!({"kind": "command_output", "output": "marker in an output"})),
             item(json!({"kind": "slash_command", "name": "review", "args": "marker in a command"})),
             says("marker by the agent"),
+            user("[fleet] session:abc (Juno, the user's assistant) says:\nmarker by Juno"),
+            user("[fleet] Reports from agents you started:\n- marker in a report"),
+            user("[Request interrupted by user] at a marker in a provider's words"),
         ],
     );
     let said = [
         "/review marker in a command",
         "Which marker? the red marker",
+        "marker by Juno",
         "marker by the agent",
         "marker by the user",
         "no marker there",
     ];
     // Of one chat only the best are shown.
     let check = |when: &str| {
-        let each = ["command", "agent", "user", "there", "which red"];
+        let each = [
+            "command",
+            "\"the agent\"",
+            "user",
+            "there",
+            "which red",
+            "juno",
+        ];
         let mut found: Vec<_> = each
             .iter()
             .flat_map(|of| finds(&conv, &format!("marker {of}")))
@@ -180,10 +197,21 @@ fn only_what_somebody_said_is_found() {
         found.sort();
         assert_eq!(found, said, "{when}");
         for never in [
-            "tool", "result", "thought", "notice", "output", "echo", "rule", "taken",
+            "tool",
+            "result",
+            "thought",
+            "notice",
+            "output",
+            "echo",
+            "rule",
+            "taken",
+            "assistant",
+            "report",
+            "interrupted",
         ] {
             assert_eq!(finds(&conv, &format!("marker {never}")), [""; 0], "{when}");
         }
+        assert_eq!(look(&conv, "juno").hits[0].kind, "assistant", "{when}");
         let best = look(&conv, "marker").hits;
         assert_eq!(
             best.iter().map(|hit| hit.more).collect::<Vec<_>>(),
@@ -752,6 +780,8 @@ fn an_index_that_lacks_a_table_or_a_trigger_is_made_anew() {
         "TABLE search_index",
         "TABLE search_parts",
         "TRIGGER search_item_deleted",
+        // Every row of it, by somebody else.
+        "",
     ] {
         let path = file();
         let conv = engine(&path);
@@ -759,7 +789,10 @@ fn an_index_that_lacks_a_table_or_a_trigger_is_made_anew() {
         conv.push("s", vec![user("needle")]);
         index_all(&conv);
         closed(conv, &path);
-        sql(&path, &format!("DROP {part}"));
+        match part {
+            "" => sql(&path, "DELETE FROM search_index"),
+            _ => sql(&path, &format!("DROP {part}")),
+        }
         let conv = engine(&path);
         assert_eq!(finds(&conv, "needle"), ["needle"], "{part}");
         index_all(&conv);
@@ -831,14 +864,27 @@ fn with_noise_in(table: &str) -> (std::path::PathBuf, HashSet<i64>) {
 }
 
 /// SQLite cannot drop a table with a damaged page. What of a deleted chat is
-/// left in one, somebody has to know.
+/// left in one, somebody has to know, and it goes once there is a new index.
 #[test]
-fn an_index_that_cannot_be_deleted_is_given_up_and_a_delete_says_what_it_leaves() {
+fn an_index_that_cannot_be_deleted_is_given_up_and_nothing_of_it_stays() {
     let (path, hit) = with_noise_in("search_index");
     assert!(!hit.is_empty() && hit.len() < 12, "{hit:?}");
     let conv = engine(&path);
+    // Before there is a whole new one.
+    let chat = *hit.iter().min().unwrap();
+    let session = text(
+        &path,
+        &format!("session_id FROM chats WHERE rowid = {chat}"),
+    );
+    match conv.delete_chat(&session).finish().unwrap() {
+        Deleted::Later(why) => assert!(why.contains("search index"), "{why}"),
+        Deleted::Gone => panic!("its index is damaged"),
+    }
+    assert!(!conv.has_saved(&session));
+    assert_eq!(count(&path, &format!("items WHERE chat = {chat}")), 0);
+    let kept: Vec<_> = (0..12).filter(|n| format!("s{n}") != session).collect();
     let all_found = |when: &str| {
-        for n in 0..12 {
+        for n in &kept {
             let found = look(&conv, &format!("needle{n:02}"));
             assert_eq!(
                 (found.hits.len(), found.left_out, found.damaged),
@@ -847,39 +893,29 @@ fn an_index_that_cannot_be_deleted_is_given_up_and_a_delete_says_what_it_leaves(
             );
         }
     };
-    all_found("in what the damage left");
-    eventually("there is a new index", || index_tables(&path).len() == 2);
     all_found("while it is made");
-    index_all(&conv);
-    all_found("from the new one");
+    eventually("nothing is left of the old one", || {
+        index_tables(&path) == ["search_index"]
+            && count(&path, "sqlite_master WHERE name = 'search_rebuild'") == 0
+            && !path
+                .with_extension("db-wal")
+                .metadata()
+                .is_ok_and(|log| log.len() > 0)
+    });
+    assert!(!on_disk(&path, &[0xa5; 64]), "its pages are gone");
+    assert_eq!(text(&path, "* FROM pragma_integrity_check"), "ok");
     assert_eq!(conv.chats_problem(), None, "every chat can be read");
-    let rows: Vec<(i64, String)> = {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        let mut rows = conn.prepare("SELECT rowid, session_id FROM chats").unwrap();
-        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        rows.map(Result::unwrap).collect()
-    };
-    let mut gone = 0;
-    for (chat, session) in rows {
-        let deleted = conv.delete_chat(&session).finish().unwrap();
-        match deleted {
-            // One beside the damage may be left as well.
-            Deleted::Later(why) => assert!(why.contains("search index"), "{why}"),
-            Deleted::Gone => {
-                assert!(!hit.contains(&chat), "{chat}");
-                gone += 1;
-            }
-        }
-        assert!(!conv.has_saved(&session));
-        assert_eq!(count(&path, &format!("items WHERE chat = {chat}")), 0);
-        assert_eq!(
-            count(&path, &format!("search_index WHERE chat = {chat}")),
-            0
-        );
+    all_found("from the new one");
+    closed(conv, &path);
+    // Each start tries again what was left.
+    let conv = engine(&path);
+    for session in [&session, &format!("s{}", kept[0])] {
+        let deleted = conv.delete_chat(session).finish().unwrap();
+        assert!(matches!(deleted, Deleted::Gone), "{session}");
     }
-    assert!(gone > 0);
-    assert_eq!(finds(&conv, "needle"), [""; 0]);
-    assert_eq!(conv.chats_problem(), None);
+    assert_eq!(count(&path, &format!("chats WHERE rowid = {chat}")), 0);
+    assert_eq!(finds(&conv, &format!("needle{:02}", kept[0])), [""; 0]);
+    assert_eq!(finds(&conv, &format!("needle{:02}", kept[1])).len(), 1);
 }
 
 #[test]

@@ -1151,9 +1151,8 @@ export async function searchHistory(query) {
   } catch { /* the page's own search still applies */ }
 }
 /** The history row of `id` on `hub`, whichever page it is on; null when there is none. */
-export async function historyRow(id, hub = '') {
-  const held = [...recents, ...(historySearch ? historySearch.rows : [])].find((r) => r && r.sessionId === id);
-  return held || (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
+async function historyRow(id, hub) {
+  return (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
 }
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
@@ -1318,6 +1317,7 @@ async function findPast() {
   if (!id || !seeded || sessions.has(id) || !can('sessions.history')) return;
   let r;
   const hub = sessionHub.get(id) || '';
+  // Asked anew: it may have been deleted since a list showed it.
   try { r = await historyRow(id, hub); } catch { return; /* the next list read asks again */ }
   if (watching !== id || sessions.has(id)) return;
   // One that runs is on its way in a list.

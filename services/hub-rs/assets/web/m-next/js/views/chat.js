@@ -889,7 +889,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const s = sessions.get(sessionId);
     if (!s) {
       // A reseed can drop the row for a moment: keep what is already drawn.
-      if (!drawn) patchBlocks(tx, [pastMissing === sessionId ? '<div class="empty"><p>This session is not in the history any more.</p></div>'
+      if (!drawn) patchBlocks(tx, [pastMissing === sessionId ? '<div class="empty"><p>This session is not in History any more: it was deleted.</p></div>'
         : `<div class="empty">${spinner()}<p>Looking for this session…</p></div>`]);
       return;
     }

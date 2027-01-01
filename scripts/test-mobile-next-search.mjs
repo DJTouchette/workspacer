@@ -294,6 +294,16 @@ check(await said() === '', 'what is attached opens its chat, and is not looked f
 await page.evaluate(() => { location.hash = '#/history'; }); await page.waitForSelector('input[type="search"]');
 await page.fill('input', 'h'); await page.waitForTimeout(400);
 check((await calls('sessions.search')).every((c) => c.params.query.length > 1), 'one letter is not searched');
+check(/Type at least two characters to search in chats/.test(await page.evaluate(() => document.querySelector('[data-found]').textContent)), 'and the page says why');
+for (const one of ['搜', '👩', '❤\ufe0f']) {
+  await page.fill('input', one);
+  await waits((q) => window.__calls.some((c) => c.method === 'sessions.search' && c.params.query === q), one);
+}
+check(!/Type at least/.test(await page.evaluate(() => document.querySelector('[data-found]').textContent)), 'one that can be a word is searched');
+check(await page.evaluate(async () => {
+  const { placesOf, wordsIn } = await import('./js/search.js');
+  return JSON.stringify([placesOf('a re\u2011index', wordsIn('re-index')), placesOf('web\xadhook \u2764\ufe0f', wordsIn('webhook \u2764')), placesOf('a\u200bb', wordsIn('ab'))]);
+}) === '[[[2,10]],[[0,8],[9,11]],[[0,3]]]', 'kinds of hyphen and what cannot be seen do not matter');
 await page.fill('input', 'é'.repeat(300)); await waits(() => window.__calls.some((c) => c.method === 'sessions.search' && c.params.query.startsWith('é')));
 check(Buffer.byteLength((await calls('sessions.search')).at(-1).params.query) <= 200, 'a long query is cut to what the hub takes');
 
@@ -370,6 +380,13 @@ await page.waitForSelector('input[type="search"]'); await page.fill('input', '')
 await page.waitForSelector('[data-forget="away"]');
 const listed = await page.evaluate(() => [document.querySelector('[data-list]').textContent, document.querySelector('[data-without]').textContent]);
 check(/studio · s/.test(listed[0]) && /Gone here/.test(listed[0]) && /Not listed: barn \(did not answer in time\)/.test(listed[1]), 'History lists the sessions of linked machines under their names', JSON.stringify(listed));
+// Listed here, and deleted from another window since.
+await page.click('[data-open="gone"]');
+await waits(() => /not in History any more: it was deleted/.test(document.querySelector('[data-tx]')?.textContent || ''));
+check(await page.evaluate(() => !/resume/i.test(document.getElementById('app')?.textContent || document.body.textContent)), 'a chat deleted since says so and offers no resume');
+await shot('deleted');
+await page.evaluate(() => { location.hash = '#/history'; });
+await page.waitForSelector('[data-forget="away"]');
 page.once('dialog', (d) => d.accept());
 await page.click('[data-forget="away"]');
 await waits(() => window.__calls.some((c) => c.method === 'hub:studio/sessions.forget'));

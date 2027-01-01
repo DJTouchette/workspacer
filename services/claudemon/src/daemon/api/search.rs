@@ -16,7 +16,6 @@ use workspacer_kernel::search_text::{fold, Words};
 
 const DEFAULT_RESULTS: usize = 30;
 const MAX_RESULTS: usize = 100;
-const MIN_QUERY_CHARS: usize = 2;
 /// A search asks for what was said outside of Workspacer to be read again when
 /// that was last done longer ago than this.
 const IMPORTED_LATELY: Duration = Duration::from_secs(5 * 60);
@@ -48,8 +47,12 @@ pub(super) async fn get_search(
 ) -> impl IntoResponse {
     let query = p.q.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let words = Words::new(&query);
-    if words.chars() < MIN_QUERY_CHARS {
-        return Json(json!({ "query": query, "results": [], "truncated": false })).into_response();
+    if !words.is_enough() {
+        let mut reply = json!({ "query": query, "results": [], "truncated": false });
+        if !query.is_empty() {
+            reply["incomplete"] = json!({ "too_short": true });
+        }
+        return Json(reply).into_response();
     }
     let from = match p.cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
         None => None,
@@ -192,7 +195,12 @@ mod tests {
             let v = search(&state, &format!("/search?q={query}")).await;
             assert!(v["results"].is_array(), "{query}");
         }
-        assert_eq!(search(&state, "/search?q=a").await["results"], json!([]));
+        for short in ["a", "%231", "a%20a"] {
+            let v = search(&state, &format!("/search?q={short}")).await;
+            assert_eq!(v["results"], json!([]));
+            assert_eq!(v["incomplete"], json!({"too_short": true}), "{short}");
+        }
+        assert!(search(&state, "/search?q=").await["incomplete"].is_null());
         let (status, _) = request(state.clone(), get("/search?q=near&cursor=1.x.2")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }

@@ -1,9 +1,9 @@
 // Text said in any session (`sessions.search`; native sessions/search.rs):
 // what History lists under Messages, and the way to a match in its chat.
 import { can } from './bus.js';
-import { askEverywhere, missing } from './everywhere.js';
+import { askEverywhere, missing, TOO_SHORT } from './everywhere.js';
 
-export const SEARCH_LIMIT = 30, MIN_QUERY = 2;
+export const SEARCH_LIMIT = 30;
 const MAX_QUERY_BYTES = 200;
 const SPEAKER = { user: 'You', assistant: 'Agent', reference: 'Attached' };
 export const speaker = (kind) => SPEAKER[kind];
@@ -14,7 +14,13 @@ export function queryOf(text) {
   while (new TextEncoder().encode(q).length > MAX_QUERY_BYTES) q = [...q].slice(0, -1).join('');
   return q;
 }
-export const searchable = (text) => can('sessions.search') && [...queryOf(text)].length >= MIN_QUERY;
+/** Whether there is enough to look for: two characters, or one that can be a
+ *  word (workspacer-kernel search_text.rs `is_enough`). */
+const isEnough = (text) => { const all = wordsIn(text).join(''); return [...all].length >= 2 || all >= '\u2000'; };
+/** Of two that are not, such as "#1", the hub knows a ticket. */
+export const searchable = (text) => can('sessions.search') && ([...queryOf(text)].length >= 2 || isEnough(text));
+/** Why nothing is found by so little, else ''. */
+export const tooShort = (text) => (can('sessions.search') && queryOf(text) && !isEnough(text) ? TOO_SHORT : '');
 
 const word = (v) => (typeof v === 'string' ? v : '');
 /** `text` said anywhere, the best matches first: `{hits, next, missing}`. `next`
@@ -53,12 +59,14 @@ export const matchHash = (hit, text) => {
   return hit.agent ? childHash(hit.id, hit.agent, hit.hub, at) : chatHash(hit.id, hit.hub, at);
 };
 
-const PLAIN = { 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'ø': 'o', 'ı': 'i', 'ς': 'σ', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"' };
+const PLAIN = { 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'ø': 'o', 'ı': 'i', 'ς': 'σ', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u058a': '-', '\u05be': '-', '\u2212': '-' };
+for (let c = 0x2010; c <= 0x2015; c++) PLAIN[String.fromCharCode(c)] = '-';
 const ACCENTS = /^[\u0300-\u036f]*$/;
 // A character with what joins it: marks, the rest of a Korean syllable, a
 // half-width Japanese voice mark.
 const CHARACTER = /[^][\p{M}\u1160-\u11ff\uff9e\uff9f]*/gu;
-const WIDE = /[\ufb00-\uffef]/, SPACE = /^(?:[^\S\ufeff]|[\0\x85])$/;
+const WIDE = /[\ufb00-\ufdff\ufe10-\uffef]/, SPACE = /^(?:[^\S\ufeff]|[\0\x85])$/;
+const INVISIBLE = /[\xad\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\u{e0000}-\u{e0fff}]/u;
 /** `text` as words are looked for in it (workspacer-kernel search_text.rs
  *  `fold`), and for each unit of that where in `text` it is from. */
 function fold(text) {
@@ -67,6 +75,7 @@ function fold(text) {
   const push = (c) => { for (let i = 0; i < c.length; i++) from.push(at); low += c; };
   for (const [character] of text.matchAll(CHARACTER)) {
     for (const c of character < '\x80' ? character : character.normalize(WIDE.test(character) ? 'NFKC' : 'NFC')) {
+      if (INVISIBLE.test(c) || ACCENTS.test(c)) continue;
       const space = SPACE.test(c);
       if (space) { if (!inSpace) push(' '); }
       else if (c < '\x80') push(c.toLowerCase());

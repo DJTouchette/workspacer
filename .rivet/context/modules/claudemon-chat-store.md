@@ -440,7 +440,10 @@ what was asked for, that is served.
 the questions an agent put with their answers and notes (`search::said`; a `decision` item,
 but not one that says a question was stopped before anyone saw it). Not what tools did,
 notices, reasoning or context the hub adds, and not titles: `sessions.history` with a `query`
-finds those. Questions in a chat that was imported from a transcript are tool calls there, and
+finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
+`[Request interrupted by user]`: `workspacer_kernel::user_request` has the one list of those, which
+the hub goes by as well. Of a message from another agent its text is found, as that agent's
+words. Questions in a chat that was imported from a transcript are tool calls there, and
 are not found. `GET /sessions/:id/find` looks through all of one chat, tools too, and uses no
 index; with `item` it names that match however many came after it.
 
@@ -452,7 +455,9 @@ streamed reply is never indexed twice.
 Only saved chats are searched, no provider's file. So a search first has the 300 sessions used
 last brought up to their files, and the subagents of those used in the last two hours, if that
 was not done within 5 s (`chat_import::is_ready_to_search`). It waits half a second for that,
-then goes on and says `importing`. It says so too while sessions of History still wait for
+then goes on and says `importing`. Sessions that run are looked at with every search. What a
+stopped session, continued in a terminal of its own, said less than 5 s ago can be missing
+without the answer saying so: to know it costs as much as to find it. It says `importing` too while sessions of History still wait for
 their first import, and starts that if it has not begun. Older sessions that went on outside of
 Workspacer are found after the next import of all, which a search asks for when the last is
 five minutes old. A chat whose import failed is not searched, and Session history says which
@@ -475,7 +480,10 @@ ones those are. Rules:
   new ones made. Until the new index is whole, chats are read instead, so nothing is missed.
   `Writer::clear_old_indexes` takes a deleted chat out of the old tables too. Where it cannot,
   the delete keeps the chat's row as a note (`PiecesLeft`, `chat_left` in the reply), and each
-  start tries again. Once everything is in the new index the old tables are dropped if they can be.
+  start tries again. Once everything is in the new index the old tables go (`drop_old_indexes`).
+  One that cannot be dropped is taken off `sqlite_master`, and a `VACUUM` writes the file anew
+  without its pages. Nothing is saved meanwhile, and it needs as much free space as the file
+  has. `search_rebuild` is there until that worked, so the next start tries again.
 - Rows of `chats` are reused: a part also compares `created_at`.
 - What writes items past `Writer::save` (`name`, `copy`) has to call `Index::written`. The
   triggers and `seq` keep a search right without it, but nobody would index what is new.
@@ -504,13 +512,21 @@ request goes. That works for whoever asks the engine itself: a search through th
 end, as the hub does not hear that nobody waits any more.
 
 Matching is `workspacer_kernel::search_text`: case, accents, how Unicode spells a character
-(NFC; NFKC for full- and half-width letters and ligatures) and ß or ss do not matter, every word
+(NFC; NFKC for full- and half-width letters and ligatures), ß or ss, and which hyphen or dash it
+is do not matter. What cannot be seen (soft hyphens, zero-width characters, variation selectors) is
+left out, so a joined emoji (👩‍💻) is also found by its first one. Every word
 must be in one message, a digit at a word's edge matches whole numbers only. `m-next/js/search.js` has
 the same rule to mark the words. A hit has `item` (the id `find` uses), `seq` and `rank`; the
 order is `search_text::rank`, how well it matches and then how recent it is. `next` is a cursor.
 
-The hub adds the linked machines (`live_controls/linked.rs`, see the
-[remote page](../domains/remote-mobile.md)).
+It takes two characters, or one from U+2000 on (a CJK character, a kana, an emoji, a sign):
+`Words::is_enough`. The index has such a character by the pairs that begin with it, and for
+the last one of a message as a pair with nothing. For less the answer is `incomplete: {too_short}`, and
+every client says `search_text::TOO_SHORT`.
+
+The hub adds the linked machines and, first, the sessions with a matching ticket or pull request
+attached. While there are more of those its cursor is `r<how many were listed>.<the engine's>`
+(`live_controls/linked.rs`, see the [remote page](../domains/remote-mobile.md)).
 
 ## Deleting
 
@@ -525,7 +541,7 @@ start a new one meanwhile. `Deletion::finish` takes it out of the file:
 |---|---|---|
 | the disk or another writer refuses | fails with 500, the session stays in History | is back |
 | `chats.db` cannot be opened, or is damaged there | goes on; the reply has `chat_left`, which the hub turns into a message | is noted and goes at the next start that can |
-| its words are in a damaged part of the search index | goes on; `chat_left` | is gone, and those pieces are tried again at each start |
+| its words are in a damaged part of the search index | goes on; `chat_left` | is gone, and those pieces go once there is a whole new index |
 | another process is reading | goes on | is gone, its text leaves the `-wal` when the reader is done |
 
 The rows are blanked (`secure_delete`), and the text is out of the files once

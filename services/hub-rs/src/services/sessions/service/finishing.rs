@@ -10,7 +10,6 @@ use crate::services::{
     sessions::{
         session_archive::SessionArchive,
         session_triage::{Finish, SessionTriage},
-        user_request::is_user_request,
     },
     workspace::pull_requests::model::State,
 };
@@ -21,6 +20,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::user_request::is_user_request;
 
 /// Long enough for a session's row to say it works on what it was just told.
 const SETTLES: Duration = Duration::from_secs(20);

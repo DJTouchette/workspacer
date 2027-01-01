@@ -762,7 +762,7 @@ fn shared_ticket_update_contract() {
         let part = |name: &str| case[name].as_str().unwrap();
         let text = news.message(part("key"), part("title"), part("url"));
         assert_eq!(text, part("expected"), "{}", part("name"));
-        assert!(link_updates::is_link_update(&text));
+        assert!(!workspacer_kernel::user_request::is_user_request(&text));
     }
 }
 

@@ -799,7 +799,7 @@ mod tests {
                 .collect();
             let text = news.message(&link, &threads, &logs);
             assert_eq!(text, case["expected"].as_str().unwrap(), "{}", case["name"]);
-            assert!(link_updates::is_link_update(&text));
+            assert!(!workspacer_kernel::user_request::is_user_request(&text));
         }
     }
 

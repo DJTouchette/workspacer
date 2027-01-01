@@ -1,13 +1,20 @@
 //! Which user messages of a conversation are the user's own words.
 
-/// Text the hub, a provider or another agent put into a conversation as a
+/// Text the Hub, a provider or another agent put into a conversation as a
 /// user message: never one of the user's own requests. The engine carries
 /// no flag for these (a compaction summary arrives as an ordinary user
-/// message), so they are told by how they start.
-const NOT_THE_USER: [&str; 15] = [
+/// message), so they are told by how they start. The engine's search index is
+/// made of what is none of these: a change here needs a new `FORMAT` there
+/// (`store/chats/index.rs`).
+const NOT_THE_USER: [&str; 19] = [
     "[fleet]",
     "[workspacer] The user switched your agent",
     "[supervisor]",
+    // Link updates (`services/hub-rs/assets/link-update-messages.json`).
+    "[pull request] New review comments on ",
+    "[pull request] Updates on ",
+    "[ticket] Updates on ",
+    "[ticket proposal] The user decided on ",
     "[Message from the assistant on",
     "<task-notification",
     "<system-reminder",
@@ -32,7 +39,5 @@ const NOT_THE_USER: [&str; 15] = [
 /// interruption marker, or a provider's own context or notice.
 pub fn is_user_request(text: &str) -> bool {
     let text = text.trim_start();
-    !text.is_empty()
-        && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
-        && !super::link_updates::is_link_update(text)
+    !text.is_empty() && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
 }

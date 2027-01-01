@@ -374,6 +374,10 @@ async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
     let (child, outside) = (of("parent", json!("a1")), of("outside", Value::Null));
     assert_eq!(found("walnut%20below").await, [child.clone(), child]);
     assert_eq!(found("walnut%20terminal").await, [outside]);
+    // Of a session that runs also at once, after a search just looked.
+    write(&children.join("agent-a2.jsonl"), "next", "a walnut later");
+    let next = of("parent", json!("a2"));
+    assert_eq!(found("walnut%20later").await, [next.clone(), next]);
 }
 
 /// The transcripts had a line without words when they were read.

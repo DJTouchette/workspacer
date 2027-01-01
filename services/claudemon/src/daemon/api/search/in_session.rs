@@ -6,6 +6,8 @@ use std::collections::{HashMap, VecDeque};
 
 use axum::extract::Path;
 
+use workspacer_kernel::hub_blocks;
+
 use super::*;
 
 /// Items read at a time, newest first.
@@ -91,8 +93,14 @@ impl Found {
 /// said, as `/search` has it, and what else the chat shows.
 fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &Option<String>)> {
     Some(match item {
-        ConversationItem::UserMessage { timestamp, .. }
-        | ConversationItem::AssistantText { timestamp, .. }
+        ConversationItem::UserMessage {
+            text, timestamp, ..
+        } => match said(item) {
+            Some((kind, text)) => (kind, text.into(), timestamp),
+            // The chat shows what Workspacer wrote for the user.
+            None => ("user", hub_blocks::user_words(text).into(), timestamp),
+        },
+        ConversationItem::AssistantText { timestamp, .. }
         | ConversationItem::AssistantQuestions { timestamp, .. }
         | ConversationItem::SlashCommand { timestamp, .. } => {
             let (kind, text) = said(item)?;

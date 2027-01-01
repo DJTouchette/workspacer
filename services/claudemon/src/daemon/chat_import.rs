@@ -40,7 +40,8 @@ const REST: Duration = Duration::from_millis(5);
 const PAGE: usize = 200;
 /// This many of the sessions used last are brought up for a search...
 const SEARCHED_NOW: usize = 300;
-/// ...unless they were that lately...
+/// ...unless they were that lately: then only those that run, and what was said
+/// since in another terminal is missing for so long...
 const LOOKED_LATELY: Duration = Duration::from_secs(5);
 /// ...and it goes on without them after this long.
 const SEARCH_WAIT: Duration = Duration::from_millis(500);
@@ -504,6 +505,11 @@ pub(crate) async fn is_ready_to_search(
         let looked = conv_.looked_for_search();
         let mut looked = looked.lock().await;
         if looked.is_some_and(|at| at.elapsed() < LOOKED_LATELY) {
+            // Those that say something now.
+            for state in store_.list_where(|state| state.mode != SessionMode::Stopped) {
+                let all_read = conv_.all_imported().is_some();
+                bring_up_one(&conv_, &db_, state, true, all_read).await;
+            }
             return;
         }
         bring_up_latest(&store_, &conv_, &db_).await;
@@ -540,27 +546,39 @@ async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db
     let all_read = conv.all_imported().is_some();
     for row in latest.iter().take(SEARCHED_NOW) {
         let state = store.get(&row.id).unwrap_or_else(|| state_of(row));
-        if row.last_event_at >= lately.unix_timestamp() {
-            bring_up_children(conv, &state, false).await;
-        }
-        let adapter = session_adapter(&state);
-        // Of one somebody runs, what is said is read along.
-        if adapter.chat_file(false).is_none() || conv.is_driven(&row.id) {
-            continue;
-        }
-        let looked_at = match conv.import_note(&row.id) {
-            // That would take as long, and fail, each time.
-            Some(ImportNote::Failed(_)) => continue,
-            note => all_read || note.is_some(),
-        };
-        // Nothing was said in some when they were read.
-        let has_more = looked_at && !conv.has_saved(&row.id) && {
-            let path = adapter.source_transcript(&state).await;
-            matches!(path, Some(path) if is_file(&path).await)
-        };
-        if has_more || conv.has_saved(&row.id) {
-            let _ = bring_up(conv, db, &row.id, Some(state)).await;
-        }
+        let is_late = row.last_event_at >= lately.unix_timestamp();
+        bring_up_one(conv, db, state, is_late, all_read).await;
+    }
+}
+
+async fn bring_up_one(
+    conv: &ConversationStore,
+    db: &Db,
+    state: SessionState,
+    with_children: bool,
+    all_read: bool,
+) {
+    let id = state.session_id.clone();
+    if with_children {
+        bring_up_children(conv, &state, false).await;
+    }
+    let adapter = session_adapter(&state);
+    // Of one somebody runs, what is said is read along.
+    if adapter.chat_file(false).is_none() || conv.is_driven(&id) {
+        return;
+    }
+    let looked_at = match conv.import_note(&id) {
+        // That would take as long, and fail, each time.
+        Some(ImportNote::Failed(_)) => return,
+        note => all_read || note.is_some(),
+    };
+    // Nothing was said in some when they were read.
+    let has_more = looked_at && !conv.has_saved(&id) && {
+        let path = adapter.source_transcript(&state).await;
+        matches!(path, Some(path) if is_file(&path).await)
+    };
+    if has_more || conv.has_saved(&id) {
+        let _ = bring_up(conv, db, &id, Some(state)).await;
     }
 }
 

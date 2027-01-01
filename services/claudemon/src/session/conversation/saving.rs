@@ -367,7 +367,7 @@ impl Saver {
         }
     }
 
-    fn tidy_in(&self, pause: Duration) {
+    pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
         signal.tidy_at = Some(signal.tidy_at.map_or(at, |was| was.min(at)));

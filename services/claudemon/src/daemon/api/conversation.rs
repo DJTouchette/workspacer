@@ -714,6 +714,11 @@ pub(super) async fn get_conversation(
         if q.since.is_none() && never_written(&store, &id).await {
             reply["never_written"] = json!(true);
         }
+        // Neither running nor in History: it was deleted there.
+        if q.since.is_none() && store.get(&id).is_none() && matches!(db.history_row(&id), Ok(None))
+        {
+            reply["deleted"] = json!(true);
+        }
         if let Some(recorded) = recorded {
             reply["message_recorded"] = json!(recorded);
         }
@@ -2572,6 +2577,11 @@ mod history_api_tests {
         let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["transcript_copy_removed"], true);
+        // Opened from a list read before the delete.
+        let (_, read) = call(&state, "GET", "/sessions/done/conversation").await;
+        assert_eq!(read["deleted"], true, "{read}");
+        let (_, read) = call(&state, "GET", "/sessions/live/conversation").await;
+        assert!(read.get("deleted").is_none(), "{read}");
         assert!(state.store.get("done").is_none());
         assert!(state.db.history_row("done").unwrap().is_none());
         assert!(!std::path::Path::new(&copy.copy).exists());
