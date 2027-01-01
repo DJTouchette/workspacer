@@ -30,6 +30,9 @@ use crate::sessions::{
 pub struct SessionsState {
     pub roster: Arc<Vec<Session>>,
     pub selected: Option<SessionId>,
+    /// Linked machines whose rows are those this device kept: none of them
+    /// has listed its sessions since the start.
+    pub kept_hosts: std::collections::BTreeSet<String>,
     /// The roster is being (re-)read.
     pub loading: bool,
     pub pending_messages: Vec<PendingMessage>,

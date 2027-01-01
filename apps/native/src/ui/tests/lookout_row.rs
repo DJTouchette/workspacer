@@ -13,7 +13,7 @@ pub(super) fn status(
 }
 
 /// a and b, plus the Lookout's own Session (marked on its row).
-fn roster_with_lookout() -> View {
+pub(super) fn roster_with_lookout() -> View {
     let mut view = state("a");
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "look".into(),
@@ -25,7 +25,7 @@ fn roster_with_lookout() -> View {
     view
 }
 
-fn live(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+pub(super) fn live(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
@@ -53,7 +53,7 @@ fn listed_ids(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<
     })
 }
 
-fn summary(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Option<String> {
+pub(super) fn summary(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Option<String> {
     workspace.read_with(visual, |this, cx| this.lookout_summary(cx))
 }
 
@@ -648,7 +648,7 @@ fn the_row_shows_its_own_sessions_work_and_an_unseen_reply(cx: &mut TestAppConte
     ));
     live(&workspace, &mut visual, view.clone());
     assert!(visual.debug_bounds("sidebar-lookout-working").is_some());
-    assert!(visual.debug_bounds("sidebar-lookout-unseen").is_none());
+    assert!(visual.debug_bounds("sidebar-lookout-finished").is_none());
 
     // Its turn ended and nobody opened it (the user is on a).
     Arc::make_mut(&mut view.sessions.roster)
@@ -662,7 +662,7 @@ fn the_row_shows_its_own_sessions_work_and_an_unseen_reply(cx: &mut TestAppConte
         .unwrap(),
     ));
     live(&workspace, &mut visual, view);
-    assert!(visual.debug_bounds("sidebar-lookout-unseen").is_some());
+    assert!(visual.debug_bounds("sidebar-lookout-finished").is_some());
     workspace.read_with(&visual, |this, _| {
         assert!(
             this.lookout_session()
@@ -1504,4 +1504,28 @@ fn simplified_chat_follows_the_hub(cx: &mut TestAppContext) {
     assert_eq!(sent, [("/ui/simpleChat", true.into())]);
     assert!(!workspace.read_with(&visual, |this, _| this.settings.simplified_chat));
     assert!(show(&mut visual, answer(6, Some(true), true)));
+}
+
+/// Her place in a split goes to the chat beside her.
+#[gpui::test]
+fn closing_her_in_a_split_leaves_the_other_chat(cx: &mut TestAppContext) {
+    let mut f = super::split::Fixture::new(cx, 1700., None);
+    let view = || {
+        let mut view = super::split::four("a");
+        Arc::make_mut(&mut view.sessions.roster)[0].lookout = true;
+        view.sessions.set_lookout(status(
+            serde_json::json!({"sessionId": "a", "state": "idle"}),
+        ));
+        view
+    };
+    let window = f.window.clone();
+    f.show_view(&window, view());
+    f.open("b");
+    f.show_view(&window, view());
+    f.selects();
+    f.visual
+        .update(|win, cx| window.update(cx, |this, cx| this.close_lookout(win, cx)));
+    f.settle();
+    assert!(f.split().is_none());
+    assert_eq!(f.selects(), ["b"]);
 }

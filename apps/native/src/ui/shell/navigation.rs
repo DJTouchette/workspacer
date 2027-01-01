@@ -167,6 +167,13 @@ impl Workspace {
         self.load_kept_drafts(window, cx);
         self.load_splits();
         self.load_review_comments();
+        if self.owns_window()
+            && !self.demo
+            && let Some(path) = &self.settings_path
+        {
+            let path = wks_native::sessions::linked_rows::path(path, &self.project_scope);
+            self.command(Command::KeepLinked(path), cx);
+        }
     }
 
     /// Say in the window what happened to a settings file that did not load.
@@ -320,9 +327,7 @@ impl Workspace {
         &self,
         session: &wks_native::sessions::session::Session,
     ) -> Option<Mark> {
-        let away = wks_native::topology::federation::host_of(session.id.as_str())
-            .is_some_and(|host| !self.host_reachable(host));
-        if !self.view.shell.connected || away {
+        if !self.view.shell.connected || self.unreachable(session) {
             return None;
         }
         let unseen = self.unseen_since(session).is_some();
@@ -414,7 +419,10 @@ impl Workspace {
             kept = wks_native::shell::navigation::lineage_filter(
                 &self.view.sessions.roster,
                 |ix| kept.binary_search(&ix).is_ok(),
-                |ix| self.row_mark(&self.view.sessions.roster[ix]) == only,
+                |ix| {
+                    let session = &self.view.sessions.roster[ix];
+                    self.row_mark(session) == only || self.opened_since_pick(&session.id)
+                },
             );
         }
         // A match in Later or Done is shown, not only counted.
@@ -512,6 +520,24 @@ impl Workspace {
             self.project_filter = None;
             self.triage.mark = None;
         }
+    }
+
+    /// A chat just started here is listed, whatever the list was filtered to.
+    pub(in crate::ui) fn list_started(
+        &mut self,
+        session: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut roster = self.view.sessions.roster.iter();
+        let ix = roster.position(|s| s.id == *session);
+        let kept = self.filtered_sessions(&self.listable_sessions(), cx);
+        if ix.is_some_and(|ix| kept.contains(&ix)) {
+            return;
+        }
+        self.project_filter = None;
+        self.linked.host_filter = Default::default();
+        self.clear_search(window, cx);
     }
 
     pub(in crate::ui) fn show_screen(

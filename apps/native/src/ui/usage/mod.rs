@@ -246,11 +246,11 @@ impl Workspace {
                 .when(!notes.is_empty(), |d| {
                     d.child(div().mx_2().mb_1().flex().flex_col().children(
                         notes.into_iter().enumerate().map(|(ix, (icon, text))| {
-                            div()
-                                .id(("sidebar-usage-note", ix))
+                            let note = div().id(("sidebar-usage-note", ix));
+                            chrome::interactive_control(note, p, true)
                                 .debug_selector(move || format!("sidebar-usage-note-{ix}"))
-                                .px_2()
-                                .py(px(3.))
+                                .px(px(6.))
+                                .py(px(1.))
                                 .rounded(px(p.control_radius))
                                 .flex()
                                 .items_center()
@@ -320,13 +320,12 @@ impl Workspace {
                 .text_size(px(scale::CAPTION))
         };
         Some(
-            div()
-                .id("sidebar-usage")
+            chrome::interactive_control(div().id("sidebar-usage"), p, true)
                 .debug_selector(|| "sidebar-usage".into())
                 .mx_2()
                 .mb_1()
-                .px_2()
-                .py(px(6.))
+                .px(px(6.))
+                .py_1()
                 .rounded(px(p.control_radius))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.surface)))

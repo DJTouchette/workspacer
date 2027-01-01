@@ -584,3 +584,55 @@ fn a_lapsed_offer_never_restores(cx: &mut TestAppContext) {
     assert_eq!(asked(&mut commands), ["end"]);
     workspace.read_with(&visual, |this, _| assert!(this.archived("b")));
 }
+
+/// The hub drops a chat's pin, Later or Done as it archives it: undone, the
+/// chat goes back where it was, once the hub has it in the list again.
+#[gpui::test]
+fn an_undone_archive_keeps_the_chats_pin(cx: &mut TestAppContext) {
+    use wks_native::requests::SessionsRequest;
+    use wks_native::sessions::requests::TriageChange;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let show = |visual: &mut VisualTestContext, view: Arc<View>, pinned: bool| {
+        let mut view = Arc::unwrap_or_clone(view);
+        let marks = match pinned {
+            true => serde_json::json!({"version": 1, "pinned": {"b": {"order": 0, "at": 1}}}),
+            false => serde_json::json!({"version": 2}),
+        };
+        view.sessions.set_triage(super::triage_view::triage(marks));
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings_path = None;
+                this.update_view(Arc::new(view), window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    let pins = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        let pin = |command: &Command| {
+            matches!(command, Command::Request(ContextRequest::Sessions(
+                SessionsRequest::ChangeTriage { change: TriageChange::Pin { session } },
+            )) if session == "b")
+        };
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(pin)
+            .count()
+    };
+    show(&mut visual, hub_view(false, &[], &[]), true);
+    let row = workspace.read_with(&visual, |this, cx| {
+        let listed = this.visible_sessions(cx);
+        listed
+            .iter()
+            .position(|&ix| this.view.sessions.roster[ix].id == "b")
+    });
+    let row = ["sidebar-archive-0", "sidebar-archive-1"][row.unwrap()];
+    click(&mut visual, row);
+    show(&mut visual, hub_view(false, &["b"], &[(1, true)]), false);
+    click(&mut visual, "archive-undo-button-0");
+    assert_eq!(pins(&mut commands), 0, "not before the hub has it back");
+    let receipts = [(1, true), (2, false)];
+    show(&mut visual, hub_view(false, &[], &receipts), false);
+    assert_eq!(pins(&mut commands), 1);
+    show(&mut visual, hub_view(false, &[], &receipts), false);
+    assert_eq!(pins(&mut commands), 0, "only once");
+}

@@ -240,3 +240,11 @@ pinned by `replaced_frames_leave_one_tile` in the native UI tests).
 `From<Vec<PathBuf>>` for `ExternalPaths` (`src/interactive.rs`, 2026-12-29):
 upstream's field is private to the crate, so a UI test could not drop files on
 a window (`apps/native/src/ui/tests/attachments.rs`).
+
+`src/elements/div.rs`, `register_tooltip_mouse_handlers` (2027-01-01): a tooltip
+still waiting to show is dropped when its element is painted and is no longer
+what the pointer is on. Upstream cancels it only on a mouse move, so a
+right-click within half a second of reaching a row, with the pointer then held
+still, showed the row's tooltip over the menu the click had opened. Pinned by
+`a_menu_keeps_the_tooltip_of_what_it_covers_away` (apps/native UI tests; fails
+against upstream 0.2.2).
