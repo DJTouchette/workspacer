@@ -572,15 +572,15 @@ fn a_chat_that_an_import_adds_to_between_the_pages_is_not_left_out() {
         conv.push(&id, vec![user(&format!("needle in {id}"))]);
     }
     index_all(&conv);
+    sql(&path, "UPDATE chats SET updated_at = rowid");
     let words = Words::new("needle");
     let first = conv.search(&words, None, 250, &Stop::default()).unwrap();
     assert!(first.hits.iter().all(|hit| hit.session_id != "old"));
     transcript.says("u2", "it went on");
     transcript.import(&conv, "old");
-    let last = "(SELECT MAX(updated_at) FROM chats)";
     sql(
         &path,
-        &format!("UPDATE chats SET updated_at = {last} WHERE session_id = 'old'"),
+        "UPDATE chats SET updated_at = 1000 WHERE session_id = 'old'",
     );
     let (mut from, mut old) = (first.next, 0);
     while let Some(place) = from {
