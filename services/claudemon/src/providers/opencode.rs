@@ -167,16 +167,14 @@ pub fn translate_scoped(event: &Value, own_session: Option<&str>) -> Vec<AgentUp
 /// What a subagent session's own event contributes to the PARENT's snapshot:
 /// a line on that agent's row, and nothing else.
 ///
-/// Keyed by the child's session id, which is not the id the `task` tool call
-/// produced a row under — so this is additive detail on a second row rather
-/// than an update to the first. That is honest (both really are the same piece
-/// of delegated work, but nothing on the wire we've verified links them), and
-/// it is the reason `subagentDrillIn` is false for opencode: we can see the
-/// child working without being able to show what it did.
+/// `row` is that of the `task` call that started it ([`Taken::row_of`]), or the
+/// child's own session id when no call is known to have. `subagentDrillIn` is
+/// false for opencode: we can see the child working without being able to show
+/// what it did.
 ///
 /// What it asks permission for is the user's to answer as the parent's is:
 /// the child waits for that, and the parent for the child.
-fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
+fn child_activity(event: &Value, row: &str) -> Vec<AgentUpdate> {
     let ty = event.get("type").and_then(Value::as_str).unwrap_or("");
     if matches!(ty, "permission.asked" | "permission.updated") {
         return translate(event);
@@ -190,7 +188,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
     // working fine would read as failed.
     if ty == "session.idle" || ty == "session.error" {
         return vec![AgentUpdate::Subagent(SubagentUpdate {
-            id: child_session.to_string(),
+            id: row.to_string(),
             agent_type: None,
             status: SubagentStatus::Complete,
             description: None,
@@ -219,7 +217,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
         return Vec::new();
     };
     vec![AgentUpdate::Subagent(SubagentUpdate {
-        id: child_session.to_string(),
+        id: row.to_string(),
         // The child session's message names the agent that owns it.
         agent_type: props
             .and_then(|p| p.get("info"))
@@ -1394,7 +1392,7 @@ async fn run_session(
                         if data.is_empty() { continue; }
                         let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
                         let mut updates = match event_session_id(&value) {
-                            Some(theirs) if theirs != oc_id => child_activity(&value, theirs),
+                            Some(theirs) if theirs != oc_id => child_activity(&value, taken.row_of(theirs)),
                             _ => {
                                 if value["type"] == "message.updated" {
                                     outbox.heard_of(&value["properties"]["info"]);

@@ -394,6 +394,35 @@ fn a_plan_and_an_error_are_met_again_without_doubling() {
 }
 
 #[test]
+fn a_turn_that_ends_at_its_limit_says_so_and_one_that_goes_on_does_not() {
+    let finish = |reason: &str| {
+        let mut step = step("msg_2", "prt_9");
+        step["properties"]["part"]["reason"] = reason.into();
+        step
+    };
+    let idle = json!({ "type": "session.idle", "properties": {} });
+    let cut = cut_short("OpenCode", "length").unwrap();
+    for (steps, said) in [
+        (vec![finish("length")], vec![cut, AgentUpdate::Idle]),
+        // The step that reached it had a tool call.
+        (
+            vec![finish("length"), finish("stop")],
+            vec![AgentUpdate::Idle],
+        ),
+    ] {
+        let mut taken = Taken::default();
+        for step in &steps {
+            let updates = taken.event(step);
+            assert!(!updates
+                .iter()
+                .any(|u| matches!(u, AgentUpdate::CutShort(_))));
+        }
+        assert_eq!(taken.event(&idle), said);
+        assert_eq!(taken.event(&idle), [AgentUpdate::Idle]);
+    }
+}
+
+#[test]
 fn what_the_server_adds_after_a_turn_is_no_work() {
     let mut taken = Taken::default();
     assert_eq!(taken.event(&message("msg_1", "user")), []);
@@ -401,4 +430,21 @@ fn what_the_server_adds_after_a_turn_is_no_work() {
         taken.event(&message("msg_2", "assistant")),
         [AgentUpdate::Busy]
     );
+}
+
+/// Its `task` call and the session that runs in are one subagent.
+#[test]
+fn what_a_child_session_does_moves_the_row_of_the_call_that_started_it() {
+    let mut taken = Taken::default();
+    let state = json!({ "status": "running", "input": { "description": "look" },
+        "metadata": { "sessionId": "ses_child", "parentSessionId": SES } });
+    let call = json!({ "type": "tool", "tool": "task", "callID": "call_1", "state": state });
+    let updates = taken.event(&part("msg_1", "prt_1", call));
+    let row = updates.iter().find_map(|update| match update {
+        AgentUpdate::Subagent(row) => Some(row.id.as_str()),
+        _ => None,
+    });
+    assert_eq!(row, Some(taken.row_of("ses_child")));
+    // One that no call is known to have started has a row of its own.
+    assert_eq!(taken.row_of("ses_other"), "ses_other");
 }

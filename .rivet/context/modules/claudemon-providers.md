@@ -1020,8 +1020,11 @@ Behaviour worth knowing before changing the driver:
   during an approval goes through the same `cancel_turn` and resolves the card.
 - `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
   a `last_turn` that `failed` with the same words. Claude (`stop_reason` of the result) does the same
-  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode do not say it: both may go on
-  after such a stop (Pi compacts and retries, OpenCode's step can have a tool call). Copilot's JSON
+  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode may go on after such a stop
+  (Pi retries, or compacts and goes on; OpenCode's step can have a tool call), so they say it once
+  they gave up: OpenCode at `session.idle` (`Taken::cut`), Pi over RPC at `agent_settled`, a Pi
+  terminal when its file stays still for `GIVES_UP_AFTER`. A later good end in the turn takes it
+  back. What ended so while no engine ran is not told. Copilot's JSON
   output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.

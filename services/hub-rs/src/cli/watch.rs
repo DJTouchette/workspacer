@@ -312,6 +312,13 @@ fn verdict(turn: &TurnEnd) -> Outcome {
     }
 }
 
+/// Whether `row` is from before the turn in `items`. It is read before the
+/// transcript: a short turn can begin and end in between, and how it ended is
+/// on the next row.
+fn row_is_behind(row: &Value, items: &[Value]) -> bool {
+    sent_at(items).is_some_and(|sent| turn_at(row) < sent)
+}
+
 /// Whether the transcript has had its chance to show how the turn ended. The
 /// engine reports a finished turn on its row, and the reply can reach the
 /// transcript a moment later. A turn may also have said nothing.
@@ -524,6 +531,13 @@ impl Turn {
             return Ok(Some(verdict(&turn)));
         }
         let answer = answered(items).filter(|_| !waiting && reached);
+        if state == State::Idle
+            && answer == Some(Ok(()))
+            && row_is_behind(&row, items)
+            && idle.elapsed() <= LOOK
+        {
+            return Ok(None);
+        }
         match (state, answer) {
             (_, Some(Err(why))) => Ok(Some(Outcome::Failed(why))),
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
@@ -670,6 +684,19 @@ mod tests {
         assert!(told(&finished, &[user], LOOK * 2));
         // Why it failed is on the row itself.
         assert!(told(&turn("failed"), &[], now));
+    }
+    #[test]
+    fn a_row_from_before_the_message_does_not_say_how_its_turn_ended() {
+        let sent = "2026-01-01T00:00:10Z";
+        let items = [
+            json!({"kind":"user_message","text":"go","timestamp":sent}),
+            json!({"kind":"assistant_text","text":"half"}),
+        ];
+        let at = sent_at(&items).unwrap();
+        let row = |at: i64| json!({"lastTurn":{"outcome":"finished","at":at}});
+        assert!(row_is_behind(&row(at - 1), &items));
+        assert!(row_is_behind(&json!({}), &items));
+        assert!(!row_is_behind(&row(at + 1), &items));
     }
     #[test]
     fn a_hub_that_restarted_is_read_from_the_start() {

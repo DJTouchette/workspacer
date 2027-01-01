@@ -146,7 +146,11 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
         // The whole agent loop finished → ready for the next prompt. (A
         // `turn_end` is only *one* round within the loop; more turns may follow,
         // so it must NOT flip us back to Input — we only pull its usage below.)
+        // Nor does it while Pi waits to try a failed request again, which
+        // somebody may stop.
+        "agent_end" if event["willRetry"] == true => {}
         "agent_end" => out.push(AgentUpdate::Idle),
+        "auto_retry_end" if event["success"] == false => out.push(AgentUpdate::Idle),
 
         "turn_end" => {
             if let Some(u) = event.get("message").and_then(usage_from) {
@@ -215,6 +219,37 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
 
     out
 }
+
+/// What went wrong with a turn that Pi ends with `message`, by its
+/// `stopReason`; `None` also for one the user stopped. Pi may still go on: it
+/// tries again, or compacts first.
+fn fell_short(message: &Value) -> Option<AgentUpdate> {
+    let reason = message["stopReason"].as_str()?;
+    if reason == "error" {
+        let why = message["errorMessage"].as_str();
+        return Some(AgentUpdate::Error(why.unwrap_or("its turn failed").into()));
+    }
+    super::cut_short("Pi", reason)
+}
+
+/// A turn that looked finished so far ends as failed: Pi does not go on.
+fn gave_up(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    why: AgentUpdate,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+) {
+    for updates in [vec![AgentUpdate::Busy], vec![why, AgentUpdate::Idle]] {
+        apply_updates(store, conv, session_id, updates, cur_mode, acc);
+    }
+}
+
+/// How long the file of a Pi terminal is quiet before a turn that fell short
+/// counts as given up. Nothing in it says so, and the longest wait before Pi
+/// tries again is 8 s.
+const GIVES_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Extract a `Usage` update from a Pi message object (`usage` + `model`). Pi's
 /// unified API has used a few key spellings across versions, so we probe the
@@ -333,6 +368,7 @@ impl super::adapter::ProviderAdapter for PiAdapter {
             launch.bin,
             launch.payload.yolo,
             launch.facade,
+            launch.used,
         )
     }
 
@@ -368,7 +404,6 @@ impl super::adapter::ProviderAdapter for PiAdapter {
 ///     dialogs must surface as GUI approvals; a supervisor has no human at a
 ///     Term.
 // Mirrors the shared provider spawn signature (see codex::spawn_session).
-            launch.used,
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_session(
     store: SessionStore,
@@ -379,6 +414,7 @@ pub fn spawn_session(
     bin: String,
     yolo: bool,
     facade: Facade,
+    used: Used,
 ) {
     // Claimed before the task starts: on a restart this driver's tail can
     // outlive its own lifetime, and must not tear down a successor.
@@ -397,6 +433,7 @@ pub fn spawn_session(
                 bin: bin.clone(),
                 yolo,
                 facade: facade.clone(),
+                used,
                 ask_ext: ask_ext.clone(),
                 launched_at: Some(launched_at),
                 sent: Vec::new(),
@@ -414,7 +451,6 @@ pub fn spawn_session(
                 ask_ext.as_deref(),
                 None,
                 Some(launched_at),
-    used: Used,
             )
             .await
         };
@@ -433,7 +469,6 @@ pub fn spawn_session(
             conv.forget(&session_id);
         }
     });
-                used,
 }
 
 /// The generated AskUserQuestion extension, parameterized only by the
@@ -825,6 +860,8 @@ async fn tail_session_file(
     let mut line = Vec::new();
     // What the file already holds is the past.
     let mut history = Some(store.reading_back(session_id));
+    // What was wrong with the last turn, and when the file last grew.
+    let mut fell: Option<(AgentUpdate, tokio::time::Instant)> = None;
     loop {
         if store.get(session_id).is_none() {
             break;
@@ -872,7 +909,19 @@ async fn tail_session_file(
                     apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
                 }
                 conv.end();
+                let message = &value["message"];
+                let why = match (value["type"].as_str(), message["role"].as_str()) {
+                    _ if history.is_some() => None,
+                    (Some("message"), Some("assistant")) => fell_short(message),
+                    // Said again by the user, or taken back by Pi to try again.
+                    (Some("message"), Some("user")) | (Some("context_edit"), _) => None,
+                    _ => fell.take().map(|(why, _)| why),
+                };
+                fell = why.map(|why| (why, tokio::time::Instant::now()));
             }
+        }
+        if let Some((why, _)) = fell.take_if(|(_, at)| at.elapsed() > GIVES_UP_AFTER) {
+            gave_up(store, conv, session_id, why, &mut cur_mode, &mut acc);
         }
         if history.take().is_some() {
             conv.caught_up();
@@ -992,6 +1041,8 @@ async fn run_tui_session(
         bin: bin.to_string(),
         yolo: false,
         facade: Facade::default(),
+        // Its file tells.
+        used: Used::default(),
         ask_ext: ask_ext.map(std::path::Path::to_path_buf),
         launched_at,
         sent: Vec::new(),
@@ -1041,8 +1092,6 @@ async fn run_tui_session(
         }
     };
     if let Some(notice) = super::never_got("Pi", dropped) {
-        // Its file tells.
-        used: Used::default(),
         super::say(conv, session_id, notice);
     }
     config.stint = tui.stint();
@@ -1247,6 +1296,9 @@ struct RpcConfig {
     bin: String,
     yolo: bool,
     facade: Facade,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    used: Used,
     ask_ext: Option<std::path::PathBuf>,
     /// When it was launched, in milliseconds.
     #[serde(default)]
@@ -1296,9 +1348,6 @@ async fn run_session(
         );
     }
 
-    /// What the session used in its earlier lives.
-    #[serde(default)]
-    used: Used,
     // Pi keeps the conversation under our id, as with the TUI, and goes on
     // with it: it was given its instructions then.
     let goes_on = session_file(session_id, &cfg.cwd).is_some();
@@ -1542,11 +1591,14 @@ async fn drive(
     // session) rather than by max, which would under-report multi-message totals.
     let mut acc = UsageAcc::new();
     acc.additive();
+    acc.count_on_from(cfg.used.clone());
     // Extension UI requests awaiting the user's decision (non-YOLO), FIFO. We park
     // each whole request so we can echo its `id` + `method` in the reply; a queue
     // (not one slot) so concurrent requests don't drop each other and stall.
     let mut pending_approvals: std::collections::VecDeque<Value> =
         std::collections::VecDeque::new();
+    // What was wrong with the last message of the turn, if Pi gives up on it.
+    let mut fell = None;
     // Role instructions to prepend to the first turn only (supervisors).
     let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
     let mut unread = 0;
@@ -1568,6 +1620,7 @@ async fn drive(
                 &mut acc,
                 &yolo_live,
                 &mut pending_approvals,
+                &mut fell,
                 &mut pending_instructions,
                 &mut unread,
             )
@@ -1588,10 +1641,10 @@ async fn drive(
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
                             &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
+                            &mut fell,
                         ).await;
                     }
                     conv.end();
-    acc.count_on_from(cfg.used.clone());
                 }
                 Ok(None) => break, // stdout closed → process gone
                 Err(err) => return Err(err.into()),
@@ -1750,6 +1803,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
     acc: &mut UsageAcc,
     yolo: &AtomicBool,
     pending_approvals: &mut std::collections::VecDeque<Value>,
+    fell: &mut Option<AgentUpdate>,
     pending_instructions: &mut Option<String>,
     unread: &mut usize,
 ) -> anyhow::Result<()> {
@@ -1777,6 +1831,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                 acc,
                 yolo,
                 pending_approvals,
+                fell,
             )
             .await;
             conv.end();
@@ -1869,6 +1924,7 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
     acc: &mut UsageAcc,
     yolo: &AtomicBool,
     pending_approvals: &mut std::collections::VecDeque<Value>,
+    fell: &mut Option<AgentUpdate>,
 ) {
     let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
 
@@ -1906,6 +1962,17 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
     let updates = translate(value);
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
+    }
+    match ty {
+        "message_end" if value["message"]["role"] == "assistant" => {
+            *fell = fell_short(&value["message"]);
+        }
+        "agent_settled" => {
+            if let Some(why) = fell.take().filter(|_| value["aborted"] != true) {
+                gave_up(store, conv, session_id, why, cur_mode, acc);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2119,6 +2186,48 @@ mod tests {
             )),
             "assistant entry lost — mid-write partial was duplicated and failed to parse; items = {items:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_in_a_terminal_fails_once_pi_is_quiet_after_a_bad_end() {
+        let message = |role: &str, stop: &str| {
+            json!({ "type": "message", "message": { "role": role, "stopReason": stop,
+                "content": [{ "type": "text", "text": "words" }] } })
+        };
+        let bad = message("assistant", "length");
+        let edit = json!({ "type": "context_edit", "targetId": "x", "replacement": null });
+        for (then, fails) in [
+            (vec![bad.clone()], true),
+            (vec![bad.clone(), json!({ "type": "compaction" })], true),
+            (vec![bad.clone(), edit], false),
+            (vec![bad, message("assistant", "stop")], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("session.jsonl");
+            let mut file = format!("{}\n", message("user", ""));
+            std::fs::write(&path, &file).unwrap();
+            let (store, conv) = (SessionStore::new(), ConversationStore::new());
+            store.register_managed("s", "/tmp", "pi");
+            let (going, over) = tokio::sync::watch::channel(false);
+            let sent = Mutex::default();
+            let tail = tail_session_file(&store, &conv, "s", &path, None, &sent, None, over);
+            let failed = || {
+                let turn = store.get("s").unwrap().last_turn;
+                turn.is_some_and(|turn| turn.outcome.fell_short())
+            };
+            let look = async {
+                let wait = |secs| tokio::time::sleep(std::time::Duration::from_secs(secs));
+                wait(1).await;
+                file.extend(then.iter().map(|entry| format!("{entry}\n")));
+                std::fs::write(&path, &file).unwrap();
+                wait(20).await;
+                assert!(!failed(), "it may try again");
+                wait(20).await;
+                assert_eq!(failed(), fails, "{then:?}");
+                going.send(true).unwrap();
+            };
+            tokio::join!(tail, look).0.unwrap();
+        }
     }
 
     /// The writer's page ends inside a character.
@@ -2379,6 +2488,88 @@ mod tests {
             translate(&json!({ "type": "agent_end" })),
             vec![AgentUpdate::Idle]
         );
+    }
+
+    #[tokio::test]
+    async fn a_turn_fails_once_pi_has_given_up_on_it_and_not_before() {
+        let said = |stop: &str| json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": stop, "errorMessage": "overloaded" } });
+        let end = |retries: bool| json!({ "type": "agent_end", "willRetry": retries });
+        let start = json!({ "type": "agent_start" });
+        let settled = |aborted: bool| json!({ "type": "agent_settled", "aborted": aborted });
+        let words = json!({ "type": "message_update", "assistantMessageEvent": { "type": "text_delta", "delta": "done" } });
+        let cases = [
+            // It tries again, and succeeds.
+            (
+                vec![
+                    said("error"),
+                    end(true),
+                    start.clone(),
+                    words.clone(),
+                    said("stop"),
+                    end(false),
+                    settled(false),
+                ],
+                None,
+            ),
+            // It compacts, and goes on.
+            (
+                vec![
+                    words.clone(),
+                    said("length"),
+                    end(false),
+                    start,
+                    words,
+                    said("stop"),
+                    end(false),
+                    settled(false),
+                ],
+                None,
+            ),
+            (
+                vec![said("error"), end(false), settled(false)],
+                Some("overloaded"),
+            ),
+            (
+                vec![said("length"), end(false), settled(false)],
+                Some("token limit"),
+            ),
+            (vec![said("error"), end(true), settled(true)], None),
+        ];
+        for (events, why) in cases {
+            let (_child, mut stdin) = dev_null_stdin().await;
+            let (store, conv) = (SessionStore::new(), ConversationStore::new());
+            store.register_managed("s", "/tmp", "pi");
+            let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+            let (mut pending, mut fell) = (Default::default(), None);
+            note_user_send(&store, "s", &mut mode);
+            for event in &events {
+                handle_message(
+                    event,
+                    &store,
+                    &conv,
+                    "s",
+                    &mut stdin,
+                    &mut mode,
+                    &mut acc,
+                    &AtomicBool::new(false),
+                    &mut pending,
+                    &mut fell,
+                )
+                .await;
+                if event["willRetry"] == true {
+                    assert_eq!(mode, SessionMode::Responding, "it is still at it");
+                }
+            }
+            let failed = store
+                .get("s")
+                .unwrap()
+                .last_turn
+                .and_then(|turn| turn.reason);
+            match why {
+                Some(why) => assert!(failed.unwrap().contains(why)),
+                None => assert_eq!(failed, None, "{events:?}"),
+            }
+        }
     }
 
     #[test]
@@ -2769,6 +2960,7 @@ mod tests {
                 &mut acc,
                 &yolo,
                 &mut pending,
+                &mut None,
             )
             .await;
         }

@@ -758,6 +758,7 @@ fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     for (reason, words) in [
         ("refusal", Some("refused")),
         ("max_tokens", Some("token limit")),
+        ("length", Some("token limit")),
         ("max_turn_requests", Some("model requests")),
         ("end_turn", None),
         ("cancelled", None),
