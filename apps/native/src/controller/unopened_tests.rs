@@ -57,9 +57,11 @@ async fn an_unopened_chats_stop_holds_nothing_else() {
     ctl.act("cut".into(), Action::Continue);
     assert_eq!((ctl.in_flight.len(), error(&ctl)), (2, None));
     // Only its own row waits, and says so.
+    ctl.send_notice = Some("open".into());
     ctl.act("other".into(), Action::Stop);
     assert_eq!(ctl.in_flight.len(), 2);
     assert!(error(&ctl).is_some_and(|e| e.starts_with("Another change")));
+    assert!(ctl.send_notice.is_some(), "still the open chat's to clear");
 
     // An answer about it does not free what the open chat waits for, though
     // it was opened meanwhile.
