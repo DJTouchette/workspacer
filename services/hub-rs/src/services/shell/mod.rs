@@ -9,6 +9,7 @@
 //! `app.*`, `notifications.*`. `app.diagnose`, `ui.htmlCardDiff` and
 //! `ui.downloadProjectIcon` are owner-only (`auth::owner_service`).
 pub mod capability_inventory;
+pub mod chat_keeping;
 pub mod config;
 pub mod html_card;
 pub mod layout;
