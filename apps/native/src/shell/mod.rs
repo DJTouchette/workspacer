@@ -4,6 +4,7 @@
 pub mod acp_agents;
 pub mod appearance;
 pub mod boards;
+pub mod chat_retention;
 pub mod data_dir;
 pub mod diagnose;
 pub mod hub_settings;

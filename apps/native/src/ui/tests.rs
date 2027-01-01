@@ -80,6 +80,7 @@ mod question_sets;
 mod quoting;
 mod reactions;
 mod resumed_messages;
+mod saved_chats;
 mod scrolling;
 mod servers;
 mod session_cleanup;

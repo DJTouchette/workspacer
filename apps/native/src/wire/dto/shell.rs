@@ -80,6 +80,58 @@ impl Reply for crate::shell::boards::OwnFile {
     }
 }
 
+/// `chats.retention`, and what every `chats.*` change answers; no answer
+/// without the periods and the hub's words.
+impl Reply for crate::shell::chat_retention::Retention {
+    fn parse(reply: &Value) -> Option<Self> {
+        use crate::shell::chat_retention::{LineTone, Wish};
+        let days = |key: &str| u32::try_from(reply[key].as_u64()?).ok();
+        Some(Self {
+            wish: Wish {
+                keep_days: days("keepDays")?,
+                tool_output_days: days("toolOutputDays")?,
+                backup_folder: reply["backupFolder"].as_str().unwrap_or("").to_owned(),
+            },
+            unconfirmed: reply["unconfirmed"] == true,
+            held: reply["held"].is_object().then(|| due(&reply["held"])),
+            going: reply["going"] == true,
+            summary: { reply["summary"].as_array()?.iter() }
+                .filter_map(|line| {
+                    let text = line["text"].as_str().filter(|text| !text.is_empty())?;
+                    let tone = match line["tone"].as_str() {
+                        Some("loading") => LineTone::Loading,
+                        Some("success") => LineTone::Success,
+                        Some("warning") => LineTone::Warning,
+                        Some("error") => LineTone::Error,
+                        _ => LineTone::Info,
+                    };
+                    Some((text.to_owned(), tone))
+                })
+                .collect(),
+        })
+    }
+}
+
+/// `chats.retentionPreview`; no answer without its counts, which the user is
+/// asked about.
+impl Reply for crate::shell::chat_retention::Preview {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply["chats"].as_u64()?;
+        reply["toolOutputs"].as_u64()?;
+        Some(Self {
+            due: due(reply),
+            saved: reply["saved"].as_u64().unwrap_or(0),
+        })
+    }
+}
+
+fn due(counts: &Value) -> crate::shell::chat_retention::Due {
+    crate::shell::chat_retention::Due {
+        chats: counts["chats"].as_u64().unwrap_or(0),
+        tool_outputs: counts["toolOutputs"].as_u64().unwrap_or(0),
+    }
+}
+
 /// `profiles.list`: the Claude rows, default first.
 impl Reply for crate::shell::launch_profiles::Profiles {
     fn parse(reply: &Value) -> Option<Self> {
@@ -270,5 +322,65 @@ impl Agents {
             .and_then(|bins| bins.get(provider))
             .and_then(Value::as_str)
             .unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::chat_retention::{Due, LineTone, Preview, Retention, Wish};
+    use serde_json::json;
+
+    #[test]
+    fn how_long_chats_are_kept_reads_whole_or_not_at_all() {
+        let read = Retention::parse(&json!({
+            "keepDays": 30, "toolOutputDays": 0, "backupFolder": "/b",
+            "unconfirmed": true, "held": {"chats": 12, "toolOutputs": 3}, "going": true,
+            "summary": [{"text": "340 chats are saved.", "tone": "success"},
+                {"text": "", "tone": "error"}, {"text": "New tone.", "tone": "sparkly"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            read,
+            Retention {
+                wish: Wish {
+                    keep_days: 30,
+                    tool_output_days: 0,
+                    backup_folder: "/b".into()
+                },
+                unconfirmed: true,
+                held: Some(Due {
+                    chats: 12,
+                    tool_outputs: 3
+                }),
+                going: true,
+                summary: vec![
+                    ("340 chats are saved.".into(), LineTone::Success),
+                    ("New tone.".into(), LineTone::Info)
+                ],
+            }
+        );
+        let calm = json!({"keepDays": 0, "toolOutputDays": 90, "backupFolder": "",
+            "unconfirmed": false, "held": null, "going": false, "summary": []});
+        assert_eq!(Retention::parse(&calm), Some(Retention::default()));
+        for broken in [json!({}), json!({"keepDays": "x", "summary": []}), json!(null)] {
+            assert!(Retention::parse(&broken).is_none());
+        }
+    }
+
+    #[test]
+    fn a_preview_without_its_counts_is_no_answer() {
+        let counts = json!({"chats": 12, "toolOutputs": 85, "saved": 340});
+        assert_eq!(
+            Preview::parse(&counts),
+            Some(Preview {
+                due: Due {
+                    chats: 12,
+                    tool_outputs: 85
+                },
+                saved: 340
+            })
+        );
+        assert!(Preview::parse(&json!({"chats": 12, "saved": 340})).is_none());
     }
 }
