@@ -135,3 +135,77 @@ fn a_cut_off_turn_on_another_machine_goes_on_there(cx: &mut TestAppContext) {
     assert_eq!(routed.params["resumeSessionId"], "s1");
     assert_eq!(routed.params["message"], "continue");
 }
+
+/// Nothing reaches a machine that is away: its open chat says so, sends
+/// nothing, and keeps what was written for when it is back.
+#[gpui::test]
+fn an_open_chat_on_a_machine_that_is_away_takes_nothing(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let acts = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands)
+            .into_iter()
+            .filter(|c| matches!(c, Command::Act { .. } | Command::Create(_)))
+            .count()
+    };
+    for reachable in [false, true] {
+        show(&workspace, &mut visual, linked(REMOTE, reachable, asks()));
+        effects(&mut commands);
+        visual.simulate_keystrokes("ctrl-l");
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value("carry on", window, cx));
+                let away = this.away_notice();
+                assert_eq!(
+                    away.as_deref(),
+                    (!reachable).then_some("studio can't be reached now")
+                );
+                // The card's buttons and the composer's both come here.
+                this.act(Action::Approve(true, None), cx);
+            })
+        });
+        assert_eq!(acts(&mut commands), usize::from(reachable));
+        if !reachable {
+            visual.simulate_keystrokes("ctrl-enter");
+            visual.run_until_parked();
+            assert_eq!(acts(&mut commands), 0);
+            workspace.read_with(&visual, |this, cx| {
+                assert_eq!(this.composer.read(cx).value().as_ref(), "carry on");
+                assert!(this.extras.notice.contains("still here"));
+            });
+        }
+    }
+}
+
+/// A question card of a machine that is away: an option cannot be picked
+/// into reading "Answered".
+#[gpui::test]
+fn a_question_on_a_machine_that_is_away_cannot_be_answered(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let question = serde_json::json!({
+        "sessionId": REMOTE, "provider": "claude", "mode": "question",
+        "pendingQuestions": [{"question": "Which one?", "options": [
+            {"label": "First"}, {"label": "Second"}]}],
+    });
+    for reachable in [false, true] {
+        show(
+            &workspace,
+            &mut visual,
+            linked(REMOTE, reachable, question.clone()),
+        );
+        effects(&mut commands);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.pick_option(0, 0, false, window, cx);
+                assert_eq!(this.answers_ready(cx), reachable);
+                this.submit_answers(cx);
+            })
+        });
+        let sent = effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Act { .. }));
+        assert_eq!(sent, reachable);
+    }
+}

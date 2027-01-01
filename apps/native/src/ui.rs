@@ -2924,7 +2924,11 @@ impl Workspace {
         {
             return;
         }
-        if let Some(problem) = self.comments_too_long(id.as_str(), &text) {
+        if let Some(problem) = self
+            .away_notice()
+            .map(|away| format!("{away}. Your message is still here."))
+            .or_else(|| self.comments_too_long(id.as_str(), &text))
+        {
             self.extras.notice = problem;
             cx.notify();
             return;
@@ -3044,10 +3048,13 @@ impl Workspace {
 
     /// `false` when it did not go, and no answer will come.
     fn acted(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
-        // A linked machine's Lookout is only read here: say why (a
-        // shortcut can still ask).
+        // A linked machine's Lookout is only read here, and nothing reaches a
+        // machine that is away: say why (a shortcut can still ask).
         if !matches!(action, Action::McpStatus)
-            && let Some(notice) = self.selected_session().and_then(Session::read_only_notice)
+            && let Some(notice) = self
+                .selected_session()
+                .and_then(Session::read_only_notice)
+                .or_else(|| self.away_notice())
         {
             self.extras.notice = notice;
             cx.notify();

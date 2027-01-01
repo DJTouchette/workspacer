@@ -89,6 +89,16 @@ impl Workspace {
         fed::host_of(session.id.as_str()).is_some_and(|host| !self.host_reachable(host))
     }
 
+    /// Why the open chat takes nothing now: it is on a linked machine that
+    /// cannot be reached. What was written or picked stays for when it is.
+    pub(in crate::ui) fn away_notice(&self) -> Option<String> {
+        let session = self
+            .selected_session()
+            .filter(|s| self.view.shell.connected && self.unreachable(s))?;
+        let host = fed::host_of(session.id.as_str())?;
+        Some(format!("{host} can't be reached now"))
+    }
+
     /// Machines the sidebar can filter to: linked ones, and any a row names.
     fn host_choices(&self) -> Vec<String> {
         let mut hosts: BTreeSet<String> = self.view.topology.peers.links.keys().cloned().collect();
