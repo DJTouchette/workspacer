@@ -67,7 +67,7 @@ impl SavedChats {
         let mut input = |placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
-        let days = [input("Days"), input("Days")];
+        let days = [input("Number"), input("Number")];
         let folder = input("Folder for backups, for example /home/you/chat-backups");
         let backup_to = input("Folder for the backup");
         let import_from = input("Backup file (.db)");
