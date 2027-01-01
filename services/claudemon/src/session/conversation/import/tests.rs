@@ -800,7 +800,7 @@ fn calls_that_share_an_id_are_all_in_the_chat() {
 fn a_chat_that_cannot_be_written_is_held_whole_for_who_needs_it_now() {
     let filler = "y".repeat(100);
     let mut transcript = Transcript::new();
-    for n in 0..3 * PART_ITEMS {
+    for n in 0..3 * super::super::Most::default().part() {
         transcript.says(&format!("u{n}"), &format!("{n} {filler}"));
     }
     let conv = chat();
@@ -817,7 +817,10 @@ fn a_chat_that_cannot_be_written_is_held_whole_for_who_needs_it_now() {
     assert!(conv.is_part("s"), "it says that this is not all");
     transcript.import_with(&conv, "s", &hold).unwrap();
     assert!(!conv.is_part("s"));
-    assert_eq!(said(&conv, "s").len(), 3 * PART_ITEMS);
+    assert_eq!(
+        said(&conv, "s").len(),
+        3 * super::super::Most::default().part()
+    );
     // Who goes on with it now comes after all of that.
     open(&conv, "s");
     conv.push("s", vec![super::super::saving::tests::user("next")]);
@@ -826,7 +829,7 @@ fn a_chat_that_cannot_be_written_is_held_whole_for_who_needs_it_now() {
     conv.end_saved("s");
     transcript.import(&conv, "s");
     let chat = said(&conv, "s");
-    assert_eq!(chat.len(), 3 * PART_ITEMS + 1);
+    assert_eq!(chat.len(), 3 * super::super::Most::default().part() + 1);
     assert_eq!(chat.last().unwrap(), "> next");
 }
 

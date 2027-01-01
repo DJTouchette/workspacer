@@ -438,6 +438,16 @@ impl ChatDb {
         Ok(sources.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the chat has the item `id`.
+    pub fn has_item(&self, session_id: &str, agent_id: &str, id: u64) -> Result<bool> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT 1 FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id = ?3",
+        )?;
+        Ok(found.exists(params![session_id, agent_id, number(id)])?)
+    }
+
     /// The bodies of the user's messages that have no id of the provider's own,
     /// only the one they were sent under, and came after the item `after`.
     pub fn sent_messages(

@@ -1272,9 +1272,10 @@ fn skills_list_response_fills_the_composer_menu_and_nothing_else() {
 }
 
 /// A model may count its calls from `call_0` in every turn. Only what the
-/// rollout told of the turn that runs is not taken in again.
+/// rollout told of is not taken in again.
 #[test]
 fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
+    use crate::session::conversation::call_key;
     let (store, conv) = (SessionStore::new(), ConversationStore::new());
     store.register_managed("s", "/w", "codex");
     let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
@@ -1283,7 +1284,12 @@ fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
     let (mut input, mut requests) = (TurnInput::default(), ServerRequests::default());
     let mut cur_mode = SessionMode::Input;
     let mut calls = |turn: &str, told: bool, ends: bool| {
-        input.turns.told_by_rollout |= told;
+        if told {
+            let mut known = crate::session::conversation::Told::default();
+            known.begun.insert(call_key(turn, "call_0"));
+            known.over.insert(call_key(turn, "call_0"));
+            input.settling.settled(&known);
+        }
         let item = json!({ "type": "commandExecution", "id": "call_0", "command": "ls",
             "aggregatedOutput": turn, "exitCode": 0, "status": "completed" });
         for (method, params) in [

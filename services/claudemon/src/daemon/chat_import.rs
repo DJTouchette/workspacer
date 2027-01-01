@@ -20,10 +20,10 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
-use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
+use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
-    by_last_words, child_chat, ConversationStore, History, Imported,
+    by_last_words, child_chat, ConversationStore, History, Imported, MISSING,
 };
 use crate::session::state::{Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
@@ -104,7 +104,7 @@ pub(crate) async fn bring_up_to_go_on(
 ) {
     if let Err(why) = bring_up_or_hold(conv, db, id, state, (true, true)).await {
         tracing::warn!(session = %id, %why, "a session goes on without all of its history");
-        let missing = format!("Some of what was said before is missing here: {why}");
+        let missing = format!("{MISSING}{why}");
         let (conv, id, provider) = (conv.clone(), id.to_owned(), provider.to_owned());
         let said = tokio::task::spawn_blocking(move || {
             // Nobody runs it yet, and what is said in a chat that is not open
@@ -112,6 +112,11 @@ pub(crate) async fn bring_up_to_go_on(
             let chat = conv.load_chat(&id);
             conv.open_chat(&id, &provider, None, chat);
             crate::providers::say(&conv, &id, missing);
+            let adapter = managed_adapter(&Provider::from(provider.as_str()));
+            let file = adapter.and_then(|adapter| adapter.chat_file(false));
+            if file.is_some_and(|file| file.names_turns()) {
+                conv.lacks_some(&id);
+            }
             conv.forget(&id);
         });
         let _ = said.await;
@@ -185,7 +190,7 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 /// Where compressed files of `id` are unpacked, if its chat needs them: one
 /// that has it all lost nothing when they were compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
-    let is_whole = conv.has_saved(id) && !conv.is_part(id);
+    let is_whole = conv.has_saved(id) && !conv.is_part(id) && !conv.may_lack(id);
     (!is_whole).then(|| unpacked_dir(db))
 }
 

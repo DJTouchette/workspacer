@@ -38,7 +38,7 @@ fn turn(items: &[ConversationItem], over: bool) -> Turn {
 /// What becomes of `chat`: its items by where they were in it, `+` before new
 /// ones, and `|` where the turns that are over end.
 fn settled(chat: &[ConversationItem], turns: &[Turn]) -> String {
-    let (entries, over) = in_order(chat, turns);
+    let (entries, over) = in_order(chat, turns, true);
     let mut shown: Vec<String> = entries
         .iter()
         .map(|entry| match entry {

@@ -235,7 +235,8 @@ transcript.
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it.
 
-What is new goes to the end. For Codex that is not enough, see "Turns heard in part" below.
+What is new goes to the end. A Codex thread's own chat is not read this way, see "Turns heard
+in part" below; its subagents' are.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
@@ -351,19 +352,38 @@ turn the chat has whole.
 
 **Turns heard in part** (`turns.rs`). Codex goes on without the engine, and there are calls it
 tells no driver of at all (`view_image` of a file that is not there, `get_goal`, bad arguments,
-an unknown tool). So no item of a turn that an engine joined has a place by itself. The place
-(`Place::tip`, `Place::at` in the chat) is only ever the end of a turn (`turn_end`), and
-`settle_turns` lays all that the chat has since beside all that the rollout has since, and
-writes the chat again, in a new epoch, from where the two differ. The rollout says what there
-is, once, and in which order; an item both have stays as the chat has it; what only the chat
-has stays behind what it followed, and an answer that is not in the file yet is the last of its
-turn. An id names an item only within its turn: a model may count its calls from `call_0` in
-each. Where it calls every one `call_0`, what the call says tells them apart. It is done as an
-engine joins, at the end of the first turn it hears end, and by the import. Do not place single
-items instead: that was tried twice. `providers/codex/joining_tests.rs` plays random sessions
-with engines that are killed, and compares each chat with an import of the same rollout
-(`WKS_JOINING_FROM`, `WKS_JOINING_COUNT` for more of them). In a turn of which no engine missed
-anything, the calls Codex tells nobody of are not in the chat.
+an unknown tool). So no item of a turn that an engine joined has a place by itself, and no
+single item is ever placed: that was tried twice. `settle` lays what the chat has behind a
+place beside what the rollout has behind it, and writes the chat again, in a new epoch, from
+where the two differ.
+
+- **The place** is the end of a turn: `Place::tip` names it in the rollout (`turn_end`), and
+  `Place::at` is the chat's last item up to it. It holds only if it proves itself: the turn is
+  in the conversation as it is now, and the chat still has that item (`proven`). If not, after
+  a fork, a revert, a turn taken back outside or an import that failed (`Place::lacks`), the
+  whole rollout is read and the whole chat settled against it. Nothing is ever added at the
+  end because the place is not known, and who changes a chat behind the file's back clears it
+  or takes it back with the chat.
+- The rollout says what there is, once, and in which order; an item that both have stays as
+  the chat has it. What only the chat has (a notice, a decision, the part of an answer that
+  was broken off) stays in its turn, behind what it followed, and an answer that is not in the
+  file yet is the last. A row leaves the chat only because its turn was taken back
+  (`Conversation` knows all turns of a thread, those that are gone too).
+- An id names an item only within its turn (`call_key`): a model may count its calls from
+  `call_0` in each. Where it calls every one `call_0`, what the call says tells them apart.
+  The same text sent twice is told apart by its turn.
+- It is done as an engine joins, at the end of the first turn it hears end, when a frame says
+  what the chat has already, and by the import. What the rollout told is then not taken again
+  from the wire (`Told`, `codex/settling.rs`).
+- A long turn is more than a log holds: until it is written none of it goes from memory
+  (`Saved::holds_until`).
+
+`providers/codex/joining_tests.rs` plays random sessions of a made-up Codex (its rows and
+frames come in the order that 0.180 was recorded to have) with engines that are killed, forks,
+reverts, turns outside and failed imports, and compares each chat with an import of the same
+rollouts into an empty store (`WKS_JOINING_FROM`, `WKS_JOINING_COUNT` for more of them;
+`WKS_ONCE_FROM`, `WKS_ONCE_COUNT` for the sessions that went wrong once). In a turn of which no
+engine missed anything, the calls Codex tells nobody of are not in the chat.
 
 Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155, 0.160 and 0.180.
 
@@ -383,12 +403,9 @@ Easy to get wrong:
   the earlier file and the byte up to which it counts, or which has none when the thread went
   back to its first message. A fork that goes back to before it began builds on the original's
   file, not on its own. So what was left is found by comparing the new file's conversation
-  with that of every earlier file of the thread (`left_behind`). `thread/reverted` comes for our own going back too, so the same
-  turns are taken back twice: `go_back` leaves a chat alone whose end is already before that
-  point.
-- A fork copies the history (old) or names it (`history_base`, new). `CodexFile` reads both as
-  one file; what it builds on is read in parts (`Record::rest`), and the chat is not past the
-  first line before it has all of them. Our own fork copies our chat (`ForkedChat::Of`).
+  with that of every earlier file of the thread, and of those it was forked from.
+- A fork copies the history (old) or names it (`history_base`, new). `Conversation` reads both as
+  one thread, a part at a time. Our own fork copies our chat (`ForkedChat::Of`).
 - A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
 - A driver that joins a running turn takes only whole messages until one begins before its
   eyes, and none that the catch-up read from the file (`codex/messages.rs`).
@@ -398,14 +415,12 @@ Easy to get wrong:
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
   is not there or not whole looks for those (`Unpacking`), in a folder that goes afterwards, or at the next start after a crash. One that
   unpacks to more than 2 GB is refused, with the reason. A fork whose beginning is in one that
-  cannot be unpacked is not imported without it: it is told as failed, and tried again.
+  cannot be unpacked has only its own words until it can: it is told as failed, and tried again.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 
 What is not covered:
 
-- Before 0.142, turns heard live and then taken back outside of Workspacer can stay in the
-  chat.
 - If a file that another builds on is gone, only the later part is there.
 - A call that did not come to run (bad arguments, a picture that is not there) is only in the
   file. Before 0.155, web searches are not read from it, a patch in a shell command is the

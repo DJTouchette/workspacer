@@ -19,8 +19,8 @@
 //!    at. Whatever is before it in any file was heard, or is not to be shown.
 //! 3. The provider's own id of it ([`super::stored::source_of`]).
 //!
-//! What is new goes to the chat's end. Of a file that says when turns end, the
-//! turns a driver heard only a part of are settled first ([`super::turns`]).
+//! What is new goes to the chat's end. A chat whose file says when turns end is
+//! brought in order with it instead ([`super::turns`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -28,8 +28,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::codex_file::Conversation;
 use super::stored::source_of;
-use super::turns::Turns;
 use super::{ConversationItem, ConversationStore};
 
 /// A provider's way of reading its file, one line at a time. The whole file
@@ -56,9 +56,14 @@ pub trait FileReader: Send + Sync {
     fn names_turns(&self) -> bool {
         false
     }
-    /// What the conversation has after the end `tip` of a turn, or all of it
-    /// without one (see [`super::turns`]). `None` where that is not to be told.
-    fn turns_after(&self, _: &Path, _tip: Option<u64>) -> std::io::Result<Option<Box<dyn Turns>>> {
+    /// The conversation in the file at `path`, turn by turn: what comes after the
+    /// end `tip` of one, if it is there. `None` for a file that is read line by
+    /// line.
+    fn conversation(
+        &self,
+        _path: &Path,
+        _tip: Option<u64>,
+    ) -> std::io::Result<Option<Conversation>> {
         Ok(None)
     }
 }
@@ -76,12 +81,7 @@ pub struct Record {
     pub unnamed: bool,
     /// It follows what was taken back: that is in the chat again too.
     pub brings_back: bool,
-    /// What the line says after `items`, where that can be a whole other file:
-    /// read as it is asked for, a part at a time.
-    pub rest: Option<Rest>,
 }
-
-pub type Rest = Box<dyn Iterator<Item = std::io::Result<Vec<Record>>> + Send + Sync>;
 
 /// A message a rewind took back: everything from it on goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,9 +114,14 @@ pub(super) struct Place {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) left: Vec<u64>,
     /// The chat's last item then, where records are the ends of turns: what
-    /// comes after is of later ones (see [`super::turns`]).
+    /// comes after is of later ones. Good for as long as the chat has that item
+    /// (see [`super::turns`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) at: Option<u64>,
+    /// The chat may lack something from before `tip`: its files could not be
+    /// read as its session went on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) lacks: bool,
     /// Messages sent into a running turn were looked for in the files up to
     /// this item (see [`Held::steered`])...
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,6 +161,15 @@ impl Place {
         let len = file.metadata()?.len();
         let known = self.files().filter(|place| place.is_in(&mut file, len));
         Ok(known.max_by_key(|place| place.end))
+    }
+
+    /// The files but the one at `path`.
+    pub(super) fn files_but(&self, path: &Path) -> std::io::Result<Vec<FilePlace>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let others = self.files().filter(|other| other.end > 0);
+        let others = others.filter(|other| !other.is_in(&mut file, len));
+        Ok(others.cloned().collect())
     }
 
     /// Whether the file at `path` is as it was when it was last read. An
@@ -295,7 +309,7 @@ impl Held {
 
 /// Whether the call that `item` is, or answers, has an id that a model counted
 /// up itself (`call_0`, `functions.Bash:3`), and may use for the next one too.
-fn is_counted(item: &ConversationItem) -> bool {
+pub(super) fn is_counted(item: &ConversationItem) -> bool {
     let (ConversationItem::ToolUse { id, .. }
     | ConversationItem::ToolResult {
         tool_use_id: id, ..
@@ -466,18 +480,7 @@ pub(super) struct Joining {
     /// The last item with an id was one the chat has. One without an id goes
     /// the way of the item before it.
     with_known: bool,
-    /// The last line read says more than was taken from it yet.
-    rest: Option<Unsaid>,
-}
-
-/// The [`Record::rest`] of a line, which the chat is not past before that is
-/// in it too.
-struct Unsaid {
-    parts: Rest,
-    heard: bool,
-    /// Where the line begins, and [`Joining::within`] there.
-    from: u64,
-    within: Vec<(u64, usize)>,
+    lacks: bool,
 }
 
 /// What a line adds to the chat.
@@ -508,10 +511,7 @@ impl Joining {
             .retain(|sent| !place.found.contains(&sent.source));
         let known = place.in_file(path)?;
         let len = std::fs::metadata(path)?.len();
-        let mut file = std::fs::File::open(path)?;
-        let others = place.files().filter(|other| other.end > 0);
-        let others = others.filter(|other| !other.is_in(&mut file, len));
-        let others = others.cloned().collect();
+        let others = place.files_but(path)?;
         let from = known.map_or(0, |place| place.end);
         let within = known.map_or(Vec::new(), |place| place.within.clone());
         for (id, before) in &within {
@@ -561,7 +561,7 @@ impl Joining {
             found: place.found.clone(),
             undecided: undecided.then(|| (from, Vec::new())),
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
-            rest: None,
+            lacks: place.lacks,
         })
     }
 
@@ -573,8 +573,7 @@ impl Joining {
         }
     }
 
-    /// The next line, ending at the byte `end`. While there
-    /// [is more](Self::has_more) of it, that comes before the next one.
+    /// The next line, ending at the byte `end`.
     pub(super) fn read(&mut self, line: &[u8], end: u64) -> Gain {
         let record = self.reader.read(line, end);
         if end <= self.from {
@@ -598,12 +597,6 @@ impl Joining {
             self.tip = Tip::Elsewhere;
             self.with_known = false;
         }
-        self.rest = record.rest.map(|parts| Unsaid {
-            parts,
-            heard,
-            from: self.end,
-            within: self.within.clone(),
-        });
         self.end = end;
         self.last = record.id.or(self.last);
         let (items, had) = self.say(record.items, heard, record.unnamed);
@@ -618,31 +611,6 @@ impl Joining {
             took_back,
             ends: record.id.filter(|_| self.names_turns && !heard),
         }
-    }
-
-    pub(super) fn has_more(&self) -> bool {
-        self.rest.is_some()
-    }
-
-    /// The next part of the line last read.
-    pub(super) fn more(&mut self) -> std::io::Result<Vec<Gain>> {
-        let Some(mut rest) = self.rest.take() else {
-            return Ok(Vec::new());
-        };
-        let Some(records) = rest.parts.next() else {
-            return Ok(Vec::new());
-        };
-        let mut gains = Vec::new();
-        for record in records? {
-            self.last = record.id.or(self.last);
-            gains.push(Gain {
-                items: self.say(record.items, rest.heard, false).0,
-                ends: record.id,
-                ..Gain::default()
-            });
-        }
-        self.rest = Some(rest);
-        Ok(gains)
     }
 
     /// What the chat lacks of `items`, and whether it has any of them.
@@ -722,16 +690,14 @@ impl Joining {
         let end = waiting.map_or(self.end, |(from, _)| *from);
         // One further on is still the last the chat holds.
         let ahead = matches!(self.tip, Tip::Before(tip) if end < tip);
-        let rest = self.rest.as_ref();
         let last = self.last.filter(|_| !ahead && waiting.is_none());
-        let again = [self.again, rest.map(|rest| rest.from)];
-        let (end, seen) = match again.into_iter().flatten().min() {
+        let (end, seen) = match self.again {
             Some(again) => (end.min(again), 0),
             None => (end, seen),
         };
         let mut file = FilePlace::at(path, end, seen.max(end))?;
         file.within = match waiting {
-            None if self.again.is_none() => rest.map_or(&self.within, |rest| &rest.within).clone(),
+            None if self.again.is_none() => self.within.clone(),
             _ => self.began_within.clone(),
         };
         // Of two files, the chat ends in the one that said something last.
@@ -747,6 +713,7 @@ impl Joining {
             tip,
             left,
             at: None,
+            lacks: self.lacks,
             sent: self.sent,
             found: self.found.clone(),
             file: Some(file),

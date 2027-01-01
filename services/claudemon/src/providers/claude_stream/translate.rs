@@ -525,7 +525,6 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                         trigger,
                         pre_tokens,
                         post_tokens,
-                        legacy: false,
                     });
                 }
             }
@@ -1286,7 +1285,6 @@ mod tests {
                 trigger: Some("manual".into()),
                 pre_tokens: Some(25000),
                 post_tokens: Some(2764),
-                legacy: false,
             }]
         );
         // A status frame without the key says nothing about compaction.
