@@ -119,39 +119,6 @@ rules are at the top of `source.rs`. Easy to get wrong:
 - Records that carry their own time give it with `happened_at`, so a replay does not
   date them to the restart.
 
-## Subagents a driver hears
-
-Claude, Codex and Antigravity keep a file of each subagent, and its chat is brought up from
-that ("Subagents" below). Copilot and OpenCode tell everything on the wire of the
-parent, so their drivers push it under the child's key (`child_chat`): `open_child`, push,
-`close_child`. Nobody is told of these items, a client reads the chat when it looks at it.
-`get_subagent_conversation` reads what is there and asks for a file only where there is one.
-
-- **Copilot** (1.0.129): every frame of a subagent has its `agentId` at the top level, the
-  task it was given (`user.message`) included. `copilot/children.rs` reads them as a session
-  of its own, each child a source with its own count in the life of the turn's process. In the
-  background a child goes on after the parent's first answer, in the same turn.
-- **OpenCode** (1.19.6): a subagent is a session with a `parentID`, and `/event` tells of every
-  session on the server. `opencode/children.rs` keeps the family and one `Taken` per child.
-  After a join it asks for `/session/:id/children` and the messages of those that work, or
-  that nobody listened to. The row is the child's session; the `task` call names it in
-  `state.metadata.sessionId` only once it runs, and only then there is a row.
-- **ACP** has no such thing: a subagent is a tool call like any other. `opencode acp` 1.19.6
-  names the child only in the `rawOutput` of the finished call and never tells its steps. Nothing
-  is listed rather than guessed.
-
-## How much a session was used
-
-`counts.rs` counts user messages and tool calls as they enter the log (`save_soon`, which every
-way in passes), so a replay or a resume counts nothing twice. The totals are in `chats.prompts` and
-`chats.tool_calls`, written with the items, never fall, and go on over a cut. A chat from before
-those columns counts what it holds. They reach the session's row (`set_use_store`, `raise_use`) and,
-when there is none, `state.db`. At start, History rows without a first prompt get it from their chat
-(`count_earlier`). Claude's driver counts for itself (`UseTally`), and a subagent's words are not
-its parent's. A fork counts the part of its source that it begins with.
-
-## Chats with a file
-
 Claude and Codex keep a file that says more than the wire, so their drivers count nothing: a
 kill or a missed record is made good from the file, by id (next sections).
 
@@ -231,7 +198,38 @@ ran under such an engine for a while the turns that began after the chat's end
 completed. The other providers' chats have no such copy: what was said while an older engine
 ran stays missing, unless the agent still runs and its journal has it.
 
-### An agent that died with its engine
+### Subagents a driver hears
+
+Claude, Codex and Antigravity keep a file of each subagent, and its chat is brought up from
+that ("Subagents" below). Copilot and OpenCode tell everything on the wire of the
+parent, so their drivers push it under the child's key (`child_chat`): `open_child`, push,
+`close_child`. Nobody is told of these items, a client reads the chat when it looks at it.
+`get_subagent_conversation` reads what is there and asks for a file only where there is one.
+
+- **Copilot** (1.0.129): every frame of a subagent has its `agentId` at the top level, the
+  task it was given (`user.message`) included. `copilot/children.rs` reads them as a session
+  of its own, each child a source with its own count in the life of the turn's process. In the
+  background a child goes on after the parent's first answer, in the same turn.
+- **OpenCode** (1.19.6): a subagent is a session with a `parentID`, and `/event` tells of every
+  session on the server. `opencode/children.rs` keeps the family and one `Taken` per child.
+  After a join it asks for `/session/:id/children` and the messages of those that work, or
+  that nobody listened to. The row is the child's session; the `task` call names it in
+  `state.metadata.sessionId` only once it runs, and only then there is a row.
+- **ACP** has no such thing: a subagent is a tool call like any other. `opencode acp` 1.19.6
+  names the child only in the `rawOutput` of the finished call and never tells its steps. Nothing
+  is listed rather than guessed.
+
+## How much a session was used
+
+`counts.rs` counts user messages and tool calls as they enter the log (`save_soon`, which every
+way in passes), so a replay or a resume counts nothing twice. The totals are in `chats.prompts` and
+`chats.tool_calls`, written with the items, never fall, and go on over a cut. A chat from before
+those columns counts what it holds. They reach the session's row (`set_use_store`, `raise_use`) and,
+when there is none, `state.db`. At start, History rows without a first prompt get it from their chat
+(`count_earlier`). Claude's driver counts for itself (`UseTally`), and a subagent's words are not
+its parent's. A fork counts the part of its source that it begins with.
+
+## An agent that died with its engine
 
 After a power cut the journal in the dead shim's folder is the only place that has what
 the agent said last. `reattach_shims` lets the driver replay it from the saved counts on,
