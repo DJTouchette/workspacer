@@ -35,7 +35,7 @@ fn provider_clear(parent: &str, child: &ChildAgent) -> (String, ClearMark) {
     )
 }
 
-pub(in crate::ui) fn session_clear(session: &Session) -> (String, ClearMark) {
+fn session_clear(session: &Session) -> (String, ClearMark) {
     (
         clear_key_session(session.id.as_str()),
         ClearMark::of_session(session, super::timing::now_ms()),
@@ -887,6 +887,35 @@ impl Workspace {
             .is_some_and(|marks| marks.contains_key(&clear_key_session(id)))
     }
 
+    /// The sessions that `session` started, and those started by them.
+    fn children_under<'a>(&'a self, session: &'a Session) -> impl Iterator<Item = &'a Session> {
+        let roster = &self.view.sessions.roster;
+        let under = move |ix: &usize| {
+            wks_native::kernel::sidebar::list::ancestors(roster, *ix)
+                .into_iter()
+                .any(|above| roster[above].id == session.id)
+        };
+        { (0..roster.len()).filter(under) }
+            .map(|ix| &roster[ix])
+            .filter(|s| !self.archived(s.id.as_str()))
+    }
+
+    /// Finished, and so is every agent under it: one at work keeps the row
+    /// that it is nested in, so clearing that would show nothing.
+    pub(in crate::ui) fn clearable_child(&self, session: &Session) -> bool {
+        use wks_native::sessions::child_agents::session_finished;
+        session_finished(session) && self.children_under(session).all(session_finished)
+    }
+
+    /// Clear a finished child, and what is nested in it, which would keep it.
+    pub(in crate::ui) fn clear_child(&mut self, session: &Session, cx: &mut Context<Self>) {
+        let under = { self.children_under(session) }.filter(|s| !self.session_cleared(s));
+        let marks = { std::iter::once(session).chain(under) }
+            .map(session_clear)
+            .collect();
+        self.clear_children(marks, cx);
+    }
+
     /// The parent's finished, shown children: Workspacer sessions nested
     /// beneath it and its provider-native agents. Running ones never count.
     pub(in crate::ui) fn clearable_children(&self, parent: &Session) -> Vec<(String, ClearMark)> {
@@ -895,7 +924,7 @@ impl Workspace {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(s.id.as_str())
-                && wks_native::sessions::child_agents::session_finished(*s)
+                && self.clearable_child(s)
                 && !self.session_cleared(s)
         });
         let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
@@ -1810,8 +1839,7 @@ impl Workspace {
                                 };
                                 // Nested, finished children offer Clear (this
                                 // device's child view) in place of Archive.
-                                let finished_child = depth > 0
-                                    && wks_native::sessions::child_agents::session_finished(session);
+                                let finished_child = depth > 0 && this.clearable_child(session);
                                 let clearable = this.clearable_children(session);
                                 // Its small text is read on what it stands on.
                                 let fill = row_fill(shown, p);
@@ -2011,10 +2039,10 @@ impl Workspace {
                                                     .debug_selector(move || format!("sidebar-clear-{ix}"))
                                                     .size(px(20.))
                                                     .on_click(cx.listener({
-                                                        let clear = session_clear(session);
+                                                        let painted = session.clone();
                                                         move |this, _, _, cx| {
                                                             cx.stop_propagation();
-                                                            this.clear_children(vec![clear.clone()], cx);
+                                                            this.clear_child(&painted, cx);
                                                         }
                                                     }))
                                                 } else {

@@ -210,8 +210,7 @@ impl Workspace {
             archived: self.archived(session.id.as_str()),
             beside: self.may_open_beside(session.id.as_str()),
             own_window: self.may_open_in_window(session.id.as_str()),
-            finished_child: !session.parent_session_id.is_empty()
-                && wks_native::sessions::child_agents::session_finished(session),
+            finished_child: !session.parent_session_id.is_empty() && self.clearable_child(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
             has_folder: !cwd.is_empty(),
             continue_there: offer == Some(Offer::There),
@@ -422,7 +421,7 @@ impl Workspace {
                     );
                 }
             }
-            Item::Clear => self.clear_children(vec![super::sidebar::session_clear(&session)], cx),
+            Item::Clear => self.clear_child(&session, cx),
             Item::Archive | Item::Restore => self.archive_from_ui(id.as_str(), window, cx),
         }
         cx.notify();
