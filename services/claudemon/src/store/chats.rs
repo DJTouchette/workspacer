@@ -1084,6 +1084,57 @@ pub fn beside(db_path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Ten chats grow in turn, as streamed replies do, and half are deleted:
+    /// SQLite before 3.55 left some of their text in pages it had rebuilt.
+    #[test]
+    fn sqlite_leaves_no_text_of_a_deleted_row() {
+        let dir = tempfile::tempdir().unwrap();
+        for seed in 1..=5u64 {
+            let path = dir.path().join(format!("{seed}.db"));
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; PRAGMA synchronous=OFF;
+                 CREATE TABLE items(rowid INTEGER PRIMARY KEY, chat INT, id INT, body TEXT,
+                     UNIQUE(chat, id));",
+            )
+            .unwrap();
+            let mut state = seed;
+            let mut random = |below: u64| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) % below
+            };
+            let mut replies = [(0i64, usize::MAX); 10];
+            for _ in 0..1_500 {
+                let chat = random(10) as usize;
+                let (id, len) = &mut replies[chat];
+                if *len >= 900 || random(10) == 0 {
+                    (*id, *len) = (*id + 1, 0);
+                }
+                *len = 900.min(*len + 1 + random(300) as usize);
+                let body = format!("z{chat}z{id:05} ").repeat(*len / 9 + 1);
+                conn.execute(
+                    "INSERT INTO items(chat, id, body) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(chat, id) DO UPDATE SET body = excluded.body",
+                    params![chat as i64, *id, body],
+                )
+                .unwrap();
+            }
+            conn.execute("DELETE FROM items WHERE chat % 2 = 0", [])
+                .unwrap();
+            conn.close().unwrap();
+            let file = std::fs::read(&path).unwrap();
+            let left = |chat: usize| {
+                let words = format!("z{chat}z0");
+                memchr::memmem::find_iter(&file, words.as_bytes()).count()
+            };
+            assert!(left(1) > 0);
+            let left: usize = (0..10).step_by(2).map(left).sum();
+            assert_eq!(left, 0, "seed {seed}");
+        }
+    }
+
     fn batch(session: &str, ids: std::ops::RangeInclusive<u64>, text: &str) -> Batch {
         Batch {
             session_id: session.into(),

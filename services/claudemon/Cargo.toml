@@ -50,7 +50,9 @@ memchr = "2"
 # Headless screen reconstruction of a session's TUI from its output ring —
 # used to read the footer's permission-mode marker for the live mode switch.
 vt100 = "0.15"
-rusqlite = { version = "0.32", features = ["bundled"] }
+# At least 0.44 (SQLite 3.55): with the ones before, text of a deleted chat could
+# stay in an unused part of a page, `secure_delete` or not.
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Shared kernel: Provider / Transport / SessionMode wire enums (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Agent shims: the protocol and journal format `wks-shim` speaks (see

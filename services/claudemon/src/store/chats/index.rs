@@ -181,7 +181,7 @@ fn of_index<T, E: Into<anyhow::Error>>(result: Result<T, E>) -> Result<T> {
 /// Have a whole index. One that lacks a table or a trigger misses matches
 /// without a word: it is made anew.
 pub(super) fn open(conn: &Connection) -> Result<()> {
-    let there: usize = conn.query_row(
+    let there: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM sqlite_master WHERE name IN {NAMES}"),
         [],
         |r| r.get(0),

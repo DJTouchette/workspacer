@@ -835,7 +835,7 @@ fn with_noise_in(table: &str) -> (std::path::PathBuf, HashSet<i64>) {
     let mut pages = reading
         .prepare("SELECT pageno FROM dbstat WHERE name = ?1 AND pagetype = 'leaf' ORDER BY pageno")
         .unwrap();
-    let pages: Vec<u64> = pages
+    let pages: Vec<i64> = pages
         .query_map([table], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
@@ -843,7 +843,8 @@ fn with_noise_in(table: &str) -> (std::path::PathBuf, HashSet<i64>) {
     use std::os::unix::fs::FileExt;
     let file = std::fs::File::options().write(true).open(&path).unwrap();
     for page in &pages[pages.len() / 3..pages.len() * 2 / 3] {
-        file.write_all_at(&[0xa5; 4096], (page - 1) * 4096).unwrap();
+        let at = (page - 1) as u64 * 4096;
+        file.write_all_at(&[0xa5; 4096], at).unwrap();
     }
     let conn = rusqlite::Connection::open(&path).unwrap();
     let hit = |chat: &i64| {
