@@ -1,5 +1,72 @@
 # Chat search review: speed, size, deleting, going back a version
 
+Round 2 is first, round 1 below it.
+
+# Round 2: `46100a6b3`
+
+Compared with `8f8d6ba2d` as before. Speed under load, the long chats, the import, going
+back and the broken databases were run on `c92989a4c`, two small engine changes earlier;
+deleting, the rewrite, indexing and quiet searches on `46100a6b3` itself.
+
+## Must fix
+
+### The rewrite after a damaged index can fill the disk, and then Workspacer's engine does not start
+
+New since round 1. `8f8d6ba2d` and `fc653ee30` do not have it. Rare: it takes a damaged
+index and too little room. No chat is lost.
+
+**Steps.** `ROOM=0.8 python3 rebuild.py full ENGINE HOME` (as root; HOME from
+`gen.py saved HOME --chats 100 --mb 20`): 200 pages of the index are overwritten, on a
+disk with 0.8 times the size of `chats.db` free. Start, and search until the damage is met.
+
+**What happened.** The new index is made, then `drop_old_indexes` runs `VACUUM`. It ends
+with "database or disk is full", and its log stays: 19 MB of `chats.db-wal`, 0 bytes free.
+From then on a delete answers 500, and the engine does not start again: "opening db at
+state.db: disk I/O error (4874)". With room again all is well, nothing lost.
+
+**What should have happened.** As in `fc653ee30`: the same steps leave 19 MB free, the app
+goes on, and a delete says `chat_left`.
+
+**Why.** The rewrite needs about twice the file's size for a moment: 634 MB for 309 MB, so
+about 3 GB for 1.5 GB. A look at the free space before it, and emptying the log
+(`wal_checkpoint(TRUNCATE)`) when it fails, would do. Neither was tried here.
+
+## From round 1
+
+| Finding | Now |
+|---|---|
+| Text of deleted chats stays in the files | Fixed. 0 of 8 import runs (4 on each commit), before 3 of 4; the streamed runs and all other delete cases clean too. `rusqlite` 0.44 in the real build |
+| Searching inside one chat is slow | Better: 0.9 s at 60,000 items (1.8 s in round 1, 0.54 s before search), 0.3-0.4 s at 20,000 (0.6-0.7 and 0.2), 26-50 ms at 1,419 (42-69 and 17-22). Not quite "as fast as before", and good enough |
+| Words stay in a damaged index | Fixed: nothing left once the file is written anew |
+| Index emptied by hand is not noticed | Fixed: rebuilt in 0.6 s, right results meanwhile |
+| Locked at the first start after an update; searches take turns | As before |
+
+Text that earlier versions left in `state.db` or `chats.db` stays until that file is
+rewritten. The changelog says "leaves nothing", which is true of deletes from now on.
+
+## Held up
+
+- **The rewrite, 1.5 GB:** 7 s. Opening, sending and searching stay as fast as before it
+  (p95 18, 12 and 57 ms); only a delete waits for it, 6.9 s. Killed 8 times in the middle
+  (286 MB, on each commit): nothing lost, goes on at the next start, integrity ok. 32 runs with other
+  damage and 4 restarts each: integrity ok after every one.
+- **First indexing** of 1.46 GB: 26 and 32 s (33 s in round 1), most memory 143-172 MB.
+- **Import of 1.35 GB** and index: 46.7 s, most memory 225 MB.
+- **Searches:** quiet 20-37 ms p50, 88 ms for three common words; 286 ms for the first one
+  with nothing cached; 35 / 105 ms (p50 / p95) while 8 agents write.
+- **Cost per saved item:** 4.44 ms CPU and 11.5 KB (round 1: 4.45 ms and 11.0 KB).
+- **60,000 items:** sending 6-10 ms, the newest page 8.0 ms.
+- **Going back** to `8f8d6ba2d` and `d86be390` and forward: nothing lost but the deleted
+  chat, all found within 10 s (but what `d86be390` never saved), integrity ok.
+- **Killed while indexing (8 times), full disk without damage, locked, read-only, missing
+  tables, damaged pages, two engines:** as in round 1.
+
+## Not tested
+
+As in round 1, without the last point. The hub was not run again at these commits.
+
+# Round 1: `fc653ee30`
+
 Reviewed: `fc653ee30`. Compared with `8f8d6ba2d` (before search) and `d86be390`
 (before chats were saved). Round 1 of at most 3. Release builds on Linux, 4 cores,
 15 GB memory; stand-in agents, no signed-in `claude`. Missed and wrong results are

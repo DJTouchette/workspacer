@@ -29,3 +29,5 @@ each new message (`cpu_ms_per_item`, `kb_per_item`).
 `deletes.py` looks for bytes of deleted chats, `odd.py` takes single pieces of the
 index away, `upgrade.py` times the first start after an update, `hub.py` searches
 through a hub, and `sqlite_gap.py` checks SQLite by itself.
+`rebuild.py` damages the index for good and watches `chats.db` being written anew
+(time, kill, full disk).
