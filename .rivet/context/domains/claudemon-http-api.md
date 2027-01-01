@@ -204,9 +204,9 @@ too. A match of `find` names an item by its sequence, as `/conversation`'s
 A match in a subagent's chat has `agent_id`: that chat is
 `/sessions/:id/subagents/:agent/conversation`, which pages with `before` and `limit`
 like `/conversation`. `row` is the item a client draws the match with: a tool
-result is folded into its call. Sequences of a stopped session are positions in
-its transcript and change when it starts again, so a client that keeps a match
-across that compares kind, time and snippet instead.
+result is folded into its call. A saved chat keeps its sequences for good. An
+engine without saved chats numbers a resumed session anew, so a client that keeps
+a match across that compares kind, time and snippet instead.
 
 ## Route contracts and validation
 

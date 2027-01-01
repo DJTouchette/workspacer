@@ -251,7 +251,7 @@ a resume. `is_driven` keeps the import off a chat somebody runs. Who opens a cha
 take turns (`All::step`), so neither adds what the other just did. A terminal session is only
 in its transcript, so the tail (400 ms) puts it in the chat.
 
-**Import.** `bring_up` runs before a chat nobody runs is read, searched, forked, handed on or
+**Import.** `bring_up` runs before a chat nobody runs is read, forked, handed on or
 resumed. `spawn` walks History 10 s after the start, newest first, one session at a time,
 with rests as long as its work, and again every hour or when asked. A part is at most 500
 items or 4 MB and saves how far it got, so a kill costs one part. The source is the recorded
@@ -409,7 +409,15 @@ index; with `item` it names that match however many came after it.
 `store/chats/index.rs` holds the index and its head comment says how it works: which message
 has which three characters in a row, in parts of about 128 KB that are written once. What was
 said after a chat's last part is read as it is, so a running chat is found at once and a
-streamed reply is never indexed twice. Rules:
+streamed reply is never indexed twice.
+
+Only saved chats are searched, no provider's file. So a search first has the 300 sessions used
+last brought up to their files, and the subagents of those used in the last two hours, if that
+was not done within 5 s (`chat_import::is_ready_to_search`). It waits half a second for that,
+then goes on and says `importing`. It says so too while sessions of History still wait for
+their first import, and starts that if it has not begun. Older sessions that went on outside of
+Workspacer are found after the next import of all, which a search asks for when the last is
+five minutes old. Rules:
 
 - **SQLite's FTS5 is not used.** Measured with 3.46.0: `secure-delete` with three-character
   tokens is slow and ends in a "malformed" index. A contentless table (`contentless_delete`,
@@ -430,6 +438,10 @@ streamed reply is never indexed twice. Rules:
   the delete keeps the chat's row as a note (`PiecesLeft`, `chat_left` in the reply), and each
   start tries again. Once everything is in the new index the old tables are dropped if they can be.
 - Rows of `chats` are reused: a part also compares `created_at`.
+- What writes items past `Writer::save` (`name`, `copy`) has to call `Index::written`. The
+  triggers and `seq` keep a search right without it, but nobody would index what is new.
+- What was taken back is in the file until the next write. Until then `search` leaves out what
+  is at or after `Saved::cut`.
 - Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the
   trigger looks at the kinds that are said.
 
@@ -443,8 +455,9 @@ that are in none (5,000 at most, the chats used last first).
 A search goes from the chat used last back until it has 200 matches, sorts those, and the cursor
 goes on from there (`Place`). It holds when the search began and which chats the group has, so
 nothing that matched then is left out because somebody wrote or deleted meanwhile: a chat used
-since is looked through in the last group, where its matches may come a second time. Clients drop
-doubles by session, agent and `item`. Each hit has the `cursor` after it, for a hub that shows
+since is looked through in the last group, where its matches may come a second time. An import
+dates a chat to when something was said in it, so `ChatDb::brought_up` keeps which ones moved
+that way. Clients drop doubles by session, agent and `item`. Each hit has the `cursor` after it, for a hub that shows
 only a part of a page. A chat shows three matches at most; the last says `more: true`.
 
 It reads through a connection that only searches use, on a blocking thread, and stops when its

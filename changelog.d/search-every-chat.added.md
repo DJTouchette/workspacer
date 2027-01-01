@@ -4,7 +4,8 @@
   matches come first, accents do not matter, and a match opens at its message,
   in a subagent's chat too. On a phone that reaches back about 3,000 steps of a
   chat. Chats from before this version are made searchable in the background;
-  until that is done, search says so.
+  until that is done, search says so. What was said in a session outside of
+  Workspacer since is found as well.
 - Search and Session history also cover your linked machines, and show which
   machine a chat is on. A machine that is off or slow is named as not searched,
   one with an older version as only partly searched.
