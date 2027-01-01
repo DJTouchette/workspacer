@@ -210,6 +210,9 @@ pub struct ChatDb {
     hidden: DashMap<String, bool>,
     /// The write-ahead log may still hold text of a deleted chat.
     log_holds_deleted: AtomicBool,
+    /// It is later than this, Unix ms, also when the clock is behind
+    /// ([`aging::known_time`]).
+    at_least: i64,
 }
 
 /// Whether `err` says that the file is damaged, which no later try mends.
@@ -273,6 +276,7 @@ impl ChatDb {
         write.execute_batch(aging::SCHEMA)?;
         let heads = heads(&write)?;
         Ok(Self {
+            at_least: aging::known_time(&write)?,
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
@@ -563,7 +567,7 @@ impl Writer<'_> {
     /// Write every batch, or none. Left out is one whose chat is not as this
     /// engine last saw it: writing over it would mix two chats.
     pub fn save(&mut self, batches: &[Batch]) -> Result<Written> {
-        let now = now_ms();
+        let now = now_ms().max(self.db.at_least);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -3,7 +3,7 @@
   deleted until you do. Before a shorter period takes effect, Workspacer says how
   many chats would go and asks. The days count from when a chat was last used,
   and an agent that runs or rests, an open chat or one with unsent messages
-  stays whatever its age.
+  on that computer stays whatever its age.
 - **Keep tool output** starts at 90 days. After that the results of tools, the
   output of commands and long inputs are taken out of a chat, which then says
   so. What you and the agent said stays, and so do tool names, short inputs,

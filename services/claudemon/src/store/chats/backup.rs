@@ -639,7 +639,7 @@ impl Writer<'_> {
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO restored (session_id, at) VALUES (?1, ?2)",
-            params![session, now_ms()],
+            params![session, now_ms().max(self.db.at_least)],
         )?;
         super::note_import(&tx, session, None)?;
         let head = head_of(&tx, session, "")?;
@@ -652,6 +652,7 @@ impl Writer<'_> {
     /// was all.
     pub fn drop_unfinished(&mut self, bytes: usize) -> Result<bool> {
         let of = "SELECT rowid FROM chats WHERE agent_id LIKE ?1 || '%' LIMIT 1";
+        let mut size = 0;
         loop {
             let chat: Option<i64> = (self.conn.prepare_cached(of)?)
                 .query_row([UNFINISHED], |r| r.get(0))
@@ -663,7 +664,7 @@ impl Writer<'_> {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let size = delete_items(&tx, chat, bytes)?;
+            size += delete_items(&tx, chat, bytes - size)?;
             let more: bool = tx
                 .prepare_cached("SELECT 1 FROM items WHERE chat = ?1")?
                 .exists([chat])?;

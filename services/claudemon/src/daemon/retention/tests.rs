@@ -72,6 +72,11 @@ impl Engine {
 
     /// A session of `days` ago that stopped.
     fn chat(&self, id: &str, provider: Provider, days: i64) {
+        self.say(id, provider);
+        self.set_back(id, days);
+    }
+
+    fn say(&self, id: &str, provider: Provider) {
         let me = &self.me;
         let mut row = SessionState::new(id.into(), Some("/work".into()));
         row.mode = SessionMode::Stopped;
@@ -87,7 +92,6 @@ impl Engine {
         }
         assert!(me.conv.flush_chats(LONG));
         me.conv.forget(id);
-        self.set_back(id, days);
     }
 
     fn set_back(&self, id: &str, days: i64) {
@@ -202,7 +206,14 @@ async fn old_chats_of_every_provider_go_as_from_history_and_no_other() {
     assert_eq!(engine.saved().len(), 10, "nobody chose a number");
     let counts = engine.me.preview(&keep(30)).await.unwrap();
     assert_eq!(counts, json!({"chats": 5, "tool_outputs": 0, "saved": 10}));
+    let same_output = Policy {
+        keep_days: Some(20),
+        ..Policy::default()
+    };
+    let counts = engine.me.preview(&same_output).await.unwrap();
+    assert_eq!(counts["tool_outputs"], 0, "that goes anyhow");
     engine.agree(keep(30)).await;
+    assert_eq!(engine.me.status().await["work"]["what"], "expiry");
     assert!(engine.me.pass(false).await.unwrap());
     let young: Vec<String> = (0..5).map(|n| format!("young-{n}")).collect();
     assert_eq!(engine.saved(), young);
@@ -607,6 +618,74 @@ async fn a_damaged_chat_is_left_out_of_a_backup_and_stays() {
     let other = Engine::new();
     assert_eq!(other.imported(&made.path).await.added, 1);
     assert_eq!(other.saved(), ["good"]);
+
+    // Days later it is the only one that is due, and keeps nobody else.
+    let yesterday = |kept: &mut Settings, _| kept.backed_up_at = 0;
+    engine.me.conv.change_retention(yesterday).unwrap();
+    engine.chat("output", Provider::Pi, 20);
+    let agreed = engine.agree(Policy {
+        backup_to: Some(folder.path().to_owned()),
+        tool_output_days: Some(10),
+        ..keep(30)
+    });
+    agreed.await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["bad", "output", "young"]);
+    let made = engine.me.conv.keeper().told().last_backup.clone().unwrap();
+    assert!(made.problem.is_some() && made.failed == 1);
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    let last = engine.me.conv.keeper().told().last.clone().unwrap();
+    assert_eq!(last.tool_outputs, 1);
+}
+
+#[tokio::test]
+async fn half_a_deleted_chat_is_never_shown() {
+    let engine = Engine::new();
+    engine.chat("s", Provider::Pi, 99);
+    let chats = engine.sql("chats.db");
+    let long = "INSERT INTO items (chat, id, seq, kind, at, body, source)
+                SELECT chat, id + 100, seq + 100, kind, at, zeroblob(9000000), source
+                  FROM items ORDER BY id LIMIT 3";
+    chats.execute(long, []).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON items WHEN old.id >= 102
+                  BEGIN SELECT RAISE(ABORT, 'no'); END";
+    chats.execute_batch(refuse).unwrap();
+    let left = || -> i64 {
+        let of = "SELECT COUNT(*) FROM items";
+        chats.query_row(of, [], |r| r.get(0)).unwrap()
+    };
+    let whole = left();
+    let deletion = engine.me.conv.delete_chat("s");
+    let came = tokio::task::spawn_blocking(move || deletion.finish());
+    let came = came.await.unwrap().unwrap();
+    assert!(
+        matches!(came, crate::session::conversation::Deleted::Later(_)),
+        "{came:?}"
+    );
+    assert!((1..whole).contains(&left()), "{} of {whole}", left());
+    assert!(!engine.me.conv.has_saved("s"));
+    chats.execute_batch("DROP TRIGGER refuse").unwrap();
+    let deadline = Instant::now() + LONG;
+    while left() > 0 {
+        assert!(Instant::now() < deadline, "the rest stayed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_chat_of_a_computer_with_an_old_clock_is_not_dated_back() {
+    // To this engine the last pass was in the future, as its clock is behind.
+    let told = now_ms() + 40 * DAY_MS;
+    let engine = Engine::new();
+    let passed = json!({"chats": told - 30 * DAY_MS, "chats_at": told}).to_string();
+    let other = engine.sql("chats.db");
+    let note = "INSERT OR REPLACE INTO retention (key, value) VALUES ('passed', ?1)";
+    other.execute(note, [passed]).unwrap();
+    let engine = engine.again();
+    engine.say("s", Provider::Pi);
+    let of = "SELECT MIN(created_at, updated_at) FROM chats";
+    let at: i64 = other.query_row(of, [], |r| r.get(0)).unwrap();
+    assert_eq!(at, told);
 }
 
 #[tokio::test]

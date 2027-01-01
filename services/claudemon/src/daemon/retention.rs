@@ -83,7 +83,8 @@ impl Trouble {
                 Ok(Some(came))
             }
             Err(err) => {
-                self.in_a_row += 1;
+                // Damage may well be in chats next to each other.
+                self.in_a_row += usize::from(!is_damage(&err));
                 if self.in_a_row >= TOO_MANY {
                     return Err(err);
                 }
@@ -149,7 +150,7 @@ pub(super) fn may_go(
     id: &str,
     used_at: i64,
 ) -> Result<bool> {
-    let row = db.history_row(id)?.map(|row| LastUsed {
+    let row = db.history_row(id).map_err(untyped)?.map(|row| LastUsed {
         at: row.last_event_at.saturating_mul(1000),
         rests: row.stop_reason.is_some(),
     });
@@ -214,7 +215,7 @@ impl Retention {
         self.run(|me| {
             let looker = me.conv.looker()?;
             let (ages, now) = (looker.ages()?, now_ms());
-            let mut used = me.db.last_used()?;
+            let mut used = me.db.last_used().map_err(untyped)?;
             for age in &ages {
                 let id = &age.session_id;
                 if let Some(last) = last_used(&me.store, used.get(id).copied(), id) {
@@ -526,7 +527,7 @@ impl Retention {
             let id = &due_.session;
             let as_copied = match copied {
                 Some(copied) => {
-                    let facts = me.db.facts_to_keep(id)?;
+                    let facts = me.db.facts_to_keep(id).map_err(untyped)?;
                     (me.conv).is_as_copied(&me.conv.looker()?, id, facts.as_deref(), &copied)?
                 }
                 None => true,
@@ -602,6 +603,9 @@ impl Retention {
         match &made {
             Ok((copies, failed, bytes)) => {
                 (told.chats, told.failed, told.bytes) = (copies.len(), *failed, *bytes);
+                if copies.is_empty() && *failed > 0 {
+                    told.problem = Some("no chat could be read".into());
+                }
             }
             Err(err) => told.problem = Some(format!("{err:#}")),
         }
@@ -630,7 +634,7 @@ impl Retention {
             for (done, session) in sessions.iter().enumerate() {
                 self.working(what, done, sessions.len());
                 let began = Instant::now();
-                let facts = self.db.facts_to_keep(session)?;
+                let facts = self.db.facts_to_keep(session).map_err(untyped)?;
                 match backup.add(&looker, session, facts.as_deref()) {
                     Ok(Some(copied)) => {
                         copies.insert(session.clone(), copied);
@@ -646,7 +650,10 @@ impl Retention {
                 }
                 rest(&self.conv, began)?;
             }
-            ensure!(failed == 0 || !copies.is_empty(), "no chat could be read");
+            if failed > 0 && copies.is_empty() {
+                // No file, and not one of them is deleted.
+                return Ok((copies, failed, 0));
+            }
             let bytes = backup.finish(&mut || {
                 ensure!(!self.conv.stops(), "Workspacer is closing");
                 Ok(())
@@ -765,6 +772,7 @@ impl Retention {
     /// Begin what somebody asked for, once what goes on by itself made way.
     fn begin(
         &self,
+        what: &'static str,
         work: impl FnOnce(&Self) -> Result<()> + Send + 'static,
     ) -> Result<(), (StatusCode, String)> {
         let keeper = self.conv.keeper().clone();
@@ -779,6 +787,7 @@ impl Retention {
             let why = "A backup is being made or imported already".into();
             return Err((StatusCode::CONFLICT, why));
         }
+        *keeper.pending() = Some(what);
         keeper.waiting.fetch_add(1, Ordering::Relaxed);
         let me = self.clone();
         tokio::spawn(async move {
@@ -789,6 +798,7 @@ impl Retention {
                 tracing::warn!(?err, "a backup was not made or imported");
             }
             keeper.told().work = None;
+            *keeper.pending() = None;
             keeper.asked.store(false, Ordering::Release);
             drop(turn);
             keeper.wake.notify_one();
@@ -828,7 +838,7 @@ impl Retention {
             "problem": problem,
             "trims_from": trims_from,
             "saved": saved,
-            "work": told.work,
+            "work": keeper.work(),
             "last": told.last,
             "last_backup": told.last_backup,
             "last_import": told.last_import,
@@ -837,8 +847,12 @@ impl Retention {
 
     async fn preview(&self, policy: &Policy) -> Result<Value> {
         let look = self.look().await?;
-        // The longer period counts, so this is what goes, not more.
-        let (chats, outputs) = look.due(policy);
+        let held = self.conv.keeper().told().held;
+        let (goes, is_cut) = policy.releases(&look.settings.agreed, held);
+        // What goes sooner or later anyhow is not what is asked about.
+        let (mut chats, mut outputs) = look.due(policy);
+        chats.truncate(if goes { usize::MAX } else { 0 });
+        outputs.truncate(if is_cut { usize::MAX } else { 0 });
         let in_use = self.in_use(&look, [&chats, &outputs]).await?;
         let of = |due: Vec<Due>| {
             let free = due.into_iter().filter(|due| !in_use.contains(&due.session));
@@ -927,6 +941,9 @@ pub(crate) fn spawn(me: Retention) {
             }
             let _turn = keeper.turn.lock().await;
             let pass = me.pass(steady).await;
+            if !keeper.asked.load(Ordering::Acquire) {
+                *keeper.pending() = None;
+            }
             let mut told = keeper.told();
             told.work = None;
             told.problem = match pass {
@@ -961,7 +978,7 @@ pub(super) async fn get_status(State(me): State<Retention>) -> Response {
 
 /// `GET /chats/retention/work`: what goes on now, without a look at the chats.
 pub(super) async fn get_work(State(me): State<Retention>) -> Response {
-    let work = me.conv.keeper().told().work.clone();
+    let work = me.conv.keeper().work();
     Json(json!({ "work": work })).into_response()
 }
 
@@ -1013,8 +1030,15 @@ pub(super) async fn post_agree(
         Ok(true) => return too_early(),
         Err(err) => return refused(err),
     }
-    let held = me.conv.keeper().told().held != Default::default();
+    let held = me.conv.keeper().told().held;
+    let was = me.run(|me| me.conv.agreed()).await.unwrap_or_default();
+    *me.conv.keeper().pending() = match policy.releases(&was, held) {
+        (true, _) => Some("expiry"),
+        (_, true) => Some("tool_output"),
+        _ => None,
+    };
     if let Err(err) = me.run(move |me| me.conv.agree(policy, held)).await {
+        *me.conv.keeper().pending() = None;
         return refused(err);
     }
     {
@@ -1039,14 +1063,24 @@ pub(super) async fn post_backup(
     if let Err(err) = blocking(move || is_folder(&asked)).await {
         return wrong(err);
     }
-    let begun = me.begin(move |me| {
-        ensure!(
-            me.conv.flush_chats(FLUSH),
-            "the chats are not all saved yet"
-        );
-        let ages = me.conv.looker()?.ages()?.into_iter();
-        let sessions = ages.map(|age| age.session_id);
-        let sessions: Vec<String> = sessions.filter(|id| !me.conv.is_gone(id)).collect();
+    let begun = me.begin("backup", move |me| {
+        let which = || -> Result<Vec<String>> {
+            ensure!(
+                me.conv.flush_chats(FLUSH),
+                "the chats are not all saved yet"
+            );
+            let ages = me.conv.looker()?.ages()?.into_iter();
+            let sessions = ages.map(|age| age.session_id);
+            Ok(sessions.filter(|id| !me.conv.is_gone(id)).collect())
+        };
+        let sessions = which().inspect_err(|err| {
+            me.conv.keeper().told().last_backup = Some(LastBackup {
+                at: now_ms(),
+                path: folder.display().to_string(),
+                problem: Some(format!("{err:#}")),
+                ..LastBackup::default()
+            });
+        })?;
         me.back_up(&folder, "", &sessions, "backup")?;
         Ok(())
     });
@@ -1076,7 +1110,7 @@ pub(super) async fn post_import(
     if let Err(err) = is_file.await {
         return wrong(err);
     }
-    let begun = me.begin(move |me| {
+    let begun = me.begin("import", move |me| {
         let found = me.import(&path);
         let mut told = found.unwrap_or_else(|err| LastImport {
             problem: Some(format!("{err:#}")),

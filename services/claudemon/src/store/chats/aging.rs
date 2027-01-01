@@ -132,6 +132,16 @@ pub(super) fn delete_items(tx: &Connection, chat: i64, bytes: usize) -> rusqlite
     Ok(size)
 }
 
+/// When chats last went for their age, as the settings in this file note: a
+/// computer that starts with an old time must not date a new chat before that,
+/// or it is due once the clock is right.
+pub(super) fn known_time(conn: &Connection) -> Result<i64> {
+    let of = "SELECT CASE WHEN json_valid(value) THEN json_extract(value, '$.chats_at') END
+                FROM retention WHERE key = 'passed'";
+    let at = conn.query_row(of, [], |r| r.get::<_, Option<i64>>(0));
+    Ok(at.optional()?.flatten().unwrap_or(0))
+}
+
 impl Looker {
     /// How old every session's chats are.
     pub fn ages(&self) -> Result<Vec<Age>> {

@@ -365,8 +365,13 @@ impl Saver {
     /// that another try could do.
     fn tidy(&self) -> bool {
         for session in self.db.due() {
-            match self.delete(&session) {
-                Ok(()) => self.is_deleted(&session),
+            // This thread is the one that saves messages.
+            let save = || {
+                self.write();
+            };
+            match self.delete_with(&session, save) {
+                Ok(true) => self.is_deleted(&session),
+                Ok(false) => return false,
                 Err(err) if is_damage(&err) => {
                     self.note_damage(&err);
                     // The next start tries again.
@@ -381,30 +386,51 @@ impl Saver {
         self.db.writer().empty_log()
     }
 
-    /// Take the chat of `session`, which is hidden, out of the store.
-    pub(super) fn delete(&self, session: &str) -> anyhow::Result<()> {
-        let mut writer = self.db.writer();
-        if !self.db.is_hidden(session) {
-            // It was replaced by a new one, or somebody was faster.
-            return Ok(());
-        }
-        // Nobody finds it any more, so a long one can go little by little, and
-        // messages are saved in between.
-        while writer.delete_part(session, DELETE_BYTES)? {
-            drop(writer);
-            std::thread::sleep(DELETE_REST);
-            writer = self.db.writer();
+    /// Take the chat of `session`, which is hidden, out of the store. An error
+    /// means all of it is still there; `false` that the rest goes later, and
+    /// nobody finds what is left.
+    pub(super) fn delete(&self, session: &str) -> anyhow::Result<bool> {
+        self.delete_with(session, || ())
+    }
+
+    /// Nobody finds it any more, so a long one can go little by little.
+    /// `between`: what is done meanwhile.
+    fn delete_with(&self, session: &str, between: impl Fn()) -> anyhow::Result<bool> {
+        let mut began = false;
+        let done = loop {
+            let mut writer = self.db.writer();
             if !self.db.is_hidden(session) {
-                return Ok(());
+                // It was replaced by a new one, or somebody was faster.
+                return Ok(true);
             }
+            match writer.delete_part(session, DELETE_BYTES) {
+                Ok(true) => began = true,
+                Ok(false) => break writer.delete(session).map(|()| writer.empty_log()),
+                Err(err) => break Err(err),
+            }
+            drop(writer);
+            if self.is_closed() {
+                self.db.hide(session, true);
+                return Ok(false);
+            }
+            between();
+            std::thread::sleep(DELETE_REST);
+        };
+        match done {
+            Ok(emptied) => {
+                if !emptied {
+                    self.tidy_in(TIDY_AGAIN);
+                }
+                Ok(true)
+            }
+            Err(err) if began && !is_damage(&err) => {
+                tracing::warn!(%session, ?err, "the rest of a deleted chat goes later");
+                self.db.hide(session, true);
+                self.tidy_in(TIDY_AGAIN);
+                Ok(false)
+            }
+            Err(err) => Err(err),
         }
-        writer.delete(session)?;
-        let emptied = writer.empty_log();
-        drop(writer);
-        if !emptied {
-            self.tidy_in(TIDY_AGAIN);
-        }
-        Ok(())
     }
 
     /// The deleted chat of `session` is gone: it need not be remembered.
@@ -1504,7 +1530,8 @@ impl Deletion {
             saver.db.hide(&self.session, false);
         }
         let deleted = match saver.delete(&self.session) {
-            Ok(()) => Deleted::Gone,
+            Ok(true) => Deleted::Gone,
+            Ok(false) => Deleted::Later("the rest of it goes later".into()),
             Err(err) if is_damage(&err) => {
                 saver.note_damage(&err);
                 Deleted::Later(format!("{err:#}"))

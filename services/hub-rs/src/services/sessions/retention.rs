@@ -307,11 +307,18 @@ impl Service {
 
     async fn change(&self, keeping: Keeping, chats: u64, tool_outputs: u64) -> Result<Value> {
         let _one = self.changing.lock().await;
-        let folder = &keeping.backup_folder;
-        ensure!(
-            folder.is_empty() || Path::new(folder).is_dir(),
-            "There is no folder {folder}. Nothing was changed."
-        );
+        let (config, folder) = (self.keeper.config.clone(), keeping.backup_folder.clone());
+        // One that is not there just now keeps nobody from changing the rest.
+        // A network folder may take its time to answer.
+        tokio::task::spawn_blocking(move || {
+            let is_new = read(&config).map_or(true, |now| now.backup_folder != folder);
+            ensure!(
+                folder.is_empty() || !is_new || Path::new(&folder).is_dir(),
+                "There is no folder {folder}. Nothing was changed."
+            );
+            Ok(())
+        })
+        .await??;
         if self.is_less(&keeping).await {
             let found = self.preview(&keeping).await?;
             let (now, trimmed) = (

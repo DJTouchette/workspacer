@@ -130,6 +130,17 @@ impl Policy {
         is_shorter(self.keep_days, other.keep_days)
             || is_shorter(self.tool_output_days, other.tool_output_days)
     }
+
+    /// Whether to agree to this after `agreed` lets chats go, and tool output:
+    /// for a shorter period, without the backup they wait for, or as they were
+    /// `held` to be asked about.
+    pub fn releases(&self, agreed: &Self, held: Held) -> (bool, bool) {
+        let no_backup = self.backup_to.is_none() && agreed.backup_to.is_some();
+        (
+            held.chats > 0 || no_backup || is_shorter(self.keep_days, agreed.keep_days),
+            held.tool_outputs > 0 || is_shorter(self.tool_output_days, agreed.tool_output_days),
+        )
+    }
 }
 
 /// What holds when the settings say `wish` and the user agreed to `agreed`:
@@ -211,11 +222,10 @@ impl Settings {
         }
     }
 
-    fn agree(&mut self, policy: Policy, held: bool, now: i64) {
+    fn agree(&mut self, policy: Policy, held: Held, now: i64) {
         let (was, all) = (self.passed, Passed::all_of(&policy, now));
         let kept = was.at_most(&policy, now);
-        let chats = held || is_shorter(policy.keep_days, self.agreed.keep_days);
-        let output = held || is_shorter(policy.tool_output_days, self.agreed.tool_output_days);
+        let (chats, output) = policy.releases(&self.agreed, held);
         let (of_chats, of_output) = (
             if chats { all } else { kept },
             if output { all } else { kept },
@@ -502,6 +512,8 @@ pub struct Keeper {
     pub(crate) waiting: AtomicUsize,
     /// A backup or an import somebody asked for is not over.
     pub(crate) asked: AtomicBool,
+    /// What was accepted and shows no progress yet, as [`Work::what`].
+    pub(crate) pending: Mutex<Option<&'static str>>,
 }
 
 impl Keeper {
@@ -532,6 +544,21 @@ impl Keeper {
 
     pub fn told(&self) -> MutexGuard<'_, Told> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What goes on, or is about to.
+    pub fn work(&self) -> Option<Work> {
+        let pending = *self.pending();
+        let pending = pending.map(|what| Work {
+            what,
+            done: 0,
+            of: 0,
+        });
+        self.told().work.clone().or(pending)
+    }
+
+    pub(crate) fn pending(&self) -> MutexGuard<'_, Option<&'static str>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Somebody begins to use the chat of `session`: to show it, to go on with
@@ -692,7 +719,7 @@ impl ConversationStore {
     /// The user agrees to `policy`, and so to all that is due by it now when it
     /// is shorter, as they were told how much that is. `held`: they were asked
     /// about what is held.
-    pub fn agree(&self, policy: Policy, held: bool) -> Result<()> {
+    pub fn agree(&self, policy: Policy, held: Held) -> Result<()> {
         policy.check()?;
         self.change_retention(move |settings, now| settings.agree(policy, held, now))?;
         Ok(())
@@ -838,7 +865,10 @@ impl ConversationStore {
         let saver = self.aging()?;
         if saver.db.is_hidden(session) {
             // Deleted, and only not out of the file yet.
-            saver.delete(session)?;
+            ensure!(
+                saver.delete(session)?,
+                "its deleted chat is not out of the file yet"
+            );
         }
         let there = || -> Result<bool> {
             Ok(self.logs.iter().any(|log| owner(log.key()).0 == session)

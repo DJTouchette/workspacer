@@ -200,30 +200,34 @@ fn only_what_gets_shorter_is_agreed_to_go() {
         backup_to: Some("/backups".into()),
         ..Policy::default()
     };
-    settings.agree(folder.clone(), false, NOW);
+    settings.agree(folder.clone(), Held::default(), NOW);
     assert_eq!(
         (settings.trims_from, settings.passed),
         (first.trims_from, first.passed)
     );
-    settings.agree(keep(30), false, NOW);
+    settings.agree(keep(30), Held::default(), NOW);
     assert_eq!(settings.passed.chats, NOW - 30 * DAY_MS);
     assert_eq!(
         settings.trims_from, first.trims_from,
         "that is another choice"
     );
-    settings.agree(keep(60), false, NOW);
+    settings.agree(keep(60), Held::default(), NOW);
     assert_eq!(settings.passed.chats, NOW - 60 * DAY_MS);
     let week = Policy {
         tool_output_days: Some(7),
         ..folder
     };
-    settings.agree(week, false, NOW);
+    settings.agree(week, Held::default(), NOW);
     assert_eq!(settings.trims_from, NOW);
     // What was held, the same period says nothing about.
     let mut settings = agreed(keep(30), 300);
-    settings.agree(keep(30), false, NOW);
+    settings.agree(keep(30), Held::default(), NOW);
     assert_eq!(settings.passed.chats, NOW - 330 * DAY_MS);
-    settings.agree(keep(30), true, NOW);
+    let held = Held {
+        chats: 3,
+        tool_outputs: 0,
+    };
+    settings.agree(keep(30), held, NOW);
     assert_eq!(settings.passed.chats, NOW - 30 * DAY_MS);
 }
 
