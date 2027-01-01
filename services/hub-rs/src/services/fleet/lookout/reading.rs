@@ -213,6 +213,8 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 });
                 in_run = false;
             }
+            // Workspacer's own words, not the agent's.
+            "assistant_text" if item["notice"] == true => {}
             "assistant_text" => {
                 let text = item["text"].as_str().unwrap_or("");
                 if text.trim().is_empty() {
@@ -280,7 +282,7 @@ fn slim(window: &Value) -> Vec<Value> {
             let kind = item["kind"].as_str().unwrap_or("");
             match kind {
                 "user_message" | "assistant_text" => {
-                    json!({"kind": kind, "text": item["text"]})
+                    json!({"kind": kind, "text": item["text"], "notice": item["notice"]})
                 }
                 "tool_use" => json!({"kind": kind, "files": files_of(item)}),
                 _ => json!({"kind": kind}),
@@ -534,6 +536,7 @@ mod tests {
             said("part a"),
             json!({"kind": "usage", "usage": {}}),
             said("part b"),
+            json!({"kind": "assistant_text", "notice": true, "text": "Cut off."}),
             user("two"),
             said("second answer"),
             user("three"),

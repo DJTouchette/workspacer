@@ -156,6 +156,12 @@ pub struct TranslateState {
     pub(crate) active_thought_id: Option<String>,
     pub(crate) turn: u64,
     pub(crate) calls: HashMap<String, Call>,
+    /// Calls the agent announced before it had their input, id and name. Most
+    /// follow with it at once, so the chat gets them then, or with whatever
+    /// comes first (see [`Self::show_held`]).
+    pub(crate) held: Vec<(String, String)>,
+    /// Calls that were shown without their input, id and name.
+    pub(crate) bare: Vec<(String, String)>,
 }
 
 /// The latest tool call under one of the agent's `toolCallId`s. Some agents
@@ -207,6 +213,46 @@ impl TranslateState {
     pub fn begin_turn(&mut self) {
         self.close_thought_block();
         self.turn += 1;
+    }
+
+    /// Show the call the chat knows as `id` with `input`, if the chat lacks
+    /// either. `runs`: also without a known input.
+    fn show_call(&mut self, id: &str, input: Value, runs: bool) -> Option<AgentUpdate> {
+        // OpenCode says where a command will run before what it is.
+        let known = match &input {
+            Value::Object(fields) => fields.keys().any(|field| field != "cwd"),
+            _ => true,
+        };
+        let waits = |calls: &[(String, String)]| calls.iter().position(|(call, _)| call == id);
+        let (id, name) = if let Some(at) = waits(&self.held).filter(|_| known || runs) {
+            self.held.remove(at)
+        } else {
+            self.bare.remove(waits(&self.bare).filter(|_| known)?)
+        };
+        if !known {
+            self.bare.push((id.clone(), name.clone()));
+        }
+        Some(AgentUpdate::ToolUse { id, name, input })
+    }
+
+    /// The agent asks about `tool_call`: the call it means is shown first.
+    pub fn show_asking(&mut self, tool_call: &Value) -> Option<AgentUpdate> {
+        let id = self.call_asking(tool_call.get("toolCallId")?.as_str()?);
+        self.show_call(&id, extract_tool_input(tool_call), true)
+    }
+
+    /// Show the calls that still wait for their input as they are: something
+    /// comes after them, the turn is over, or they waited long enough.
+    pub fn show_held(&mut self) -> Vec<AgentUpdate> {
+        let held = std::mem::take(&mut self.held);
+        self.bare.extend(held.iter().cloned());
+        held.into_iter()
+            .map(|(id, name)| AgentUpdate::ToolUse {
+                id,
+                name,
+                input: json!({}),
+            })
+            .collect()
     }
 
     /// The id the chat knows the call by that a permission request names. The
@@ -326,6 +372,7 @@ pub fn translate_update(
                 if !replaying {
                     out.push(AgentUpdate::Busy);
                 }
+                out.extend(state.show_held());
                 out.push(AgentUpdate::AssistantText(text));
             }
         }
@@ -339,6 +386,7 @@ pub fn translate_update(
                     out.push(AgentUpdate::Busy);
                 }
                 let item_id = state.next_thought_id();
+                out.extend(state.show_held());
                 out.push(AgentUpdate::Reasoning { item_id, text });
             }
         }
@@ -395,12 +443,10 @@ pub fn translate_update(
                     if name.eq_ignore_ascii_case("invoke_subagent") {
                         state.subagent_tool_ids.push(id.clone());
                     }
-                    out.push(AgentUpdate::ToolUse {
-                        id: id.clone(),
-                        name,
-                        input: extract_tool_input(update),
-                    });
+                    state.held.push((id.clone(), name));
                 }
+                let runs = !matches!(status, "" | "pending");
+                out.extend(state.show_call(&id, extract_tool_input(update), runs));
                 if ends {
                     out.push(AgentUpdate::ToolResult {
                         tool_use_id: id,
@@ -434,6 +480,7 @@ pub fn translate_update(
                     })
                     .collect();
                 if !steps.is_empty() {
+                    out.extend(state.show_held());
                     out.push(AgentUpdate::Plan(Plan {
                         steps,
                         updated_at: None,
@@ -579,21 +626,6 @@ pub fn extract_prompt_usage(result: &Value, current_model: Option<&str>) -> Opti
         context_tokens: None,
         context_window: None,
     })
-}
-
-/// The notice a turn's `stopReason` earns: the reasons that mean the agent
-/// stopped short of an answer. `end_turn` and `cancelled` say nothing.
-pub fn stop_reason_notice(result: &Value, label: &str) -> Option<String> {
-    match result.get("stopReason").and_then(Value::as_str)? {
-        "refusal" => Some(format!("{label} refused to continue this turn.")),
-        "max_tokens" => Some(format!(
-            "{label} stopped: the turn reached its token limit."
-        )),
-        "max_turn_requests" => Some(format!(
-            "{label} stopped: the turn reached its limit of model requests."
-        )),
-        _ => None,
-    }
 }
 
 /// The prompt blocks for one message. Images go inline when the agent takes
@@ -1296,7 +1328,7 @@ mod tests {
     fn a_tool_call_id_used_again_in_a_later_turn_is_a_new_call() {
         let mut st = TranslateState::default();
         let say = |st: &mut TranslateState, kind: &str, status: &str| {
-            let update = json!({ "sessionUpdate": kind, "toolCallId": "call_0", "status": status });
+            let update = json!({ "sessionUpdate": kind, "toolCallId": "call_0", "status": status, "rawInput": { "n": 1 } });
             let (updates, _) = translate_update(&update, st, false);
             let ids = updates.into_iter().filter_map(|update| match update {
                 AgentUpdate::ToolUse { id, .. } => Some(format!("use {id}")),
@@ -1335,6 +1367,97 @@ mod tests {
         assert_eq!(
             say(&mut st, "tool_call_update", "pending"),
             ["use call_0#3"]
+        );
+    }
+
+    #[test]
+    fn a_call_is_shown_once_with_the_input_it_gets_after_it_was_announced() {
+        let mut st = TranslateState::default();
+        let say = |st: &mut TranslateState, mut update: Value| {
+            update["toolCallId"] = "c".into();
+            let (updates, _) = translate_update(&update, st, false);
+            let calls = updates.into_iter().filter_map(|update| match update {
+                AgentUpdate::ToolUse { name, input, .. } => Some((name, input)),
+                _ => None,
+            });
+            calls.collect::<Vec<_>>()
+        };
+        let announced = json!({ "sessionUpdate": "tool_call", "title": "bash", "status": "pending", "rawInput": { "cwd": "/w" } });
+        let runs = json!({ "sessionUpdate": "tool_call_update", "title": "List files", "status": "in_progress", "rawInput": { "command": "ls" } });
+        let done = json!({ "sessionUpdate": "tool_call_update", "status": "completed", "rawInput": { "command": "ls" } });
+        let shown = |input: Value| vec![("bash".to_owned(), input)];
+        assert!(say(&mut st, announced.clone()).is_empty());
+        assert_eq!(
+            say(&mut st, runs.clone()),
+            shown(json!({ "command": "ls" }))
+        );
+        assert!(say(&mut st, runs.clone()).is_empty());
+        assert!(say(&mut st, done.clone()).is_empty());
+
+        // The input comes only with the end.
+        st.begin_turn();
+        let mut empty = announced.clone();
+        empty["rawInput"] = json!({});
+        assert!(say(&mut st, empty).is_empty());
+        assert_eq!(
+            say(&mut st, done.clone()),
+            shown(json!({ "command": "ls" }))
+        );
+
+        // It runs, and what it runs follows.
+        st.begin_turn();
+        assert!(say(&mut st, announced.clone()).is_empty());
+        let mut silent = runs.clone();
+        silent.as_object_mut().unwrap().remove("rawInput");
+        assert_eq!(say(&mut st, silent.clone()), shown(json!({})));
+        assert!(say(&mut st, silent).is_empty());
+        assert_eq!(say(&mut st, runs), shown(json!({ "command": "ls" })));
+
+        // A question that does not say what the call is does not settle it.
+        st.begin_turn();
+        assert!(say(&mut st, announced.clone()).is_empty());
+        assert!(st.show_asking(&json!({ "toolCallId": "c" })).is_some());
+        assert_eq!(say(&mut st, done), shown(json!({ "command": "ls" })));
+
+        // The agent asks first, or the turn ends first.
+        for ask in [true, false] {
+            st.begin_turn();
+            st.calls.clear();
+            assert!(say(&mut st, announced.clone()).is_empty());
+            let asked = json!({ "toolCallId": "c", "rawInput": { "command": "rm" } });
+            let (update, input) = match ask {
+                true => (st.show_asking(&asked), json!({ "command": "rm" })),
+                false => (st.show_held().pop(), json!({})),
+            };
+            let expected = AgentUpdate::ToolUse {
+                id: "c".into(),
+                name: "bash".into(),
+                input,
+            };
+            assert_eq!(update, Some(expected));
+            assert!(st.show_held().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_call_that_waits_for_its_input_comes_before_what_is_said_after_it() {
+        let mut st = TranslateState::default();
+        let mut say = |update: Value| {
+            let (updates, _) = translate_update(&update, &mut st, false);
+            let updates = updates.into_iter().filter_map(|update| match update {
+                AgentUpdate::ToolUse { input, .. } => Some(format!("call {input}")),
+                AgentUpdate::AssistantText(text) => Some(text),
+                _ => None,
+            });
+            updates.collect::<Vec<_>>()
+        };
+        let call = |kind: &str, input: Value| json!({ "sessionUpdate": kind, "toolCallId": "c", "status": "pending", "rawInput": input });
+        assert!(say(call("tool_call", json!({}))).is_empty());
+        let text = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "a" } });
+        assert_eq!(say(text), ["call {}", "a"]);
+        assert_eq!(
+            say(call("tool_call_update", json!({ "path": "x" }))),
+            [r#"call {"path":"x"}"#]
         );
     }
 
@@ -1455,23 +1578,6 @@ mod tests {
                 .as_deref(),
             Some("ask")
         );
-    }
-
-    #[test]
-    fn stop_reasons_that_cut_a_turn_short_earn_a_notice() {
-        for (reason, expect) in [
-            ("refusal", Some("refused")),
-            ("max_tokens", Some("token limit")),
-            ("max_turn_requests", Some("model requests")),
-            ("end_turn", None),
-            ("cancelled", None),
-        ] {
-            let notice = stop_reason_notice(&json!({"stopReason": reason}), "Agent");
-            match expect {
-                Some(word) => assert!(notice.unwrap().contains(word), "{reason}"),
-                None => assert!(notice.is_none(), "{reason}"),
-            }
-        }
     }
 
     #[test]

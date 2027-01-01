@@ -484,13 +484,17 @@ async fn run(data: &Path) -> Result<i32> {
         }
     }
     .await;
-    let cleanup = tokio::select! {
-        result = owner.shutdown() => result,
+    let cleanup = async {
+        match result {
+            Ok(code) => owner.shutdown().await.map(|()| code),
+            Err(error) => Err(crate::backend::failed(error, owner.shutdown()).await),
+        }
+    };
+    let result = tokio::select! {
+        result = cleanup => result,
         _ = super::serve::signal() => std::process::exit(130),
     };
     // Only now is the hub gone: whoever asked it to stop waits for this.
     drop(presence);
-    let code = result?;
-    cleanup?;
-    Ok(code)
+    result
 }

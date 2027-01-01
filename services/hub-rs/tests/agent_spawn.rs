@@ -1597,6 +1597,69 @@ async fn no_launch_is_a_child_of_the_lookout() {
             .any(|plan| plan.metadata["parentSessionId"] == "manager")
     );
 }
+/// What the assistant starts has no parent but reports to it: the launcher
+/// marks it, from who asked and nothing a caller says, and keeps the mark
+/// when the session is resumed or goes on in another provider.
+#[tokio::test]
+async fn what_the_assistant_starts_is_marked_as_reporting_to_it() {
+    const MARK: &str = "reportsToLookout";
+    let fixture = Fixture::new();
+    fixture
+        .coordinator
+        .set_lookout_session(Arc::new(|| Some("lookout-1".to_owned())));
+    let launch = |mut params: Value| {
+        params["cwd"] = json!(fixture.project);
+        params["trackTask"] = json!(false);
+        async {
+            let receipt = fixture.coordinator.spawn_sanitized(params).await.unwrap();
+            let plan = fixture.fake.plans.lock().unwrap().last().unwrap().clone();
+            (receipt["sessionId"].as_str().unwrap().to_owned(), plan)
+        }
+    };
+    let told = |plan: &Plan| plan.request.to_string().contains("sessionId lookout-1");
+    let stop = |id: String| {
+        let lifecycle = fixture.coordinator.lifecycle.clone();
+        let generation = lifecycle.records()[&id].generation.clone();
+        // The fake engine lists what it launched as live.
+        fixture.fake.plans.lock().unwrap().clear();
+        async move { lifecycle.stopped(&id, &generation).await.unwrap() }
+    };
+    for provider in ["codex", "claude"] {
+        let (id, plan) = launch(json!({"provider":provider,"parentSessionId":"lookout-1"})).await;
+        assert_eq!(plan.metadata[MARK], true, "{provider}");
+        assert!(plan.metadata["parentSessionId"].is_null());
+        assert!(told(&plan), "{}", plan.request);
+        assert!(plan.request.to_string().contains("wks-escalation"));
+        stop(id.clone()).await;
+        // Anyone who resumes it; and one it only picks back up is not marked.
+        let (_, plan) = launch(json!({"resumeSessionId":id,"provider":provider})).await;
+        assert_eq!(plan.metadata[MARK], true, "{provider}: resumed");
+        assert!(told(&plan));
+        let (users, plan) = launch(json!({"provider":provider,"reportsToLookout":true})).await;
+        assert!(
+            plan.metadata[MARK].is_null(),
+            "{provider}: a caller's claim"
+        );
+        assert!(!told(&plan));
+        stop(users.clone()).await;
+        let picked =
+            json!({"resumeSessionId":users,"provider":provider,"parentSessionId":"lookout-1"});
+        let (_, plan) = launch(picked).await;
+        assert!(plan.metadata[MARK].is_null(), "{provider}: picked back up");
+    }
+    // Its own children are ordinary ones.
+    let (child, _) = launch(json!({"provider":"codex","parentSessionId":"lookout-1"})).await;
+    let (_, plan) = launch(json!({"provider":"codex","parentSessionId":child})).await;
+    assert!(plan.metadata[MARK].is_null());
+    assert_eq!(plan.metadata["parentSessionId"], child.as_str());
+    // Another provider goes on with the work, and reports in its place.
+    let (next, plan) = launch(json!({"provider":"claude","continuesFrom":child})).await;
+    assert!(told(&plan));
+    let lifecycle = &fixture.coordinator.lifecycle;
+    lifecycle.continue_session(&child, &next).await.unwrap();
+    let marked = |id: &str| lifecycle.enrich(json!({"sessionId":id}))[MARK] == true;
+    assert!(marked(&next) && !marked(&child));
+}
 /// `agents.lookout.fullAccess` (on by default): the assistant and the
 /// sessions it starts skip their Provider's approval prompts, whatever the
 /// launch asked for. Nobody else's launch takes it, nor does a thread picked

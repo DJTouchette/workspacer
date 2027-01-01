@@ -865,6 +865,9 @@ pub enum FleetKind {
     Blocked,
     Threshold,
     Progress,
+    /// To the assistant, from the agents it started: any mix of finishes,
+    /// requests and notes.
+    Report,
 }
 
 /// One worker line of a wake, following desktop `shared/fleetMessages.ts`
@@ -1038,6 +1041,7 @@ fn fleet_header(header: &str) -> Option<(FleetKind, &'static str)> {
         "[fleet] Progress update from a worker — it is STILL RUNNING; this is NOT a completion:" => {
             (FleetKind::Progress, "Worker progress · still running")
         }
+        "[fleet] Reports from agents you started:" => (FleetKind::Report, "Agent reports"),
         _ => return None,
     })
 }
@@ -1748,6 +1752,7 @@ mod tests {
                 "blocked" => FleetKind::Blocked,
                 "threshold" => FleetKind::Threshold,
                 "progress" => FleetKind::Progress,
+                "report" => FleetKind::Report,
                 other => panic!("{name}: unknown kind {other}"),
             };
             assert_eq!(message.kind, kind, "{name}");

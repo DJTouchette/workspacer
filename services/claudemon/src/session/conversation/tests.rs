@@ -1745,6 +1745,35 @@ fn truncate_before_user_resets_to_the_kept_prefix() {
     assert_eq!(window.item_ids, vec![1, 2]);
 }
 
+#[test]
+fn a_call_that_gets_its_input_later_stays_as_it_is_for_those_who_have_it() {
+    let call = |id: &str, input: serde_json::Value| ConversationItem::ToolUse {
+        id: id.into(),
+        name: "bash".into(),
+        input,
+        timestamp: None,
+    };
+    let conv = ConversationStore::new();
+    conv.push("s", vec![assistant("one")]);
+    conv.push("s", vec![call("c", serde_json::json!({}))]);
+    conv.push("s", vec![assistant("two")]);
+    let ls = serde_json::json!({ "command": "ls" });
+    let read = |since| conv.snapshot_window("s", since, None, None).unwrap();
+    let before = read(None);
+    let mut rx = conv.subscribe();
+    assert!(!conv.give_input("s", "other", &ls));
+    assert!(conv.give_input("s", "c", &serde_json::json!({})));
+    assert!(conv.give_input("s", "c", &ls));
+    assert!(rx.try_recv().is_err(), "nobody is sent the chat again");
+    let after = read(None);
+    assert!(matches!(&after.items[1], ConversationItem::ToolUse { input, .. } if *input == ls));
+    assert_eq!(
+        (after.epoch, after.seq, after.item_ids),
+        (before.epoch, before.seq, before.item_ids)
+    );
+    assert!(read(Some(3)).items.is_empty());
+}
+
 /// Item ids are the sequence an item was first pushed at, whatever folds
 /// into it later; a replay numbers one per item.
 #[test]

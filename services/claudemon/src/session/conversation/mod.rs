@@ -813,6 +813,40 @@ impl ConversationStore {
         let _ = self.tx.send(delta);
     }
 
+    /// The tool call `call` of the agent's present life was put in the chat
+    /// before its input was known: this is it. Whether the chat has the call.
+    ///
+    /// The item changes where it stands, with its sequence, and no reader is
+    /// told: a delta can only add, and a reset would send the whole chat. Who
+    /// reads the chat next has it.
+    pub fn give_input(&self, session_id: &str, call: &str, input: &serde_json::Value) -> bool {
+        if self.replays_what_is_saved(session_id) {
+            return false;
+        }
+        let Some(mut log) = self.logs.get_mut(session_id) else {
+            return false;
+        };
+        let log = &mut *log;
+        let life = log.items.len() - log.this_life().len();
+        let mut items = log.items[life..].iter_mut().enumerate().rev();
+        let found = items.find_map(|(nth, item)| match item {
+            ConversationItem::ToolUse { id, input, .. } if id == call => Some((nth, input)),
+            _ => None,
+        });
+        let Some((nth, held)) = found else {
+            return false;
+        };
+        if held == input || input.as_object().is_some_and(serde_json::Map::is_empty) {
+            return true;
+        }
+        *held = input.clone();
+        if let Some(saved) = &mut log.saved {
+            saved.changed.push(log.item_ids[life + nth]);
+        }
+        self.save_soon(session_id, log, None);
+        true
+    }
+
     /// Whether the log ends in assistant text, which more would fold into.
     pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
@@ -845,14 +879,14 @@ impl ConversationStore {
         })
     }
 
-    /// Whether `text` is one of the notices that the log ends in.
-    pub fn ends_in_notice(&self, session_id: &str, text: &str) -> bool {
+    /// Whether `notice` is among the notices that the log ends in.
+    pub fn ends_in_notice(&self, session_id: &str, notice: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             let notices = log.items.iter().rev().map_while(|item| match item {
                 ConversationItem::AssistantNotice { text, .. } => Some(text),
                 _ => None,
             });
-            notices.into_iter().any(|said| said == text)
+            notices.into_iter().any(|text| text == notice)
         })
     }
 

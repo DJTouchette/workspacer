@@ -15,6 +15,7 @@ const FLEET_HEADERS = {
   blocked: '[supervisor] An agent is now blocked on a decision:',
   threshold: '[fleet] A threshold you asked to be told about has been crossed:',
   progress: '[fleet] Progress update from a worker — it is STILL RUNNING; this is NOT a completion:',
+  report: '[fleet] Reports from agents you started:',
 };
 const FLEET_ALT_HEADERS = { 'worker-finished': '[fleet] Worker FAILED — did not complete:' };
 const FLEET_ENDED_HEADERS = { 'worker-finished': '[fleet] Worker ended without finishing its turn:' };
@@ -226,6 +227,7 @@ const KIND = {
   'catch-up': { title: ['Fleet · catch-up', 'Fleet · catch-up'], tone: 'success', icon: 'history' },
   threshold: { title: ['Fleet · threshold crossed', 'Fleet · thresholds crossed'], tone: 'warning', icon: 'triangle-alert' },
   progress: { title: ['Fleet · progress update', 'Fleet · progress updates'], tone: 'accent', icon: 'megaphone' },
+  report: { title: ['Fleet · agent report', 'Fleet · agent reports'], tone: 'accent', icon: 'megaphone' },
   blocked: { title: ['Supervisor · decision needed', 'Supervisor · decisions needed'], tone: 'warning', icon: 'triangle-alert' },
 };
 const FAILED = { title: ['Fleet · worker failed', 'Fleet · workers failed'], tone: 'error', icon: 'circle-x' };
@@ -269,6 +271,7 @@ export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () 
     else if (e.ended) { const [name, tone] = endingBadge(e.ended); badges.push(`<span class="badge ${tone}">${name}</span>`); }
     else if (e.running) badges.push(`<span class="badge">${e.running === 1 ? '1 child' : `${e.running} children`} still running</span>`);
     else if (msg.kind === 'worker-finished' || msg.kind === 'catch-up') badges.push('<span class="badge success">Finished</span>');
+    else if (msg.kind === 'report' && !e.stopped && !e.needsDecision && !e.blockedOn) badges.push(e.note ? '<span class="badge">Reported</span>' : '<span class="badge success">Finished</span>');
     const moment = watchedMoment(e);
     if (moment) badges.push(`<span class="badge ${moment[1]}">${moment[0]}</span>`);
     else if (e.crossed) badges.push(`<span class="badge warning">${esc(oneLine(e.crossed, 40))}</span>`);

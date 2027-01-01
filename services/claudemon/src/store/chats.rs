@@ -198,6 +198,9 @@ pub struct ChatDb {
     /// By key. Of the subagents' chats, only those that were written or
     /// [refreshed](Writer::refresh).
     heads: DashMap<String, Head>,
+    /// Chats this version does not save ([`Self::leave_alone`]): no reader
+    /// finds them, and nothing but a delete touches them.
+    left_alone: DashMap<String, ()>,
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
@@ -268,10 +271,34 @@ impl ChatDb {
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
+            left_alone: DashMap::new(),
             hidden: DashMap::new(),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
         })
+    }
+
+    /// Leave the chats of every provider that `saved` denies as they are. A
+    /// later version saved them, and this one reads them elsewhere: going on
+    /// with one would add what it holds already.
+    pub fn leave_alone(&self, saved: impl Fn(&str) -> bool) -> Result<()> {
+        let conn = lock(&self.write);
+        let mut chats =
+            conn.prepare("SELECT session_id, provider FROM chats WHERE agent_id = ''")?;
+        let mut chats = chats.query([])?;
+        while let Some(row) = chats.next()? {
+            let provider: Option<String> = row.get(1)?;
+            if provider.is_some_and(|provider| !saved(&provider)) {
+                let session: String = row.get(0)?;
+                self.heads.remove(&session);
+                self.left_alone.insert(session, ());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_left_alone(&self, session_id: &str) -> bool {
+        self.left_alone.contains_key(session_id)
     }
 
     /// The saved chat of `session_id`, if it has one. Never touches the disk.
@@ -311,7 +338,7 @@ impl ChatDb {
 
     /// How the chat of `session_id`'s subagent `agent_id` stands.
     pub fn child_head(&self, session_id: &str, agent_id: &str) -> Result<Option<Head>> {
-        if self.is_hidden(session_id) {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
             return Ok(None);
         }
         Ok(head_of(&lock(&self.read), session_id, agent_id)?)
@@ -325,7 +352,7 @@ impl ChatDb {
         agent_id: &str,
         select: Select,
     ) -> Result<Option<(Head, Vec<Row>)>> {
-        if self.is_hidden(session_id) {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
             return Ok(None);
         }
         let mut conn = lock(&self.read);
@@ -610,6 +637,7 @@ impl Writer<'_> {
             self.know(&key, head);
         }
         for session in &written.replaced {
+            self.db.left_alone.remove(session);
             self.db.hidden.remove(session);
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
@@ -627,7 +655,9 @@ impl Writer<'_> {
     /// this engine is about to go on with it.
     pub fn refresh(&mut self, key: &str) -> Result<()> {
         let (session, agent) = owner(key);
-        self.know(key, head_of(&self.conn, session, agent)?);
+        if !self.db.is_left_alone(session) {
+            self.know(key, head_of(&self.conn, session, agent)?);
+        }
         Ok(())
     }
 
@@ -718,6 +748,7 @@ impl Writer<'_> {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
         self.db.heads.retain(|key, _| owner(key).0 != session);
+        self.db.left_alone.remove(session);
         self.db.hidden.remove(session);
         // It frees a page a step.
         let freed = (self.conn).pragma(None, "incremental_vacuum", RECLAIM_PAGES, |_| Ok(()));

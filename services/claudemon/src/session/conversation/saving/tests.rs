@@ -906,6 +906,57 @@ fn a_chat_in_a_damaged_part_is_given_up_and_the_others_are_still_saved() {
     assert_eq!(all(&engine_on_damage(&path), "b").len(), 2_001);
 }
 
+/// Everything the file holds of `id`.
+fn in_the_store(path: &Path, id: &str) -> Vec<String> {
+    let file = rusqlite::Connection::open(path).unwrap();
+    let mut all = file
+        .prepare(
+            "SELECT c.revision || ' ' || c.seq || ' ' || i.id || i.body
+               FROM chats c JOIN items i ON i.chat = c.rowid WHERE session_id = ?1 ORDER BY i.id",
+        )
+        .unwrap();
+    let all = all.query_map([id], |r| r.get(0)).unwrap();
+    all.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn a_chat_of_a_provider_a_later_version_saves_is_left_as_it_is() {
+    let path = file();
+    at_rest(&path, &["another agent", "copilot"], 2);
+    drop(meanwhile(&path, "UPDATE chats SET provider = session_id"));
+    let before = in_the_store(&path, "another agent");
+    assert!(!before.is_empty());
+
+    let conv = engine(&path);
+    assert!(!conv.has_saved("another agent"));
+    assert!(conv.load_chat("another agent").is_none());
+    assert!(chat(&conv, "another agent").is_none());
+    assert!(state(&path).history_row("another agent").unwrap().is_none());
+    conv.push("another agent", vec![user("heard here")]);
+    conv.push("copilot", vec![user("goes on")]);
+    assert!(!conv.is_saved("another agent"));
+    assert_eq!(all(&conv, "another agent"), ["user: heard here"]);
+    assert!(conv.flush_chats(LONG));
+    conv.forget("another agent");
+    assert!(chat(&conv, "another agent").is_none());
+    assert_eq!(in_the_store(&path, "another agent"), before);
+    assert_eq!(all(&conv, "copilot").last().unwrap(), "user: goes on");
+
+    // A delete the disk refuses takes nothing, and one it does not all of it.
+    refuse_writes(&conv, true);
+    assert!(delete(&conv, "another agent").is_err());
+    drop(conv.delete_chat("another agent"));
+    refuse_writes(&conv, false);
+    conv.close_chats(false, LONG);
+    assert_eq!(in_the_store(&path, "another agent"), before);
+    let conv = engine(&path);
+    assert_eq!(delete(&conv, "another agent").unwrap(), Deleted::Gone);
+    assert!(in_the_store(&path, "another agent").is_empty());
+    // The id is free: what is started under it is shown.
+    conv.push("another agent", vec![user("anew")]);
+    assert_eq!(all(&conv, "another agent"), ["user: anew"]);
+}
+
 #[test]
 fn a_chat_another_engine_writes_is_not_written_over() {
     let path = file();

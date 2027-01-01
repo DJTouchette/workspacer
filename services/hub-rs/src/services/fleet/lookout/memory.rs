@@ -368,6 +368,8 @@ pub fn own_exchanges(items: &[Value], heard: &BTreeSet<String>) -> Vec<Exchange>
                 }
                 in_run = false;
             }
+            // Workspacer's own words, not the agent's.
+            "assistant_text" if item["notice"] == true => {}
             "assistant_text" => {
                 let text = item["text"].as_str().unwrap_or("");
                 let Some(exchange) = current.as_mut() else {
@@ -1120,6 +1122,7 @@ mod tests {
             said("Thinking"),
             json!({"kind": "tool_use", "files": []}),
             said("Nothing new."),
+            json!({"kind": "assistant_text", "notice": true, "text": "Cut off."}),
         ];
         let heard: BTreeSet<String> = ["Keep replies short please", "Anything new?"]
             .into_iter()

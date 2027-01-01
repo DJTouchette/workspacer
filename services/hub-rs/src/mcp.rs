@@ -3,6 +3,7 @@
 pub(crate) mod access;
 pub use access::UntokenedAccess;
 mod agent_rows;
+mod assistant;
 mod boards;
 mod browser;
 mod config_save;
@@ -76,21 +77,6 @@ struct Identity {
 }
 /// The credential record's mark of a session launched as the Lookout.
 pub(crate) const LOOKOUT_RECORD_KEY: &str = "lookout";
-/// What the Lookout uses in nearly every conversation (`lookout-doctrine.md`).
-/// Claude Code hides MCP tools behind its ToolSearch, a request of its own,
-/// and loads these from the start. Each one's schema is in every request the
-/// Lookout makes, so a big or rare tool (`spawn_agent`) stays behind the search.
-const LOOKOUT_LOADED: [&str; 7] = [
-    "lookout_briefing",
-    "list_agents",
-    "get_snapshot",
-    "get_conversation",
-    "lookout_note",
-    "lookout_recall",
-    "react",
-];
-/// The tool `_meta` key by which Claude Code loads a tool without a search.
-const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 #[derive(Clone)]
 struct Adapter {
     upstream: Option<Arc<crate::provider_relay::UpstreamCaller>>,
@@ -114,9 +100,10 @@ struct Gate {
 impl Identity {
     /// Whether this caller's catalog has the built-in tool `name`: the memory
     /// tools are only for a session launched with that memory, and cost the
-    /// others nothing.
+    /// others nothing. The Lookout does without some ([`assistant`]).
     fn offers(&self, name: &str) -> bool {
-        self.memory || !method(name).is_some_and(|method| method.starts_with("memory."))
+        (self.memory || !method(name).is_some_and(|method| method.starts_with("memory.")))
+            && (!self.lookout || assistant::offers(name))
     }
     async fn connection(
         &self,
@@ -464,13 +451,7 @@ impl ServerHandler for Adapter {
             .cloned()
             .collect();
         if identity.lookout {
-            for tool in &mut result.tools {
-                if LOOKOUT_LOADED.contains(&tool.name.as_ref()) {
-                    tool.meta
-                        .get_or_insert_default()
-                        .insert(ALWAYS_LOAD.into(), true.into());
-                }
-            }
+            result.tools.iter_mut().for_each(assistant::present);
         }
         if identity.scope != Scope::Provider {
             result.tools.extend(self.plugins.tools());
@@ -614,6 +595,9 @@ impl ServerHandler for Adapter {
         let manager_context = request.name == "manager_context";
         let dispatching = request.name == "dispatch_workflow_step";
         let respawning = request.name == "respawn_with";
+        if spawning && identity.lookout {
+            assistant::spawn_defaults(&mut params);
+        }
         if spawning && let Err(error) = spawn::prepare(&mut params, &identity.session_id) {
             return Ok(CallToolResult::error(vec![Content::text(error.to_string())]).into());
         }
@@ -626,6 +610,7 @@ impl ServerHandler for Adapter {
         let conversation = request.name == "get_conversation";
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
+        let session = params["sessionId"].clone();
         // `limit` counts what the caller gets back, so for `textOnly` it is
         // applied after the tool calls are gone; one message needs none.
         let newest = (text_only && !last_message)
@@ -825,6 +810,12 @@ impl ServerHandler for Adapter {
                 }
                 spawn::call(&client, &method, params.clone()).await?
             } else {
+                if identity.lookout
+                    && method == "sessions.close"
+                    && let Some(id) = params["sessionId"].as_str()
+                {
+                    assistant::stop(&client, id).await?;
+                }
                 if pending::handles(&request.name) {
                     pending::named(&client, &request.name, &method, &params).await?;
                 }
@@ -876,7 +867,7 @@ impl ServerHandler for Adapter {
                 value
             };
             let value = if request.name == "list_agents" {
-                agent_rows::overview(value, include_ended, &identity.session_id)
+                agent_rows::overview(value, include_ended, &identity.session_id, identity.lookout)
             } else {
                 value
             };
@@ -889,6 +880,9 @@ impl ServerHandler for Adapter {
             if let (true, Some(reply)) = (lost, value.as_object_mut()) {
                 let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
                 reply.insert("note".into(), note.into());
+            }
+            if last_message && value["seq"].is_u64() {
+                conversation::fell_short(&client, &method, &session, &mut value).await;
             }
             Ok::<_, anyhow::Error>(Answer::Value(value))
         }

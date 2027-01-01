@@ -522,7 +522,7 @@ impl Driver {
         }
     }
 
-    /// Spawn a fresh (or resumed) Claude agent and return its session id.
+    /// Spawn a fresh Claude agent and return its session id.
     ///
     /// Both paths now *state* the transport rather than letting anything infer
     /// it (see the field's note). On stream, claudemon builds the headless argv
@@ -533,9 +533,9 @@ impl Driver {
         &self,
         cwd: String,
         profile: &crate::profiles::Profile,
-        resume_session_id: Option<String>,
+        resume: Option<crate::types::Agent>,
     ) -> Result<SessionId> {
-        self.spawn_as(cwd, profile, resume_session_id, None)
+        self.spawn_as(cwd, profile, resume, None)
             .await
             .map(|launch| launch.session_id)
     }
@@ -569,29 +569,35 @@ impl Driver {
     /// it is proposed as `sessionId` on a fresh launch only: a hub that refuses
     /// the proposal is asked again without one, and a hub that ignores it
     /// answers with its own id, so the caller must go by the id returned.
+    ///
+    /// `resume` is a stopped session to start again, of any provider. The hub
+    /// knows what it was launched with; `profile` is only for Claude without
+    /// a hub.
     pub async fn spawn_as(
         &self,
         cwd: String,
         profile: &crate::profiles::Profile,
-        resume_session_id: Option<String>,
+        resume: Option<crate::types::Agent>,
         proposed: Option<String>,
     ) -> Result<Launched> {
         // A resume names the session it reopens; nothing is proposed for it.
-        let proposed = proposed.filter(|_| resume_session_id.is_none());
+        let proposed = proposed.filter(|_| resume.is_none());
         let stream = self.transport == crate::config::Transport::Stream;
         let profile_model = crate::profiles::profile_model(profile);
         let session_id = match &self.bus {
             Some(b) => {
                 let mut params = json!({
                     "cwd": cwd,
-                    "profileId": profile.id,
                     "transport": self.transport.as_str(),
                 });
-                if let Some(rid) = &resume_session_id {
-                    params["resumeSessionId"] = json!(rid);
-                }
-                if let Some(model) = profile_model {
-                    add_model(&mut params, "claude", model);
+                if let Some(agent) = &resume {
+                    params["resumeSessionId"] = json!(agent.session_id);
+                    params["provider"] = json!(agent.provider);
+                } else {
+                    params["profileId"] = json!(profile.id);
+                    if let Some(model) = profile_model {
+                        add_model(&mut params, "claude", model);
+                    }
                 }
                 self.ask_worktree(&mut params);
                 let res = call_proposing(b, methods::LAUNCH_SPAWN, params, proposed.as_deref())
@@ -604,8 +610,15 @@ impl Driver {
                     worktree,
                 });
             }
+            None if resume.as_ref().is_some_and(|a| a.provider != "claude") => {
+                let agent = resume.expect("checked above");
+                self.claudemon
+                    .resume_managed(agent.provider.as_str(), &cwd, agent.session_id.as_str())
+                    .await?
+            }
             None if stream => {
-                let session_id = resume_session_id
+                let resume = resume.map(|agent| agent.session_id.into_string());
+                let session_id = resume
                     .clone()
                     .or(proposed)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -615,18 +628,19 @@ impl Driver {
                         profile_model,
                         crate::profiles::profile_skips_permissions(profile),
                         &session_id,
-                        resume_session_id.as_deref(),
+                        resume.as_deref(),
                         &crate::profiles::stream_extra_args(profile),
                         &crate::profiles::build_env(profile),
                     )
                     .await?
             }
             None => {
-                let resume = resume_session_id.is_some();
-                let session_id = resume_session_id
+                let resumed = resume.is_some();
+                let session_id = resume
+                    .map(|agent| agent.session_id.into_string())
                     .or(proposed)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let argv = crate::profiles::build_argv(profile, None, false, &session_id, resume);
+                let argv = crate::profiles::build_argv(profile, None, false, &session_id, resumed);
                 let env = crate::profiles::build_env(profile);
                 self.claudemon
                     .spawn(argv, cwd, env, &session_id, profile_model)
@@ -1649,17 +1663,19 @@ mod tests {
         let (_, params) = next_call(&mut rx).await;
         assert_eq!(params["sessionId"], json!("mine"));
 
+        let old = json!({"session_id": "old", "mode": "stopped", "provider": "pi"});
+        let old = serde_json::from_value(old).unwrap();
         driver
-            .spawn_as(
-                "/w".into(),
-                &profile,
-                Some("old".into()),
-                Some("mine".into()),
-            )
+            .spawn_as("/w".into(), &profile, Some(old), Some("mine".into()))
             .await
             .expect("resume ok");
         let (_, params) = next_call(&mut rx).await;
         assert_eq!(params["resumeSessionId"], json!("old"));
+        assert_eq!(params["provider"], json!("pi"), "it stays what it was");
+        assert!(
+            params.get("profileId").is_none(),
+            "a Claude profile is none of its business"
+        );
         assert!(
             params.get("sessionId").is_none(),
             "a resume proposes nothing"

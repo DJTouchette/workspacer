@@ -5514,3 +5514,6 @@ fn the_phone_page_has_the_same_reactions() {
     let theirs: Vec<_> = theirs.iter().map(|line| line.trim()).collect();
     assert_eq!(theirs, ours);
 }
+
+#[path = "reports_tests.rs"]
+mod reports_tests;

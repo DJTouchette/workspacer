@@ -195,8 +195,10 @@ async fn main() -> anyhow::Result<()> {
     };
     let result: anyhow::Result<()> =
         tokio::select! {result=process_signal()=>result,result=ended=>result};
-    let cleanup = owner.shutdown().await;
-    result.and(cleanup)
+    match result {
+        Ok(()) => owner.shutdown().await,
+        Err(error) => Err(workspacer_hub::backend::failed(error, owner.shutdown()).await),
+    }
 }
 
 // Only the standalone executable owns process signals.

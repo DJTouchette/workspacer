@@ -987,6 +987,7 @@ impl SessionStore {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             if entry.is_interrupted() {
                 entry.last_turn = None;
+                entry.turn_continues = true;
             }
         }
     }

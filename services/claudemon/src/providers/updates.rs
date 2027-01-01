@@ -44,6 +44,9 @@ pub enum AgentUpdate {
     /// A driver-authored notice for the conversation (never coalesced with
     /// the agent's text) — [`ConversationItem::AssistantNotice`].
     Notice(String),
+    /// The turn that ends now fell short though nothing failed: the agent
+    /// refused, or came to a limit. A notice says so, and the turn's end.
+    CutShort(String),
     /// A complete assistant message that asks the user questions without
     /// blocking the turn (Codex `request_user_input_async`). Lands as
     /// [`ConversationItem::AssistantQuestions`]; never parks a pending card.
@@ -299,11 +302,13 @@ pub(crate) fn conversation_item_at(
             item_id: item_id.clone(),
             timestamp: now,
         }),
-        AgentUpdate::Notice(text) => Some(ConversationItem::AssistantNotice {
-            text: text.clone(),
-            notice: true,
-            timestamp: now,
-        }),
+        AgentUpdate::Notice(text) | AgentUpdate::CutShort(text) => {
+            Some(ConversationItem::AssistantNotice {
+                text: text.clone(),
+                notice: true,
+                timestamp: now,
+            })
+        }
         AgentUpdate::UserText(text) => Some(ConversationItem::UserMessage {
             text: text.clone(),
             uuid: None,
@@ -727,6 +732,7 @@ fn apply_updates_current(
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)
+            | AgentUpdate::CutShort(_)
             | AgentUpdate::UserText(_)
             | AgentUpdate::UserMessage { .. }
             | AgentUpdate::ToolUse { .. }
@@ -738,6 +744,9 @@ fn apply_updates_current(
                         | AgentUpdate::ToolResult { .. }
                 ) {
                     fault = Some(None);
+                }
+                if let AgentUpdate::CutShort(why) = update {
+                    fault = Some(Some(why));
                 }
                 if let Some(item) = conversation_item(update) {
                     items.push(item);
