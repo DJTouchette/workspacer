@@ -739,3 +739,39 @@ fn a_rollout_with_nothing_said_has_nothing_to_go_on_from() {
     assert!(codex_says_anything(said.path()).unwrap());
     assert!(codex_says_anything(Path::new("/nowhere/rollout.jsonl")).is_err());
 }
+
+/// Nothing may be gone through for each two of a file's rows: this takes a
+/// second then, and not minutes.
+#[test]
+fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
+    let started = std::time::Instant::now();
+    let event = |kind: &str, text: String| {
+        row(
+            "event_msg",
+            json!({"type": kind, "message": text, "num_turns": 1}),
+        )
+    };
+    let reply = |text: String| json!([{"type": "output_text", "text": text}]);
+    let rows: Vec<Value> = (0..20_000)
+        .flat_map(|turn| {
+            [
+                event("user_message", format!("question {turn}")),
+                event("agent_message", format!("told {turn}")),
+                row(
+                    "response_item",
+                    json!({"type": "message", "role": "assistant",
+                        "content": reply(format!("said {turn}"))}),
+                ),
+                event("thread_rolled_back", String::new()),
+                event("user_message", format!("instead {turn}")),
+            ]
+        })
+        .collect();
+    let file = written(&rows);
+    let records = records(file.path(), false);
+    let back = records.iter().map(|record| record.took_back.len());
+    assert_eq!(back.sum::<usize>(), 20_000);
+    let items = records.iter().map(|record| record.items.len());
+    assert_eq!(items.sum::<usize>(), 20_000);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}

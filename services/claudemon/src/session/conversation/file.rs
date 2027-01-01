@@ -57,7 +57,7 @@ pub struct Record {
     pub id: Option<u64>,
     pub items: Vec<ConversationItem>,
     /// With this record the user went back to before the first of these earlier
-    /// messages that is in the chat.
+    /// messages that is in the chat. None is told of again with a later record.
     pub took_back: Vec<TakenBack>,
     /// What a driver hears of it has other ids: the provider keeps none and the
     /// reader made these up, or it is a message that was not sent under this.
@@ -70,6 +70,7 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenBack {
     pub uuid: String,
+    /// When it was sent, if it may be a command: that has no id in the chat.
     pub at: Option<String>,
 }
 

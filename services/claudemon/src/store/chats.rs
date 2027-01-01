@@ -81,7 +81,7 @@ pub struct Unnamed {
     pub id: u64,
     pub kind: String,
     pub body: String,
-    /// The last one before it that has an id, or 0.
+    /// The last one before it that has an id, or 0 if that was not looked at.
     pub after: u64,
 }
 
@@ -437,22 +437,29 @@ impl ChatDb {
     pub fn unnamed(&self, session_id: &str, agent_id: &str, last: usize) -> Result<Vec<Unnamed>> {
         let conn = lock(&self.read);
         let mut found = conn.prepare_cached(
-            "SELECT id, kind, body, COALESCE((SELECT MAX(p.id) FROM items p
-                 WHERE p.chat = i.chat AND p.id < i.id AND p.source IS NOT NULL), 0)
-               FROM (SELECT i.* FROM items i JOIN chats c ON c.rowid = i.chat
-                      WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3) i
-              WHERE source IS NULL ORDER BY id",
+            "SELECT i.id, i.kind, CASE WHEN i.source IS NULL THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3",
         )?;
         let last = i64::try_from(last).unwrap_or(i64::MAX);
         let rows = found.query_map(params![session_id, agent_id, last], |r| {
-            Ok(Unnamed {
-                id: r.get::<_, i64>(0)? as u64,
-                kind: r.get(1)?,
-                body: r.get(2)?,
-                after: r.get::<_, i64>(3)? as u64,
-            })
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows: Vec<(u64, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut after = 0;
+        let unnamed = rows.into_iter().rev().filter_map(|(id, kind, body)| {
+            let Some(body) = body else {
+                after = id;
+                return None;
+            };
+            Some(Unnamed {
+                id,
+                kind,
+                body,
+                after,
+            })
+        });
+        Ok(unnamed.collect())
     }
 
     /// The first item with the provider's id `source`, or else, of `kind`,

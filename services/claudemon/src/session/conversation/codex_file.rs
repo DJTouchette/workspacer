@@ -47,8 +47,6 @@ struct Line<'a> {
     #[serde(rename = "type", borrow, default)]
     kind: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
-    timestamp: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
     payload: Option<&'a RawValue>,
 }
 
@@ -174,13 +172,17 @@ pub struct CodexFile {
     unnamed: usize,
     tools: Tools,
     review: Review,
-    /// Replies an event told of, whose `response_item` comes next.
-    replies: VecDeque<String>,
+    /// Replies an event told of, whose `response_item` comes next: by the
+    /// [`record_id`] of what they say, the numbers of those that say it.
+    replies: HashMap<u64, VecDeque<usize>>,
+    /// How many of them there were, and how many are over.
+    told: usize,
+    over: usize,
     sent: Vec<Sent>,
     /// The turns, and where each one's first line ends.
     turns: Vec<(String, u64)>,
     /// Turns dropped again, from the end of their first line up to that of
-    /// the record that dropped them.
+    /// the record that dropped them. A later one ends later too.
     gone: Vec<(u64, u64)>,
     /// What the lines looked over come to, by where they end.
     steps: HashMap<u64, Step>,
@@ -223,9 +225,9 @@ impl CodexFile {
                     self.sent.clear();
                     self.counted = 0;
                 }
-                self.event(&row, payload, end)
+                self.event(payload, end)
             }
-            ("response_item", "message") => self.message(&row, payload, end),
+            ("response_item", "message") => self.message(payload, end),
             ("response_item", "reasoning") => self.words(payload.id).into(),
             ("response_item", "function_call" | "custom_tool_call") => {
                 let name = payload.name.as_deref().unwrap_or_default();
@@ -251,7 +253,7 @@ impl CodexFile {
         }
     }
 
-    fn event(&mut self, row: &Line<'_>, payload: Payload<'_>, end: u64) -> Step {
+    fn event(&mut self, payload: Payload<'_>, end: u64) -> Step {
         match payload.kind.as_deref().unwrap_or_default() {
             "task_started" | "turn_started" => {
                 self.turn = payload.turn_id.unwrap_or_default().into_owned();
@@ -293,12 +295,13 @@ impl CodexFile {
                         self.review = Review::Asked;
                     }
                     self.tools.has_items = false;
-                    self.user(payload.client_id, None, row, end).into()
+                    self.user(payload.client_id, None, end).into()
                 }
             },
             "agent_message" => {
-                let text = payload.message.unwrap_or_default().into_owned();
-                self.replies.push_back(text);
+                let text = record_id(&payload.message.unwrap_or_default());
+                self.told += 1;
+                self.replies.entry(text).or_default().push_back(self.told);
                 Step::default()
             }
             "item_completed" => {
@@ -307,7 +310,7 @@ impl CodexFile {
                 match item.kind.as_deref() {
                     Some("UserMessage") => {
                         self.tools.has_items = true;
-                        self.user(item.client_id, item.id, row, end).into()
+                        self.user(item.client_id, item.id, end).into()
                     }
                     Some("AgentMessage" | "Plan") => self.words(item.id).into(),
                     Some(kind) if TOOLS.contains(&kind) => {
@@ -322,7 +325,7 @@ impl CodexFile {
 
     /// A message as the model has it: a reply an event just told of, or one in
     /// a file without events.
-    fn message(&mut self, row: &Line<'_>, payload: Payload<'_>, end: u64) -> Step {
+    fn message(&mut self, payload: Payload<'_>, end: u64) -> Step {
         let reply = match payload.role.as_deref() {
             Some("assistant") => true,
             Some("user") if !self.has_events => false,
@@ -336,11 +339,13 @@ impl CodexFile {
         }
         if self.has_events {
             let around = around_plan(&text);
-            let told = |told: &String| *told == text || Some(told) == around.as_ref();
-            let Some(at) = self.replies.iter().position(told) else {
+            let whole = self.told_of(&text);
+            let around = around.and_then(|around| self.told_of(&around));
+            let Some(at) = whole.into_iter().chain(around).min() else {
                 return Step::default();
             };
-            let whole = self.replies.drain(..=at).next_back() == Some(text);
+            self.over = at;
+            let whole = whole == Some(at);
             let (id, unnamed) = self.name(payload.id);
             return match whole {
                 true => Says::Words(id, unnamed),
@@ -353,13 +358,22 @@ impl CodexFile {
         }
         let says = match reply {
             true => self.words(payload.id),
-            false => self.user(None, None, row, end),
+            false => self.user(None, None, end),
         };
         if self.looked_over {
             return says.into();
         }
         self.untold.push((end, says));
         Step::default()
+    }
+
+    /// The number of the next reply that says `text`, if an event told of one.
+    fn told_of(&mut self, text: &str) -> Option<usize> {
+        let told = self.replies.get_mut(&record_id(text))?;
+        while told.front().is_some_and(|at| *at <= self.over) {
+            told.pop_front();
+        }
+        told.front().copied()
     }
 
     fn words(&mut self, id: Option<Cow<'_, str>>) -> Says {
@@ -380,7 +394,6 @@ impl CodexFile {
         &mut self,
         client_id: Option<Cow<'_, str>>,
         id: Option<Cow<'_, str>>,
-        row: &Line<'_>,
         end: u64,
     ) -> Says {
         if !self.says_turns {
@@ -395,7 +408,7 @@ impl CodexFile {
             from: self.turn_from,
             back: TakenBack {
                 uuid: uuid.clone(),
-                at: row.timestamp.as_deref().map(str::to_owned),
+                at: None,
             },
         });
         Says::Words(uuid, unnamed)
@@ -411,9 +424,11 @@ impl CodexFile {
             first = self.sent.drain(kept..).next();
         }
         let first = first?;
-        self.gone.retain(|(from, _)| *from < first.from);
+        let gone = self.gone.partition_point(|(from, _)| *from < first.from);
+        self.gone.truncate(gone);
         self.gone.push((first.from, end));
-        self.turns.retain(|(_, from)| *from < first.from);
+        let turns = self.turns.partition_point(|(_, from)| *from < first.from);
+        self.turns.truncate(turns);
         Some(first.back)
     }
 
@@ -524,8 +539,9 @@ impl FileReader for CodexFile {
             took_back: step.back.into_iter().collect(),
             ..Record::default()
         };
-        let gone = |(from, to): &(u64, u64)| (*from..*to).contains(&end);
-        let Some(says) = step.says.filter(|_| !self.gone.iter().any(gone)) else {
+        let gone = self.gone.partition_point(|(from, _)| *from <= end);
+        let gone = self.gone[..gone].last().is_some_and(|(_, to)| end < *to);
+        let Some(says) = step.says.filter(|_| !gone) else {
             return record;
         };
         if let Says::Began(base) = says {
