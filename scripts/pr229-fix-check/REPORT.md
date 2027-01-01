@@ -105,3 +105,55 @@ Paths are under `services/claudemon/src/`. "Cause" is read from the code, not pr
 - Async questions (Codex did not offer the tool); real packing by Codex; real Copilot and Pi.
 - The random walks on the older builds: only the small scripts ran there.
 - CI.
+
+## Part 2: Claude
+
+Checked: `af91f7157`. Every script was first shown to fail on `d2050ec75`, which has no Claude fixes, but for two that hold there too.
+
+**Verdict: M3, M4, M5, R2, R5, R6 and R9 are fixed with the npm Claude Code, in the app and in a terminal. R3 is half fixed (C1), and the fix of R2 loses an error in a small window (C2). P7 above is Claude's too.**
+
+### The reviewer's findings again
+
+| | Result, 3 runs of each script |
+|---|---|
+| M3, M5 | Held |
+| M4 | Held with `27cf9aa59` and `d86be390` as the old version, app and terminal |
+| R1 | After the resume all is there and in order. Left over: a left-out chat that has grown does not say that something is missing when it is only opened; the import status does (3 of 3, `d2050ec75` too) |
+| R2, R6, R9 | Held. The cost falls at a `/branch` to the right sum, as it does at a `/clear` |
+| R3 | App held (4 of 4). Terminal: see C1 |
+| R5 | Held, 66 of 66 rounds, 42 of them queued behind a turn with Claude dead |
+
+### Must fix
+
+**C1. R3 in a terminal: the resume goes on in the wrong conversation.** `claude/r3_resume.py c27|d86 pty`
+- Steps: old version: say 1, `/clear`, say 2. `kill -9` the engine, start the new one, Claude runs on. `/clear`, say 3, stop, resume with 4.
+- Happened: 3 is shown now, and there is no second session. But Claude knows 1 and not 3, and the chat reads 2, 3, 1, 4. An import has only 1 and 4. Should be: it goes on where 3 was said.
+- 8 of 8. `d2050ec75` fails too, and does not show 3 (3 of 3). Nothing leaves chats.db.
+- Cause: `goes_on_in` (session/state/mod.rs:876-887) keeps the file before only if it is the session's own or the list is not empty. `claude_transcripts` (daemon/spawn.rs:966) returns nothing for an empty list.
+
+**C3. A rewind deletes what was said in another conversation of the session.** Terminal, older than the PR. `settle/rewind_other.py`
+- Steps: 1, 2, `/clear`, 3, `/resume` the first, `/rewind` to before 2, say 4.
+- Happened: 3 is gone from the chat for good; its transcript and an import have it. 2 of 2; before 1 of 1, main 1 of 1.
+- Cause: `go_back` (session/conversation/import.rs:716) cuts all from the message on, whichever file it is from.
+
+### Should be fixed
+
+**C2. The error of a failed turn is lost for good when the engine and Claude are killed right after it.** Regression from R2's fix. App. `claude/error_kill.py stream 10`
+- Steps: a turn; at once a message that fails with a 400; `kill -9` both when the message is saved and the error is not (at most about 0.2 s).
+- Happened: no error in the chat, also after a resume and a restart. No words are lost. 10 of 10; `d2050ec75` 0 of 9. With Claude left alive 0 of 7, in a terminal 0 of 4.
+- Cause: session/conversation/stored.rs:95-101 takes the error's id away, and `lacking` (file.rs:762-767) drops an item without an id behind one that is known.
+
+### Older, seen on the way
+- A terminal stays "responding" and takes no message after an interrupt, or when a turn ended while the engine was away. The next message gets `ok: true` and had not reached Claude 20 s later. `claude/stuck.py tool|text|down`, one run each; main does it too.
+- `/clear` in a terminal and both killed within 0.35 s: the resume goes on before the `/clear`. No words are lost. 3 of 24 rounds; the older builds too.
+- A message 0.05 s behind a `/clear` in a resting terminal is sometimes refused with "session has ended". It is told.
+
+### What held up
+- 142 random walks (`claude/walk2.py`), half of them with an older version in between: `/clear`, `/resume`, rewinds, `/branch`, `/compact`, forks, subagents, kills, dead agents, deletes. 128 held, two are C2, and the other 12 were the script's mistakes, known limits or refusals that are told. Replayed with the corrected script, those 12 hold.
+- Below the app: 12 kinds of 400 random walks over made-up transcripts equal an import (equal texts, copies, files gone and back, torn rows). With rewinds 18 of 60 differ; the one looked at is C3. In one further kind 6 of 510 lost an API error line (two files written at once, its row read half written); cause not found, perhaps C2's.
+- Speed: 20 files 0.5 s, 60 files 1.7 s, 200 files 15 s, one file of 192 MB 5.3 s.
+
+### Not tested
+- `/resume` into another Workspacer session; account moves; R10 and R11.
+- Taking back a turn in the app, as Claude offers only "undo files" there.
+- macOS, Windows, release builds, real accounts and models, CI.

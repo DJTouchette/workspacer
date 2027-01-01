@@ -17,3 +17,6 @@ steps-r5|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0
 steps-r6|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.queue.1 ab.begin.pty ab.queue.1 ab.queue.2'
 steps-r9|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty aa.turn aa.turn aa.turn aa.branch aa.turn aa.end aa.resume'
 steps-r3|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk2.py 0 --steps 'aa.begin.pty old.c27.kill aa.clear aa.turn new.kill aa.clear aa.turn aa.end aa.resume'
+e1-errorkill-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8
+e1-errorkill-stream-alive|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8 alive
+e1-errorkill-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py pty 8

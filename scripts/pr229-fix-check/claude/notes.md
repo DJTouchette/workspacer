@@ -42,3 +42,9 @@ Allowed: a message right before a kill that never reached the model; words aroun
 - N2: a session nothing was said in cannot be resumed: Claude has no file of it.
 - N4: refused, and told: a fork at a message of a fork nothing was said in yet; a fork of a fork at a message from before the `/clear` of its source (404). bin/old too (the second).
 - w225 kind: a /clear made on the old version in the app, then a resume on the new one: it goes on before that /clear (known limit); the walk allows it.
+
+## Walks run
+
+- bin/new, seeds 400-423: 12 of 24 fail, all with M3, M4, M5, R5 or R6.
+- p2, seeds 100-129, 200-239, 300-347, 500-523: 128 of 142 held. Two fail with E1 (w342, w518). The other 12 were the script's own, or the limits above; replayed with the corrected script they hold. The seeds give other steps since the script was changed: replay with `--steps`.
+- E1, new in p2 (`error_kill.py stream`): the error of a failed turn is lost for good if engine and agent are killed while the message is saved and the error is not. bin/new holds.

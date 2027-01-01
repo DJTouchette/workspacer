@@ -117,7 +117,7 @@ class Sess:
         # Opening one saves it, so most are not looked at before the session went on elsewhere or ended.
         early = {w for w, e in self.kids if self.alive and e.conv is self.cur and int(w[-3:-1]) % 3}
         def missing():
-            out = [w for w, e in self.kids if e in self.chat and w not in early]
+            out = [w for w, e in self.kids if e in self.chat and w not in early and not (self.oldclear and e.free)]
             for k in self.row().get('subagents') or []:
                 if k.get('description') in early: continue
                 st, r = rig.http('GET', '/sessions/%s/subagents/%s/conversation' % (self.id, k['id'])); said = [(i['kind'], i.get('text') or '') for i in r.get('items', [])] if st == 200 else []
@@ -197,6 +197,7 @@ def fail(s, what, why, kind):
 def known(s, kind, why):
     """Which finding of the third review this looks like: by what the session went through."""
     did = [d.split('.')[1] for d in s.did]; pty = s.transport == 'pty'; why = str(why)
+    if "lost ['ERR']" in why and 'killdead' in now['step']: return 'E1'   # notes.md
     if kind == 'kids' and len(s.convs) > 1: return 'M5'
     if pty and s.bare and kind in ('chat', 'memory', 'undelivered'): return 'M3'
     if 'errors' in why and 'resumeback' in did: return 'R2'
@@ -230,7 +231,8 @@ def opened(s, t): s.id = rig.launch('claude', None, transport=t); s.settle(); ti
 def turn(s): s.need(); s.say()
 def tool(s): s.need(); w, t = s.prompt('TOOL echo tool-%s-%02dx' % (s.name, s.n + 1)); rig.say(s.id, t); s.came(w, 'tool-' + w)
 def failed(s):
-    s.need(); w, t = s.prompt(end='FAIL 400'); n = s.tokens().count('ERR'); rig.say(s.id, t); s.add(w, 'bad-' + w, 'ERR'); until(lambda: s.tokens().count('ERR') > n, 12); s.settle()
+    # Behind an interrupted call Claude sends both messages as one, and the stand-in model reads the first.
+    s.need(not s.chat or s.chat[-1].tokens[-1][:4] in ('said', 'ERR')); w, t = s.prompt(end='FAIL 400'); n = s.tokens().count('ERR'); rig.say(s.id, t); s.add(w, 'bad-' + w, 'ERR'); until(lambda: s.tokens().count('ERR') > n, 12); s.settle()
 def kid(s, more=()):
     return 'CALL Agent ' + json.dumps({'description': 'kid-%s-%02dx' % (s.name, s.n + 1), 'prompt': '\n'.join([*more, 'SAY kid-%s-%02dx' % (s.name, s.n + 1)]), 'subagent_type': 'general-purpose', 'run_in_background': False})
 def sub(s, more=()):
@@ -463,7 +465,12 @@ def finish():
     if now['build'] != 'new': run('new')
     now['step'] = 'the end'
     for s in sessions:
-        if s.alive and s.id: s.settle(); rig.end(s.id); s.alive = False
+        if s.alive and s.id:
+            s.settle(); s.alive = False
+            try: rig.end(s.id)
+            except Refused as e:
+                print('  .. %s has no agent any more, its row says %s' % (s.name, s.row().get('mode')), flush=True)
+                if 'no wrapper' not in str(e) or not any(t.startswith('old') for t in trace): fail(s, 'the stop', e, 'row')
     time.sleep(.5); mine = [s for s in sessions if not s.aside]
     for s in mine: s.look('once stopped') and s.look_kids('once stopped')
     if A.no_end: return
