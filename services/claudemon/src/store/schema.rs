@@ -236,6 +236,8 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("plan", "TEXT"),
     // Its subagents (`SubagentInfo` JSON, an array).
     ("subagents", "TEXT"),
+    // `SessionState::earlier_transcripts`, a JSON array.
+    ("earlier_transcripts", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

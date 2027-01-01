@@ -6,13 +6,14 @@ use std::process::Stdio;
 use anyhow::Context;
 use serde_json::Value;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use workspacer_kernel::CodexAccess;
 
 use super::*;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::protocol::Signal;
+use crate::providers::port::Port;
 use crate::providers::Facade;
 use crate::providers::SpawnExtras;
 use crate::session::conversation::ConversationItem;
@@ -186,14 +187,10 @@ pub(super) async fn start_appserver(
 ) -> anyhow::Result<(AppServer, CodexWs, String)> {
     let startup_started = std::time::Instant::now();
     // Each managed session gets its own app-server, so threads/approvals are
-    // isolated per pane.
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .context("reserving a port for codex app-server")?;
-        listener.local_addr()?.port()
-    };
-    let ws_url = format!("ws://127.0.0.1:{port}");
-    let http_base = format!("http://127.0.0.1:{port}");
+    // isolated per pane. Its port is ours until we are connected.
+    let port = Port::pick().context("reserving a port for codex app-server")?;
+    let ws_url = format!("ws://127.0.0.1:{}", port.number);
+    let http_base = format!("http://127.0.0.1:{}", port.number);
 
     let mut cmd = Command::new(bin);
     cmd.arg("app-server").arg("--listen").arg(&ws_url);
@@ -391,9 +388,9 @@ pub(super) async fn run_rollout_fallback(
     // terminal, and one has just appeared, which is the part they need told.
     from_headless: bool,
     evidence: &mut DriverEvidence,
-    // The fallback TUI an earlier engine left under a shim, and the end of
-    // its earlier output.
-    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>)>,
+    // The fallback TUI an earlier engine left under a shim, the end of its
+    // earlier output, and who waits for its rollout to be read.
+    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>, oneshot::Sender<()>)>,
 ) -> anyhow::Result<()> {
     let record = ServerRecord {
         cwd: cwd.to_string(),
@@ -429,8 +426,10 @@ pub(super) async fn run_rollout_fallback(
         store.set_transport(session_id, crate::session::state::Transport::Pty);
         store.set_observed_permission_mode(session_id, access.as_str());
         evidence.reason = DriverExit::FallbackSpawnFailed;
+        let mut replayed = None;
         let tui = match reattached {
-            Some((tui, replay)) => {
+            Some((tui, replay, waiter)) => {
+                replayed = Some(waiter);
                 crate::providers::wire_attach_pty(
                     store,
                     session_id,
@@ -485,6 +484,7 @@ pub(super) async fn run_rollout_fallback(
             cwd.to_string(),
             evidence.generation,
             !is_reattach,
+            replayed,
         );
 
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no

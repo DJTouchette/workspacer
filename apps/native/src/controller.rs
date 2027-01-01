@@ -45,14 +45,14 @@ pub(crate) const MAX_SESSIONS: usize = 10_000;
 /// How a request that cannot serve a linked machine's session is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Sent on the user's behalf (a turn's changes, a seen mark): skipped.
+    /// Sent on the user's behalf (a turn's changes): skipped.
     Quiet,
     /// The user asked: its slot says why.
     Explained,
 }
 
 /// A request that would run on this machine (a file saved, its uploads, its
-/// archive and seen marks, a fork launched here) for a linked machine's
+/// archive, a fork launched here) for a linked machine's
 /// session. Calls that name the session, or read a folder or file keyed to
 /// its machine, reach that machine through
 /// [`crate::topology::federation::route`]; these name a path or run a local
@@ -60,13 +60,6 @@ pub(crate) enum Refusal {
 /// session's machine is refused too.
 pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     use crate::requests::LaunchRequest;
-    // Triage, like the archive, is this hub's view state.
-    if let ContextRequest::Sessions(SessionsRequest::ChangeTriage { change }) = request {
-        return change
-            .session()
-            .and_then(crate::topology::federation::host_of)
-            .map(|_| Refusal::Explained);
-    }
     let elsewhere =
         |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
     let (session, refusal) = match request {
@@ -75,9 +68,6 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
         }
         ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
             return elsewhere(session, &target.path).then_some(Refusal::Explained);
-        }
-        ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
-            (session, Refusal::Quiet)
         }
         ContextRequest::Workspace(
             WorkspaceRequest::SaveFile { session, .. }
@@ -390,6 +380,9 @@ pub(crate) struct ControllerLoop {
     /// later send to it that goes through clears that warning, while a
     /// notice another action wrote stays.
     pub(crate) send_notice: Option<SessionId>,
+    /// What rows asked of chats that are not open and the hub has not answered
+    /// yet: (action number, session). They never hold the open chat.
+    pub(crate) beside_out: Vec<(u64, SessionId)>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
     /// The moves changed after the read in flight was asked for.
@@ -554,6 +547,7 @@ impl ControllerLoop {
             frame_interval: FRAME_INTERVAL,
             action_number: 0,
             send_notice: None,
+            beside_out: Vec::new(),
             groups_watch: false,
             moves_again: false,
             moves_failed: None,
@@ -1990,3 +1984,5 @@ impl ControllerLoop {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unopened_tests;

@@ -5517,3 +5517,17 @@ fn the_phone_page_has_the_same_reactions() {
 
 #[path = "reports_tests.rs"]
 mod reports_tests;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_only_heard_reports_is_recapped_too() {
+    let j = juno(json!({}));
+    j.open(false).await;
+    let first = j.current();
+    let items = vec![
+        json!({"kind":"user_message","text":"[fleet] Reports from agents you started:\n- Dates: done"}),
+        json!({"kind":"assistant_text","text":"The dates agent is done: nine files."}),
+    ];
+    (j.source.conversations.lock().unwrap()).insert(first.clone(), items);
+    let read = j.lookout.snapshot(&first).await.unwrap();
+    assert!(format!("{read:?}").contains("nine files"), "{read:?}");
+}

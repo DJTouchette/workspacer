@@ -1271,6 +1271,68 @@ fn skills_list_response_fills_the_composer_menu_and_nothing_else() {
     assert_eq!(commands[1].insert, "$review-pr");
 }
 
+/// A model may count its calls from `call_0` in every turn. Only what the
+/// rollout told of the turn that runs is not taken in again.
+#[test]
+fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    store.register_managed("s", "/w", "codex");
+    let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+    let (mut thread_id, mut subscribed) = (Some("th".to_string()), true);
+    let (mut acc, policy) = (UsageAcc::new(), policy_for(false, false));
+    let (mut input, mut requests) = (TurnInput::default(), ServerRequests::default());
+    let mut cur_mode = SessionMode::Input;
+    let mut calls = |turn: &str, told: bool, ends: bool| {
+        input.turns.told_by_rollout |= told;
+        let item = json!({ "type": "commandExecution", "id": "call_0", "command": "ls",
+            "aggregatedOutput": turn, "exitCode": 0, "status": "completed" });
+        for (method, params) in [
+            ("turn/started", json!({ "turn": { "id": turn } })),
+            ("item/started", json!({ "turnId": turn, "item": item })),
+            ("item/completed", json!({ "turnId": turn, "item": item })),
+            (
+                "turn/completed",
+                json!({ "turn": { "id": turn, "status": "completed" } }),
+            ),
+        ]
+        .into_iter()
+        .take(if ends { 4 } else { 3 })
+        {
+            handle_message(
+                &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
+                &store,
+                &conv,
+                "s",
+                &out_tx,
+                &mut thread_id,
+                &mut subscribed,
+                &mut Vec::new(),
+                &mut 2,
+                &mut cur_mode,
+                &mut acc,
+                &policy,
+                &mut requests,
+                &mut input,
+                &mut None,
+                true,
+            );
+        }
+        let (_, items) = conv.snapshot("s").unwrap();
+        let of = |kind: fn(&ConversationItem) -> bool| items.iter().filter(|i| kind(i)).count();
+        (
+            of(|item| matches!(item, ConversationItem::ToolUse { .. })),
+            of(|item| matches!(item, ConversationItem::ToolResult { .. })),
+        )
+    };
+    assert_eq!(calls("one", false, true), (1, 1));
+    assert_eq!(calls("two", false, true), (2, 2));
+    assert_eq!(calls("two", true, true), (2, 2));
+    assert_eq!(calls("three", false, true), (3, 3));
+    // A terminal's thread was joined as its turn ended.
+    assert_eq!(calls("three", true, false), (3, 3));
+    assert_eq!(calls("four", false, true), (4, 4));
+}
+
 #[test]
 fn skill_roots_response_is_consumed_without_touching_thread_discovery() {
     // A hybrid session discovers its TUI thread from the first response that
@@ -2424,7 +2486,12 @@ fn error_responses_to_our_requests_are_surfaced() {
     assert_eq!(d.cur_mode, SessionMode::Input);
     // The tracker let go too: the next send is a fresh start.
     d.send("again", Delivery::Steer);
-    assert_eq!(d.sent()[0]["method"], "turn/start");
+    let start = d.sent().remove(0);
+    assert_eq!(start["method"], "turn/start");
+    d.feed(json!({ "id": start["id"], "error": { "code": -32600, "message": "thread not found: th" } }));
+    assert!(d
+        .conversation_text()
+        .contains("Codex no longer has this conversation"));
 
     let mut d = Driver::new(false);
     send_model_switch(

@@ -549,7 +549,7 @@ impl Lookout {
         )?;
         if id.starts_with("hub:") || id.contains(['/', '\\']) {
             bail!(
-                "{METHOD}: a Peer's sessions are summarised on their own hub; ask its Lookout with ask_peer_lookout"
+                "{METHOD}: a Peer's sessions are summarised on their own hub. Read one you started with get_conversation (its hub, lastMessage:true); for others ask its Lookout with ask_peer_lookout"
             );
         }
         if !valid_id(id) {

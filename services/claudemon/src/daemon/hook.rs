@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     routing::post,
@@ -78,11 +78,23 @@ async fn health() -> &'static str {
     "ok"
 }
 
+/// Which launch a hook or statusline is of; see [`super::init::launch_settings`].
+#[derive(serde::Deserialize)]
+struct Launch {
+    terminal: Option<String>,
+}
+
 async fn receive(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
-    Json(event): Json<HookEvent>,
+    Query(launch): Query<Launch>,
+    Json(mut event): Json<HookEvent>,
 ) -> impl IntoResponse {
+    if let Some(terminal) = launch.terminal {
+        let source = event.payload.get("source").and_then(Value::as_str);
+        let started = (event.event == "SessionStart").then_some(source.unwrap_or_default());
+        event.session_id = store.session_in(&terminal, &event.session_id, started);
+    }
     process(&store, &conv, event).await
 }
 
@@ -130,8 +142,12 @@ async fn receive_named(
 /// (the user's own statusLine script still renders the terminal line).
 async fn receive_status_line(
     State(store): State<SessionStore>,
-    Json(body): Json<Value>,
+    Query(launch): Query<Launch>,
+    Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
+    if let (Some(terminal), Some(id)) = (launch.terminal, body["session_id"].as_str()) {
+        body["session_id"] = json!(store.session_in(&terminal, id, None));
+    }
     let matched = store.ingest_status_line(&body).is_some();
     tracing::debug!(matched, "statusline received");
     (StatusCode::OK, Json(json!({})))
@@ -149,10 +165,8 @@ async fn process(
         .get("tool_name")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    // ingest() resolves alias / binds pending spawn by cwd; use the canonical
-    // session_id it returns for everything below (gate lookup, park_decision)
-    // so a /sessions/spawn → /gate flow works even though Claude's hook arrives
-    // with a different session_id.
+    // ingest() may resolve an alias; use the canonical session_id it returns
+    // for everything below (gate lookup, park_decision).
     let state = store.ingest(event);
     let session_id = state.session_id.clone();
 

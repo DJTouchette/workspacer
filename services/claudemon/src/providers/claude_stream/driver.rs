@@ -1681,6 +1681,20 @@ pub(super) fn observe_permission_mode(store: &SessionStore, session_id: &str, va
     }
 }
 
+/// The conversation the CLI is in now, as each of its frames names it: one with
+/// a new id after a `/clear`.
+fn observe_conversation(store: &SessionStore, session_id: &str, value: &Value) {
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let says = match text("type") {
+        Some("system") => text("subtype") == Some("init"),
+        Some("result") => true,
+        _ => false,
+    };
+    if let Some(conversation) = text("session_id").filter(|_| says) {
+        store.goes_on_as(session_id, conversation);
+    }
+}
+
 /// Fold a frame's `task_*` / live-set / launch-result facts into the session's
 /// background-task list, then try to PROVE the process behind any running
 /// shell that has none yet (see [`background_tasks::discover_process`]).
@@ -2070,6 +2084,7 @@ pub(super) fn handle_line(
     // machine below: it reads the same frames and owns only the task list.
     observe_background_tasks(store, session_id, value);
     observe_permission_mode(store, session_id, value);
+    observe_conversation(store, session_id, value);
     // Subagent rows from the same task frames, so children show without
     // depending on hook delivery (see claude_subagents::stream_frame).
     store.observe_claude_stream_subagents(session_id, value);

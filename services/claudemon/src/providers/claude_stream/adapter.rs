@@ -40,7 +40,9 @@ pub(crate) fn spawn_config(
         model: payload.model.clone(),
         effort: payload.effort.clone(),
         permission_mode: payload.permission_mode.clone(),
-        resume: payload.resume.clone(),
+        resume: (fork.and_then(|plan| plan.thread.clone()))
+            .or_else(|| payload.conversation.clone())
+            .or_else(|| payload.resume.clone()),
         fork_session: fork.is_some(),
         resume_at: fork.and_then(|plan| plan.resume_at.clone()),
         extra_args: payload.extra_args.clone(),

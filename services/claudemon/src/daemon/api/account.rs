@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::session::account_usage::{default_config_root, normalize_root};
+use crate::session::state::transcript_id;
 use crate::session::{account_move, claude_subagents, transcript, SessionMode};
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +67,9 @@ async fn move_account(
     if last.as_ref() == Some(&next) {
         return Ok(folder(&next));
     }
+    // After a `/clear` in another than its own, which a resume goes on from.
+    let goes_on = crate::daemon::spawn::claude_transcripts(store, db, id).await;
+    let goes_on = goes_on.into_iter().next();
     let recorded = [
         state.as_ref().and_then(|s| s.transcript_path.clone()),
         row.and_then(|row| row.transcript_path),
@@ -74,13 +78,12 @@ async fn move_account(
     .flatten()
     .find(|path| {
         let path = std::path::Path::new(path);
-        // A terminal session's `/clear` goes on in a file of another id; a
-        // resume reads the one of its own.
+        // Any other is not known to follow its own, and a resume reads that.
         path.file_stem().is_some_and(|stem| stem == id)
             && transcript::path_is_allowed(path)
             && path.is_file()
     });
-    let found = match (recorded, &state) {
+    let found = match (goes_on.or(recorded), &state) {
         (Some(path), _) => Some(path),
         (None, Some(state)) => claude_subagents::discover_parent(state).await,
         (None, None) => None,
@@ -104,7 +107,8 @@ async fn move_account(
     transcript::allow_root(to.join("projects"));
     let (moved, root, history) = (id.to_owned(), next.clone(), db.clone());
     let path = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        let path = account_move::copy_session(found.as_ref(), &moved, &to)?;
+        let conversation = transcript_id(&found).unwrap_or(&moved);
+        let path = account_move::copy_session(found.as_ref(), conversation, &to)?;
         let text = path.to_string_lossy().into_owned();
         if settle {
             history.move_account(&moved, &root, &text)?;

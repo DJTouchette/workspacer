@@ -197,6 +197,7 @@ impl Host for Fake {
                 exact_model: true,
                 codex_access: vec![],
                 executes: true,
+                follow_ups: false,
                 scope: "operator".into(),
                 providers: vec![provider],
                 cwds: self.projects().await?,

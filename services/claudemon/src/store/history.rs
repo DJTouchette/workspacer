@@ -51,6 +51,7 @@ pub struct HistoryFacts {
     pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
@@ -96,6 +97,7 @@ impl HistoryFacts {
                 .filter(|t| !t.is_empty())
                 .map(clip),
             transcript_path: state.transcript_path.clone(),
+            earlier_transcripts: state.earlier_transcripts.clone(),
             config_root: state.config_root.clone(),
             requested: state
                 .requested_selection
@@ -172,6 +174,7 @@ pub struct HistoryRow {
     pub requested_identity: Option<String>,
     pub requested_window: Option<i64>,
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub created_at: i64,
     pub last_event_at: i64,
@@ -295,7 +298,8 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL";
+    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL,
+    s.earlier_transcripts";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -341,6 +345,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
+        earlier_transcripts: text(21)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -368,7 +375,8 @@ const RECORD_SET: &str = "
     surfaced_at = COALESCE(?20, sessions.surfaced_at),
     used = COALESCE(?21, sessions.used),
     plan = COALESCE(?22, sessions.plan),
-    subagents = COALESCE(?23, sessions.subagents)";
+    subagents = COALESCE(?23, sessions.subagents),
+    earlier_transcripts = COALESCE(?24, sessions.earlier_transcripts)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -722,6 +730,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         as_json(f.used.as_ref()),
         as_json(f.plan.as_ref()),
         as_json((!f.subagents.is_empty()).then_some(&f.subagents)),
+        as_json((!f.earlier_transcripts.is_empty()).then_some(&f.earlier_transcripts)),
     ];
     if create {
         tx.execute_cached(
@@ -731,11 +740,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at, used, plan, subagents
+                    surfaced_at, used, plan, subagents, earlier_transcripts
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
                            CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20,
-                           ?21, ?22, ?23)
+                           ?21, ?22, ?23, ?24)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,

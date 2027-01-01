@@ -359,8 +359,9 @@ pub(super) fn handle_message_inner(
     {
         crate::providers::say(conv, session_id, ELSEWHERE.into());
     }
-    // The rollout told of it already, when the chat was brought up to that.
+    let told = input.turns.told_by_rollout;
     updates.retain(|update| match update {
+        _ if !told => true,
         AgentUpdate::ToolUse { id, .. } => !conv.has_call(session_id, id, false),
         AgentUpdate::ToolResult { tool_use_id, .. } => {
             !conv.has_call(session_id, tool_use_id, true)

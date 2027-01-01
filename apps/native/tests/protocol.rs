@@ -242,6 +242,18 @@ async fn view(controller: &Controller, predicate: impl Fn(&View) -> bool) -> Arc
     .expect("expected controller view")
 }
 
+/// A controller whose user opens `id` as soon as it is listed: a fleet read
+/// opens nothing by itself.
+fn opening(config: Config, id: &'static str) -> Controller {
+    let controller = Controller::start(config);
+    let user = controller.clone();
+    tokio::spawn(async move {
+        view(&user, |v| v.sessions.roster.iter().any(|s| s.id == *id)).await;
+        user.command(Command::Select(id.into())).unwrap();
+    });
+    controller
+}
+
 fn session(id: &str) -> Value {
     json!({"sessionId":id,"mode":"input","transport":"stream","cwd":"/test"})
 }
@@ -357,7 +369,7 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
 #[tokio::test]
 async fn session_loading_and_read_retry_follow_actual_replies() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     view(&controller, |v| v.shell.connected && v.sessions.loading).await;
     fleet.result(json!([session("a")])).await;
@@ -413,7 +425,7 @@ async fn conversations_open_on_the_newest_page_and_page_back_by_cursor() {
     use wks_native::controller::CONVERSATION_PAGE;
     let page_size = CONVERSATION_PAGE as u64;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -488,7 +500,7 @@ async fn a_hub_without_the_cursor_pages_by_rereading_a_larger_window() {
     use wks_native::controller::CONVERSATION_PAGE;
     let page_size = CONVERSATION_PAGE as u64;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -542,7 +554,7 @@ async fn a_hub_without_the_cursor_pages_by_rereading_a_larger_window() {
 #[tokio::test]
 async fn daemons_without_paging_read_completely_and_never_offer_older_pages() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -572,7 +584,7 @@ async fn daemons_without_paging_read_completely_and_never_offer_older_pages() {
 async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     use wks_native::controller::ChildTarget;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut parent = session("a");
     parent["subagents"] = json!([{"id":"task-1","description":"Audit","status":"running"}]);
     hub.frame("call", Some("sessions.snapshots"))
@@ -683,7 +695,7 @@ async fn a_running_child_is_polled_only_for_what_came_after() {
     use wks_native::controller::ChildTarget;
     const READ: &str = "sessions.subagentConversation";
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut parent = session("a");
     parent["subagents"] = json!([{"id":"t1","description":"Audit","status":"running"}]);
     hub.frame("call", Some("sessions.snapshots"))
@@ -762,7 +774,7 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
         }))
     };
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut parent = session("a");
     parent["subagents"] = json!([
         {"id":"t1","description":"First","status":"complete"},
@@ -884,7 +896,7 @@ async fn returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles
             .collect::<Vec<_>>()
     };
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a"), session("b"), session("c")]))
@@ -985,7 +997,7 @@ async fn returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles
 #[tokio::test]
 async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet
         .event(
@@ -1081,7 +1093,7 @@ const ENDED_REFUSAL: &str = r#"message delivery rejected: daemon returned 409 Co
 #[tokio::test]
 async fn a_paused_session_takes_a_model_pick_for_its_next_message() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let mut row = session("a");
     row["provider"] = json!("claude");
@@ -1136,7 +1148,7 @@ async fn a_paused_session_takes_a_model_pick_for_its_next_message() {
 async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
     use wks_native::requests::SessionsRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let mut row = session("a");
     row["provider"] = json!("claude");
@@ -1259,7 +1271,7 @@ async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
 #[tokio::test]
 async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let mut row = session("a");
     row["pendingApproval"] = json!({"toolName":"Bash"});
@@ -1302,7 +1314,7 @@ async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket(
 #[tokio::test]
 async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let mut row = session("a");
     row["pendingRequestId"] = json!("req-1");
@@ -1366,7 +1378,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
 
     use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
@@ -1421,7 +1433,7 @@ async fn demo_fixture_completes_a_streaming_send_round_trip() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
     let server = tokio::spawn(wks_native::dev::fixture_hub::serve(listener, 100, 100));
-    let controller = Controller::start(config);
+    let controller = opening(config, "demo-0000");
     view(&controller, |v| {
         v.shell.connected && v.conversation.transcript.seq == Some(100)
     })
@@ -1463,7 +1475,7 @@ async fn demo_fixture_completes_a_streaming_send_round_trip() {
 #[tokio::test]
 async fn reset_during_snapshot_requires_a_read_after_the_reset() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1485,7 +1497,7 @@ async fn reset_during_snapshot_requires_a_read_after_the_reset() {
 #[tokio::test]
 async fn readiness_closes_the_gap_after_the_initial_snapshot() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1510,7 +1522,7 @@ async fn readiness_closes_the_gap_after_the_initial_snapshot() {
 #[tokio::test]
 async fn readiness_during_an_inflight_read_queues_a_new_read() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1550,7 +1562,7 @@ async fn no_conversation_read(hub: &mut Hub) {
 #[tokio::test]
 async fn a_ready_at_the_position_already_read_needs_no_second_read() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a"), session("b")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1612,7 +1624,7 @@ async fn a_ready_at_the_position_already_read_needs_no_second_read() {
 #[tokio::test]
 async fn a_ready_elsewhere_or_without_an_epoch_still_reads_again() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1692,7 +1704,7 @@ async fn a_ready_naming_the_replay_already_read_needs_no_second_read() {
         reply
     };
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1760,7 +1772,7 @@ fn replay(idle: u64, seq: u64, text: &str) -> Value {
 #[tokio::test]
 async fn a_ready_naming_the_replay_reads_again_once_the_transcript_moved() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -1791,7 +1803,7 @@ async fn a_ready_naming_the_replay_reads_again_once_the_transcript_moved() {
 async fn a_ready_after_switching_back_to_held_rows_reads_again() {
     use wks_native::controller::ChildTarget;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut parent = session("a");
     parent["subagents"] = json!([{"id":"task-1","description":"Audit","status":"running"}]);
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
@@ -1840,7 +1852,7 @@ async fn a_ready_after_switching_back_to_held_rows_reads_again() {
 #[tokio::test]
 async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
@@ -2513,7 +2525,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
     use wks_native::requests::ContextRequest;
     use wks_native::requests::WorkspaceRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a"), session("b")]))
@@ -2571,7 +2583,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
 
     use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots")).await
         .result(json!([{"sessionId":"a","mode":"input","transport":"stream","cwd":"/test",
             "subagents":[{"id":"old-child"},{"id":"native-child"},{"id":"unavailable"},{"id":"pending-child"}]}, session("b")])).await;
@@ -2746,7 +2758,7 @@ async fn open_paused(hub: &mut Hub, controller: &Controller) {
 #[tokio::test]
 async fn a_resume_shows_its_message_and_a_starting_row_before_the_hub_answers() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     open_paused(&mut hub, &controller).await;
     let mut resume = launch_request();
     resume.resume_session_id = Some("a".into());
@@ -2802,7 +2814,7 @@ async fn a_resume_shows_its_message_and_a_starting_row_before_the_hub_answers() 
 #[tokio::test]
 async fn a_refused_resume_takes_back_its_bubble_and_starting_row() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     open_paused(&mut hub, &controller).await;
     let mut resume = launch_request();
     resume.resume_session_id = Some("a".into());
@@ -2887,7 +2899,7 @@ async fn a_refused_resume_takes_back_its_bubble_and_starting_row() {
 #[tokio::test]
 async fn resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     open_paused(&mut hub, &controller).await;
     let mut resume = launch_request();
     resume.resume_session_id = Some("a".into());
@@ -3093,7 +3105,7 @@ async fn a_receipt_does_not_take_a_launched_row_back_to_starting() {
 #[tokio::test]
 async fn a_refused_launch_takes_back_its_row_and_reopens_what_was_open() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     open_paused(&mut hub, &controller).await;
     controller
         .command(Command::Create(launch_request()))
@@ -3183,7 +3195,7 @@ async fn a_refused_session_id_is_proposed_again_or_left_to_the_hub() {
 #[tokio::test]
 async fn transcript_reads_ask_for_result_tails_and_label_what_the_engine_cut() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -3215,7 +3227,7 @@ async fn transcript_reads_ask_for_result_tails_and_label_what_the_engine_cut() {
 #[tokio::test]
 async fn a_hub_that_ignores_clip_is_read_whole() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a"), session("b")]))
@@ -3264,7 +3276,7 @@ async fn a_hub_that_ignores_clip_is_read_whole() {
 #[tokio::test]
 async fn an_empty_reply_without_the_cut_list_keeps_clipping_on() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a"), session("b")]))
@@ -3294,7 +3306,7 @@ async fn an_empty_reply_without_the_cut_list_keeps_clipping_on() {
 #[tokio::test]
 async fn end_model_and_question_controls_use_structured_contracts() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut row = session("a");
     row["pendingQuestions"] = json!([{"question":"Which?","options":[{"label":"One"}]}]);
     hub.frame("call", Some("sessions.snapshots"))
@@ -3409,7 +3421,7 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
 
     use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a"), session("b")]))
@@ -3456,7 +3468,7 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
 #[tokio::test]
 async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let mut s = session("a");
     s["mode"] = json!("responding");
@@ -3558,7 +3570,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
 #[tokio::test]
 async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([session("a")])).await;
     let read = hub.frame("call", Some("sessions.conversation")).await;
@@ -3612,7 +3624,7 @@ async fn a_send_holds_only_its_own_session_until_answered() {
     // conversation): it never holds the whole app, only a second send of
     // its own session's draft.
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -3694,7 +3706,7 @@ async fn receipts_that_settle_out_of_order_are_all_kept() {
     // answered first. Both receipts stay readable, in the order they
     // settled, and the send's success leaves the Stop's notice alone.
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -3813,7 +3825,7 @@ async fn receipts_that_settle_out_of_order_are_all_kept() {
 #[tokio::test]
 async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut row = session("a");
     row["mode"] = json!("responding");
     row["queuedMessages"] = json!([{"id":"q1","text":"later","createdAt":5}]);
@@ -3950,7 +3962,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
 #[tokio::test]
 async fn native_card_diffs_use_the_owner_validated_desktop_service() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -4274,7 +4286,7 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         requests::WorkspaceRequest,
     };
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([session("a")]))
@@ -5096,7 +5108,7 @@ fn handoff_request(
 
 async fn handoff_hub(row: Value) -> (Hub, Controller) {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "src");
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([row]))
@@ -5672,6 +5684,7 @@ async fn attached_terminal(hub: &mut Hub) -> (Controller, wks_native::sessions::
     create.result(json!({"sessionId":"shell-1"})).await;
     let attach = hub.frame("call", Some("sessions.attachTerminal")).await;
     attach.result(json!({"ok":true})).await;
+    view(&controller, |v| v.sessions.terminals.contains_key("a")).await;
     (controller, open)
 }
 
@@ -5729,7 +5742,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
 
     use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let mut row = session("a");
     row["background_tasks"] = json!(1);
     row["background_task_list"] = json!([{"id":"t1","taskType":"local_bash","status":"running",
@@ -5860,7 +5873,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
 #[tokio::test]
 async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
     let mut hub = Hub::new().await;
-    let controller = Controller::start(hub.config.clone());
+    let controller = opening(hub.config.clone(), "a");
     let answer = |fleet: Value| {
         move |f: &Value| match f["method"].as_str().unwrap_or("") {
             "sessions.snapshots" => Some(fleet.clone()),
@@ -6847,7 +6860,7 @@ mod browser {
 #[tokio::test]
 async fn a_chat_beside_the_window_has_a_connection_of_its_own() {
     let mut hub = Hub::shared().await;
-    let first = Controller::start(hub.config.clone());
+    let first = opening(hub.config.clone(), "a");
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet
         .result(json!([session("a"), session("b"), session("c")]))

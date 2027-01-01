@@ -25,6 +25,15 @@ pub(in crate::ui) enum Offer {
     /// The Jobs page, from a notice about a job.
     Jobs,
 }
+impl UiState {
+    /// Say `notice` in the sidebar, with no request behind it.
+    pub(in crate::ui) fn say(&mut self, notice: String) {
+        self.notice = notice;
+        self.payload = None;
+        self.guide = false;
+        self.offer = None;
+    }
+}
 #[cfg(test)]
 impl UiState {
     pub(in crate::ui) fn payload_for_test(&mut self, payload: serde_json::Value) {

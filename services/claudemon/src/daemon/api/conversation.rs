@@ -224,8 +224,8 @@ pub(super) async fn forget_session(
     {
         return live();
     }
-    let (live_cwd, live_transcript) = state
-        .map(|state| (state.cwd, state.transcript_path))
+    let (live_cwd, live_transcript, earlier) = state
+        .map(|state| (state.cwd, state.transcript_path, state.earlier_transcripts))
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
@@ -248,6 +248,7 @@ pub(super) async fn forget_session(
         let known = db.history_row(&owned)?;
         let copied = known.as_ref().and_then(|row| row.copy.as_ref());
         let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
+        let before = known.iter().flat_map(|row| &row.earlier_transcripts);
         for path in [
             live_transcript.as_ref(),
             stored,
@@ -255,6 +256,8 @@ pub(super) async fn forget_session(
         ]
         .into_iter()
         .flatten()
+        .chain(before)
+        .chain(&earlier)
         {
             crate::session::usage::forget_usage(path).context("its usage cache")?;
         }
@@ -969,6 +972,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(path),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1032,6 +1036,7 @@ mod tests {
                 requested_model: None,
                 requested_selection: None,
                 transcript_path: path.map(|p| p.to_string_lossy().into_owned()),
+                earlier_transcripts: Vec::new(),
                 config_root: root.map(|r| r.to_string_lossy().into_owned()),
                 provider: None,
                 transport: Some("stream".into()),
@@ -1089,6 +1094,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(path),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1345,6 +1351,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
@@ -1387,6 +1394,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: Some(profile.to_string_lossy().into_owned()),
             provider: Some("claude".into()),
             transport: Some("stream".into()),

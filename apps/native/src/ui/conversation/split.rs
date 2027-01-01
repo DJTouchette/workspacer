@@ -65,6 +65,8 @@ pub(in crate::ui) struct SplitUi {
     path: Option<std::path::PathBuf>,
     /// The split that was open last time is on screen again (or none was).
     restored: bool,
+    /// So is the chat that was open by itself, or another was opened first.
+    reopened: bool,
     pub(super) chats: Vec<SideChat>,
     /// A session just gone to, in its own window: for the rest of this
     /// update it is the one in use.
@@ -149,10 +151,17 @@ impl Workspace {
         if self.split.saved == self.split.written {
             return;
         }
-        if let Some(path) = &self.split.path
-            && let Err(error) = splits::save(path, &self.project_scope, &self.split.saved)
-        {
-            eprintln!("Could not save the chats side by side: {error}");
+        if let Some(path) = &self.split.path {
+            let (saved, hub) = (&self.split.saved, &self.project_scope);
+            let mut written = self.split.written.clone();
+            written.alone = saved.alone.clone();
+            let result = match written == *saved {
+                true => splits::save_alone(path, hub, saved.alone.clone()),
+                false => splits::save(path, hub, saved),
+            };
+            if let Err(error) = result {
+                eprintln!("Could not save the chats side by side: {error}");
+            }
         }
         self.split.written = self.split.saved.clone();
     }
@@ -921,9 +930,8 @@ impl Workspace {
             }
             return;
         }
-        let ready = self.view.shell.connected && self.view.sessions.selected.is_some();
         if !self.split.restored {
-            if !ready {
+            if !self.sessions_listed() {
                 return;
             }
             self.split.restored = true;
@@ -956,6 +964,46 @@ impl Workspace {
         let missing = missing || (self.split.home.is_some() && !self.split.told);
         if missing && self.view.shell.connected {
             self.arrange_split(window, cx);
+        }
+    }
+
+    /// The hub has said which sessions there are.
+    fn sessions_listed(&self) -> bool {
+        let sessions = &self.view.sessions;
+        self.view.shell.connected
+            && (sessions.selected.is_some() || !(sessions.loading || sessions.roster.is_empty()))
+    }
+
+    /// After every view of the window's own connection: open again the chat
+    /// that was open by itself last time, and from then on keep which one
+    /// that is. Nothing else opens by itself: a chat on screen counts as read.
+    /// One on a linked machine is waited for until something else is opened.
+    pub(in crate::ui) fn sync_last_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.owns_window() || self.requested_session.is_some() || !self.sessions_listed() {
+            return;
+        }
+        if let Some(id) = &self.view.sessions.selected {
+            self.split.reopened = true;
+            if self.open_split().is_none() && self.split.saved.alone.as_deref() != Some(id.as_str())
+            {
+                self.split.saved.alone = Some(id.to_string());
+                self.save_splits();
+            }
+            return;
+        }
+        if self.split.reopened || self.archive_loading() {
+            return;
+        }
+        let opened = self.navigation_selected.is_some() || self.open_split().is_some();
+        let last = self.split.saved.alone.clone().filter(|_| !opened);
+        let listed = |id: &String| self.view.sessions.roster.iter().any(|s| s.id == *id);
+        match last {
+            Some(id) if !listed(&id) => {}
+            Some(id) if !self.archived(&id) => {
+                self.split.reopened = true;
+                self.command(Command::Select(id.into()), cx);
+            }
+            _ => self.split.reopened = true,
         }
     }
 
