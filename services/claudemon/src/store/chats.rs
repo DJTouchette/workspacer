@@ -155,6 +155,8 @@ pub enum ImportNote {
     /// There is one, in which nobody says anything.
     Empty,
     Failed(String),
+    /// Its own is read, that of a subagent is not.
+    ChildFailed(String),
 }
 
 /// A file that was the end of this many engines in a row is not read again by
@@ -551,6 +553,7 @@ impl ChatDb {
             let note = match r.get::<_, String>(1)?.as_str() {
                 "gone" => ImportNote::Gone,
                 "empty" => ImportNote::Empty,
+                "child" => ImportNote::ChildFailed(why),
                 _ => ImportNote::Failed(why),
             };
             Ok((r.get(0)?, note))
@@ -936,6 +939,7 @@ fn note_import(
         Some(ImportNote::Gone) => ("gone", None),
         Some(ImportNote::Empty) => ("empty", None),
         Some(ImportNote::Failed(why)) => ("failed", Some(why)),
+        Some(ImportNote::ChildFailed(why)) => ("child", Some(why)),
     };
     conn.prepare_cached(
         "INSERT OR REPLACE INTO imports (session_id, state, why, at) VALUES (?1, ?2, ?3, ?4)",

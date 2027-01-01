@@ -351,7 +351,7 @@ async fn import(
             let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
             let empty = is_empty.then_some(ImportNote::Empty);
             // Its own chat is saved all the same.
-            let noted = children.err().map(ImportNote::Failed);
+            let noted = children.err().map(ImportNote::ChildFailed);
             note(conv, id, noted.or(empty)).await;
             Ok(())
         }
@@ -681,7 +681,9 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 match note {
                     // One nothing was said in has no chat to wait for.
                     Some(ImportNote::Empty) if !was_used && !is_saved => {}
-                    Some(ImportNote::Failed(why)) => failed.push((row.id, title, why)),
+                    Some(ImportNote::Failed(why) | ImportNote::ChildFailed(why)) => {
+                        failed.push((row.id, title, why));
+                    }
                     _ if is_saved => saved += 1,
                     Some(ImportNote::Empty) => failed.push((row.id, title, EMPTY.to_owned())),
                     Some(ImportNote::Gone) => gone.push(title),

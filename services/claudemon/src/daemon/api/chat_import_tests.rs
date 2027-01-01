@@ -412,6 +412,14 @@ async fn a_subagents_file_that_is_left_out_is_told_of() {
         assert!(why.starts_with(begins), "{why}");
         assert_eq!(home.said("parent").await, both("parent"));
     }
+    // What goes on in the session itself is found all the same.
+    let before = std::fs::read_to_string(&parent).unwrap();
+    let more = json!({"type":"user","uuid":"more","parentUuid":"parent-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"a walnut from a terminal"}});
+    std::fs::write(&parent, format!("{before}{more}\n")).unwrap();
+    let reply = home.ask(get("/search?q=walnut")).await;
+    assert_eq!(reply["results"][0]["session_id"], "parent", "{reply}");
+    assert_eq!(counts(&home.look_through().await), [0, 0, 0, 1]);
     // By hand it is tried again.
     assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
     assert_eq!(home.said("parent/subagents/a1").await, both("the child"));
