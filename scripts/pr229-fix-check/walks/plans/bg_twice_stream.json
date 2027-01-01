@@ -1,0 +1,26 @@
+{
+ "transport": "stream",
+ "ids": "unique",
+ "seed": "bgtwice-stream",
+ "opts": [],
+ "turns": [
+  {
+   "send": "CALL exec_command {\"cmd\": \"sleep 6.00; echo m-20\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 5.78; echo m-21\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 5.56; echo m-22\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 5.34; echo m-23\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 5.12; echo m-24\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 4.90; echo m-25\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 4.68; echo m-26\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 4.46; echo m-27\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 4.24; echo m-28\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 4.02; echo m-29\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 3.80; echo m-30\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 3.58; echo m-31\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 3.36; echo m-32\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 3.14; echo m-33\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 2.92; echo m-34\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 2.70; echo m-35\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 2.48; echo m-36\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 2.26; echo m-37\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 2.04; echo m-38\", \"yield_time_ms\": 250}\nCALL exec_command {\"cmd\": \"sleep 1.82; echo m-39\", \"yield_time_ms\": 250}\nSAY first",
+   "events": [
+    [
+     "end",
+     "kill",
+     0.3
+    ]
+   ],
+   "rest": []
+  },
+  {
+   "send": "SAY second",
+   "events": [],
+   "rest": [
+    "kill"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "transport": "stream",
+ "ids": "same",
+ "seed": "bgsame",
+ "opts": [],
+ "turns": [
+  {
+   "send": "CALL exec_command {\"cmd\": \"sleep 1; echo m-14\", \"yield_time_ms\": 250} ;; TOOL echo m-2 ;; SAY ok",
+   "events": [],
+   "rest": [
+    "kill"
+   ]
+  }
+ ]
+}

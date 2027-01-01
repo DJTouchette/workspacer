@@ -1,0 +1,26 @@
+m3-firstclear-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/first_clear.py pty
+m3-firstclear-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/first_clear.py stream
+m3-resume-first|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/typed_resume.py first
+r2-resume-back|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/typed_resume.py back
+m5-kids-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_kids.py pty
+m5-kids-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_kids.py stream
+r1-leftout|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_leftout.py claude stream
+r1-leftout-grown|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_leftout.py claude stream grown
+r1-leftout-codex|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_leftout.py codex stream
+r5-killclear-dead|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/killclear.py stream 6 50 'queued behind a turn' dead
+r6-afterclear-busy|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/after_clear.py pty busy
+r6-afterclear-rest|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/after_clear.py pty rest
+r9-branch|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/branch.py
+m4-backforth|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_back_and_forth.py 2
+m4-back-c27-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_back.py c27 stream
+m4-back-c27-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_back.py c27 pty
+m4-back-d86-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_back.py d86 stream
+m4-back-d86-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_back.py d86 pty
+m4-versions-c27-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py c27 claude stream stop oldnoclear
+m4-versions-d86-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py d86 claude stream stop oldnoclear
+m4-versions-c27-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py ida/ida_versions.py c27 claude pty stop oldnoclear
+r3-upgrade-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/upgrade.py pty
+r3-upgrade-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/on.py clara/upgrade.py stream
+r3-resume-c27-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/r3_resume.py c27 pty
+r3-resume-d86-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/r3_resume.py d86 pty
+r3-resume-c27-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/r3_resume.py c27 stream

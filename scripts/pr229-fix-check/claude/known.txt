@@ -1,0 +1,3 @@
+told that it was refused:
+r3-upgrade-pty.*\(bb pty: chat\|bb: memory\|dd pty: chat\|dd: memory\)
+r3-upgrade-stream.*memory at

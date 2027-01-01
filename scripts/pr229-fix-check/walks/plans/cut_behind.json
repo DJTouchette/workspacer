@@ -1,0 +1,4 @@
+{"transport":"stream","ids":"unique","seed":"cutbehind","opts":[],"turns":[
+ {"send":"SAY hello","events":[],"rest":[]},
+ {"send":"CUT1 one two three four five six\nWAIT 1\nTOOL echo m-1\nSLOW 1\nSAY last","events":[[0.4,"kill",1]],"rest":["kill"]},
+ {"send":"SAY second","events":[],"rest":["kill"]}]}

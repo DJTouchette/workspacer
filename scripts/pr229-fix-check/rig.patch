@@ -1,0 +1,42 @@
+--- a/scripts/chat-coverage/rig.py
++++ b/scripts/chat-coverage/rig.py
+@@ -18,12 +18,12 @@
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ S = os.environ.get('COV_S', '/tmp')
+-TREE = os.environ.get('COV_TREE', '/home/user/ws225')
+-BIN = os.environ.get('COV_BIN', '/home/user/covbin/225')
+-CLIS = os.environ.get('COV_CLIS', S + '/cli/node_modules/.bin')
++TREE = os.environ.get('COV_TREE', '/home/user/rev/new')
++BIN = os.environ.get('COV_BIN', '/home/user/rev/bin/new')
++CLIS = os.environ.get('COV_CLIS', '/home/user/rev/cli/node_modules/.bin')
+ SHIM = os.environ.get('COV_SHIM')
+ STANDIN = bool(os.environ.get('COV_STANDIN'))
+-ROOTS = os.environ.get('COV_ROOTS', '/home/user/cov')
++ROOTS = os.environ.get('COV_ROOTS', '/home/user/rev/roots')
+ # Which providers' chats #225 saves; claude and codex read their files until PR 3.
+ PROVIDERS = ['claude', 'codex', 'copilot', 'opencode', 'pi', 'antigravity', 'acp']
+ 
+@@ -72,18 +72,19 @@
+         # `opencode acp`: a real ACP agent, as a user's custom agent.
+         acp = {'acp': {'agents': [{'id': 'oc', 'name': 'OpenCode over ACP', 'command': CLIS + '/opencode', 'args': ['acp']}]}}
+         if STANDIN: acp['acp']['agents'][0].update(command=HERE + '/agy', args=['acp'])
++        if not STANDIN and not os.environ.get('COV_NO_CLAUDE'): acp['agents'] = {'binaries': {'claude': CLIS + '/claude'}}
+         write(self.config + '/config.yaml', json.dumps(acp) + '\n' if not config else config)
+ 
+     def env(self):
+         clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
+-        if STANDIN or os.environ.get('COV_NO_CLAUDE'): clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
++        clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
+         if STANDIN: clean.update({'WKS_%s_BIN' % c.upper(): self.root + '/bin/' + c for c in ('copilot', 'opencode', 'pi')})
+-        return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s' % (self.root, CLIS, os.environ['PATH']), SHELL='/bin/bash',
++        return dict(clean, HOME=self.home, PATH='%s/bin:%s:%s' % (self.root, CLIS, ':'.join(d for d in os.environ['PATH'].split(':') if not os.path.exists(d + '/claude'))), SHELL='/bin/bash',
+                     WORKSPACER_SHIM_BIN=SHIM or BIN + '/wks-shim', WORKSPACER_USAGE_POLL_ON_BOOT='0', DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                     ANTHROPIC_BASE_URL=self.model_url, ANTHROPIC_API_KEY='sk-ant-fake', IS_SANDBOX='1',
+                     COPILOT_PROVIDER_BASE_URL=self.model_url + '/v1', COPILOT_PROVIDER_API_KEY='sk-fake-0123456789abcdef', COPILOT_MODEL='fake-model', COPILOT_OFFLINE='true',
+                     OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_DISABLE_AUTOUPDATE='1', OPENCODE_DISABLE_LSP_DOWNLOAD='1', PI_OFFLINE='1',
+-                    NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost')
++                    NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost', **{k: 'http://127.0.0.1:9' for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')})
+ 
+     # Copilot blanks its key out of all it prints, so that is no short word.
+ 
