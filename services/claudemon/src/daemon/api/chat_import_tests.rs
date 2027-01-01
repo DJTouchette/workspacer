@@ -490,6 +490,32 @@ async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
     assert_eq!(found("walnut%20later").await, [next.clone(), next]);
 }
 
+#[tokio::test]
+async fn a_search_reads_a_file_again_that_could_not_be_read() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "outside", "before");
+    home.session("outside", Some(&transcript), 1);
+    assert_eq!(home.said("outside").await, both("before"));
+    let why = ImportNote::Failed("permission denied".into());
+    home.state.conv.note_import("outside", Some(why.clone()));
+    let more = json!({"type":"user","uuid":"more","parentUuid":"outside-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"a walnut from a terminal"}});
+    let before = std::fs::read_to_string(&transcript).unwrap();
+    std::fs::write(&transcript, format!("{before}{more}\n")).unwrap();
+    let reply = home.ask(get("/search?q=walnut")).await;
+    assert_eq!(reply["results"][0]["session_id"], "outside", "{reply}");
+    assert_eq!(counts(&home.status().await), [1, 0, 0, 0]);
+
+    // One that stays as it is does not hold up every search.
+    let conv = &home.state.conv;
+    conv.note_import("outside", Some(why));
+    let file = |length| Some((length, std::time::SystemTime::UNIX_EPOCH));
+    assert!(conv.tries_again("outside", file(1)));
+    assert!(!conv.tries_again("outside", file(1)));
+    assert!(conv.tries_again("outside", file(2)) && conv.tries_again("outside", None));
+    assert!(!conv.tries_again("outside", None) && conv.tries_again("other", None));
+}
+
 /// The transcripts had a line without words when they were read.
 #[tokio::test]
 async fn a_search_finds_the_first_words_of_a_chat_that_had_none_when_it_was_imported() {

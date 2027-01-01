@@ -499,8 +499,9 @@ stopped session, continued in a terminal of its own, said less than 5 s ago can 
 without the answer saying so: to know it costs as much as to find it. It says `importing` too while sessions of History still wait for
 their first import, and starts that if it has not begun. Older sessions that went on outside of
 Workspacer are found after the next import of all, which a search asks for when the last is
-five minutes old. A chat whose import failed is not searched, and Session history says which
-ones those are. Rules:
+five minutes old. A chat whose file could not be read is missing what is new in it, and Session
+history says which ones those are. A search reads that file again when it has changed since the
+last try, or after five minutes (`tries_again`). Rules:
 
 - **SQLite's FTS5 is not used.** Measured with 3.46.0: `secure-delete` with three-character
   tokens is slow and ends in a "malformed" index. A contentless table (`contentless_delete`,
@@ -522,7 +523,7 @@ ones those are. Rules:
   start tries again. Once everything is in the new index the old tables go (`drop_old_indexes`).
   One that cannot be dropped is taken off `sqlite_master`, and a `VACUUM` writes the file anew
   without its pages. Nothing is saved meanwhile, and it needs about twice the file's size free. An
-  engine that stops gives it up (`ChatDb::stop_rewriting`). `search_rebuild` is there until it
+  engine that stops gives it up before its agents end (`ChatDb::stop_rewriting`). `search_rebuild` is there until it
   worked, so the next start tries again.
 - Rows of `chats` are reused: a part also compares `created_at`.
 - What writes items past `Writer::save` (`name`, `copy`) has to call `Index::written`. The

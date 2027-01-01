@@ -626,7 +626,15 @@ async fn bring_up_one(
     }
     let looked_at = match conv.import_note(&id) {
         // That would take as long, and fail, each time.
-        Some(ImportNote::Failed(_)) => return,
+        Some(ImportNote::Failed(_)) => {
+            let path = adapter.source_transcript(&state).await;
+            let meta = tokio::fs::metadata(path.unwrap_or_default()).await;
+            let stamp = meta.and_then(|meta| Ok((meta.len(), meta.modified()?)));
+            if !conv.tries_again(&id, stamp.ok()) {
+                return;
+            }
+            true
+        }
         note => all_read || note.is_some(),
     };
     // Nothing was said in some when they were read.

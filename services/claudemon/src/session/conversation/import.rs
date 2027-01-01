@@ -36,6 +36,8 @@ pub(super) const PART_ITEMS: usize = 500;
 pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 /// An older engine's items are at the end of a chat until this one adds to it.
 const LATEST: usize = 20;
+/// How long a search leaves a file alone that could not be read.
+const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How long one part may take to get to disk.
 pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
 
@@ -59,6 +61,9 @@ pub struct History {
     pub goes_on: bool,
 }
 
+/// A file's length and when it was last written.
+pub(crate) type FileStamp = (u64, std::time::SystemTime);
+
 /// How chats were brought up for a search last.
 #[derive(Default)]
 pub(crate) struct Looked {
@@ -80,6 +85,9 @@ pub(super) struct All {
     looked: Arc<tokio::sync::Mutex<Looked>>,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
+    /// When a search last had a file read that could not be before, and that
+    /// file's length and time then.
+    tried_again: DashMap<String, (Instant, Option<FileStamp>)>,
     /// Sessions deleted since the engine started and not used again: their
     /// files may still be there, and are not to bring the chat back, for
     /// whoever looked the session up before that too. A delete that a crash cut
@@ -136,10 +144,27 @@ impl ConversationStore {
         self.all_imports.deleting.contains_key(session_id)
     }
 
+    /// Whether to read a file again that could not be read: when it is not as
+    /// it was the last time, or that is a while ago.
+    pub(crate) fn tries_again(&self, session_id: &str, file: Option<FileStamp>) -> bool {
+        let tried = self.all_imports.tried_again.entry(session_id.to_owned());
+        if let Entry::Occupied(tried) = &tried {
+            let (at, before) = tried.get();
+            if *before == file && at.elapsed() < TRIED_AGAIN_AFTER {
+                return false;
+            }
+        }
+        tried.insert((Instant::now(), file));
+        true
+    }
+
     /// Keep why `session_id`'s import left no chat, or that it left one
     /// (blocking).
     pub fn note_import(&self, session_id: &str, note: Option<ImportNote>) {
         let _step = self.all_imports.step();
+        if !matches!(note, Some(ImportNote::Failed(_))) {
+            self.all_imports.tried_again.remove(session_id);
+        }
         if note.is_some() && self.is_deleting(session_id) {
             return;
         }
@@ -162,6 +187,7 @@ impl ConversationStore {
     /// The session is gone: whatever its import came to is of no matter
     /// (blocking).
     pub fn forget_import(&self, session_id: &str) {
+        self.all_imports.tried_again.remove(session_id);
         if self.all_imports.notes.remove(session_id).is_some() {
             self.write_note(session_id, None);
         }
