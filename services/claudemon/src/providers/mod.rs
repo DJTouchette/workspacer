@@ -33,6 +33,7 @@ pub(crate) mod elicitation;
 mod models;
 pub mod opencode;
 pub mod pi;
+pub(crate) mod port;
 mod spawn;
 #[cfg(test)]
 mod tests;
