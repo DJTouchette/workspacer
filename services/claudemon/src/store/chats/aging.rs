@@ -242,8 +242,8 @@ impl Looker {
 
     /// How long the file is, in bytes.
     pub fn size(&self) -> Result<u64> {
-        let pages = pragma(&self.0, "page_count")?;
-        Ok((pages * pragma(&self.0, "page_size")?).max(0) as u64)
+        let path = self.0.path().context("the chats have no file")?;
+        Ok(std::fs::metadata(path)?.len())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -307,7 +307,8 @@ impl Writer<'_> {
     }
 
     /// Give up to `pages` free pages back to the disk. How many bytes that were;
-    /// 0 when there are too few to be worth it.
+    /// 0 when there are too few to be worth it. The file is shorter once
+    /// [`Self::empty_log`] did its work.
     pub fn give_back(&mut self, pages: i64) -> Result<u64> {
         let free = pragma(&self.conn, "freelist_count")?;
         if free <= SPARE_PAGES || pragma(&self.conn, "auto_vacuum")? != 2 {
@@ -316,6 +317,7 @@ impl Writer<'_> {
         // It frees a page a step.
         let pages = pages.min(free - SPARE_PAGES);
         (self.conn).pragma(None, "incremental_vacuum", pages, |_| Ok(()))?;
+        self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         let freed = free - pragma(&self.conn, "freelist_count")?;
         Ok((freed * pragma(&self.conn, "page_size")?).max(0) as u64)
     }

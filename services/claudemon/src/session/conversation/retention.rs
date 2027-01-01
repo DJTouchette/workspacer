@@ -733,11 +733,18 @@ impl ConversationStore {
         })
     }
 
-    /// Blank what was taken out also where the store keeps its last writes.
-    pub fn trimmed_all(&self) {
-        if let Some(saver) = self.saver() {
-            saver.tidy_in(Duration::ZERO);
+    /// Blank what was taken out also where the store keeps its last writes, and
+    /// have the file end where it does now. Once nobody reads for a moment.
+    pub fn empty_chats_log(&self) -> Result<()> {
+        let saver = self.aging()?;
+        for _ in 0..20 {
+            if saver.db.writer().empty_log() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
+        saver.tidy_in(Duration::ZERO);
+        Ok(())
     }
 
     /// Give up to `pages` of the file back to the disk: how many bytes.

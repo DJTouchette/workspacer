@@ -221,7 +221,7 @@ async fn old_output_of_a_codex_stays_away() {
 
 // ── Kills ────────────────────────────────────────────────────────────────
 
-const PROVIDERS: [&str; 6] = ["claude", "codex", "opencode", "pi", "copilot", "acp:some"];
+const PROVIDERS: [&str; 6] = ["claude", "codex", "opencode", "pi", "copilot", "acp"];
 
 /// Numbers that are different in every run; the first one is printed.
 struct Dice(u64);
@@ -288,8 +288,8 @@ fn seed(home: &Path, count: usize, kb: usize, age: impl Fn(usize) -> i64) {
             ));
         }
         let row =
-            "INSERT INTO chats (session_id, agent_id, provider, cwd, seq, created_at, updated_at)
-                   VALUES (?1, '', ?2, '/work', ?3, ?4, ?4)";
+            "INSERT INTO chats (session_id, agent_id, provider, cwd, seq, revision, created_at, updated_at)
+                   VALUES (?1, '', ?2, '/work', ?3, 1, ?4, ?4)";
         let last = items.len() as i64;
         chats
             .execute(row, params![id, provider, last, at * 1000])
@@ -402,6 +402,14 @@ async fn killed(
     for _ in 0..kills {
         let engine = Engine::start(home, shim).await;
         begin(&engine).await;
+        // Mostly in the middle of it, now and then before.
+        let begun = Instant::now();
+        while dice.below(50) > 0
+            && engine.kept().await["work"].is_null()
+            && begun.elapsed() < Duration::from_secs(2)
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         let after = Duration::from_micros(dice.below(within.as_micros() as u64));
         tokio::time::sleep(after).await;
         let work = engine.kept().await["work"].take();
@@ -455,7 +463,7 @@ async fn no_kill_loses_or_doubles_a_chat() {
         let kept = engine.kept().await;
         assert!(kept["problem"].is_null(), "{kept}");
         kept["work"].is_null() && !kept["last"].is_null() && {
-            let left = "SELECT COUNT(DISTINCT chat) FROM items WHERE body LIKE '%OUTPUT%'";
+            let left = "SELECT COUNT(DISTINCT chat) FROM items WHERE instr(body, 'OUTPUT')";
             let left: i64 = chats(home).query_row(left, [], |r| r.get(0)).unwrap();
             left == (count / 4) as i64
         }

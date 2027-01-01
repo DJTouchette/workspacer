@@ -250,7 +250,10 @@ impl Retention {
 
     /// Whether what goes on by itself should stop for now.
     fn makes_way(&self) -> bool {
-        self.conv.keeper().waiting.load(Ordering::Relaxed) > 0 || self.conv.stops()
+        // A chat that is read in just now looks like one in use.
+        self.conv.keeper().waiting.load(Ordering::Relaxed) > 0
+            || self.conv.importing_all()
+            || self.conv.stops()
     }
 
     fn working(&self, what: &'static str, done: usize, of: usize) {
@@ -282,9 +285,6 @@ impl Retention {
         let before = self.run(|me| me.conv.chats_size()).await?;
         let mut last = Last::default();
         let went = self.let_go(&policy, &settings, &plan, &mut last).await;
-        if last.chats > 0 || last.tool_outputs > 0 {
-            self.conv.trimmed_all();
-        }
         // Also what was deleted in History since.
         let freed = self.give_back(before).await;
         if last.chats > 0 || last.tool_outputs > 0 {
@@ -318,7 +318,7 @@ impl Retention {
         plan: &crate::session::conversation::retention::Plan,
         last: &mut Last,
     ) -> Result<bool> {
-        if !self.expire(policy, settings, &plan.expire, last).await? {
+        if self.makes_way() || !self.expire(policy, settings, &plan.expire, last).await? {
             return Ok(false);
         }
         let of = plan.trim.len();
@@ -382,7 +382,7 @@ impl Retention {
             self.working("expiry", 0, all.len());
             let (folder, due) = (folder.clone(), all.to_vec());
             let sessions: Vec<String> = due.into_iter().map(|due| due.session).collect();
-            let copied = self.run(move |me| me.back_up(&folder, "expired", &sessions, "expiry"));
+            let copied = self.run(move |me| me.back_up(&folder, "expired-", &sessions, "expiry"));
             copies =
                 Some(copied.await.context(
                     "the chats that are due could not be backed up, so none was deleted",
@@ -481,6 +481,7 @@ impl Retention {
                 }
                 rest(&me.conv, began)?;
             }
+            me.conv.empty_chats_log()?;
             Ok(before.saturating_sub(me.conv.chats_size()?))
         })
         .await
