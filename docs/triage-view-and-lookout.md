@@ -76,8 +76,12 @@ a key is pressed.
 A row without one asks nothing; its title is dimmed and it does not say "Idle".
 A paused one says so, as quietly.
 Beside **SESSIONS**, one count per mark says how many rows show it (Later and
-Done are not counted). Clicking a count lists only those rows, with their
-managers and workers, as a search does; clicking it again lists all. The collapsed rail shows the same marks.
+Done are not counted).
+Clicking a count lists only those rows, with their
+managers and workers, as a search does; clicking it again lists all. In native,
+a session opened from that list stays in it although opening it clears its mark,
+and a session started under a filter that would hide it ends the filter. The
+collapsed rail shows the same marks.
 
 **Rows** gain a relative time (`4m`, `2h`, `Tue`) taken from `resurfacedAt`.
 

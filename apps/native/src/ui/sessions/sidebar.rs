@@ -629,8 +629,7 @@ impl Workspace {
                 .child(session_mark(mark, p))
                 .child(count.to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.triage.mark = (!on).then_some(mark);
-                    cx.notify();
+                    this.pick_mark((!on).then_some(mark), cx);
                 }))
             })
             .collect()
@@ -1478,6 +1477,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        self.note_opened();
         // A Lookout menu outlives no row: a view switch, filter or search
         // that hides the row closes it.
         if self.lookout.menu.is_some() && !self.lookout_shown(cx) {

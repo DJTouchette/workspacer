@@ -27,6 +27,11 @@ pub(in crate::ui) struct TriageUi {
     /// Only the rows with this mark are listed (a count above the list was
     /// clicked).
     pub mark: Option<wks_native::kernel::sidebar::mark::Mark>,
+    /// What was opened since: opening a chat may clear the mark it was listed
+    /// for, and it stays where it is while the list is narrowed.
+    opened: std::collections::BTreeSet<wks_native::kernel::SessionId>,
+    /// On screen already when the mark was picked, and since.
+    before: Vec<wks_native::kernel::SessionId>,
     /// The order kept while the pointer is over the list.
     pub(in crate::ui) hold: Option<super::list_hold::ListHold>,
     /// Pin moves asked for while one was on its way: each is computed from
@@ -47,6 +52,8 @@ impl Default for TriageUi {
             open: Default::default(),
             done_shown: super::sidebar::DONE_PAGE,
             mark: None,
+            opened: Default::default(),
+            before: Default::default(),
             hold: None,
             moves: Default::default(),
             move_sent: false,
@@ -79,6 +86,48 @@ fn failure(change: &TriageChange, error: &str) -> String {
 }
 
 impl Workspace {
+    /// The chats on screen: the one in use and those beside it.
+    fn sessions_on_screen(&self) -> Vec<wks_native::kernel::SessionId> {
+        let split = self.open_split().map(|split| &split.chats);
+        let beside = split.into_iter().flatten().map(|id| id.as_str().into());
+        self.session_in_use()
+            .map(Into::into)
+            .into_iter()
+            .chain(beside)
+            .collect()
+    }
+
+    /// List only the sessions that show `mark`, or all of them again.
+    pub(in crate::ui) fn pick_mark(
+        &mut self,
+        mark: Option<wks_native::kernel::sidebar::mark::Mark>,
+        cx: &mut Context<Self>,
+    ) {
+        self.triage.before = self.sessions_on_screen();
+        self.triage.opened.clear();
+        self.triage.mark = mark;
+        cx.notify();
+    }
+
+    /// Remember what is opened while the list is narrowed to a mark.
+    pub(in crate::ui) fn note_opened(&mut self) {
+        let shown = self.sessions_on_screen();
+        if self.triage.mark.is_none() {
+            self.triage.opened.clear();
+            self.triage.before = shown;
+            return;
+        }
+        self.triage.before.retain(|id| shown.contains(id));
+        let before = &self.triage.before;
+        let opened = shown.into_iter().filter(|id| !before.contains(id));
+        self.triage.opened.extend(opened);
+    }
+
+    /// Whether `id` was opened since the list was narrowed to a mark.
+    pub(in crate::ui) fn opened_since_pick(&self, id: &wks_native::kernel::SessionId) -> bool {
+        self.triage.opened.contains(id)
+    }
+
     /// After each view: say why a change failed (a lost compare-and-swap
     /// only re-reads the document), send the next queued pin move, and arm
     /// the redraw clock.

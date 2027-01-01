@@ -419,7 +419,10 @@ impl Workspace {
             kept = wks_native::shell::navigation::lineage_filter(
                 &self.view.sessions.roster,
                 |ix| kept.binary_search(&ix).is_ok(),
-                |ix| self.row_mark(&self.view.sessions.roster[ix]) == only,
+                |ix| {
+                    let session = &self.view.sessions.roster[ix];
+                    self.row_mark(session) == only || self.opened_since_pick(&session.id)
+                },
             );
         }
         // A match in Later or Done is shown, not only counted.
@@ -517,6 +520,24 @@ impl Workspace {
             self.project_filter = None;
             self.triage.mark = None;
         }
+    }
+
+    /// A chat just started here is listed, whatever the list was filtered to.
+    pub(in crate::ui) fn list_started(
+        &mut self,
+        session: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut roster = self.view.sessions.roster.iter();
+        let ix = roster.position(|s| s.id == *session);
+        let kept = self.filtered_sessions(&self.listable_sessions(), cx);
+        if ix.is_some_and(|ix| kept.contains(&ix)) {
+            return;
+        }
+        self.project_filter = None;
+        self.linked.host_filter = Default::default();
+        self.clear_search(window, cx);
     }
 
     pub(in crate::ui) fn show_screen(

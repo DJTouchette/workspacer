@@ -1941,6 +1941,7 @@ impl Workspace {
                 .clone()
                 .map(|id| (id, view.launch.shown_number));
         }
+        let mut started = None;
         // This window's own launch opens its conversation as soon as the
         // controller shows the session, not at the receipt. Once: a user
         // who goes back to the form meanwhile stays there.
@@ -1953,6 +1954,7 @@ impl Workspace {
             self.new_session = false;
             self.screen = Screen::Conversation;
             self.launch_opened = true;
+            started = view.sessions.selected.clone();
         }
         self.receipts.advance(&view);
         self.note_rename_receipts(cx);
@@ -2049,8 +2051,12 @@ impl Workspace {
             self.spawn_error = receipt.error.clone().unwrap_or_default();
             // A refused launch that had opened its conversation is back on
             // the form it was sent from, which still holds what was typed.
-            if std::mem::take(&mut self.launch_opened) && own_launch && receipt.error.is_some() {
+            let was_opened = std::mem::take(&mut self.launch_opened);
+            if was_opened && own_launch && receipt.error.is_some() {
                 self.new_session = true;
+            }
+            if own_launch && !was_opened {
+                started = receipt.session.clone();
             }
             // A refused launch is back on its form, where the first message
             // was hidden while it showed as a bubble: typing goes on there.
@@ -2431,6 +2437,9 @@ impl Workspace {
         let default_before = self.default_provider();
         self.view = view;
         self.follow_queued(window, cx);
+        if let Some(id) = started {
+            self.list_started(&id, window, cx);
+        }
         // Which CLIs are installed was read after New session opened: the
         // default nobody picked moves with it, a pick on the form stays.
         let default_provider = self.default_provider();

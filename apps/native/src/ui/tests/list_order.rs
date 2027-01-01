@@ -140,3 +140,65 @@ fn a_pointer_that_leaves_the_window_lets_the_order_go(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_eq!(listed(&workspace, &visual)[0], "s2");
 }
+
+/// Opening a chat may clear the mark it was listed for: with a count clicked
+/// it stays where it is, and what nobody opened still leaves.
+#[gpui::test]
+fn a_chat_opened_from_a_narrowed_list_stays_in_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(5);
+    let mode = |view: &mut View, at: usize, mode: &str| {
+        Arc::make_mut(&mut view.sessions.roster)[at].mode = Some(mode.into());
+    };
+    for at in 1..4 {
+        mode(&mut view, at, "responding");
+    }
+    show(&workspace, &mut visual, &view);
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual), ["s1", "s2", "s3"]);
+    for (at, id) in [(1, "s1"), (2, "s2")] {
+        view.sessions.selected = Some(id.into());
+        mode(&mut view, at, "input");
+        show(&workspace, &mut visual, &view);
+        assert_eq!(listed(&workspace, &visual), ["s1", "s2", "s3"], "{id}");
+    }
+    mode(&mut view, 3, "input");
+    show(&workspace, &mut visual, &view);
+    assert_eq!(listed(&workspace, &visual), ["s1", "s2"]);
+
+    // Picked again, it starts over.
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual).len(), 5);
+    mode(&mut view, 4, "responding");
+    show(&workspace, &mut visual, &view);
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual), ["s4"]);
+}
+
+#[gpui::test]
+fn a_chat_started_here_ends_a_search_that_hides_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(3);
+    show(&workspace, &mut visual, &view);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.search
+                .update(cx, |input, cx| input.set_value("chat 1", window, cx));
+            this.spawn_pending = true;
+        })
+    });
+    assert_eq!(listed(&workspace, &visual), ["s1"]);
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "new".into(),
+        ..Default::default()
+    });
+    view.sessions.selected = Some("new".into());
+    view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number: 1,
+        session: Some("new".into()),
+        error: None,
+        unsent_message: None,
+    });
+    show(&workspace, &mut visual, &view);
+    assert!(listed(&workspace, &visual).contains(&"new".to_owned()));
+}
