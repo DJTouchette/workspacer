@@ -598,10 +598,25 @@ impl SessionStore {
         }
     }
 
+    /// The transcript the session may be in is its own.
+    pub fn is_in_its_own(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.may_be_anothers = false;
+        }
+    }
+
     /// Something says that the transcript the session may be in is another's.
     pub fn is_in_anothers(&self, session_id: &str) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             entry.anothers_transcript = entry.transcript_path.clone();
+        }
+    }
+
+    /// An earlier engine had begun to take the words of the transcript at
+    /// `path`, which is another's, out of the chat.
+    pub fn leaves_anothers(&self, session_id: &str, path: String) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.anothers_transcript = Some(path);
         }
     }
 

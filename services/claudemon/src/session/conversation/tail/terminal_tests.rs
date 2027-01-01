@@ -98,8 +98,8 @@ async fn who_reads_a_terminals_chat_gets_what_was_just_written() {
         });
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            drop(reading);
             tail_one(&store, &conv, "s", &path).await.unwrap();
+            drop(reading);
         })
     };
     let tailed = tails_later(true);
@@ -347,6 +347,7 @@ async fn a_terminals_chat_loses_anothers_words_once_it_is_known_to_be_in_its_own
     while tail(&engine, &others).await.len() < 4 {}
     own.says("u3", "two");
     others.says("u4", "theirs too");
+    while tail(&engine, &others).await.len() < 5 {}
     engine
         .0
         .edit_state("s", |state| state.goes_on_in(&path(&own)));

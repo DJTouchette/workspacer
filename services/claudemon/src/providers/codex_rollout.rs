@@ -8,7 +8,7 @@
 //! chat ([`CodexFile`]), and mode, usage and plan through the [`AgentUpdate`]s
 //! the app-server driver emits too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -671,11 +671,13 @@ pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
     newest_rollout(of_thread(thread_id))
 }
 
-/// Every rollout of the thread, the oldest first, but for compressed ones.
+/// Every rollout of the thread, the oldest first, but for compressed ones. Of
+/// one that is there twice it is the one that [`rollout_for_thread`] takes.
 pub fn rollouts_of_thread(thread_id: &str) -> Vec<PathBuf> {
     let mut all = files_with_name(&of_thread(thread_id), false);
     all.sort();
-    all.into_iter().map(|(_, path)| path).collect()
+    let all: BTreeMap<_, _> = all.into_iter().collect();
+    all.into_values().collect()
 }
 
 fn of_thread(thread_id: &str) -> impl Fn(&str) -> bool {
@@ -1106,6 +1108,29 @@ pub(crate) fn forget_thread(session_id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Somebody put a backup back, say. Read twice, the chat would lose what
+    /// only it has.
+    #[test]
+    fn a_rollout_that_is_there_twice_counts_once() {
+        const THREAD: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
+        let dir = crate::session::conversation::tests::Scratch::new();
+        let _home = HomeInUse::new(&dir.0);
+        let names = [
+            format!("rollout-2026-12-31T10-00-01-{THREAD}.jsonl"),
+            format!("rollout-2026-12-31T10-00-02-{THREAD}_01a2.jsonl"),
+        ];
+        let paths = ["archived_sessions", "sessions"].map(|folder| {
+            let folder = dir.0.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            names.each_ref().map(|name| {
+                std::fs::write(folder.join(name), "{}\n").unwrap();
+                folder.join(name)
+            })
+        });
+        assert_eq!(rollouts_of_thread(THREAD), paths[1]);
+        assert_eq!(rollout_for_thread(THREAD).as_ref(), paths[1].last());
+    }
 
     /// A few kilobytes can unpack to more than the disk has.
     #[test]

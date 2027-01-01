@@ -48,8 +48,7 @@ const LOOKED_LATELY: Duration = Duration::from_secs(5);
 const SEARCH_WAIT: Duration = Duration::from_millis(500);
 /// How long a reader waits for what a terminal session wrote, one that runs or
 /// one that ended: all of a long transcript may be new.
-/// (A machine busy with other tests takes longer.)
-const NEW_ROWS: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 });
+const NEW_ROWS: Duration = Duration::from_secs(2);
 const LAST_ROWS: Duration = Duration::from_secs(5);
 /// Why a session whose file was read has no chat.
 const EMPTY: &str = "its transcript has nothing of a conversation";
