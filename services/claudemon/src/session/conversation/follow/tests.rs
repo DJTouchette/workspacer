@@ -489,3 +489,137 @@ fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {
     let third = thread.write(6, true, &Thread::begins(6, base));
     assert_eq!(catches_up(&conv, &third), ["> one", "> three"]);
 }
+
+/// Calls that Codex tells a driver nothing of, with their answers, after `said`
+/// and before `reply`, if that is there already.
+fn with_calls(calls: &[&str], reply: Option<&str>) -> String {
+    let item = |payload| Thread::row(1, "response_item", payload);
+    let call = |id: &&str| {
+        item(
+            json!({ "type": "function_call", "name": "view_image", "call_id": id, "arguments": "{}" }),
+        ) + &item(
+            json!({ "type": "function_call_output", "call_id": id, "output": "no such file" }),
+        )
+    };
+    let said = json!({ "type": "UserMessage", "id": "one", "content": [{ "type": "text", "text": "one" }] });
+    let began = json!({ "type": "task_started", "turn_id": "one" });
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    rows += &Thread::row(1, "event_msg", began);
+    rows += &Thread::row(
+        1,
+        "event_msg",
+        json!({ "type": "item_completed", "item": said }),
+    );
+    rows.extend(calls.iter().map(call));
+    if let Some(reply) = reply {
+        let said = json!({ "type": "AgentMessage", "id": "msg_1", "content": [{ "type": "Text", "text": reply }] });
+        let said = json!({ "type": "item_completed", "item": said });
+        rows += &Thread::row(1, "event_msg", said);
+        rows += &item(
+            json!({ "type": "message", "role": "assistant", "id": "msg_1",
+            "content": [{ "type": "output_text", "text": reply }] }),
+        );
+        rows += &Thread::row(
+            1,
+            "event_msg",
+            json!({ "type": "task_complete", "turn_id": "one" }),
+        );
+    }
+    rows
+}
+
+fn says_to(handle: &ConversationStore, items: &[serde_json::Value]) {
+    for item in items {
+        handle.begin(Step::Said);
+        handle.push("s", vec![serde_json::from_value(item.clone()).unwrap()]);
+        handle.end();
+    }
+}
+
+fn sent() -> serde_json::Value {
+    json!({ "kind": "user_message", "text": "one", "uuid": "one" })
+}
+
+fn words(text: &str) -> serde_json::Value {
+    json!({ "kind": "assistant_text", "text": text, "message_id": "msg_1" })
+}
+
+const ONE_CALL: [&str; 4] = ["> one", "[view_image]", "[error: false]", "half a reply"];
+
+/// An engine ended in the middle of an answer, and the agent went on.
+#[test]
+fn a_call_that_only_the_rollout_has_goes_before_the_answer_that_is_being_written() {
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    says_to(&driver, &[sent(), words("half ")]);
+    let rollout = thread.write(1, false, &with_calls(&["call_one"], None));
+    let epoch = || conv.logs.get("s").unwrap().epoch.0;
+    let before = epoch();
+    assert_eq!(catches_up(&conv, &rollout)[..3], ONE_CALL[..3]);
+    // A reader that has the half of it begins again.
+    assert_ne!(epoch(), before);
+    says_to(&driver, &[words("a reply")]);
+    assert_eq!(said(&conv), ONE_CALL);
+    let found = || {
+        let words = workspacer_kernel::search_text::Words::new("half reply");
+        let found = conv.search(&words, None, 30, &Default::default()).unwrap();
+        found.hits.iter().map(|hit| hit.item).collect::<Vec<_>>()
+    };
+    let moved = found();
+    assert_eq!(moved.len(), 1, "once, though the file has the half of it");
+    thread.write(1, false, &with_calls(&["call_one"], Some("half a reply")));
+    assert_eq!(catches_up(&conv, &rollout), ONE_CALL);
+    conv.close_chats(false, LONG);
+    conv.forget("s");
+    assert_eq!(said(&conv), ONE_CALL);
+    assert_eq!(found(), moved);
+}
+
+/// As above, but the agent ended too: an import reads the rest.
+#[test]
+fn the_rest_of_an_answer_is_joined_to_it_behind_a_call_that_only_the_rollout_has() {
+    let thread = Thread::new();
+    let notice = json!({ "kind": "assistant_notice", "text": "the agent is gone", "notice": true });
+    for (after, last) in [(vec![], 3), (vec![notice], 4)] {
+        let conv = chat();
+        let driver = conv.from_source("s", "life");
+        says_to(&driver, &[sent(), words("half ")]);
+        says_to(&driver, &after);
+        let rows = with_calls(&["call_one"], Some("half a reply"));
+        let rollout = thread.write(1, false, &rows);
+        for _ in 0..2 {
+            let said = catches_up(&conv, &rollout);
+            assert_eq!(said[..4], ONE_CALL);
+            assert_eq!(said.len(), last + 1);
+        }
+    }
+}
+
+/// What is new of a turn whose calls the chat has in part goes to its place;
+/// what somebody said since, behind all.
+#[test]
+fn what_only_the_rollout_has_goes_where_it_is_there() {
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    let call = json!({ "kind": "tool_use", "id": "call_two", "name": "shell", "input": {} });
+    let result = json!({ "kind": "tool_result", "tool_use_id": "call_two", "content": "", "is_error": false });
+    says_to(&driver, &[sent(), call, result, words("half ")]);
+    let calls = ["call_one", "call_two", "call_three"];
+    let rows = with_calls(&calls, None) + &Thread::says(2, "two");
+    let rollout = thread.write(1, false, &rows);
+    let all = catches_up(&conv, &rollout);
+    let answer = "[error: false]";
+    let calls = [
+        "[view_image]",
+        answer,
+        "[shell]",
+        answer,
+        "[view_image]",
+        answer,
+    ];
+    assert_eq!(all[0], "> one");
+    assert_eq!(all[1..7], calls);
+    assert_eq!(all[7..], ["half ", "> two"]);
+}

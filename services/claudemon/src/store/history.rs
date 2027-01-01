@@ -170,9 +170,22 @@ pub struct HistoryRow {
     pub user_prompts: u64,
     pub first_prompt: Option<String>,
     pub copy: Option<CopyRecord>,
+    /// How its last turn ended is on record.
+    pub had_turn: bool,
 }
 
 impl HistoryRow {
+    /// Whether something says that it was used. Not all that were do: a Codex
+    /// session's prompts are not counted.
+    pub fn was_used(&self) -> bool {
+        let named = self.first_prompt.is_some() || self.title.is_some();
+        named
+            || self.user_prompts > 0
+            || self.tool_calls > 0
+            || self.copy.is_some()
+            || self.had_turn
+    }
+
     /// Hook-born rows predate the provider column; only Claude fires hooks.
     pub fn provider(&self) -> &str {
         self.provider.as_deref().unwrap_or("claude")
@@ -267,7 +280,7 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy, s.stop_reason";
+    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -312,6 +325,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         first_prompt: text(17)?,
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
+        had_turn: r.get(20)?,
     })
 }
 

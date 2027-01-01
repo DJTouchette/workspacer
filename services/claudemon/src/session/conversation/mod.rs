@@ -460,33 +460,39 @@ impl TailLog {
 
     /// The same whatever life of the agent it is from.
     fn try_coalesce(&mut self, item: &ConversationItem) -> bool {
-        match (item, self.items.last_mut()) {
-            (
-                ConversationItem::AssistantText {
-                    text, message_id, ..
-                },
-                Some(ConversationItem::AssistantText {
-                    text: prev,
-                    message_id: prev_id,
-                    ..
-                }),
-            ) if message_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            (
-                ConversationItem::Reasoning { item_id, text, .. },
-                Some(ConversationItem::Reasoning {
-                    item_id: prev_id,
-                    text: prev,
-                    ..
-                }),
-            ) if item_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            _ => false,
+        let last = self.items.last_mut();
+        last.is_some_and(|last| coalesce(last, item))
+    }
+}
+
+/// Add `item` to the message or thought `last`, if it goes on there.
+fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+    match (item, last) {
+        (
+            ConversationItem::AssistantText {
+                text, message_id, ..
+            },
+            ConversationItem::AssistantText {
+                text: prev,
+                message_id: prev_id,
+                ..
+            },
+        ) if message_id == prev_id => {
+            prev.push_str(text);
+            true
         }
+        (
+            ConversationItem::Reasoning { item_id, text, .. },
+            ConversationItem::Reasoning {
+                item_id: prev_id,
+                text: prev,
+                ..
+            },
+        ) if item_id == prev_id => {
+            prev.push_str(text);
+            true
+        }
+        _ => false,
     }
 }
 
