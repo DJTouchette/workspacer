@@ -1302,16 +1302,28 @@ impl Workspace {
                         )
                     }),
             )
-            .child(
-                self.icon_button(
-                    "search-rail",
-                    "Search sessions · Ctrl K",
-                    IconName::Search,
-                    true,
-                )
-                .debug_selector(|| "sidebar-search".into())
-                .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx))),
-            )
+            // A search left on hides sessions here too: its icon is then ringed
+            // like the other filters below, and opens the list to clear it.
+            .child({
+                let on = !self.search.read(cx).value().trim().is_empty();
+                let tip = match on {
+                    true => "Showing search results only · click to change or clear the search",
+                    false => "Search sessions · Ctrl K",
+                };
+                let button = self
+                    .icon_button("search-rail", tip, IconName::Search, true)
+                    .debug_selector(|| "sidebar-search".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)));
+                div()
+                    .rounded_full()
+                    .when(on, |d| {
+                        d.debug_selector(|| "rail-search-on".into())
+                            .border_1()
+                            .border_color(rgb(p.accent))
+                            .bg(rgb(p.selected))
+                    })
+                    .child(button)
+            })
             // The rail hides the filter header, so the filtered project is
             // shown here and clicking it shows every session again.
             .when_some(self.rail_filter(), |d, mark| {
@@ -1622,6 +1634,20 @@ impl Workspace {
                                 .text_color(rgb(p.muted)),
                         )
                         .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+                        .when(!self.search.read(cx).value().is_empty(), |d| {
+                            d.child(
+                                self.icon_button(
+                                    "clear-search",
+                                    "Clear search",
+                                    IconName::Close,
+                                    true,
+                                )
+                                .debug_selector(|| "clear-search".into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_search(window, cx)
+                                })),
+                            )
+                        })
                         // The sidebar's one action, apart from the header's
                         // destinations so it is not one icon among four.
                         .child(
@@ -1792,10 +1818,7 @@ impl Workspace {
                                         this.project_filter = None;
                                         this.triage.mark = None;
                                         this.linked.host_filter = Default::default();
-                                        this.search.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        cx.notify();
+                                        this.clear_search(window, cx);
                                     })),
                             )
                         }),
