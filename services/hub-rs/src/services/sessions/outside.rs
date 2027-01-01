@@ -349,6 +349,17 @@ impl Outside {
         self.lifecycle.as_ref().is_some_and(|l| l.contains(id))
     }
 
+    /// Which of `ids` were sessions of this hub and were deleted from History:
+    /// that leaves the CLIs' own files.
+    pub(crate) async fn deleted(&self, ids: Vec<String>) -> Result<HashSet<String>> {
+        let mut gone: HashSet<_> = ids.into_iter().filter(|id| self.launched(id)).collect();
+        if !gone.is_empty() {
+            let known = self.known(gone.iter().cloned().collect()).await?;
+            gone.retain(|id| !known.contains(id));
+        }
+        Ok(gone)
+    }
+
     /// The conversations not to list: sessions here, and those a session
     /// here continues that did not go on after it.
     async fn taken(&self, files: &[File]) -> Result<HashSet<String>> {

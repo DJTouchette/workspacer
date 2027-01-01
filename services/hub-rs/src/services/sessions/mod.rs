@@ -205,7 +205,8 @@ pub(crate) async fn install(
             chat_import::install(registrar, engine);
         }
         if let Some(home) = host.home_dir.clone() {
-            discovery::install(registrar, home, host.engine.clone());
+            let outside = services.outside.clone();
+            discovery::install(registrar, home, host.engine.clone(), outside);
         }
         if let Some(outside) = services.outside.clone() {
             outside::install(registrar, outside);
