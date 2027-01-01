@@ -384,6 +384,7 @@ impl Workspace {
             .max_w(px(MENU_MAX_WIDTH))
             .child(
                 div()
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .truncate()

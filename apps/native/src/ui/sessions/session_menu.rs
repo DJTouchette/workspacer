@@ -263,6 +263,8 @@ impl Workspace {
             .gap(px(MENU_GAP))
             .child(
                 div()
+                    .debug_selector(|| "session-menu-title".into())
+                    .flex_shrink_0()
                     .px_2()
                     .pt_1()
                     .pb(px(MENU_GAP))

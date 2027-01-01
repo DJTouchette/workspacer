@@ -163,6 +163,8 @@ fn a_menu_too_tall_for_the_window_scrolls(cx: &mut TestAppContext) {
         menu.top() >= px(0.) && menu.bottom() <= px(200.),
         "{menu:?}"
     );
+    let title = visual.debug_bounds("session-menu-title").unwrap();
+    assert!(title.size.height > px(20.), "{title:?}");
     let last = |visual: &mut VisualTestContext| {
         visual
             .debug_bounds("session-menu-archive")
