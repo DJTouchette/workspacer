@@ -397,7 +397,10 @@ impl EmbeddedClient {
         &self,
         host: std::sync::Arc<dyn crate::session::conversation::retention::Host>,
     ) -> Result<()> {
-        let _ = host;
+        let conversations = self.conversations.lock().unwrap();
+        let conv = conversations.as_ref();
+        let conv = conv.ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        conv.keeper().set_host(host);
         Ok(())
     }
     /// Where turn checkpoints read `sessions.checkpoints.*`: asked at every

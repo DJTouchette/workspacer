@@ -339,13 +339,22 @@ pub struct Saved {
     has_history: bool,
 }
 
-/// One session's chats as they come back.
+/// One session's chats as they come back: to be written one part after the
+/// other.
 pub struct Coming {
     session: String,
     chats: Vec<ChatRow>,
     /// Which one is next, where it is in the store, and its last item there.
     at: usize,
     into: Option<(i64, i64)>,
+}
+
+impl Coming {
+    /// Of the session's own chat.
+    pub fn provider(&self) -> Option<&str> {
+        let own = self.chats.iter().find(|chat| chat.agent_id.is_empty());
+        own?.provider.as_deref()
+    }
 }
 
 impl Saved {

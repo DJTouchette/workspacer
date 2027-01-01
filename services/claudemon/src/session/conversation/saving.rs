@@ -212,7 +212,7 @@ impl Bell {
 pub(super) struct Saver {
     pub(super) db: ChatDb,
     /// `state.db`: which sessions were deleted from History.
-    state: Db,
+    pub(super) state: Db,
     logs: Arc<DashMap<String, TailLog>>,
     bell: Arc<Bell>,
 }
@@ -345,7 +345,7 @@ impl Saver {
         }
     }
 
-    fn tidy_in(&self, pause: Duration) {
+    pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
         signal.tidy_at = Some(signal.tidy_at.map_or(at, |was| was.min(at)));
@@ -374,7 +374,7 @@ impl Saver {
     }
 
     /// Take the chat of `session`, which is hidden, out of the store.
-    fn delete(&self, session: &str) -> anyhow::Result<()> {
+    pub(super) fn delete(&self, session: &str) -> anyhow::Result<()> {
         let mut writer = self.db.writer();
         if !self.db.is_hidden(session) {
             // It was replaced by a new one, or somebody was faster.
@@ -397,7 +397,7 @@ impl Saver {
     }
 
     /// Whatever failed, `err` may say that the file is damaged.
-    fn note_damage(&self, err: &anyhow::Error) {
+    pub(super) fn note_damage(&self, err: &anyhow::Error) {
         if !is_damage(err) {
             return;
         }
@@ -676,7 +676,7 @@ impl Saver {
     /// Give every chat whose session is not in History a row there again. The
     /// row went with a `state.db` that was lost or put back from a copy: a
     /// delete notes the session, and `noted` ones are left out.
-    fn restore_history(&self, noted: &HashSet<String>) -> anyhow::Result<()> {
+    pub(super) fn restore_history(&self, noted: &HashSet<String>) -> anyhow::Result<()> {
         let known = self.state.history_ids()?;
         let mut rows = Vec::new();
         for session in self.db.sessions() {

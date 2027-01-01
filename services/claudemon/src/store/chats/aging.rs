@@ -230,6 +230,12 @@ impl Looker {
         Ok(Some(out))
     }
 
+    /// How long the file is, in bytes.
+    pub fn size(&self) -> Result<u64> {
+        let pages = pragma(&self.0, "page_count")?;
+        Ok((pages * pragma(&self.0, "page_size")?).max(0) as u64)
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .0

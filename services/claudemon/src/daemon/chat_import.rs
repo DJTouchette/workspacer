@@ -89,6 +89,9 @@ async fn bring_up_or_hold(
     state: Option<SessionState>,
     hold: bool,
 ) -> Result<(), String> {
+    if hold {
+        conv.keeper().touch(id);
+    }
     if conv.is_driven(id) || conv.is_deleting(id) {
         return Ok(());
     }
@@ -354,6 +357,7 @@ pub(crate) fn spawn(store: SessionStore, conv: ConversationStore, db: Db) {
             conv.set_importing_all(true);
             pass(&store, &conv, &db).await;
             conv.set_importing_all(false);
+            conv.keeper().set_brought_up();
             crate::memory::release_soon();
             let _ = tokio::time::timeout(AGAIN_AFTER, conv.import_asked()).await;
         }
