@@ -511,6 +511,7 @@ async fn open_picked_up(
     (session_id, provider): (&str, &str),
     dir: &std::path::Path,
 ) {
+    conv.was_here(session_id);
     let id = crate::session::state::Provider::from(provider);
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
         return;

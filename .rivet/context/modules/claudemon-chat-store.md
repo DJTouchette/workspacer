@@ -94,6 +94,14 @@ the sequence and not by the epoch alone), and clients reload on the `reset` delt
 sends (the newest 5000 items). With no log, a chat is named by `idle_epoch`: a hash of
 its row and revision, kept in memory, so `ready` and a read agree without the disk.
 
+A number is told at once and written up to 400 ms later, so a killed engine has given out
+numbers that are not in the store, and readers go on from them (`since`; agents through
+`get_conversation`'s `sinceSeq`, with no epoch). What the next engine adds to such a chat is
+therefore numbered from its own start (microseconds since 2026, `saving::Before`): higher
+than all that was given out. So ids have holes of any size: never count with their
+difference, nor take `first_seq + n` for the nth item. The first item is always 1, and a
+chat nobody adds to keeps its place. Chats begun by the running engine count 1, 2, 3.
+
 `first_seq` is the oldest item there is, saved ones included: page back until it.
 
 ## A driver and its source
