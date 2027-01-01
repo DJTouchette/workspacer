@@ -94,6 +94,10 @@ Taken in the real app with stand-in agents. The numbers are those of the [bug re
 
 ![Separate chats](23-separate-undo.png)
 
+## 24. Writing to Juno after closing her
+
+![Writing to Juno after closing her](24-closed-juno.png)
+
 ## 25. The sidebar at 200 px
 
 ![The sidebar at 200 px](25-narrow.png)
