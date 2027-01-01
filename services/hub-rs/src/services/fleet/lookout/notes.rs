@@ -286,11 +286,11 @@ fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
 /// Notes are only ever added and tombstoned, so that is what an earlier hub
 /// can have done since. One this hub saw there before and no longer has was
 /// trimmed here.
-fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> {
-    let mut unread = 0;
+fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::Merged> {
+    let mut merged = files::Merged::default();
     for note in json_notes(value) {
         let Some(mut note) = read_note(note) else {
-            unread += 1;
+            merged.unread += 1;
             continue;
         };
         let known = conn
@@ -312,7 +312,7 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> 
         note.origin = note.origin.filter(|o| o == CAPTURED_AT_RESET);
         insert(conn, &note)?;
     }
-    Ok(unread)
+    Ok(merged)
 }
 
 /// The Lookout's notes in the database.

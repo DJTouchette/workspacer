@@ -212,15 +212,23 @@ const JSON: files::Reader = files::Reader {
             return Ok(false);
         };
         let before = notes.len();
+        let mut times: BTreeMap<String, usize> = BTreeMap::new();
+        for id in notes.iter().filter_map(|note| note["id"].as_str()) {
+            *times.entry(id.to_owned()).or_default() += 1;
+        }
         let mut kept = Vec::with_capacity(before);
         for note in std::mem::take(notes) {
-            let gone = match Note::deserialize(&note) {
-                // By what it says: its id may have been given twice.
-                Ok(note) => !is_kept(conn, &note)?,
-                Err(_) => match note["id"].as_str() {
-                    Some(id) if seen.ever.contains(id) => !exists(conn, id)?,
-                    _ => false,
-                },
+            let id = note["id"].as_str().filter(|id| !id.is_empty());
+            let gone = match (Note::deserialize(&note), id) {
+                // By what it says where its id cannot tell.
+                (Ok(note), None) => !is_kept(conn, &note)?,
+                (Ok(note), Some(id)) if times[id] > 1 => !is_kept(conn, &note)?,
+                // One that was edited here stays as it is.
+                (Ok(note), Some(id)) if seen.ever.contains(id) => {
+                    !exists(conn, id)? && !is_kept(conn, &note)?
+                }
+                (Err(_), Some(id)) if seen.ever.contains(id) => !exists(conn, id)?,
+                _ => false,
             };
             if !gone {
                 kept.push(note);
@@ -247,14 +255,14 @@ fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
 /// A note is never changed, so its id says all: one this hub never saw in the
 /// file is new, and one it saw there last time and no longer finds was replaced
 /// or forgotten by the earlier hub that wrote the file since.
-fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> {
-    let mut unread = 0;
+fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::Merged> {
+    let mut merged = files::Merged::default();
     let mut there = std::collections::BTreeSet::new();
     for note in json_notes(value) {
         let Ok(mut note) = Note::deserialize(note) else {
             // Not forgotten, whatever it is.
             there.extend(note["id"].as_str().map(str::to_owned));
-            unread += 1;
+            merged.unread += 1;
             continue;
         };
         let again = !there.insert(note.id.clone());
@@ -279,9 +287,12 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> 
         insert(conn, &note)?;
     }
     for id in seen.last.iter().filter(|id| !there.contains(*id)) {
-        remove(conn, id)?;
+        for note in select(conn, "id = ?1", [id])? {
+            remove(conn, id)?;
+            merged.gone.push((note.key, note.text));
+        }
     }
-    Ok(unread)
+    Ok(merged)
 }
 
 /// Delete a note, wherever it may be read; the caller has checked who asks.

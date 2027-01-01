@@ -199,7 +199,7 @@ const JSON: files::Reader = files::Reader {
                 || (kept.heard.iter()).any(|known| known.session_id == heard.session_id)
         });
         store(conn, &kept.and(file))?;
-        Ok(0)
+        Ok(files::Merged::default())
     },
     settle: None,
 };
@@ -786,6 +786,8 @@ pub struct Opening<'a> {
     /// With summaries off: the user's recent requests and the other notes.
     pub requests: Vec<String>,
     pub others: Vec<Note>,
+    /// Why some of it is not here, or not saved.
+    pub problem: Option<String>,
 }
 
 impl Opening<'_> {
@@ -812,9 +814,12 @@ impl Opening<'_> {
             let lines: Vec<String> = self.requests.iter().map(|r| format!("- {r}")).collect();
             out.push_str(&block(REQUESTS_HEADING, "requests", &lines));
         }
-        if !self.others.is_empty() {
+        if !self.others.is_empty() || self.problem.is_some() {
             let mut used = 0;
             let mut lines = Vec::new();
+            if let Some(problem) = &self.problem {
+                lines.push(format!("(your notes may not be complete: {problem})"));
+            }
             for note in &self.others {
                 let line = note_line(note, true);
                 used += line.chars().count();
@@ -894,7 +899,7 @@ impl Lookout {
             "style": opening.style,
             "open": opening.open,
         });
-        if let Some(problem) = notes.problem() {
+        if let Some(problem) = opening.problem {
             out["problem"] = problem.into();
         }
         if let Some(recap) = opening.recap {
@@ -1237,6 +1242,7 @@ fn opening_of<'a>(
             _ => others.push(note),
         }
     }
+    let problem = blocking(|| notes.problem());
     style.truncate(STYLE_NOTES);
     open.truncate(OPEN_NOTES);
     if summaries {
@@ -1244,6 +1250,7 @@ fn opening_of<'a>(
             style,
             open,
             recap: memory.recap(),
+            problem,
             ..Opening::default()
         };
     }
@@ -1253,6 +1260,7 @@ fn opening_of<'a>(
         recap: None,
         requests: memory.recent_requests(current),
         others,
+        problem,
     }
 }
 
@@ -1530,6 +1538,19 @@ mod tests {
             );
             assert_eq!(memory.heard_in("l1").len(), 1);
             assert_eq!(memory.cursor.session_id, "l3");
+        }
+    }
+
+    #[test]
+    fn a_fresh_conversation_is_told_when_notes_are_out_of_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(super::super::notes::JSON_FILE)).unwrap();
+        let notes = super::super::notes::Notes::open(MemoryDb::at(dir.path()));
+        for summaries in [true, false] {
+            let text = opening_of(&notes, &Memory::default(), summaries, "l1").render();
+            let text = text.unwrap();
+            assert!(text.contains("may not be complete"), "{text}");
+            assert_eq!(strip_hub_blocks(&format!("{text}\nhello")).trim(), "hello");
         }
     }
 

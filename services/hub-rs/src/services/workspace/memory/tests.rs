@@ -421,13 +421,28 @@ fn a_file_begun_anew_forgets_nothing_and_one_gone_on_with_does() {
         let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
         assert_eq!(list["user"].as_array().unwrap().len(), kept, "{list}");
     }
-    // All forgotten there.
+    // All forgotten there, and a write it did not finish.
     let f = Fixture::new();
     std::fs::write(f.json(), json!({"version": 2, "notes": two}).to_string()).unwrap();
     drop(Fixture::open(f.dir.path(), &f.on));
+    std::fs::copy(f.json(), f.dir.path().join(".tmpAbC")).unwrap();
     earlier_hub(&f, Vec::clear);
     let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
     assert_eq!(list["user"], json!([]));
+    assert!(!f.files().contains("the first."));
+}
+
+#[test]
+fn a_note_edited_in_the_backup_by_hand_stays_there_until_it_is_forgotten() {
+    let f = Fixture::new();
+    earlier_file(&f, json_note("1", "Port 80.", None));
+    drop(Fixture::open(f.dir.path(), &f.on));
+    earlier_file(&f, json_note("1", "Port 8080.", None));
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(memory.list(None).unwrap()["user"][0]["text"], "Port 80.");
+    assert!(f.files().contains("port 8080."));
+    memory.forget(None, "1").unwrap();
+    assert!(!f.files().contains("port 80"));
 }
 
 #[test]
@@ -481,7 +496,8 @@ fn a_note_that_goes_is_gone_from_what_earlier_hubs_left() {
         ]
         .map(|name| {
             let path = f.dir.path().join(name);
-            std::fs::write(&path, &text[..*end]).unwrap();
+            let zeros = "\0".repeat(n % 2 * 9);
+            std::fs::write(&path, format!("{}{zeros}", &text[..*end])).unwrap();
             path
         })
     })

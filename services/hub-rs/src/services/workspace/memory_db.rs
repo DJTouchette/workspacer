@@ -335,10 +335,18 @@ impl MemoryDb {
         {
             held.state = Self::state(dir);
         }
-        let Held { state, files, .. } = &mut *held;
+        let Held {
+            state,
+            files,
+            clean,
+            ..
+        } = &mut *held;
         if let State::Open(conn) = state {
             for file in files {
-                file.take_in(conn, dir);
+                if file.take_in(conn, dir) {
+                    // An earlier hub may have forgotten something.
+                    *clean = Some((Instant::now(), None));
+                }
             }
         }
         if (held.clean.as_ref()).is_some_and(|(at, _)| *at <= Instant::now()) {
@@ -434,10 +442,11 @@ impl MemoryDb {
         if let State::Open(conn) = state {
             for file in files {
                 file.settle(conn, dir);
-                // One that was changed meanwhile.
-                file.take_in(conn, dir);
             }
         }
+        drop(held);
+        // One that was changed meanwhile.
+        drop(self.held());
     }
 
     /// Before a shared note goes: take it out of what earlier hubs left of

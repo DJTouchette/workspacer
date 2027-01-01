@@ -78,6 +78,8 @@ taken for forgotten. Nor are they when it holds none of the notes it had
 after someone forgets every one of several notes there and saves others, they are
 back here: that looks the same, and losing notes is worse.
 
+- An entry edited there by hand stays as edited, for an earlier hub; this one
+  keeps the note it has.
 - Easy to get wrong: an id this hub saw in a file and no longer has was deleted
   here. It is never taken in again, also not from an old copy of the file.
 - An older copy of the file, put back by hand, does say that the notes saved
@@ -87,7 +89,7 @@ back here: that looks the same, and losing notes is worse.
 - What the Lookout remembers is also held in the process, and is not saved
   before its file was taken in: it would take the place of that.
 - A damaged file is left as it is, its notes are not there, and
-  `memory.list` and `lookout_briefing` say so (`problem`). Repaired, it is taken
+  `memory.list`, `lookout_briefing` and a fresh conversation say so (`problem`). Repaired, it is taken
   in at the next start.
 - One that cannot be read, or has an unknown version, puts its notes out of
   reach: calls fail rather than answer with too little, and agents launch with

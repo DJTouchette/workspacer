@@ -46,6 +46,14 @@ pub enum Look {
     Unknown(String),
 }
 
+#[derive(Default)]
+pub struct Merged {
+    /// How many entries could not be read.
+    pub unread: usize,
+    /// Key and text of the notes that have to be gone everywhere now.
+    pub gone: Vec<(String, String)>,
+}
+
 /// How one file is read.
 #[derive(Clone, Copy)]
 pub struct Reader {
@@ -54,8 +62,8 @@ pub struct Reader {
     /// note that was seen, so that it is taken in once it is mended.
     pub ids: fn(&Value) -> Vec<String>,
     /// Put in the database what the file has and it lacks, and take out what
-    /// an earlier hub forgot. Returns how many entries could not be read.
-    pub merge: fn(&Connection, &Value, &Seen) -> Result<usize>,
+    /// an earlier hub forgot.
+    pub merge: fn(&Connection, &Value, &Seen) -> Result<Merged>,
     /// Take out of the file, all of which was taken in, what the database
     /// forgot; whether anything was. `None` where nothing is ever forgotten.
     pub settle: Option<fn(&Connection, &mut Value, &Seen) -> Result<bool>>,
@@ -107,16 +115,20 @@ impl Source {
         }
     }
 
-    /// Take the file in, unless that is done.
-    pub(super) fn take_in(&mut self, conn: &mut Connection, dir: &Path) {
+    /// Take the file in, unless that is done. Whether the database may have
+    /// changed.
+    pub(super) fn take_in(&mut self, conn: &mut Connection, dir: &Path) -> bool {
         match &self.stands {
             Stands::Waiting => {}
             Stands::OutOfReach { again, .. } if *again <= Instant::now() => {}
             Stands::In {
                 unsettled: Some((_, again)),
                 ..
-            } if *again <= Instant::now() => return self.settle(conn, dir),
-            _ => return,
+            } if *again <= Instant::now() => {
+                self.settle(conn, dir);
+                return false;
+            }
+            _ => return false,
         }
         // A write of this hub that was cut off.
         let _ = std::fs::remove_file(unfinished(dir, &self.name));
@@ -134,6 +146,7 @@ impl Source {
             Ok(Err(why)) => self.wait(format!("{}: {why}", dir.join(&self.name).display())),
             Err(error) => self.wait(format!("taking over {} failed: {error:#}", self.name)),
         }
+        true
     }
 
     fn wait(&mut self, why: String) {
@@ -196,7 +209,10 @@ impl Source {
                 if made_anew(dir, &self.name, &seen.last, &ids) {
                     seen.last.clear();
                 }
-                let unread = (self.reader.merge)(&tx, &value, &seen)?;
+                let Merged { unread, gone } = (self.reader.merge)(&tx, &value, &seen)?;
+                for (key, text) in gone {
+                    blank_leftovers(dir, &self.name, &key, &text)?;
+                }
                 saw(&tx, &self.name, &ids)?;
                 (unread > 0).then(|| {
                     format!(
@@ -377,8 +393,13 @@ pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> 
             continue;
         }
         let path = entry.path();
-        let Ok(mut bytes) = std::fs::read(&path) else {
-            continue;
+        let mut bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            // It may hold the note.
+            Err(error) if file.starts_with(&aside) => {
+                return Err(error).with_context(|| path.display().to_string());
+            }
+            Err(_) => continue,
         };
         if temporary {
             // This hub has no file that begins so.
@@ -422,6 +443,9 @@ fn blank(bytes: &mut [u8], key: &str, text: &str) -> bool {
             (!rest.is_empty() && value.starts_with(rest)).then_some(rest.len())
         }
     };
+    // A power cut can leave zeros where the rest was not written yet.
+    let end = (bytes.iter().rposition(|byte| *byte != 0)).map_or(0, |last| last + 1);
+    let bytes = &mut bytes[..end];
     let mut blanked = false;
     let mut topic = None;
     let mut at = 0;
