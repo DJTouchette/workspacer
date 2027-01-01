@@ -40,14 +40,20 @@ fn item(value: Value) -> ConversationItem {
 /// A session with `turns` turns that ran and stopped, as an earlier engine
 /// leaves it: a history row and a saved chat.
 fn stopped(dir: &FilePath, id: &str, turns: usize) {
+    stopped_of(dir, &Provider::OpenCode, id, turns);
+}
+
+fn stopped_of(dir: &FilePath, provider: &Provider, id: &str, turns: usize) {
     let state = engine(dir);
     let mut row = SessionState::new(id.into(), Some("/work".into()));
     row.mode = SessionMode::Stopped;
-    row.provider = Provider::OpenCode;
+    row.provider = provider.clone();
     let facts = crate::store::history::HistoryFacts::from_state(&row);
     state.db.record_history(&[(facts, true)]).unwrap();
     let chat = state.conv.load_chat(id);
-    state.conv.open_chat(id, "opencode", Some("/work"), chat);
+    state
+        .conv
+        .open_chat(id, &provider.to_string(), Some("/work"), chat);
     for n in 1..=turns {
         let said = json!({"kind": "user_message", "text": format!("question {n} of {id}")});
         state.conv.push(id, vec![item(said)]);
@@ -232,32 +238,47 @@ async fn a_delete_the_chats_refuse_keeps_the_session_in_history() {
     assert!(!state.conv.has_saved("s"));
 }
 
-/// Every reader of the chat of "s" is told that it cannot be read.
-async fn no_reader_gets_it(state: &ApiState) {
-    let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
+/// Every reader of the chat `id` is told that it cannot be read.
+async fn no_reader_gets_it(state: &ApiState, id: &str) {
+    let of = |rest: &str| format!("/sessions/{id}/{rest}");
+    let handoff = post_json(&of("handoff"), json!({ "no_persist": true }));
     for (what, asked) in [
-        ("conversation", get("/sessions/s/conversation")),
-        ("summary", get("/sessions/s/conversation?summary_source=1")),
-        ("find", get("/sessions/s/find?q=answer")),
+        ("conversation", get(&of("conversation"))),
+        ("summary", get(&of("conversation?summary_source=1"))),
+        ("transcript", get(&of("transcript"))),
+        ("find", get(&of("find?q=answer"))),
         ("handoff", handoff),
     ] {
         let (status, why) = request(state.clone(), asked).await;
         let why = String::from_utf8(why).unwrap();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{what}: {why}");
-        assert!(why.contains("cannot be read"), "{what}: {why}");
+        // A handoff that was not written leaves nothing in doubt.
+        let wanted = match what {
+            "handoff" => StatusCode::UNPROCESSABLE_ENTITY,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        assert_eq!(status, wanted, "{what} of {id}: {why}");
+        assert!(why.contains("cannot be read"), "{what} of {id}: {why}");
     }
 }
 
 #[tokio::test]
 async fn no_reader_takes_a_chat_in_a_file_that_does_not_open_for_an_empty_one() {
     let dir = folder();
-    stopped(&dir, "s", 3);
+    let agents = [Provider::OpenCode, Provider::Claude, Provider::Codex];
+    for provider in &agents {
+        stopped_of(&dir, provider, &format!("s-{provider}"), 3);
+    }
     let conn = rusqlite::Connection::open(dir.join("chats.db")).unwrap();
     conn.pragma_update(None, "user_version", 99).unwrap();
     drop(conn);
     let state = engine(&dir);
-    assert!(state.conv.chats_unavailable().is_some());
-    no_reader_gets_it(&state).await;
+    let why = state.conv.chats_unavailable().unwrap().to_owned();
+    for provider in &agents {
+        no_reader_gets_it(&state, &format!("s-{provider}")).await;
+    }
+    let found = read(&state, "/search?q=answer").await;
+    assert_eq!(found["results"], json!([]));
+    assert_eq!(found["incomplete"]["problem"], json!(why));
     // A session that never had one there is empty as before.
     assert!(texts(&read(&state, "/sessions/other/conversation").await).is_empty());
 }
@@ -279,7 +300,7 @@ async fn a_chat_that_cannot_be_read_is_an_error_and_not_an_empty_one() {
     bytes[at..at + 4096].fill(0);
     std::fs::write(&chats, bytes).unwrap();
     let state = engine(&dir);
-    no_reader_gets_it(&state).await;
+    no_reader_gets_it(&state, "s").await;
     let end = read(&state, "/sessions/s/conversation?limit=10").await;
     assert_eq!(texts(&end).len(), 10, "what can be read is");
 

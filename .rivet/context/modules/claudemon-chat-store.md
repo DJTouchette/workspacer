@@ -422,8 +422,10 @@ importing, usage, what goes on in a running session), is listed in
 over the engine, the hub and both apps.
 
 A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
-`summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
-what was asked for, that is served.
+`summary_source`; 500 over HTTP, 422 for a handoff, which wrote nothing), never an empty
+chat. So is the chat of a stopped session while `chats.db` cannot be opened at all
+(`withheld`), and a search says so in `incomplete.problem`. Where the live log has some
+of what was asked for, that is served.
 
 ## Searching
 
