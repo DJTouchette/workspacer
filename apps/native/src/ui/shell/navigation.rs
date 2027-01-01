@@ -167,6 +167,13 @@ impl Workspace {
         self.load_kept_drafts(window, cx);
         self.load_splits();
         self.load_review_comments();
+        if self.owns_window()
+            && !self.demo
+            && let Some(path) = &self.settings_path
+        {
+            let path = wks_native::sessions::linked_rows::path(path, &self.project_scope);
+            self.command(Command::KeepLinked(path), cx);
+        }
     }
 
     /// Say in the window what happened to a settings file that did not load.

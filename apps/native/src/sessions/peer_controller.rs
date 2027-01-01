@@ -7,7 +7,8 @@
 //! current by the `sessions.snapshot` events the hub republishes stamped
 //! with the peer's name. Rows are keyed `hub:<peer>/<id>`, so the same id on
 //! two machines stays two rows. A peer going offline keeps its rows; the
-//! roster greys them as unreachable until the link is back.
+//! roster greys them as unreachable until the link is back. So it does for a
+//! client started meanwhile, from [`super::linked_rows`].
 use anyhow::Result;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -75,6 +76,7 @@ impl ControllerLoop {
             .collect();
         self.resumes_unlinked(|host| links.contains_key(host));
         self.view.topology.peers = federation::Links { links, read: true };
+        self.show_linked_away();
         for host in connected {
             self.seed_peer(host);
         }
@@ -114,6 +116,9 @@ impl ControllerLoop {
         self.sessions.retain(|id, _| {
             federation::host_of(id.as_str()) != Some(host.as_str()) || selected.as_ref() == Some(id)
         });
+        if let Some(kept) = &mut self.linked_rows {
+            kept.read.insert(host.clone());
+        }
         // A reply of more rows than are held is cut: it lists only some.
         let whole = rows.len() < MAX_SESSIONS;
         let mut listed = BTreeSet::new();
@@ -168,6 +173,8 @@ impl ControllerLoop {
             link.power_paused = false;
             // Connected, or reseed after the link fell behind (`resync`).
             self.seed_peer(host);
+        } else {
+            self.show_linked_away();
         }
         self.fleet_dirty = true;
     }

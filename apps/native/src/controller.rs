@@ -144,6 +144,9 @@ pub enum Command {
         action: Action,
     },
     Refresh,
+    /// Keep linked machines' rows in this file, and list what it has of
+    /// those that are away (see [`crate::sessions::linked_rows`]).
+    KeepLinked(std::path::PathBuf),
     /// Widen the selected conversation's window by one page of older items.
     LoadOlder,
     /// Widen it until it holds the item at `place`, however far back (see
@@ -306,6 +309,8 @@ pub(crate) struct ControllerLoop {
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Their rows kept on this device, where the window asked for that.
+    pub(crate) linked_rows: Option<crate::sessions::linked_rows::LinkedRows>,
     /// Counts what events said of the links, so a `federation.peers` answer
     /// can tell that it is older than some of it.
     pub(crate) peers_news: u64,
@@ -516,6 +521,7 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            linked_rows: None,
             peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,
@@ -737,6 +743,7 @@ impl ControllerLoop {
                 self.tell_beside(Some(detach));
             }
             Command::RefreshUsage => self.fetch_usage(true),
+            Command::KeepLinked(path) => self.keep_linked(path),
             Command::WatchHosts(watch) => {
                 if watch != self.hosts_watch {
                     self.hosts_watch = watch;
@@ -1018,6 +1025,7 @@ impl ControllerLoop {
             return;
         }
         self.copy_window_reads();
+        self.save_linked();
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
             self.fetch_fleet();
         }
