@@ -216,7 +216,6 @@ impl Db {
                     .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1 AND last_event_at = ?2")?
                     .exists(params![id, at])?;
             if unused {
-                super::history::keep_known(&tx, id)?;
                 let left = (TRIM_ROWS - changed) as i64;
                 changed += tx
                     .prepare_cached(

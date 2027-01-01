@@ -107,7 +107,7 @@ impl ConversationStore {
         };
         let (mut turns, whole) = read(file.as_mut(), &self.since(key, from)?.items)?;
         for back in turns.iter().flat_map(|turn| &turn.took_back) {
-            self.go_back(key, back);
+            self.go_back(key, back, &HashSet::new());
         }
         let end = turns.last().and_then(|turn| turn.end);
         let Some(end) = end.or(whole.then(|| file.end())) else {

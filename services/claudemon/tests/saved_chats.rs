@@ -1895,7 +1895,12 @@ async fn a_rewind_in_one_conversation_of_a_terminal_leaves_the_others_alone() {
     engine.kill();
     without_chats(home);
     let engine = Engine::start(home, &shim).await;
-    has_asked(&engine, &wanted).await;
+    // One transcript after the other then.
+    has_asked(
+        &engine,
+        &["ask 3", "said 3", "ask 1", "said 1", "ask 4", "said 4"],
+    )
+    .await;
     engine.kill();
 }
 
@@ -1908,35 +1913,26 @@ fn by_an_older_engine(home: &Path, row: &str) {
     db.execute(set, [row, SESSION]).unwrap();
 }
 
-const MAY_BE_MISSING: &str = "A part of this chat may be missing.";
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_terminal_cleared_under_an_older_engine_has_all_of_its_chat_in_order() {
-    for (goes_back, runs_on) in [(false, false), (true, false), (false, true)] {
+async fn a_terminal_cleared_under_an_older_engine_goes_on_where_it_was() {
+    for runs_on in [false, true] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
         let engine = Engine::start(home, &shim).await;
         engine.launch(TERMINAL, home, false, "ask 1").await;
         let mut wanted = vec!["ask 1", "said 1"];
         has_asked(&engine, &wanted).await;
-        let first = moves_on(&engine, "/clear").await;
+        moves_on(&engine, "/clear").await;
         sends(&engine, "ask 2").await;
         wanted.extend(["ask 2", "said 2"]);
         has_asked(&engine, &wanted).await;
         let row = engine.get(&format!("/sessions/{SESSION}")).await;
-        let mut latest = row["transcript_path"].as_str().unwrap().to_owned();
-        if goes_back {
-            moves_on(&engine, &format!("/resume {SESSION}")).await;
-            sends(&engine, "ask 3").await;
-            wanted.extend(["ask 3", "said 3"]);
-            has_asked(&engine, &wanted).await;
-            latest = first;
-        }
+        let latest = row["transcript_path"].as_str().unwrap();
         if !runs_on {
             engine.stop().await;
         }
         engine.kill();
-        by_an_older_engine(home, &latest);
+        by_an_older_engine(home, latest);
 
         let engine = Engine::start(home, &shim).await;
         has_asked(&engine, &wanted).await;
@@ -1949,10 +1945,9 @@ async fn a_terminal_cleared_under_an_older_engine_has_all_of_its_chat_in_order()
         }
         engine.launch(TERMINAL, home, true, "ask 5").await;
         wanted.extend(["ask 5", "said 5"]);
-        let knows = match (goes_back, runs_on) {
-            (true, _) => "said 5 after 1 3",
-            (_, true) => "said 5 after 4",
-            _ => "said 5 after 2",
+        let knows = match runs_on {
+            true => "said 5 after 4",
+            false => "said 5 after 2",
         };
         shows(&engine, knows).await;
         has_asked(&engine, &wanted).await;
@@ -1961,33 +1956,44 @@ async fn a_terminal_cleared_under_an_older_engine_has_all_of_its_chat_in_order()
         without_chats(home);
         let engine = Engine::start(home, &shim).await;
         has_asked(&engine, &wanted).await;
-        assert!(!brief(&engine.chat().await).concat().contains("missing"));
         engine.kill();
     }
 }
 
-/// An engine that kept no list knew nothing of a `/clear` in the app.
+/// Such an engine, started again meanwhile, made a session of it and left the
+/// terminal there as well.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chat_says_once_where_an_older_engine_may_have_lost_a_part_of_it() {
+async fn what_an_older_engine_gave_to_two_sessions_is_in_one_chat() {
     let Some((shim, tmp)) = agents() else { return };
     let home = tmp.path();
     let engine = Engine::start(home, &shim).await;
-    engine.launch(CLAUDE, home, false, "ask 1").await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
     has_asked(&engine, &["ask 1", "said 1"]).await;
-    sends(&engine, "/clear").await;
+    moves_on(&engine, "/clear").await;
     sends(&engine, "ask 2").await;
-    shows(&engine, "said 2 after").await;
-    turn_is_over(&engine).await;
+    has_asked(&engine, &["ask 1", "said 1", "ask 2", "said 2"]).await;
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    let other = PathBuf::from(row["transcript_path"].as_str().unwrap());
+    let id = other.file_stem().unwrap().to_str().unwrap().to_owned();
     engine.stop().await;
     engine.kill();
-    by_an_older_engine(home, transcript(home).to_str().unwrap());
-    let mut wanted = vec!["ask 1", "said 1", "A part"];
+    by_an_older_engine(home, other.to_str().unwrap());
+    let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    let made = "INSERT INTO sessions (id, name, project, cwd, worktree_path, state, created_at, last_event_at, transcript_path)
+                SELECT ?1, name, project, cwd, worktree_path, state, created_at, last_event_at, ?2 FROM sessions";
+    db.execute(made, [&id, other.to_str().unwrap()]).unwrap();
+    drop(db);
+
+    let mut wanted = vec!["ask 1", "said 1"];
     for resumes in [false, true] {
         let engine = Engine::start(home, &shim).await;
-        shows(&engine, MAY_BE_MISSING).await;
+        shows(&engine, "said 1").await;
+        let there = engine.get(&format!("/sessions/{id}/conversation")).await;
+        assert!(there.to_string().contains("said 2"), "{there}");
         if resumes {
-            engine.launch(CLAUDE, home, true, "ask 3").await;
+            engine.launch(TERMINAL, home, true, "ask 3").await;
             wanted.extend(["ask 3", "said 3"]);
+            shows(&engine, "said 3 after 1").await;
         }
         has_asked(&engine, &wanted).await;
         if resumes {

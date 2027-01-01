@@ -291,10 +291,6 @@ pub(super) async fn forget_session(
                 return Err(err);
             }
         };
-        for part in db.parts_of(&owned)? {
-            remove(&part)?;
-            db.forget_history(&part.id)?;
-        }
         // Notes the session, for a chat that is still there.
         let row = db.forget_history(&owned)?;
         let chat_left = match chat {

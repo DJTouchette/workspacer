@@ -41,7 +41,7 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
-pub use claude_file::{began_with_clear, by_last_words, claude_says_anything, ClaudeFile};
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile};
 pub use codex_file::{
     codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
     CodexTurns,

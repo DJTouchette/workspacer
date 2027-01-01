@@ -1,6 +1,8 @@
 //! Changes in the middle of a chat, where the provider's file says so: the
-//! result of a call that other things were said after, and a rewind in one of
+//! result of a call that the user said something after, and a rewind in one of
 //! several files.
+
+use std::collections::HashSet;
 
 use super::file::{record_id, TakenBack};
 use super::stored::{call_source, source_of};
@@ -9,14 +11,14 @@ use super::{ConversationItem, ConversationStore};
 use crate::store::chats::owner;
 
 impl ConversationStore {
-    /// Put the `result` of a call behind it, and behind what else was called
-    /// with it, if something was said after that. Whether it was: else it goes
-    /// behind `new`, like everything else (blocking).
+    /// Put the `result` of a call in front of the next message of the user, if
+    /// the chat or what is `new` in it has one already. Whether it has: else it
+    /// goes behind `new`, like everything else (blocking).
     pub(super) fn answer(
         &self,
         key: &str,
         result: &ConversationItem,
-        new: &[ConversationItem],
+        new: &mut Vec<ConversationItem>,
     ) -> bool {
         let ConversationItem::ToolResult { tool_use_id, .. } = result else {
             return false;
@@ -24,8 +26,19 @@ impl ConversationStore {
         let source = call_source(tool_use_id);
         // A model may use an id again.
         let is_it = |item: &ConversationItem| source_of(item).as_deref() == Some(&source);
-        if new.iter().any(is_it) {
-            return false;
+        let is_next = |item: &ConversationItem| {
+            matches!(
+                item,
+                ConversationItem::UserMessage { .. } | ConversationItem::SlashCommand { .. }
+            )
+        };
+        let put = |new: &mut Vec<ConversationItem>, from: usize| {
+            let next = new[from..].iter().position(is_next);
+            next.map(|at| new.insert(from + at, result.clone()))
+                .is_some()
+        };
+        if let Some(at) = new.iter().rposition(is_it) {
+            return put(new, at);
         }
         loop {
             let held = self.logs.get(key).and_then(|log| {
@@ -38,18 +51,12 @@ impl ConversationStore {
             let Ok(since) = self.since(key, call - 1) else {
                 return false;
             };
-            let with_it = |item: &ConversationItem| {
-                matches!(
-                    item,
-                    ConversationItem::ToolUse { .. }
-                        | ConversationItem::ToolResult { .. }
-                        | ConversationItem::Decision(_)
-                )
-            };
-            let at = since.items.iter().take_while(|item| with_it(item)).count();
-            if since.ids.first() != Some(&call) || at == since.items.len() {
+            if since.ids.first() != Some(&call) {
                 return false;
             }
+            let Some(at) = since.items.iter().position(is_next) else {
+                return put(new, 0);
+            };
             let items = [result.clone()].into_iter();
             let changes = Changes {
                 from: Some(since.ids[at]),
@@ -66,8 +73,9 @@ impl ConversationStore {
     }
 
     /// The user went back to before the message `back`, if the chat has it.
-    /// What was said after it in another conversation stays (blocking).
-    pub(super) fn go_back(&self, key: &str, back: &TakenBack) {
+    /// What was said after it in another conversation stays, and what is still
+    /// `there` in one (blocking).
+    pub(super) fn go_back(&self, key: &str, back: &TakenBack, there: &HashSet<u64>) {
         let is_it = |item: &ConversationItem| match item {
             ConversationItem::UserMessage {
                 uuid, receipt_uuid, ..
@@ -98,7 +106,10 @@ impl ConversationStore {
             let mut goes = true;
             let mut stays = |item: &ConversationItem| {
                 let with = back.with.as_ref();
-                let is_of = |id: &str| with.is_none_or(|with| with.contains(&record_id(id)));
+                let is_of = |id: &str| {
+                    let id = record_id(id);
+                    !there.contains(&id) && with.is_none_or(|with| with.contains(&id))
+                };
                 goes = match item {
                     ConversationItem::UserMessage {
                         uuid: Some(uuid), ..
@@ -118,6 +129,9 @@ impl ConversationStore {
             };
             let kept = (0..since.ids.len()).filter(|at| stays(&since.items[*at]));
             let kept: Vec<usize> = kept.collect();
+            if kept.len() == since.ids.len() {
+                return;
+            }
             let changes = Changes {
                 from: Some(id),
                 items: kept.iter().map(|at| since.items[*at].clone()).collect(),

@@ -142,6 +142,79 @@ async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
     assert_eq!(tail(&next, &transcript).await, rewound);
 }
 
+/// A `/branch` copies the messages with their ids.
+#[tokio::test]
+async fn a_rewind_in_a_branch_keeps_what_the_first_conversation_has() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut one = Transcript::new();
+    one.says("u1", "one");
+    one.replies("a1", "first");
+    let there = one.tip.clone();
+    one.says("u2", "two");
+    one.replies("a2", "second");
+    tail(&engine, &one).await;
+    let mut branch = one.copied("branch.jsonl");
+    for file in [&one, &branch] {
+        let path = file.path.to_str().unwrap();
+        engine.0.edit_state("s", |state| {
+            state.goes_on_in(path);
+        });
+    }
+    tail(&engine, &branch).await;
+    branch.tip = there.clone();
+    branch.says("u3", "three");
+    branch.replies("a3", "third");
+    tail(&engine, &branch).await;
+    one.says("u4", "four");
+    one.replies("a4", "fourth");
+    let all = ["> one", "first", "> two", "second"];
+    let all = [&all[..], &["> three", "third", "> four", "fourth"]].concat();
+    assert_eq!(tail(&engine, &one).await, all);
+    // Then there too.
+    one.tip = there;
+    one.says("u5", "five");
+    let left = ["> one", "first", "> three", "third", "> five"];
+    assert_eq!(tail(&engine, &one).await, left);
+}
+
+/// Two background agents came back, and each time the API refused.
+#[tokio::test]
+async fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
+    let error = "⚠️ Error: API Error: 400 no\n";
+    for stops in 0..16 {
+        let chats = file();
+        let mut engine = terminal(&chats);
+        let mut file = Transcript::new();
+        file.says("u1", "one");
+        file.replies("a1", "first");
+        file.says("u2", "two");
+        file.replies("a2", "second");
+        tail(&engine, &file).await;
+        for nth in 0..2 {
+            file.says(
+                &format!("n{nth}"),
+                "<task-notification>\n<status>completed</status>\n</task-notification>",
+            );
+            if stops & 1 << (2 * nth) != 0 {
+                tail(&engine, &file).await;
+                engine = terminal(&chats);
+            }
+            file.fails(&format!("e{nth}"), "API Error: 400 no");
+            tail(&engine, &file).await;
+            if stops & 2 << (2 * nth) != 0 {
+                engine = terminal(&chats);
+            }
+        }
+        let chat = tail(&engine, &file).await.concat();
+        assert_eq!(
+            chat,
+            format!("> onefirst> twosecond{error}{error}"),
+            "{stops}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_rewind_takes_nothing_of_another_conversation_out_of_the_chat() {
     let chats = file();
