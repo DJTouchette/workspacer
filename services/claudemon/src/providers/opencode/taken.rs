@@ -153,7 +153,13 @@ impl Taken {
                 if props["info"]["role"] == "user" {
                     return Vec::new();
                 }
-                translate(event)
+                let mut updates = translate(event);
+                // Told again once it is over, after the turn has ended too.
+                let info = &props["info"];
+                if info["error"].is_object() || !info["time"]["completed"].is_null() {
+                    updates.retain(|update| !matches!(update, AgentUpdate::Busy));
+                }
+                updates
             }
             Some("message.part.delta") => return self.delta(props),
             Some("message.part.updated") => {

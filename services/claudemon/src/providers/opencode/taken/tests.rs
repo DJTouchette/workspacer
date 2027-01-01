@@ -423,6 +423,32 @@ fn a_turn_that_ends_at_its_limit_says_so_and_one_that_goes_on_does_not() {
 }
 
 #[test]
+fn a_failed_turn_is_not_taken_up_again_by_its_answer() {
+    let mut taken = Taken::default();
+    let mut tell = |event: &Value| taken.event(event);
+    let error = json!({ "name": "APIError", "data": { "message": "bad request" } });
+    let mut failed = message("msg_2", "assistant");
+    failed["properties"]["info"]["error"] = error.clone();
+    let of_session = |kind: &str, more: Value| {
+        let mut event = json!({ "type": kind, "properties": more });
+        event["properties"]["sessionID"] = SES.into();
+        event
+    };
+    let idle = of_session("session.idle", json!({}));
+    tell(&message("msg_1", "user"));
+    assert_eq!(tell(&message("msg_2", "assistant"))[0], AgentUpdate::Busy);
+    let why = AgentUpdate::Error("bad request".into());
+    assert_eq!(
+        tell(&of_session("session.error", json!({ "error": error }))),
+        [why]
+    );
+    assert_eq!(tell(&idle), [AgentUpdate::Idle]);
+    // It tells the answer and the end once more.
+    let again = tell(&failed);
+    assert!(!again.contains(&AgentUpdate::Busy), "{again:?}");
+}
+
+#[test]
 fn what_the_server_adds_after_a_turn_is_no_work() {
     let mut taken = Taken::default();
     assert_eq!(taken.event(&message("msg_1", "user")), []);
