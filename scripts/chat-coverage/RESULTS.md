@@ -1,5 +1,7 @@
 # Chat coverage: results
 
+**PR 3 (Claude and Codex chats saved) was checked at `49af306f`: see [PR 3 checked](#pr-3-checked) at the end, with its ranked findings.** All before that is the earlier check of #225.
+
 #225 at `d72a3dda`, against main before it at `697165c6`. #225 was merged on 2026-12-31 (18:41 UTC), and main (`7a3d614f`) is the same code as `d72a3dda`, so everything below holds for main today. The first full round ran on `9460d267`; most of what failed there was rerun on `d72a3dda`, and the Commit column says which one a result is from. PR 3 was not pushed.
 
 How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358, Codex 0.180.0, Copilot 1.0.129, OpenCode 1.19.6, Pi 1.12.0, and OpenCode as the custom ACP agent) against a local fake model, in an empty home folder. No account was used. Antigravity is always a stand-in. The read matrix was repeated for the saved five with `services/claudemon/tests/support/agents.py` (Copilot, OpenCode, Pi) and `agy` (Antigravity, ACP), `WKS_CLAUDE_BIN=/nonexistent/claude` and `WORKSPACER_USAGE_POLL_ON_BOOT=0`.
@@ -16,6 +18,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/claude_stream/driver.rs:1204, 1254-1340; providers/codex/reattach.rs (replay_conversation)
 - Before #225: fails (run)
 - PR 3: Changes. Saved as the live log is, the cut answer stays.
+- PR 3 checked: Fixed for the usual case (18 of 18 checks). Still cut in two for good when the turn had a call only the rollout has: P2.
 
 **K2. A Codex chat forked or continued from the terminal loses its old part** (Codex)
 - What: After an engine restart the chat, search and handoff hold only what was said since the fork. The agent still remembers.
@@ -23,6 +26,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex_rollout.rs: follows no forked_from_id
 - Before #225: fails (run)
 - PR 3: Changes. The import must follow the pointer.
+- PR 3 checked: Fixed.
 
 **K3. Codex "Undo from here" comes back after a restart** (Codex)
 - What: The undone turns are back and everything said later is gone from chat, search and handoff.
@@ -30,6 +34,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex_rollout.rs:572 takes only names ending -<thread>.jsonl; Codex 0.180 goes on in ...-<thread>_<turn>.jsonl
 - Before #225: fails (run)
 - PR 3: Changes. The import must know these names.
+- PR 3 checked: Fixed in the saved chat. An open /m-next page keeps the undone turn: P1.
 
 **K4. A Codex subagent's words are put in the parent's chat** (Codex)
 - What: The live chat of the parent holds the child's text and tool results as the parent's own. Gone after a restart, as the rollout lacks them.
@@ -37,6 +42,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex/tui.rs:157, 345: params.threadId is not compared
 - Before #225: fails (run)
 - PR 3: Matters: the live log would be saved with them.
+- PR 3 checked: Fixed.
 
 **K5. Tool calls of a custom (ACP) agent are saved without command or file** (ACP)
 - What: Saved input is {} or only {cwd}. No command, path, edit, board summary or subagent anywhere. Already saved this way by #225.
@@ -51,6 +57,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex_rollout.rs:161-190
 - Before #225: fails (read)
 - PR 3: Changes. PR 3 has to choose one form.
+- PR 3 checked: Fixed: the same live, killed, stopped and with the files gone.
 
 **K7. A deleted Codex chat can still be read by its id** (Codex)
 - What: Gone from History and search, but sessions.conversation, transcript and handoff still answer, also after a restart.
@@ -58,6 +65,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/daemon/api/conversation.rs:256 keeps codex-threads/<id>.json
 - Before #225: fails (run)
 - PR 3: Changes. The import must not bring deleted chats back.
+- PR 3 checked: Fixed.
 
 **K8. Codex in a terminal: what came before the engine joined is missing** (Codex, terminal mode)
 - What: The first turn's tool calls, and a first answer that began by then, are not in the live chat. If the whole turn was over, the row stays on "responding". Later turns are fine, and a restart heals it, because the rollout is read then. 8 of 8 launches on a quiet machine, 1 of 8 on a busy one; the fake model answers at once, so with a real one it is mostly early tool calls.
@@ -65,6 +73,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex/tui.rs:264: the turns in the answer to thread/resume are ignored; codex/translate.rs:302: a finished agentMessage is skipped
 - Before #225: fails (run, 3 of 3)
 - PR 3: Matters: the live log would be saved with the gap.
+- PR 3 checked: Fixed in the chat. The row can still stay on "responding": P10.
 
 ### B. New with #225
 
@@ -81,6 +90,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/launch/spawn_plan.rs:263; claudemon/src/session/conversation/mod.rs:371; tui/src/app/input/dialogs.rs:559
 - Before #225: not comparable: main keeps no stopped Pi or OpenCode chat
 - PR 3: None
+- PR 3 checked: Fixed.
 
 **N3. Workspacer's own notices are taken for the agent's last words** (The saved five)
 - What: "Copilot stopped before it got the last message." is given as the last answer to Juno, get_conversation lastMessage and handoff. A worker cut off by a token limit, a refusal or a request limit is reported to its manager as "Structured result MISSING", though it wrote one.
@@ -95,6 +105,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/daemon/api/conversation.rs:1016 (the one caller of withheld); api/search.rs:229, 237; hub-rs/src/services/sessions/service/handlers.rs:405
 - Before #225: not comparable: no chats.db
 - PR 3: Will hold for Claude and Codex too
+- PR 3 checked: Still there, and now for Claude and Codex too: P5.
 
 **N5. The terminal app, /m and /remote do not say that chats are not saved** (All)
 - What: The native app and /m-next do.
@@ -102,6 +113,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: chatsProblem is not read in tui/src, assets/web/mobile.html, remote.html
 - Before #225: not comparable: the notice is new
 - PR 3: None
+- PR 3 checked: Fixed in the terminal app. /m and /remote still do not say so.
 
 **N6. /m-next left open can keep a cut answer after a restart** (OpenCode seen)
 - What: The page compares seq, never epoch. If the engine rewrites an item under the same seq, only a reload helps. Not every run: 1 of 2 on the new head.
@@ -109,6 +121,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/assets/web/m-next/js/store.js:1382
 - Before #225: not comparable: the session does not survive there
 - PR 3: May reach Claude and Codex once their seq goes on
+- PR 3 checked: Reaches Codex now: P1.
 
 ### C. Older than #225
 
@@ -118,6 +131,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/claude_stream/translate.rs:338 is the only live caller of raise_use; hub-rs/src/services/fleet/thresholds.rs (moment)
 - Before #225: fails (run)
 - PR 3: Codex may change. chats.db already has the data.
+- PR 3 checked: Still there for all but Claude.
 
 **O2. A place kept in a Claude or Codex chat is wrong after a restart** (Claude, Codex)
 - What: Juno's catch-up repeats old turns, later leaves out new ones with no sign of a gap. get_conversation sinceSeq returns nothing, also from a linked machine.
@@ -125,6 +139,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/fleet/lookout/reading.rs:383; the live log counts pieces, the file replay counts items
 - Before #225: fails (run)
 - PR 3: Changes. Also test cursors from before the update.
+- PR 3 checked: Fixed, but for one rare Codex case: P13.
 
 **O3. Juno writes no catch-up or summary for a custom (ACP) agent** (ACP)
 - What: "the summary could not be written: unsupported" on default settings. Works with summaryProvider: claude.
@@ -146,6 +161,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: lookout/reading.rs:127; claudemon/src/session/handoff.rs:54, 306; tui/src/types.rs:1558, 1609; mobile.html:1963; transcript-timeline/ui/index.html:277
 - Before #225: fails (run: Juno, web)
 - PR 3: Codex may change. A job for the schema of item kinds.
+- PR 3 checked: Still there on the web pages for Codex.
 
 **O6. Subagents have no saved chat** (All but Claude)
 - What: Codex: list and chat are gone after a restart. Copilot, OpenCode: listed, but the chat is always 404. ACP: never listed. Claude's still come from its own file.
@@ -153,6 +169,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/daemon/api/conversation.rs:1136, 1157; chats.db agent_id is never filled
 - Before #225: fails (run)
 - PR 3: Needs a decision
+- PR 3 checked: Fixed for Codex.
 
 **O7. A turn that ends while no engine runs is not recorded as ended** (Codex, OpenCode)
 - What: The reply is in the chat, but lastTurn stays empty. A job on Codex cut this way is "running" for ever.
@@ -160,6 +177,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/scheduling/jobs/follow.rs:174 needs lastTurn
 - Before #225: Codex fails (run); OpenCode not comparable
 - PR 3: Repeat for Codex
+- PR 3 checked: Fixed for Codex.
 
 **O8. The terminal app, /m and /remote cannot write to an ended or paused chat** (All)
 - What: 409, though the hub can resume it. /remote also loses the text.
@@ -167,6 +185,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: tui/src/bus.rs:412; mobile.html:3979; remote.html:615
 - Before #225: fails (read)
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O9. Whole reads stop at the newest 5,000 items without a mark** (All)
 - What: sessions.transcript, get_transcript and workspacer logs begin in the middle of a longer chat and do not say so. Paging, find, search and handoff are complete.
@@ -195,6 +214,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/fleet/wakes.rs:108, 179; fleet/progress.rs:39, 80: remote is set only in tests
 - Before #225: fails (run)
 - PR 3: None
+- PR 3 checked: Fixed, when both machines have this version.
 
 **O13. Starting an agent on a linked machine is refused as "not authenticated"** (All but Claude; Codex with an API key)
 - What: Only claude and codex are asked for their sign-in, the rest count as not signed in.
@@ -202,6 +222,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/topology/remote_dispatch/origin.rs:246
 - Before #225: fails (read)
 - PR 3: None
+- PR 3 checked: Fixed.
 
 **O14. A moved session's digest names a file the other machine does not have** (Claude, Codex, Copilot, Antigravity)
 - What: Long requests are cut to 240 characters and the full text stays behind.
@@ -209,6 +230,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/services/topology/session_move/host.rs (brief); claudemon/src/session/handoff.rs:434
 - Before #225: fails (read)
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O15. Reads do not mention a linked machine they left out** (All)
 - What: list_agents says [] with the machine down. Search, History and ps --all cover one machine and do not say so.
@@ -216,6 +238,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: hub-rs/src/mcp/fleet.rs:16
 - Before #225: fails (read)
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O16. Two tool calls with one id are mixed up** (Claude, Codex, Copilot, Pi; native also OpenCode)
 - What: Both are saved. The terminal app drops the second, native opens the wrong one.
@@ -223,6 +246,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: tui/src/types.rs:1383; native/src/ui/conversation/tools.rs:9
 - Before #225: saved right (run); the apps by reading
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O17. S in the terminal app uses the Claude profile for every provider** (Codex, Copilot)
 - What: Codex and Copilot start with Claude's model. With --direct, claude --resume is started for them.
@@ -230,6 +254,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: tui/src/bus.rs:585, 600; app/input/dialogs.rs:559
 - Before #225: fails (read)
 - PR 3: None
+- PR 3 checked: Fixed.
 
 **O18. History on /m-next keeps Delete off for a stopped session** (All)
 - What: Its label is "Finished", which does not count as stopped until the chat is opened.
@@ -237,6 +262,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: m-next/js/views/history.js:163
 - Before #225: fails (run)
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O19. The timeline plugin repeats a streamed answer** (All that stream)
 - What: Every poll adds the grown answer as a new block. It never reconnects after a hub restart.
@@ -244,6 +270,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: plugins/examples/transcript-timeline/ui/index.html:389
 - Before #225: fails (run)
 - PR 3: None
+- PR 3 checked: Still there.
 
 **O21. A search finds nothing once Claude's own files are gone** (Claude)
 - What: The chat itself still reads, from History's copy.
@@ -251,6 +278,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/daemon/api/search.rs (locate)
 - Before #225: not run
 - PR 3: Changes
+- PR 3 checked: Fixed.
 
 **O22. A Copilot chat from before the update stays empty** (Copilot)
 - What: Sessions that ended before the update show an empty chat. Pi and ACP fill it on resume, Copilot does not.
@@ -272,6 +300,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: m-next/js/store.js:1382 (starts over when seq goes back)
 - Before #225: not run
 - PR 3: May change
+- PR 3 checked: Fixed.
 
 **O25. A long stopped Codex chat is read from its last 8 MB** (Codex)
 - What: Juno's reader is told that older entries were not read. Deliberate today.
@@ -279,6 +308,7 @@ How tested: the real `workspacer serve` with the real CLIs (Claude Code 2.1.358,
 - Where: claudemon/src/providers/codex_rollout.rs:696
 - Before #225: not run
 - PR 3: Changes
+- PR 3 checked: Fixed.
 
 **O26. A job cannot start a custom (ACP) agent** (ACP)
 - What: "an acp launch needs acpAgent". Not about chats.
@@ -835,3 +865,138 @@ Paths: engine rows are under `services/claudemon/src`, hub and CLI rows under `s
 - linked_reads.py, linked_extra.py
 - apps_tui_chat.py, apps_native_chat.py, apps_wrong_resume.py, apps_embedded.py, apps_long.py
 - web_read.py, web_live.py, web_act.py delete and resume, web_misc.py cut, down, scroll, kinds, terminal
+
+# PR 3 checked
+
+`claude/backup-pr3` at `49af306f` (#226, #227, #228 and main), 2027-01-01. "Old" is `7a3d614f`, main with #225 and without PR 3. Real debug builds of `workspacer serve`, `wks-shim`, `wks-tui` and `wks-native`; Claude Code 2.1.358, Codex 0.180.0, Copilot 1.0.129, OpenCode 1.19.6 and Pi 1.12.0 from npm in an empty home folder, against the fake model. No account, and never the signed-in `claude`. No app code was changed.
+
+**In short:** the saved chat is the source for every reader and every provider: none was missed for the text of a main chat. Three defects should be fixed before merging. P1 is a page that stays wrong; P2 and P3 put wrong things into the saved chat for good.
+
+## The author's claims
+
+| Claim | Result |
+|---|---|
+| K1 to K4, K6 to K8, O2, O7, O21, O24, O25 and Codex's part of O6 are fixed or were right | Holds for K2, K4, K6, K7, O6, O7, O21, O24, O25. Holds with a rest for K1 (P2), K3 (P1), K8 (P10), O2 (P13) |
+| `matrix.py codex`: 15 of 164 fail, all O1 | True. The same 15 in stream and pty. Claude: 0 of 164, and 0 in pty |
+| `handoff_outside.py codex`: 4 of 47 fail, as Codex cannot resume such a fork | True: Codex itself says "missing source rollout". The chat still reads and hands off. What the user sees is poor: P12 |
+| The list of what still reads provider files is complete | No, see below. What is missing in it is not the text of a main chat |
+
+## What still reads a provider's file
+
+Checked three ways: by reading the code; by deleting the files; and with `pr3_marked.py`, which changes the words in the provider's files and in our copies, then looks for the changed words in about 40 reads, running, restarted, stopped, and restarted again. Codex: none shows them. Claude: only a subagent's chat that nobody had opened before (that is its import) and the subagent's card.
+
+Not in the author's list:
+
+| What | Where | Chat content? |
+|---|---|---|
+| Workflow cards: start of the prompt and of the result | hub-rs fleet/workflow_artifacts/state.rs:203, 531, 609 | yes, 160 and 200 characters |
+| Claude subagent cards: description, model, last tool and its input, not only status and tokens | claudemon session/claude_subagents.rs:762 | yes, short |
+| Copilot's plan, from its session.db | claudemon providers/copilot.rs:551 | yes |
+| Plan and open tasks of a resumed Claude, and of a Claude terminal | session/conversation/replay.rs:21; tail.rs | yes |
+| Commands that Codex refused, added to a running chat | providers/codex/refusals.rs | yes, and saved |
+| Antigravity: subagent cards and background tasks | providers/antigravity.rs:556; antigravity_artifacts.rs:378 | yes, short |
+| OpenCode's message list after a restart | providers/opencode.rs:1303; opencode/taken.rs | a kind of import |
+| The resume list opens the files of Workspacer's own sessions too; a name from History wins when there is one | hub-rs sessions/discovery.rs:53 | first words |
+| "Was this message taken", "never used" | daemon/api/conversation.rs:564; session/evidence.rs | no, decisions |
+
+The guard test `provider_files.rs` does not see SQLite files, `.meta.json` files, web pages or plugins.
+
+## Scripts
+
+Failed / checks. Every failure was looked at; "known" is a defect listed above that the author did not claim.
+
+| Script | Claude | Codex | The failures |
+|---|---|---|---|
+| matrix.py | 0/164, pty 0/164 | 15/164, the same in stream and pty | O1 |
+| matrix.py, Copilot, OpenCode, Pi, ACP real; Copilot, Pi, ACP, Antigravity stand-ins | 15/164 each | | O1, nothing new |
+| store.py midturn, upgrade, terminal | 0 | 0 | |
+| agents_midreply.py | 0/9 | 0/9 | |
+| agents_subagents.py; agents_tools.py | 0/38; 1/317 for both | | a timeout of the ACP reader, not rerun |
+| agents_away.py; agents_cli.py; agents_notify.py | -; 0/52; | 0/8; 2/52; 1/6 | the script expects "Chunk ID"; O1 |
+| agents_apps.py titles, jobs, mentions, events | 8/137 for all | | titles, known |
+| handoff_cut.py | 0/58 | 0/64 | |
+| handoff_outside.py | 0/47 | 4/47 | see the claims |
+| handoff_brief.py; handoff_modes.py | 0/79; 0/49 | 5/74; 3/43 | O1, known |
+| handoff_plan.py | 2/32 | 20/32 | known; this Codex has no plan tool |
+| handoff_resume.py; handoff_upgrade.py | 0/52; 0/14 | 0/52; 0/14 | |
+| handoff_delete.py | - | 0/44 | |
+| juno_cursor, threads, long, self, files, drift | 0 | 0 | |
+| linked_reads.py; linked_handoff.py; linked_spawn.py | 3/196; 0/16; 0/28 for both | | O1 |
+| linked_extra.py; linked_move.py; linked_juno.py | 5/12; 12/130; 4/18 for both | | O14, P13; the last one the same in old |
+| web_read.py; web_live.py | 8/79; 4/27 | 20/79; 4/27 | O1, O19, reasoning never shown, known |
+| web_misc.py cut, down, scroll | 0 | 0 | |
+| web_act.py delete; resume; edits | 1/7; 6/10; 0/13 | 1/7; 6/10; 8/13 | O18, O8, O5 |
+| web_long.py | 0/30 | 0/30 | |
+
+## Not tested
+
+- Real accounts and models. The real Antigravity.
+- Codex plans: this Codex offers the model no plan tool. Claude's plan mode.
+- `/new` or `/resume` typed in Codex's own terminal; a rewind typed in Claude's terminal with /m-next open (by the code it hits P1).
+- Linked machines on the phone page and in the apps. Codex across a link of old and new.
+- The phone page with a picture uploaded from it. An import that fails as "could not be read" on that page.
+- Updates with a turn in progress or with subagents. Chats of more than 5,000 items on this build in the engine.
+- Notices (N3) in Claude and Codex chats. Boards and push. The idle stop on an unused fork.
+- P14 and P15 were read from the code, not run.
+- Left to the other reviewers: lost or doubled messages, delete, rollback, speed. Seen in passing: a kill within about 0.3 s of a launch loses the first message, in old too (Codex).
+
+## Findings, ranked
+
+"New" fails here and not in old. Scripts are in this folder.
+
+### Must fix before merging
+
+**P1. /m-next, left open, keeps undone turns and can miss the end of an answer** (Codex; new)
+- Steps, undone turn: 3 turns with the page open, take the third back (`sessions.revert`), send a fourth. The third stays above it, also after an engine restart. `pr3_web_open.py revert codex`, 2 of 2.
+- Steps, missing end: kill the engine in a streamed answer, let the answer end, start it. 6 of 20 kills left 16 to 25 of 40 words out; a later turn or opening the chat again does not help, only a reload. `pr3_web_open.py misses codex`. Old: 0 of 12.
+- Cause, proved: m-next/js/store.js:1382 starts over only when `seq` goes back. Saved logs keep `seq` and get a new `epoch`. With the page patched in the test browser to compare the epoch (`COV_EPOCH=1`) both pass: 0 of 5 checks and 0 of 12 kills fail. /m compares it already (mobile.html:2299). `app.bundle.js` needs building anew.
+
+**P2. A Codex answer is cut in two for good when the engine is killed in it** (Codex; new: old healed when the session stopped)
+- Steps: a turn with a call that only the rollout has (view_image of a missing file, a refused escalation, bad arguments), then a slow answer; `kill -9` in the answer, start. `pr3_split_reply.py stream | pty`. Every run with the picture or the escalation.
+- What: the call lands in the middle of the answer. get_conversation lastMessage, `logs --last` and so reports to a parent have only the end. It stays so after a stop.
+- Cause (read): session/conversation/follow.rs (catch_up) and file.rs (Joining) add what the chat lacks at its end, not at its place in the file.
+
+**P3. Claude: a stop after /clear adds old items again at the end of the chat** (Claude; new)
+- Steps: a turn that fails with an API error (or is interrupted), a turn, `/clear`, a turn, stop. `pr3_error_again.py claude clear stop`, 4 of 4; old is clean. `pr3_clear_twice.py claude`.
+- What: the old "API Error" is the last thing in the chat, so also the "last reply"; "[Request interrupted by user]" comes back as a message of the user.
+- Cause (read): the row still names the file from before /clear, which is read again, and an error has no id to be known by.
+
+### Should be fixed soon
+
+**P4. After Claude's /clear the chat and the agent disagree, and an import misses half** (Claude; old cause)
+- Steps: 2 turns, `/clear`, a turn, stop, resume, ask. `pr3_clear.py stream | pty`.
+- What: the agent knows what was cleared and nothing said since. Fork and ask_fork do the same, and a fork at a message after /clear gives 404. The chat now shows everything, so nobody sees it; in old the chat lacked the same part as the agent.
+- An old session imported from its file lacks all that was said after /clear, without a word, and Claude deletes that file after 30 days.
+- Cause: claude_stream/driver.rs:412-429 resumes the row's id; the CLI goes on in a file with a new id, which is not recorded.
+
+**P5. A chat that cannot be read looks empty** (Claude, Codex; N4)
+- Steps: make chats.db one of a later version, start, open a stopped chat. `pr3_suspects.py unreadable`.
+- What: only sessions.conversation, get_conversation and `logs` say why. sessions.transcript and get_transcript say `[]`, find and search 0 hits, handoff "no conversation recorded". In old these two providers still read from their files. Fork is refused, with the reason.
+- Where: daemon/api/conversation.rs:21-40; search/in_session.rs:120; handoff.rs:29.
+
+**P6. Codex: calls of a model that counts `call_0` anew each turn are missing while it runs** (Codex; new)
+- Steps: `pr3_same_id.py codex`, 4 of 4; old has all. Back after an engine restart or a stop. Real OpenAI ids are unique, so this is for local models.
+- Cause: providers/codex/tui.rs:362-369 asks `has_call` of the whole chat, not of the turn.
+
+**P7. A Claude fork in which nothing was said can never be used again** (Claude; old)
+- Steps: fork, send nothing, close or stop, resume. `pr3_unsaid_fork.py claude`; `pr3_suspects.py emptyfork`.
+- What: gone from the lists; a message gives "No conversation found with session ID". The saved chat is whole. Codex is fine.
+- Cause: the CLI never wrote that fork; daemon/outside.rs (copy_again_if_unwritten) makes up for it only for outside conversations.
+
+**P8. Session history says nothing about Codex chats still to be saved or without a file** (Codex; new)
+- Steps: only old Codex sessions, open History on /m-next. `pr3_web_open.py import codex`, 2 of 2. No row and no retry; those without a file are all called "project".
+- Cause: daemon/chat_import.rs (status, files_of) needs a first prompt or a count, which a Codex row lacks (O1).
+
+### Later
+
+- **P9. A Codex terminal started with a message: a call only the file has moves to the end of the chat after a restart** (new, 4 of 4). providers/codex/prompt.rs:636.
+- **P10. A Codex terminal whose first turn takes under 0.5 s stays on "responding"** (rest of K8, old). `pr3_terminal_row.py 5`; prompt.rs:653.
+- **P11. Codex: a fork from the first message after a restart or resume is refused** with "nothing comes before that message" (old). `pr3_first_after.py codex`; codex/turns.rs:266.
+- **P12. Codex: a forked or undone chat whose files are gone says "thread not found" to every message** while the session looks ready. `pr3_gone.py codex`. It should say that the chat can be handed off.
+- **P13. Codex: a place kept within about 0.4 s of a kill can later skip a message** (rest of O2). `pr3_cursor.py codex`, 3 of 3 when killed at once. Also an agent's own sinceSeq from before the update, both providers (`pr3_update.py`).
+- **P14. get_transcript and /remote leave out slash commands, notices, errors, plans and decisions** (new for Claude in part). Slash command: `pr3_suspects.py transcript`; the rest read: daemon/api/conversation.rs:42-96.
+- **P15. Read only:** Antigravity's subagent cards go when its folder is gone (antigravity_artifacts.rs:384); Copilot's plan is looked for in ~/.copilot also with a profile of its own home (copilot.rs:551); a subagent's chat gives its newest 2,000 items without a mark (conversation.rs:823).
+- **P16. A session whose file was gone before it was ever imported** reads "No messages yet" instead of saying so. `pr3_suspects.py gone`.
+- **P17. ask_fork to a running Claude thread is refused when its file is gone**, or just after an outside chat was continued (old). `pr3_ask.py claude plain | outside`.
+- **P18. Small:** an imported Claude chat shows "[Request interrupted by user]" as the user's message; a Codex subagent reads "complete" while it works (old); a Claude terminal interrupted from outside stays on "responding" and never gets the next message (old, `pr3_pty_interrupt.py`).
+- Still there and not claimed: O1, O5 (Codex), O8, O14, O15, O16, O18, O19.
