@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The first start after an update: every chat is imported and indexed while the
 app is used.  upgrade.py BIN HOME [LIMIT_S]   HOME from `gen.py files`; it is changed.
-`kill` as a 4th argument: kill -9 every 6 s on the way."""
+`kill` as a 4th argument: kill -9 ten times, KILL_S seconds after each start."""
 import os, sqlite3, sys, time, uuid
 from bench import Engine, db, index_state, sizes, spread, spawn
 from faults import say, found, check, logged
@@ -20,15 +20,15 @@ last = c.execute('SELECT id FROM sessions ORDER BY last_event_at DESC LIMIT 1').
 c.close()
 e = Engine(binary, home)
 t0, peak, n, imported, lat = time.time(), 0, 0, None, {k: [] for k in ('health', 'history', 'open', 'search', 'send')}
-live, n_kill, next_kill = str(uuid.uuid4()), 0, time.time() + 6
+live, n_kill, next_kill = str(uuid.uuid4()), 0, time.time() + float(os.environ.get('KILL_S', 1))
 spawn(e, 'opencode', live, 'live')
 chats = 0
 while time.time() - t0 < limit:
-    if kills and time.time() > next_kill and not imported:
+    if kills and time.time() > next_kill and n_kill < 10:
         e.kill()
         n_kill += 1
         e = Engine(binary, home)
-        next_kill = time.time() + 6 + 10
+        next_kill = time.time() + float(os.environ.get('KILL_S', 1))
     peak = max(peak, e.mem()['Anonymous'])
     for name, path in (('health', '/health'), ('history', '/history?limit=50'), ('open', '/sessions/%s/conversation?limit=200' % last), ('search', '/search?q=session')):
         if name == 'search' and n % 5:
@@ -47,7 +47,7 @@ while time.time() - t0 < limit:
         if not imported and chats >= total:
             imported = round(time.time() - t0, 1)
             say(all_imported_s=imported, index=state, mem=e.mem(), cpu_s=e.cpu())
-        if imported and ('error' in state or state['behind'] <= 1):
+        if imported and ('error' in state or state['behind'] <= 1) and not (kills and n_kill < 10):
             break
     time.sleep(.05)
 say(done_s=round(time.time() - t0, 1), chats=chats, sessions=total, kills=n_kill, peak_anon_mb=peak, cpu_s=e.cpu(), written_mb=round(e.written() / 1e6), index=index_state(home), **{k: spread(v) for k, v in lat.items()})

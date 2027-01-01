@@ -1,5 +1,7 @@
 # Measuring chat search
 
+[REPORT.md](REPORT.md) has the results.
+
 Tools for the review of chat search (speed, size, going back a version). They live
 on the review branch only. Nothing here starts the signed-in `claude`.
 
@@ -23,3 +25,7 @@ drop its triggers and `search_*` tables from the empty chats.db before `gen.py`.
 
 `load` compares versions: run it with both, `--no-search` too, for the cost of
 each new message (`cpu_ms_per_item`, `kb_per_item`).
+
+`deletes.py` looks for bytes of deleted chats, `odd.py` takes single pieces of the
+index away, `upgrade.py` times the first start after an update, `hub.py` searches
+through a hub, and `sqlite_gap.py` checks SQLite by itself.
