@@ -526,7 +526,8 @@ ones those are. Rules:
 - What a subagent said in a turn that was taken back is still found: nothing says which turn
   began a subagent's chat.
 - What was taken back is in the file until the next write. Until then `search` leaves out what
-  is at or after `Saved::cut`.
+  is at or after `Saved::cut`. That chat shows three matches at most before those are left
+  out, so for the half second until the write an older one can be missing.
 - Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the
   trigger looks at the kinds that are said.
 
