@@ -16,6 +16,7 @@ use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
 use super::claude_file::still_there;
+use super::codex_file::Others;
 use super::decisions::time_of;
 use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
@@ -247,7 +248,11 @@ impl ConversationStore {
     /// that cannot be read.
     pub fn is_up_to(&self, key: &str, path: &Path) -> std::io::Result<bool> {
         let place = self.saved_place(key).unwrap_or_default();
-        Ok(!place.lacks && place.has_all_of(path)? && self.replayed(key, LATEST).is_empty())
+        let others = place.settled_with.as_ref();
+        Ok(!place.lacks
+            && place.has_all_of(path)?
+            && others.is_none_or(|others| others.are_as_they_were(path))
+            && self.replayed(key, LATEST).is_empty())
     }
 
     /// The same of a session's transcripts, the one it is in last. None of the
@@ -302,10 +307,14 @@ impl ConversationStore {
         is_part
     }
 
-    /// Whether the chat `key` may lack something its files said before
-    /// (blocking).
+    /// Whether the chat `key` may lack something its files said before, as one
+    /// of them was not there or could not be read (blocking).
     pub fn may_lack(&self, key: &str) -> bool {
-        self.saved_place(key).is_some_and(|place| place.lacks)
+        let is_whole = |place: &Place| {
+            let others = place.settled_with.as_ref();
+            !place.lacks && others.is_none_or(Others::were_whole)
+        };
+        self.saved_place(key).is_some_and(|place| !is_whole(&place))
     }
 
     /// How much of its files the chat `key` holds.
@@ -590,6 +599,8 @@ impl ConversationStore {
             tip,
             at,
             lacks: known.lacks,
+            // Else the fork's own file is to be settled first, with all of them.
+            settled_with: known.settled_with.filter(|others| !others.were_whole()),
             ..Place::default()
         });
         let mut writer = saver.db.writer();
@@ -664,9 +675,14 @@ impl ConversationStore {
             }
             // One that shows nothing itself is not in the chat.
             if !gain.took_back.is_empty() {
-                let there = still_there(&history.files);
-                for back in &gain.took_back {
-                    self.go_back(key, back, &there);
+                match still_there(&history.files) {
+                    Ok(there) => {
+                        let back = gain.took_back.iter();
+                        back.for_each(|back| self.go_back(key, back, &there));
+                    }
+                    Err(err) => {
+                        tracing::warn!(session = %key, ?err, "what was taken back stays in a chat, as it may still be in a file that cannot be read");
+                    }
                 }
             }
             for item in gain.items {

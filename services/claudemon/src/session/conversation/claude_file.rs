@@ -446,21 +446,26 @@ impl FileReader for ClaudeFile {
 }
 
 /// The [`TakenBack::with`] ids of what the transcripts `files` have, without
-/// what was taken back in them (blocking, reads them all).
-pub(super) fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
+/// what was taken back in them (blocking, reads them all). An error is one that
+/// cannot be read.
+pub(super) fn still_there(files: &[std::path::PathBuf]) -> std::io::Result<HashSet<u64>> {
     let mut there = HashSet::new();
     for path in files {
         let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
-        // One that is not there any more has nothing.
-        let _ = super::file::for_each_line(path, 0, u64::MAX, |line, end| {
+        let read = super::file::for_each_line(path, 0, u64::MAX, |line, end| {
             file.look_over(line, end);
             true
         });
+        match read {
+            // One that is not there any more has nothing.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read?,
+        };
         file.looked_over();
         let rows = file.rows.iter().filter(|row| !row.taken_back);
         there.extend(rows.flat_map(|row| [Some(row.id), row.command]).flatten());
     }
-    there
+    Ok(there)
 }
 
 /// `files` of one session, the one in which something was said last at the end
