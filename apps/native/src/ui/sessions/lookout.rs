@@ -7,8 +7,8 @@ use super::sidebar::{rail_mark, rail_spinner};
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
-use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::kernel::SessionId;
+use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::lookout::{DEFAULT_ASSISTANT_NAME, LookoutState, LookoutStatus};
 
@@ -541,10 +541,13 @@ impl Workspace {
                                         .debug_selector(|| "sidebar-lookout-summary".into())
                                         .truncate()
                                         .text_size(px(scale::CAPTION))
-                                        .text_color(rgb(match state {
-                                            LookoutState::NeedsYou => p.warning,
-                                            _ => trouble.unwrap_or(p.muted),
-                                        }))
+                                        .text_color(rgb(p.legible(
+                                            match state {
+                                                LookoutState::NeedsYou => p.warning,
+                                                _ => trouble.unwrap_or(p.muted),
+                                            },
+                                            if active { p.selected } else { p.base },
+                                        )))
                                         .child(summary),
                                 ),
                         )

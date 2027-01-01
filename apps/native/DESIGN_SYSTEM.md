@@ -38,6 +38,10 @@ Tonal fills (a wash of `text` that works on any surface) go through
 `chrome::tonal(p, alpha::…)`; status washes use the same `alpha::TONE*` steps over the
 status color.
 
+Small text on the sidebar or a selected row goes through `p.legible(role, fill)`: the role's
+color where that reads at 4.5:1 on `fill`, else with just enough `text` in it. A sidebar row's
+times, states and model names do; `disabled` and some status colors alone are too faint there.
+
 Exceptions (do not "fix"): `CLAUDE_CLAY` for the Claude mark (brand color); the Windows
 caption close button's `0xc42b1c` hover (platform convention); syntax colors in
 `syntax.rs` (per-theme tables).

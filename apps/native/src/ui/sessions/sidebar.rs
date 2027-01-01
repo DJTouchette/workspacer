@@ -135,6 +135,18 @@ fn rail_avatar(
     )
 }
 
+/// What a row of the list stands on at rest: what its small text must be
+/// readable on ([`Palette::legible`]).
+fn row_fill(shown: OnScreen, p: Palette) -> u32 {
+    match shown {
+        OnScreen::InUse => p.selected,
+        OnScreen::Beside => {
+            wks_native::shell::appearance::blend(p.text, p.base, alpha::TONE as f64)
+        }
+        OnScreen::No => p.base,
+    }
+}
+
 /// What a session is marked with, on its rail mark's upper right.
 pub(super) fn rail_mark(mark: Mark, p: Palette) -> Div {
     div()
@@ -530,9 +542,11 @@ impl Workspace {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(p.muted));
         let Some(collapsed) = collapsed else {
-            return heading
-                .child(section.label())
-                .child(div().text_color(rgb(p.disabled)).child(count.to_string()));
+            return heading.child(section.label()).child(
+                div()
+                    .text_color(rgb(p.legible(p.disabled, p.base)))
+                    .child(count.to_string()),
+            );
         };
         // Later and Done open and close from their heading.
         heading.child(
@@ -561,7 +575,11 @@ impl Workspace {
                 .size(px(icon_size::XS)),
             )
             .child(section.label())
-            .child(div().text_color(rgb(p.disabled)).child(count.to_string()))
+            .child(
+                div()
+                    .text_color(rgb(p.legible(p.disabled, p.base)))
+                    .child(count.to_string()),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.triage.open.remove(&section) {
                     this.triage.open.insert(section);
@@ -706,6 +724,7 @@ impl Workspace {
                 }),
             );
         }
+        let fill = row_fill(shown, p);
         // The sidebar is a uniform_list: every row takes the 64px session-card
         // height, so child rows must fit two lines like session cards do.
         div()
@@ -791,13 +810,13 @@ impl Workspace {
                         .items_center()
                         .gap(px(6.))
                         .text_size(px(chrome::scale::CAPTION))
-                        .text_color(rgb(p.muted))
+                        .text_color(rgb(p.legible(p.muted, fill)))
                         .child(
                             div()
                                 .debug_selector(move || format!("sidebar-child-model-{ix}"))
                                 .flex_1()
                                 .min_w_0()
-                                .child(chrome::brand_badge(
+                                .child(chrome::row_badge(
                                     &wks_native::launch::model_catalog::model_provider(
                                         &child.model,
                                     )
@@ -807,17 +826,22 @@ impl Workspace {
                                     ),
                                     p,
                                     11.,
+                                    fill,
+                                    false,
                                 )),
                         )
                         .when(!(child.running() && self.view.shell.connected), |d| {
                             d.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_color(rgb(if !self.view.shell.connected {
-                                        p.muted
-                                    } else {
-                                        tone_color(word.tone, p)
-                                    }))
+                                    .text_color(rgb(p.legible(
+                                        if !self.view.shell.connected {
+                                            p.muted
+                                        } else {
+                                            tone_color(word.tone, p)
+                                        },
+                                        fill,
+                                    )))
                                     .child(state),
                             )
                         }),
@@ -1328,9 +1352,7 @@ impl Workspace {
                                             session.stopped() || !connected,
                                             p,
                                         )
-                                        .when_some(mark, |d, mark| {
-                                            d.child(rail_mark(mark, p))
-                                        })
+                                        .when_some(mark, |d, mark| d.child(rail_mark(mark, p)))
                                         .map(|d| {
                                             // Working shows the loader; otherwise
                                             // the provider rides the corner.
@@ -1790,7 +1812,17 @@ impl Workspace {
                                 let finished_child = depth > 0
                                     && wks_native::sessions::child_agents::session_finished(session);
                                 let clearable = this.clearable_children(session);
-                                let badge = chrome::model_badge(session, p, 11.);
+                                // Its small text is read on what it stands on.
+                                let fill = row_fill(shown, p);
+                                let small = move |color: u32| rgb(p.legible(color, fill));
+                                let badge = chrome::row_badge(
+                                    &session.provider,
+                                    session.display_model(),
+                                    p,
+                                    11.,
+                                    fill,
+                                    recedes,
+                                );
                                 let context = session
                                     .context_window
                                     .map(|tokens| {
@@ -1924,7 +1956,7 @@ impl Workspace {
                                                             .debug_selector(move || format!("sidebar-time-{ix}"))
                                                             .flex_shrink_0()
                                                             .text_size(px(chrome::scale::CAPTION))
-                                                            .text_color(rgb(p.disabled))
+                                                            .text_color(small(p.disabled))
                                                             .child(label),
                                                     )
                                                 })
@@ -2013,7 +2045,7 @@ impl Workspace {
                                                 .items_center()
                                                 .gap(px(6.))
                                                 .text_size(px(chrome::scale::CAPTION))
-                                                .text_color(rgb(p.muted))
+                                                .text_color(small(p.muted))
                                                 .child(
                                                     div()
                                                         .debug_selector(move || {
@@ -2021,7 +2053,6 @@ impl Workspace {
                                                         })
                                                         .flex_shrink_0()
                                                         .max_w(gpui::relative(0.55))
-                                                        .when(recedes, |d| d.opacity(0.7))
                                                         .child(badge),
                                                 )
                                                 .when_some(host.as_deref(), |d, host| {
@@ -2035,7 +2066,7 @@ impl Workspace {
                                                             .flex()
                                                             .items_center()
                                                             .gap(px(3.))
-                                                            .text_color(rgb(p.accent))
+                                                            .text_color(small(p.accent))
                                                             .child(Icon::new(IconName::Calendar).size(px(icon_size::XS)))
                                                             .child("Job"),
                                                     )
@@ -2061,7 +2092,7 @@ impl Workspace {
                                                         div()
                                                             .debug_selector(move || format!("sidebar-triage-tag-{ix}"))
                                                             .flex_shrink_0()
-                                                            .text_color(rgb(p.disabled))
+                                                            .text_color(small(p.disabled))
                                                             .child(tag),
                                                     )
                                                 })
@@ -2071,7 +2102,7 @@ impl Workspace {
                                                         div()
                                                             .debug_selector(move || format!("sidebar-status-{ix}"))
                                                             .flex_shrink_0()
-                                                            .text_color(rgb(color))
+                                                            .text_color(small(color))
                                                             .child(if !child_limit_note(session).is_empty() { format!("{status} · {}", wks_native::kernel::sidebar::CHILDREN_CAPPED) } else { status }),
                                                     )
                                                 }),
