@@ -9,8 +9,10 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod children;
 mod claude_file;
 mod codex_file;
+mod counts;
 mod decisions;
 mod doubles;
 mod file;
@@ -35,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use super::evidence::SessionUse;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
@@ -353,6 +356,8 @@ struct TailLog {
     opened: bool,
     /// The log is saved as it grows (see [`saving`]).
     saved: Option<saving::Saved>,
+    /// What was counted as it entered the log (see [`counts`]).
+    used: SessionUse,
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
@@ -515,6 +520,8 @@ pub struct ConversationStore {
     decisions: Arc<DashMap<String, Vec<Decision>>>,
     /// See [`Self::set_decision_store`].
     decision_store: Arc<std::sync::OnceLock<KeepDecision>>,
+    /// See [`Self::set_use_store`].
+    use_store: Arc<std::sync::OnceLock<counts::KeepUse>>,
     /// Per session, the reactions on its messages: all the store holds, so
     /// they are known for a session with no live log too.
     reactions: Arc<DashMap<String, Vec<Reaction>>>,
@@ -547,6 +554,7 @@ impl ConversationStore {
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
+            use_store: Default::default(),
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
@@ -771,19 +779,17 @@ impl ConversationStore {
         let fresh = self.seq(session_id) == 0 && !self.has_saved(session_id);
         self.restore_decisions(session_id, &mut items, fresh);
         let writing = self.writing.get(session_id).map(|id| id.clone());
-        let delta = {
+        let (owner, child) = crate::store::chats::owner(session_id);
+        let (delta, used) = {
             let mut log = self
                 .logs
                 .entry(session_id.to_string())
                 .or_insert_with(|| self.log_to_append_to(session_id));
             // Looked at under the log's lock: a delete takes it after the mark.
-            if self
-                .deleted
-                .contains_key(crate::store::chats::owner(session_id).0)
-            {
+            if self.deleted.contains_key(owner) {
                 drop(log);
                 self.logs
-                    .remove_if(session_id, |_, _| self.deleted.contains_key(session_id));
+                    .remove_if(session_id, |_, _| self.deleted.contains_key(owner));
                 return;
             }
             let reset = log.seq == 0;
@@ -807,17 +813,26 @@ impl ConversationStore {
                 log.extend_bounded(items.iter().cloned(), first_of);
             }
             log.sealed = false;
+            let before = counts::numbers(&log.used);
             self.save_soon(session_id, &mut log, Some(&items));
-            ConversationDelta {
+            let used = (counts::numbers(&log.used) != before).then(|| log.used.clone());
+            let delta = ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset,
                 items,
                 reactions: None,
-            }
+            };
+            (delta, used)
         };
-        let _ = self.tx.send(delta);
+        if let Some(used) = used {
+            self.tell_use(session_id, &used);
+        }
+        // A subagent's chat is read, not followed.
+        if child.is_empty() {
+            let _ = self.tx.send(delta);
+        }
     }
 
     /// The tool call `call` of the agent's present life was put in the chat
@@ -956,6 +971,7 @@ impl ConversationStore {
     /// read from the store from then on; one with something not written yet
     /// keeps its log until it is. Of any other nothing is left here.
     pub fn forget(&self, session_id: &str) {
+        self.forget_children(session_id);
         // An import lets go of its log itself.
         if self.is_importing(session_id) {
             return;

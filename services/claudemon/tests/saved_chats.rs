@@ -777,6 +777,9 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     let mut said = said;
     said.extend(turn_of(agent, 5));
     comes_to(&engine, &said).await;
+    if !matches!(agent, CLAUDE | TERMINAL) {
+        used(&engine, "please 1", 5, 5).await;
+    }
 
     engine.stop().await;
     engine.session("/forget", json!({})).await;
@@ -806,6 +809,154 @@ async fn a_pi_terminals_chat_is_saved_once_through_kills_and_a_resume() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copilot_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(("copilot", None)).await;
+}
+
+/// What History and the session's row say it was used for.
+async fn used(engine: &Engine, first: &str, prompts: u64, calls: u64) {
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    assert_eq!(
+        (&row["user_prompts"], &row["tool_calls"]),
+        (&json!(prompts), &json!(calls))
+    );
+    let counted = async |e: &Engine| {
+        let search = format!("/history?q={}", first.replace(' ', "%20"));
+        let found = e.get(&search).await["sessions"].take();
+        let row = found.as_array().and_then(|found| found.first()).cloned();
+        let row = row.unwrap_or_default();
+        row["session_id"] == SESSION
+            && row["first_prompt"] == first
+            && (&row["user_prompts"], &row["tool_calls"]) == (&json!(prompts), &json!(calls))
+    };
+    engine.until("History has its use", counted).await;
+}
+
+/// The chat of the one subagent `nth` turned to.
+async fn of_subagent(engine: &Engine, nth: usize) -> Vec<(String, String)> {
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    let id = row["subagents"][nth]["id"].as_str().unwrap_or("none");
+    engine.chat_of(&format!("{SESSION}/subagents/{id}")).await
+}
+
+fn work_of_subagent(n: usize) -> Vec<(String, String)> {
+    let text = |part: &str| -> String {
+        let words = (1..=HALF).map(|w| format!("t{n}-{part}{w} "));
+        words.collect()
+    };
+    vec![
+        of("user_message", &format!("task {n}")),
+        of("assistant_text", &text("ka")),
+        of("tool_use", "call_1 bash"),
+        of("tool_result", &format!("call_1 k-out-{n}")),
+        of("assistant_text", &text("kb")),
+    ]
+}
+
+/// Listed once each, and with these chats.
+async fn has_subagents(engine: &Engine, chats: &[Vec<(String, String)>]) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    for (nth, chat) in chats.iter().enumerate() {
+        while of_subagent(engine, nth).await != *chat && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let read = of_subagent(engine, nth).await;
+        assert!(
+            read == *chat,
+            "{:#?}\nis not\n{:#?}",
+            brief(&read),
+            brief(chat)
+        );
+    }
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    let listed = row["subagents"].as_array().map_or(0, Vec::len);
+    assert_eq!(listed, chats.len(), "{}", row["subagents"]);
+}
+
+async fn a_subagent_is_saved(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let says = async |engine: &Engine, what: &str| {
+        engine
+            .until(what, async |e| {
+                of_subagent(e, 0).await.iter().any(|i| i.1.contains(what))
+            })
+            .await;
+    };
+    // Killed while the subagent speaks, and again in its tool call.
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "delegate 1").await;
+    says(&engine, "t1-ka9 ").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    says(&engine, "call_1 bash").await;
+    let running = work_of_subagent(1)[..3].to_vec();
+    has_subagents(&engine, &[running.clone()]).await;
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    assert_eq!(row["subagents"][0]["status"], "running");
+    engine.kill();
+    // It ends, and its parent, while there is no engine.
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let engine = Engine::start(home, &shim).await;
+    has_subagents(&engine, &[work_of_subagent(1)]).await;
+    engine.at_its_prompt().await;
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    assert_eq!(row["subagents"][0]["status"], "complete");
+    let chat = engine.chat().await;
+    assert!(!chat
+        .iter()
+        .any(|i| i.1.contains("-ka") || i.1.contains("-kb") || i.1 == "task 1"));
+    // Its words, prompts and tools are not its parent's.
+    used(&engine, "delegate 1", 1, 2).await;
+
+    // Another one, heard to its end by one engine.
+    sends(&engine, "delegate 2").await;
+    shows(&engine, &format!("t2-b{HALF}")).await;
+    engine.at_its_prompt().await;
+    let both = [work_of_subagent(1), work_of_subagent(2)];
+    has_subagents(&engine, &both).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    has_subagents(&engine, &both).await;
+
+    engine.stop().await;
+    has_subagents(&engine, &both).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_subagents(&engine, &both).await;
+    used(&engine, "delegate 1", 2, 4).await;
+
+    // Resumed: what is saved already is not added again.
+    engine.launch(agent, home, true, "please 3").await;
+    shows(&engine, &format!("t3-b{HALF}")).await;
+    engine.at_its_prompt().await;
+    has_subagents(&engine, &both).await;
+    used(&engine, "delegate 1", 3, 5).await;
+
+    engine.stop().await;
+    assert!(in_the_files(home, "t1-ka9 "));
+    let row = engine.get(&format!("/sessions/{SESSION}")).await;
+    let child = row["subagents"][0]["id"].as_str().unwrap().to_owned();
+    let child = format!("{SESSION}/subagents/{child}");
+    engine.session("/forget", json!({})).await;
+    assert!(engine.chat_of(&child).await.is_empty());
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert!(engine.chat_of(&child).await.is_empty());
+    assert!(!in_the_files(home, "t1-ka9 "));
+    assert!(!in_the_files(home, "task 2"));
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_subagents_chat_is_saved_once_through_kills_and_a_resume() {
+    a_subagent_is_saved(("opencode", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_subagents_chat_is_saved_once_through_kills_and_a_resume() {
+    a_subagent_is_saved(("copilot", None)).await;
 }
 
 /// OpenCode lost the conversation: the chat stays, and says what the agent

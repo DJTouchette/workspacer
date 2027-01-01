@@ -110,6 +110,9 @@ use crate::session::state::{
 };
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 
+mod children;
+use children::Children;
+
 /// The one `--model` value this adapter can promise works: Copilot's own
 /// router. See [`list_models`].
 pub const AUTO_MODEL: &str = "auto";
@@ -2088,6 +2091,7 @@ async fn run_turn(
     };
     // Every turn is a process of its own, and a source of its own.
     let said = conv.from_source(session_id, &agent.life());
+    let mut children = Children::new(conv, session_id, agent.life());
     let io = agent.take_io().context("copilot pipes")?;
     // `-p` reads nothing: its stdin closes at once (a shim's stdin is a pipe).
     drop(io.stdin);
@@ -2136,10 +2140,12 @@ async fn run_turn(
                     &mut report,
                     &mut text,
                 );
+                children.hear(&event).await;
             }
             said.end();
         }
         said.caught_up();
+        children.caught_up();
         tracing::info!(session = %session_id, "copilot: reattached to the running turn");
         let _ = replayed.send(());
     }
@@ -2167,6 +2173,7 @@ async fn run_turn(
                             store, &said, session_id, &event, expected_servers,
                             cur_mode, acc, &mut report, &mut text,
                         );
+                        children.hear(&event).await;
                     }
                     said.end();
                 }

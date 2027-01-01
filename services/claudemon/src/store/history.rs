@@ -372,6 +372,37 @@ impl Db {
         Ok(())
     }
 
+    /// What a session's chat says it was used for, never less than its row
+    /// says. Only a row that is there, and whose driver does not count.
+    pub fn raise_use(&self, id: &str, used: &crate::session::evidence::SessionUse) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.prepare_cached(
+            "UPDATE sessions SET
+                user_prompt_count = MAX(COALESCE(user_prompt_count, 0), ?2),
+                tool_call_count = MAX(COALESCE(tool_call_count, 0), ?3),
+                first_prompt = COALESCE(first_prompt, ?4)
+              WHERE id = ?1 AND COALESCE(provider, 'claude') <> 'claude'",
+        )?
+        .execute(params![
+            id,
+            used.prompts as i64,
+            used.tool_calls as i64,
+            used.first_prompt.as_deref().and_then(clip_prompt)
+        ])?;
+        Ok(())
+    }
+
+    /// The sessions of any agent but Claude whose first prompt is not known.
+    pub fn never_prompted(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut found = conn.prepare_cached(
+            "SELECT id FROM sessions
+              WHERE first_prompt IS NULL AND COALESCE(provider, 'claude') <> 'claude'",
+        )?;
+        let ids = found.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// One History page, newest first by last activity.
     pub fn history_page(&self, query: &HistoryQuery) -> Result<HistoryPage> {
         let (rows, next) = self.history_query(query)?;

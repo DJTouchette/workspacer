@@ -37,8 +37,10 @@ use crate::session::state::{
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 use crate::wrapper::pty;
 
+mod children;
 mod outbox;
 mod taken;
+use children::Children;
 use outbox::{Message, Outbox};
 use taken::Taken;
 
@@ -167,12 +169,8 @@ pub fn translate_scoped(event: &Value, own_session: Option<&str>) -> Vec<AgentUp
 /// What a subagent session's own event contributes to the PARENT's snapshot:
 /// a line on that agent's row, and nothing else.
 ///
-/// Keyed by the child's session id, which is not the id the `task` tool call
-/// produced a row under — so this is additive detail on a second row rather
-/// than an update to the first. That is honest (both really are the same piece
-/// of delegated work, but nothing on the wire we've verified links them), and
-/// it is the reason `subagentDrillIn` is false for opencode: we can see the
-/// child working without being able to show what it did.
+/// Keyed by the child's session id, which is what the `task` call's row goes
+/// by too ([`subagent_from_task`]), and its chat ([`children`]).
 ///
 /// What it asks permission for is the user's to answer as the parent's is:
 /// the child waits for that, and the parent for the child.
@@ -208,6 +206,26 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
         })];
     }
     let props = event.get("properties");
+    let info = props.and_then(|p| p.get("info"));
+    if ty == "session.created" {
+        let text = |key: &str| info.and_then(|info| info.get(key)).and_then(Value::as_str);
+        return vec![AgentUpdate::Subagent(SubagentUpdate {
+            id: child_session.to_string(),
+            agent_type: Some(text("agent").unwrap_or("task").to_owned()),
+            status: SubagentStatus::Running,
+            // "look around (@general subagent)"
+            description: text("title").map(|title| {
+                title
+                    .rsplit_once(" (@")
+                    .map_or(title, |(title, _)| title)
+                    .to_owned()
+            }),
+            tool_use_id: None,
+            model: None,
+            last_tool_name: None,
+            last_tool_summary: None,
+        })];
+    }
     let part = props.and_then(|p| p.get("part"));
     // Only a tool part re-asserts Running, and only because a tool cannot start
     // after its session went idle. Text/usage parts are dropped: re-opening a
@@ -221,8 +239,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
     vec![AgentUpdate::Subagent(SubagentUpdate {
         id: child_session.to_string(),
         // The child session's message names the agent that owns it.
-        agent_type: props
-            .and_then(|p| p.get("info"))
+        agent_type: info
             .and_then(|i| i.get("agent"))
             .and_then(Value::as_str)
             .map(str::to_owned),
@@ -414,8 +431,9 @@ fn translate_part(part: &Value, props: &Value, out: &mut Vec<AgentUpdate>) {
 
 /// A `task` tool part → the subagent row it dispatched.
 ///
-/// Keyed by the tool card's id, which is what nests the row under its own tool
-/// card in the GUI. Status comes from the part's own state — opencode's tool
+/// Keyed by the session the call runs in, which the part names as soon as there
+/// is one: a call still waiting, or refused, has no subagent. The tool card's id
+/// nests the row under its own card in the GUI. Status comes from the part's own state — opencode's tool
 /// states are `pending` / `running` / `completed` / `error` (its
 /// `ToolStatePending`/`Running`/`Completed`/`Error` schema); only the first two
 /// are live, and anything else closes the row. `pending` counts as live because
@@ -426,6 +444,9 @@ fn subagent_from_task(id: &str, input: &Value, part: &Value) -> Option<SubagentU
         return None;
     }
     let state = part.get("state");
+    let child = (part.pointer("/state/metadata/sessionId"))
+        .and_then(Value::as_str)
+        .filter(|child| !child.is_empty())?;
     let status = match state
         .and_then(|s| s.get("status"))
         .and_then(Value::as_str)
@@ -435,7 +456,7 @@ fn subagent_from_task(id: &str, input: &Value, part: &Value) -> Option<SubagentU
         _ => SubagentStatus::Complete,
     };
     Some(SubagentUpdate {
-        id: id.to_string(),
+        id: child.to_string(),
         agent_type: input
             .get("subagent_type")
             .and_then(Value::as_str)
@@ -1384,6 +1405,11 @@ async fn run_session(
     if let Some(replayed) = replayed {
         let _ = replayed.send(());
     }
+    let mut children = Children::new(session_id, &oc_id);
+    if !is_new {
+        let rows = children.catch_up(conv, (&client, &base), running).await;
+        apply_updates(store, conv, session_id, rows, &mut cur_mode, &mut acc);
+    }
 
     loop {
         let next = outbox.next();
@@ -1419,7 +1445,9 @@ async fn run_session(
                         if data.is_empty() { continue; }
                         let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
                         let mut updates = match event_session_id(&value) {
-                            Some(theirs) if theirs != oc_id => child_activity(&value, theirs),
+                            Some(theirs) if theirs != oc_id => {
+                                children.event(conv, &value, theirs).await
+                            }
                             _ => {
                                 if value["type"] == "message.updated" {
                                     outbox.heard_of(&value["properties"]["info"]);

@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS imports (
     at         INTEGER NOT NULL
 );";
 
+/// Columns of `chats` added to version 1 later. NULL in a chat last written by
+/// an engine from before.
+const ADDED_COLUMNS: [&str; 2] = [
+    // All ever said to the agent and all its tool calls, also those a cut took
+    // out of the chat.
+    "prompts INTEGER",
+    "tool_calls INTEGER",
+];
+
 /// An item stored without an id of the provider's.
 pub struct Unnamed {
     pub id: u64,
@@ -114,6 +123,8 @@ pub struct Batch {
     /// Everything from this id on was taken back.
     pub cut: Option<u64>,
     pub cursor: Option<String>,
+    /// How many prompts and tool calls it ever had, if that changed.
+    pub used: Option<(u64, u64)>,
     pub rows: Vec<Row>,
 }
 
@@ -176,7 +187,8 @@ pub struct About {
     pub created_at: i64,
     pub updated_at: i64,
     pub prompts: u64,
-    /// The stored body of the first of them.
+    pub tool_calls: u64,
+    /// The stored body of the first prompt.
     pub first_prompt: Option<String>,
 }
 
@@ -266,6 +278,7 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        add_columns(&write)?;
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
@@ -518,8 +531,10 @@ impl ChatDb {
         let found = lock(&self.read)
             .prepare_cached(
                 "SELECT provider, cwd, created_at, updated_at,
-                        (SELECT COUNT(*) FROM items
-                          WHERE chat = c.rowid AND kind = 'user_message'),
+                        MAX(COALESCE(prompts, 0), (SELECT COUNT(*) FROM items
+                          WHERE chat = c.rowid AND kind = 'user_message')),
+                        MAX(COALESCE(tool_calls, 0), (SELECT COUNT(*) FROM items
+                          WHERE chat = c.rowid AND kind = 'tool_use')),
                         (SELECT body FROM items
                           WHERE chat = c.rowid AND kind = 'user_message' ORDER BY id LIMIT 1)
                    FROM chats c WHERE session_id = ?1 AND agent_id = ''",
@@ -532,11 +547,21 @@ impl ChatDb {
                     created_at: r.get(2)?,
                     updated_at: r.get(3)?,
                     prompts: r.get::<_, i64>(4)? as u64,
-                    first_prompt: r.get(5)?,
+                    tool_calls: r.get::<_, i64>(5)? as u64,
+                    first_prompt: r.get(6)?,
                 })
             })
             .optional()?;
         Ok(found)
+    }
+
+    /// The provider the chat of `session_id` is of.
+    pub fn provider(&self, session_id: &str) -> Result<Option<String>> {
+        let found = lock(&self.read)
+            .prepare_cached("SELECT provider FROM chats WHERE session_id = ?1 AND agent_id = ''")?
+            .query_row([session_id], |r| r.get(0))
+            .optional()?;
+        Ok(found.flatten())
     }
 
     /// The one connection that writes. Held from before the caller gathers
@@ -608,6 +633,13 @@ impl Writer<'_> {
                     ],
                     |r| r.get(0),
                 )?;
+            if let Some((prompts, tool_calls)) = batch.used {
+                tx.prepare_cached(
+                    "UPDATE chats SET prompts = MAX(COALESCE(prompts, 0), ?2),
+                        tool_calls = MAX(COALESCE(tool_calls, 0), ?3) WHERE rowid = ?1",
+                )?
+                .execute(params![chat, number(prompts), number(tool_calls)])?;
+            }
             if let Some(cut) = batch.cut {
                 tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id >= ?2")?
                     .execute(params![chat, number(cut)])?;
@@ -831,6 +863,19 @@ fn connect(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "secure_delete", "ON")?;
     conn.pragma_update(None, "journal_size_limit", LOG_BYTES)?;
     Ok(conn)
+}
+
+fn add_columns(conn: &Connection) -> Result<()> {
+    let mut there = conn.prepare("SELECT name FROM pragma_table_info('chats')")?;
+    let there = there.query_map([], |r| r.get::<_, String>(0))?;
+    let there = there.collect::<rusqlite::Result<Vec<_>>>()?;
+    for column in ADDED_COLUMNS {
+        let name = column.split(' ').next().unwrap_or_default();
+        if !there.iter().any(|held| held == name) {
+            conn.execute_batch(&format!("ALTER TABLE chats ADD COLUMN {column}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn pragma(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
