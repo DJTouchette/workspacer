@@ -177,7 +177,7 @@ async fn an_old_chat_goes_only_while_nobody_needs_its_session() {
 
     *world.needed.lock().unwrap() = Ok(["needed".to_owned()].into());
     assert!(!host.delete("needed").await.unwrap());
-    let held = wanted.hold(&["old"]).unwrap();
+    let held = wanted.holds.hold(&["old"]).unwrap();
     assert!(!host.delete("old").await.unwrap());
     drop(held);
     world.fence.0.store(true, Ordering::SeqCst);
@@ -199,7 +199,7 @@ async fn an_old_chat_goes_only_while_nobody_needs_its_session() {
     assert!(host.delete("old").await.unwrap());
     assert_eq!(*world.deleted.lock().unwrap(), ["old"]);
     // And it can be taken up again after.
-    wanted.hold(&["old"]).unwrap();
+    wanted.holds.hold(&["old"]).unwrap();
     world.hub.shutdown().unwrap();
 }
 

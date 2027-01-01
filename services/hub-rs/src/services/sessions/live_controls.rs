@@ -7,7 +7,7 @@ use crate::runtime::params::lenient;
 use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
 use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
-use crate::services::sessions::wanted::Wanted;
+use crate::services::sessions::wanted::Holds;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
@@ -157,7 +157,7 @@ struct Controls {
     forgetters: Forgetters,
     deletes: deletes::Deletes,
     /// Keeps a session from expiring while its handoff is written.
-    wanted: Wanted,
+    holds: Holds,
 }
 
 /// What came of deleting a session for its age.
@@ -679,7 +679,7 @@ impl Controls {
     /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
-        let _held = self.wanted.hold(&[id])?;
+        let _held = self.holds.hold(&[id])?;
         self.live(id)?;
         Ok(
             match self
@@ -700,14 +700,14 @@ impl Controls {
     /// `launch.handoffAgentBrief`.
     async fn handoff_agent_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
-        let _held = self.wanted.hold(&[id])?;
+        let _held = self.holds.hold(&[id])?;
         self.live(id)?;
         self.agent_brief(id).await
     }
     /// `launch.handoffSummaryBrief`.
     async fn handoff_summary_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
-        let _held = self.wanted.hold(&[id])?;
+        let _held = self.holds.hold(&[id])?;
         self.live(id)?;
         self.summary_brief(id).await
     }
@@ -1183,7 +1183,7 @@ fn controls(services: &crate::services::Services) -> Option<Controls> {
         references: services.session_references(),
         forgetters: services.forgetters.clone(),
         deletes: Default::default(),
-        wanted: services.wanted.clone(),
+        holds: services.wanted.holds.clone(),
     })
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
@@ -1525,7 +1525,7 @@ mod tests {
             references: None,
             forgetters: Default::default(),
             deletes: Default::default(),
-            wanted: Default::default(),
+            holds: Default::default(),
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1877,7 +1877,7 @@ mod history_tests {
             references: None,
             forgetters,
             deletes: deletes::Deletes::open(Some(unfinished.clone())),
-            wanted: Default::default(),
+            holds: Default::default(),
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {

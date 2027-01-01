@@ -15,7 +15,8 @@
 //! `sessions.pullRequest`, and its attached tickets and links,
 //! `sessions.references`, `sessions.attachReference`,
 //! `sessions.detachReference` and `sessions.setReferenceNotify`), `sessionOpen.*`, `sessionSeen.*`, `sessionRead.*`,
-//! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
+//! `sessionTriage.*`, `sessionArchive.*`, `chats.*` (how long chats are kept,
+//! and backups of them), `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
 pub(crate) mod chat_import;

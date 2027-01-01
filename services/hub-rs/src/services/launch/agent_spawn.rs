@@ -12,7 +12,7 @@ use crate::services::{
     platform::paths,
     sessions::{
         session_references::{self, SessionReferences},
-        wanted::Wanted,
+        wanted::Holds,
     },
     shell::config::Config,
     workspace::git::foreign_code_guard,
@@ -122,7 +122,7 @@ pub struct SpawnCoordinator {
     /// Moves what belongs to a conversation to the session continuing it.
     carry_over: Mutex<Option<CarryOver>>,
     /// Keeps the sessions a launch reads from expiring under it.
-    wanted: std::sync::OnceLock<Wanted>,
+    holds: std::sync::OnceLock<Holds>,
     /// Where a slow launch says what it is doing (`launch.progress`).
     events: Mutex<Option<crate::Handle>>,
     accepting: Mutex<bool>,
@@ -180,9 +180,9 @@ impl SpawnCoordinator {
     pub fn set_carry_over(&self, carry_over: CarryOver) {
         *self.carry_over.lock().unwrap() = Some(carry_over);
     }
-    /// Hold the sessions a launch reads in `wanted`.
-    pub(crate) fn set_wanted(&self, wanted: Wanted) {
-        let _ = self.wanted.set(wanted);
+    /// Hold the sessions a launch reads in `holds`.
+    pub(crate) fn set_holds(&self, holds: Holds) {
+        let _ = self.holds.set(holds);
     }
     /// Let launches review pull requests `source` finds.
     pub fn set_reviews(&self, source: Arc<dyn ReviewSource>) {
@@ -211,7 +211,7 @@ impl SpawnCoordinator {
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
             carry_over: Mutex::new(None),
-            wanted: std::sync::OnceLock::new(),
+            holds: std::sync::OnceLock::new(),
             reviews: Mutex::new(None),
             events: Mutex::new(None),
             accepting: Mutex::new(true),
@@ -980,8 +980,8 @@ impl SpawnCoordinator {
             Some(_) => bail!("sessionId must be a string"),
         };
         // What the launch takes up or reads stays while it runs.
-        let _held = match self.wanted.get() {
-            Some(wanted) => Some(wanted.hold(&[
+        let _held = match self.holds.get() {
+            Some(holds) => Some(holds.hold(&[
                 text(&params, "resumeSessionId"),
                 text(&params, "continuesFrom"),
                 text(&params, "accountFrom"),

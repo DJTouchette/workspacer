@@ -31,25 +31,37 @@ struct Registered {
 struct State {
     sources: Vec<Registered>,
     parents: Vec<Parents>,
-    /// What is worked on right now, and how many times ([`Wanted::hold`]).
+}
+
+/// The registered sources, shared by every clone.
+#[derive(Clone, Default)]
+pub(crate) struct Wanted {
+    state: Arc<Mutex<State>>,
+    pub(crate) holds: Holds,
+}
+
+#[derive(Default)]
+struct Held {
+    /// What is worked with right now, and how many times.
     held: BTreeMap<String, usize>,
     /// The one being deleted for its age.
     leaving: BTreeSet<String>,
 }
 
-/// The registered sources, shared by every clone.
+/// The sessions worked with right now. Apart from the sources, which hold the
+/// services that take this one.
 #[derive(Clone, Default)]
-pub(crate) struct Wanted(Arc<Mutex<State>>);
+pub(crate) struct Holds(Arc<Mutex<Held>>);
 
 /// Sessions something works with, until it is dropped.
 pub(crate) struct Hold {
-    wanted: Wanted,
+    holds: Holds,
     ids: Vec<String>,
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        let mut state = self.wanted.0.lock().unwrap();
+        let mut state = self.holds.0.lock().unwrap();
         for id in &self.ids {
             if let Some(count) = state.held.get_mut(id) {
                 *count -= 1;
@@ -63,13 +75,49 @@ impl Drop for Hold {
 
 /// A session that is being deleted for its age, until it is dropped.
 pub(super) struct Leaving {
-    wanted: Wanted,
+    holds: Holds,
     id: String,
 }
 
 impl Drop for Leaving {
     fn drop(&mut self) {
-        self.wanted.0.lock().unwrap().leaving.remove(&self.id);
+        self.holds.0.lock().unwrap().leaving.remove(&self.id);
+    }
+}
+
+impl Holds {
+    /// Keep `ids` from expiring while something works with them. Refused for
+    /// one that is being deleted this moment.
+    pub(crate) fn hold(&self, ids: &[&str]) -> Result<Hold> {
+        let mut state = self.0.lock().unwrap();
+        let ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .map(|id| id.to_string())
+            .collect();
+        if let Some(id) = ids.iter().find(|id| state.leaving.contains(*id)) {
+            bail!("session {id} is being deleted: it was kept for as long as the settings say");
+        }
+        for id in &ids {
+            *state.held.entry(id.clone()).or_default() += 1;
+        }
+        Ok(Hold {
+            holds: self.clone(),
+            ids,
+        })
+    }
+
+    /// Delete `id` for its age, unless something works with it. To be held
+    /// from before it is asked whether it is wanted until it is gone.
+    pub(super) fn leave(&self, id: &str) -> Option<Leaving> {
+        let mut state = self.0.lock().unwrap();
+        if state.held.contains_key(id) || !state.leaving.insert(id.to_owned()) {
+            return None;
+        }
+        Some(Leaving {
+            holds: self.clone(),
+            id: id.to_owned(),
+        })
     }
 }
 
@@ -80,7 +128,7 @@ impl Wanted {
         below: bool,
         source: impl Fn() -> Result<BTreeSet<String>> + Send + Sync + 'static,
     ) {
-        self.0.lock().unwrap().sources.push(Registered {
+        self.state.lock().unwrap().sources.push(Registered {
             what,
             source: Arc::new(source),
             below,
@@ -110,7 +158,7 @@ impl Wanted {
         &self,
         parents: impl Fn() -> BTreeMap<String, String> + Send + Sync + 'static,
     ) {
-        self.0.lock().unwrap().parents.push(Arc::new(parents));
+        self.state.lock().unwrap().parents.push(Arc::new(parents));
     }
 
     /// A store that starts empty when `path` cannot be read: then nobody
@@ -129,53 +177,16 @@ impl Wanted {
         }
     }
 
-    /// Keep `ids` from expiring while something works with them. Refused for
-    /// one that is being deleted this moment.
-    pub(crate) fn hold(&self, ids: &[&str]) -> Result<Hold> {
-        let mut state = self.0.lock().unwrap();
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| !id.is_empty())
-            .map(|id| id.to_string())
-            .collect();
-        if let Some(id) = ids.iter().find(|id| state.leaving.contains(*id)) {
-            bail!("session {id} is being deleted: it was kept for as long as the settings say");
-        }
-        for id in &ids {
-            *state.held.entry(id.clone()).or_default() += 1;
-        }
-        Ok(Hold {
-            wanted: self.clone(),
-            ids,
-        })
-    }
-
-    /// Delete `id` for its age, unless something works with it. To be held
-    /// from before it is asked whether it is wanted until it is gone.
-    pub(super) fn leave(&self, id: &str) -> Option<Leaving> {
-        let mut state = self.0.lock().unwrap();
-        if state.held.contains_key(id) || !state.leaving.insert(id.to_owned()) {
-            return None;
-        }
-        Some(Leaving {
-            wanted: self.clone(),
-            id: id.to_owned(),
-        })
-    }
-
     /// All of them: what the sources name, whoever they were started by, and
     /// what was started below the roots among them.
     pub(super) async fn all(&self) -> Result<HashSet<String>> {
-        let (sources, parents, held) = {
-            let state = self.0.lock().unwrap();
-            (
-                state.sources.clone(),
-                state.parents.clone(),
-                state.held.keys().cloned().collect::<Vec<_>>(),
-            )
+        let (sources, parents) = {
+            let state = self.state.lock().unwrap();
+            (state.sources.clone(), state.parents.clone())
         };
+        let held = self.holds.0.lock().unwrap().held.clone();
         tokio::task::spawn_blocking(move || {
-            let mut wanted: HashSet<String> = held.into_iter().collect();
+            let mut wanted: HashSet<String> = held.into_keys().collect();
             let mut roots = BTreeSet::new();
             for Registered {
                 what,
@@ -290,18 +301,18 @@ mod tests {
     #[tokio::test]
     async fn what_is_worked_with_is_wanted_and_what_leaves_is_not_taken_up() {
         let wanted = Wanted::default();
-        let first = wanted.hold(&["s1", ""]).unwrap();
-        let second = wanted.hold(&["s1"]).unwrap();
+        let first = wanted.holds.hold(&["s1", ""]).unwrap();
+        let second = wanted.holds.hold(&["s1"]).unwrap();
         drop(first);
-        assert!(wanted.leave("s1").is_none());
+        assert!(wanted.holds.leave("s1").is_none());
         assert_eq!(wanted.all().await.unwrap().len(), 1);
         drop(second);
         assert!(wanted.all().await.unwrap().is_empty());
-        let leaving = wanted.leave("s1").unwrap();
-        assert!(wanted.hold(&["s2", "s1"]).is_err());
+        let leaving = wanted.holds.leave("s1").unwrap();
+        assert!(wanted.holds.hold(&["s2", "s1"]).is_err());
         // Refused as a whole.
-        assert!(wanted.leave("s2").is_some());
+        assert!(wanted.holds.leave("s2").is_some());
         drop(leaving);
-        wanted.hold(&["s1"]).unwrap();
+        wanted.holds.hold(&["s1"]).unwrap();
     }
 }

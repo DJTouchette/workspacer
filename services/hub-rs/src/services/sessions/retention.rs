@@ -98,7 +98,7 @@ impl Keeper {
 
     async fn delete(&self, id: &str) -> Result<bool> {
         // Nothing may take it up between the check and the delete.
-        let Some(_leaving) = self.wanted.leave(id) else {
+        let Some(_leaving) = self.wanted.holds.leave(id) else {
             return Ok(false);
         };
         let _fence = match &self.lineage {

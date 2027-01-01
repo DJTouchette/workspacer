@@ -388,7 +388,7 @@ impl Services {
                         .expect("replacement state opens with the config directory"),
                 )));
                 coordinator.set_events(handle.clone());
-                coordinator.set_wanted(wanted.clone());
+                coordinator.set_holds(wanted.holds.clone());
                 if let Some(wakes) = &wakes {
                     coordinator.set_returning(wakes.clone());
                 }
