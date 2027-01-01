@@ -189,7 +189,15 @@ impl Workspace {
         root: &str,
         cx: &App,
     ) -> Vec<Item> {
-        items(self.session_menu_facts(session, root, cx))
+        let mut items = items(self.session_menu_facts(session, root, cx));
+        // A finished child is cleared, not archived: with an agent still at
+        // work under it, it waits for that.
+        if !session.parent_session_id.is_empty()
+            && wks_native::sessions::child_agents::session_finished(session)
+        {
+            items.retain(|item| *item != Item::Archive);
+        }
+        items
     }
 
     fn session_menu_facts(&self, session: &Session, root: &str, cx: &App) -> Facts {

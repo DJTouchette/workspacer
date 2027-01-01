@@ -978,53 +978,62 @@ impl Workspace {
     }
 
     /// The sessions that `session` started, and those started by them.
-    fn children_under<'a>(&'a self, session: &'a Session) -> impl Iterator<Item = &'a Session> {
+    fn children_under<'a>(&'a self, session: &'a Session) -> Vec<&'a Session> {
         let roster = &self.view.sessions.roster;
-        let under = move |ix: &usize| {
-            wks_native::kernel::sidebar::list::ancestors(roster, *ix)
-                .into_iter()
-                .any(|above| roster[above].id == session.id)
-        };
-        { (0..roster.len()).filter(under) }
-            .map(|ix| &roster[ix])
-            .filter(|s| !self.archived(s.id.as_str()))
+        let mut found = vec![session];
+        let mut at = 0;
+        while let Some(parent) = found.get(at).copied() {
+            at += 1;
+            for child in roster.iter().filter(|s| s.parent_session_id == parent.id) {
+                // A list that loops ends.
+                if !found.iter().any(|s| s.id == child.id) {
+                    found.push(child);
+                }
+            }
+        }
+        found.remove(0);
+        found.retain(|s| !self.archived(s.id.as_str()));
+        found
     }
 
     /// Finished, and so is every agent under it: one at work keeps the row
     /// that it is nested in, so clearing that would show nothing.
     pub(in crate::ui) fn clearable_child(&self, session: &Session) -> bool {
         use wks_native::sessions::child_agents::session_finished;
-        session_finished(session) && self.children_under(session).all(session_finished)
+        session_finished(session) && { self.children_under(session).into_iter() }
+            .all(session_finished)
     }
 
-    /// Clear a finished child, and what is nested in it, which would keep it.
-    pub(in crate::ui) fn clear_child(&mut self, session: &Session, cx: &mut Context<Self>) {
-        let under = { self.children_under(session) }.filter(|s| !self.session_cleared(s));
-        let marks = { std::iter::once(session).chain(under) }
+    /// The marks that clear a finished child and what is nested in it, which
+    /// would keep it.
+    fn clear_with_children(&self, session: &Session) -> Vec<(String, ClearMark)> {
+        let under = self.children_under(session).into_iter();
+        std::iter::once(session)
+            .chain(under.filter(|s| !self.session_cleared(s)))
             .map(session_clear)
-            .collect();
+            .collect()
+    }
+
+    /// Clear a finished child, and what is nested in it.
+    pub(in crate::ui) fn clear_child(&mut self, session: &Session, cx: &mut Context<Self>) {
+        let marks = self.clear_with_children(session);
         self.clear_children(marks, cx);
     }
 
     /// The parent's finished, shown children: Workspacer sessions nested
-    /// beneath it and its provider-native agents. Running ones never count.
+    /// beneath it, with what is nested in them, and its provider-native
+    /// agents. Running ones never count.
     pub(in crate::ui) fn clearable_children(&self, parent: &Session) -> Vec<(String, ClearMark)> {
-        let now = super::timing::now_ms();
         let sessions = self.view.sessions.roster.iter().filter(|s| {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(s.id.as_str())
-                && self.clearable_child(s)
                 && !self.session_cleared(s)
+                && self.clearable_child(s)
         });
         let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
         sessions
-            .map(|s| {
-                (
-                    clear_key_session(s.id.as_str()),
-                    ClearMark::of_session(s, now),
-                )
-            })
+            .flat_map(|s| self.clear_with_children(s))
             .chain(
                 native
                     .unanchored
@@ -1959,7 +1968,11 @@ impl Workspace {
                                 };
                                 // Nested, finished children offer Clear (this
                                 // device's child view) in place of Archive.
-                                let finished_child = depth > 0 && this.clearable_child(session);
+                                // With an agent still at work under it, it
+                                // offers neither.
+                                let finished_child = depth > 0
+                                    && wks_native::sessions::child_agents::session_finished(session);
+                                let clears = finished_child && this.clearable_child(session);
                                 let clearable = this.clearable_children(session);
                                 // Its small text is read on what it stands on.
                                 let fill = row_fill(shown, p);
@@ -2149,8 +2162,8 @@ impl Workspace {
                                                         })),
                                                     )
                                                 })
-                                                .child(if finished_child {
-                                                    this.icon_button(
+                                                .children(if clears {
+                                                    Some(this.icon_button(
                                                         SharedString::from(format!("clear-child-{}", session.id)),
                                                         CLEAR_CHILD,
                                                         IconName::EyeOff,
@@ -2164,9 +2177,11 @@ impl Workspace {
                                                             cx.stop_propagation();
                                                             this.clear_child(&painted, cx);
                                                         }
-                                                    }))
+                                                    })))
+                                                } else if finished_child {
+                                                    None
                                                 } else {
-                                                    this.icon_button(
+                                                    Some(this.icon_button(
                                                         SharedString::from(format!("archive-sidebar-{}", session.id)),
                                                         if host.is_some() {
                                                             crate::ui::topology::federation::REMOTE_ARCHIVE
@@ -2184,7 +2199,7 @@ impl Workspace {
                                                             cx.stop_propagation();
                                                             this.archive_from_ui(id.as_str(), window, cx);
                                                         }
-                                                    })))
+                                                    }))))
                                                 }),
                                         )
                                         // Model, folder and state share one line.
