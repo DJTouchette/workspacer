@@ -70,6 +70,8 @@ pub(super) struct Saved {
     pub(super) older: Option<u64>,
     /// Items from this id on are to be deleted from the store.
     pub(super) cut: Option<u64>,
+    /// The same of a write that is under way.
+    cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.
     pub(super) changed: Vec<u64>,
     /// Waiting for the writer already.
@@ -139,6 +141,12 @@ impl Saved {
 
     pub(super) fn cut_from(&mut self, id: u64) {
         self.cut = Some(self.cut.map_or(id, |cut| cut.min(id)));
+    }
+
+    /// What the store has from this id on is not to be read: it is deleted, or
+    /// about to be.
+    pub(super) fn cut(&self) -> Option<u64> {
+        self.cut.into_iter().chain(self.cutting).min()
     }
 
     /// Everything up to this sequence is in the store.
@@ -547,6 +555,7 @@ impl Saver {
                 )
             })
             .collect();
+        saved.cutting = saved.cut.take();
         Gain::Items(Box::new(Gathered {
             key: key.to_owned(),
             provider: saved.provider.clone(),
@@ -554,7 +563,7 @@ impl Saver {
             anew: saved.anew,
             imported: saved.importing,
             seq: log.seq,
-            cut: saved.cut.take(),
+            cut: saved.cutting,
             changed,
             cursor: saved.cursor.clone().filter(|_| !saved.cursor_saved),
             items,
@@ -568,6 +577,7 @@ impl Saver {
             let Some(saved) = &mut log.saved else {
                 return false;
             };
+            saved.cutting = None;
             if let Some(why) = refused {
                 tracing::error!(session = %owner(&gain.key).0, "{why}");
                 saved.given_up = Some(why);
@@ -1050,8 +1060,11 @@ impl ConversationStore {
                     saved.messages = chat.messages;
                     saved.messages_before_life = chat.messages_before_life;
                 }
-                // What the log holds already is as new or newer.
-                let below = log.item_ids.first().copied().unwrap_or(u64::MAX);
+                // What the log holds already is as new or newer, and what it
+                // took back may still be in the store.
+                let held_from = log.item_ids.first().copied();
+                let below = held_from.into_iter().chain(saved.cut()).min();
+                let below = below.unwrap_or(u64::MAX);
                 let mut end = chat.end;
                 let keep = end.ids.partition_point(|id| *id < below);
                 end.items.truncate(keep);
@@ -1064,10 +1077,9 @@ impl ConversationStore {
                 }
                 .after(end);
                 (log.items, log.item_ids, log.item_seqs) = (whole.items, whole.ids, whole.seqs);
-                saved.older = chat
-                    .head
-                    .first_seq
-                    .filter(|first| log.item_seqs.first().is_none_or(|held| first < held));
+                let first = chat.head.first_seq.filter(|first| *first < below);
+                saved.older =
+                    first.filter(|first| log.item_seqs.first().is_none_or(|held| first < held));
                 log.let_go_of_oldest();
             }
             let log_seq = log.seq;
