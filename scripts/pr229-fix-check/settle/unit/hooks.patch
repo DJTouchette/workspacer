@@ -1,0 +1,62 @@
+diff --git a/services/claudemon/src/providers/codex.rs b/services/claudemon/src/providers/codex.rs
+index 36393a1..5662457 100644
+--- a/services/claudemon/src/providers/codex.rs
++++ b/services/claudemon/src/providers/codex.rs
+@@ -33,6 +33,10 @@ mod client;
+ mod extras;
+ #[cfg(test)]
+ mod joining_tests;
++#[cfg(test)]
++mod joining_more_tests;
++#[cfg(test)]
++mod settle_speed_tests;
+ mod messages;
+ mod models;
+ mod persistent;
+diff --git a/services/claudemon/src/session/conversation/import/tests.rs b/services/claudemon/src/session/conversation/import/tests.rs
+index eee3196..927f008 100644
+--- a/services/claudemon/src/session/conversation/import/tests.rs
++++ b/services/claudemon/src/session/conversation/import/tests.rs
+@@ -54,7 +54,7 @@ impl Transcript {
+         )
+     }
+ 
+-    fn row(&mut self, uuid: &str, mut row: Value) {
++    pub(in crate::session::conversation) fn row(&mut self, uuid: &str, mut row: Value) {
+         row["uuid"] = json!(uuid);
+         row["parentUuid"] = json!(self.tip);
+         row["isSidechain"] = json!(false);
+@@ -85,7 +85,7 @@ impl Transcript {
+         );
+     }
+ 
+-    fn block(&mut self, uuid: &str, block: Value) {
++    pub(in crate::session::conversation) fn block(&mut self, uuid: &str, block: Value) {
+         self.row(
+             uuid,
+             json!({"type": "assistant", "message":
+@@ -93,12 +93,12 @@ impl Transcript {
+         );
+     }
+ 
+-    fn calls(&mut self, id: &str) {
++    pub(in crate::session::conversation) fn calls(&mut self, id: &str) {
+         let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
+         self.block(&format!("c-{id}"), block);
+     }
+ 
+-    fn answers(&mut self, id: &str) {
++    pub(in crate::session::conversation) fn answers(&mut self, id: &str) {
+         self.row(
+             &format!("r-{id}"),
+             json!({"type": "user", "message": {"role": "user", "content": [
+diff --git a/services/claudemon/src/session/conversation/tail.rs b/services/claudemon/src/session/conversation/tail.rs
+index d527b46..86a614a 100644
+--- a/services/claudemon/src/session/conversation/tail.rs
++++ b/services/claudemon/src/session/conversation/tail.rs
+@@ -651,3 +651,5 @@ async fn read_on(
+ mod terminal_tests;
+ #[cfg(test)]
+ mod walk_tests;
++#[cfg(test)]
++mod walk_more_tests;

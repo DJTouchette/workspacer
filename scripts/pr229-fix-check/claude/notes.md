@@ -40,5 +40,5 @@ Allowed: a message right before a kill that never reached the model; words aroun
 - N1: a terminal that is interrupted stays `responding`, and what is sent then waits (`stuck.py tool|text`).
 - N3: the same if the engine is away when a turn ends (`stuck.py down`). The walk stops and resumes such a session.
 - N2: a session nothing was said in cannot be resumed: Claude has no file of it.
-- N4: a fork at a message of a fork nothing was said in yet is refused, and told.
+- N4: refused, and told: a fork at a message of a fork nothing was said in yet; a fork of a fork at a message from before the `/clear` of its source (404). bin/old too (the second).
 - w225 kind: a /clear made on the old version in the app, then a resume on the new one: it goes on before that /clear (known limit); the walk allows it.

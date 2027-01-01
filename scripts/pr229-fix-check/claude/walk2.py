@@ -51,7 +51,7 @@ class Sess:
     def __init__(self, name, transport):
         self.name, self.transport, self.n, self.id = name, transport, 0, None
         self.cur = Conv(); self.convs = [self.cur]; self.chat, self.kids = [], []; self.alive = True; self.aside = None; self.did = []
-        self.virgin = True; self.forkof = None; self.allhand = set(); self.anyorder = False; self.unsure = None; self.handerrs = 0; self.oldwords = self.oldclear = self.cleared = self.forked = False; self.bare = self.terminal_before = False
+        self.virgin = True; self.forkof = None; self.allhand = set(); self.anyorder = False; self.unsure = None; self.gone = set(); self.handerrs = 0; self.oldwords = self.oldclear = self.cleared = self.forked = False; self.bare = self.terminal_before = False
         sessions.append(self)
 
     # -- what is there ---------------------------------------------------------
@@ -209,7 +209,7 @@ def known(s, kind, why):
 
 
 def agents(s):
-    forks = [f.id.encode() for f in sessions if f is not s and f.id]   # a fork's command line names its source too
+    forks = [f.id.encode() for f in sessions if f.id and s in kin(f)]   # a fork's command line names its source too
     for p in filter(str.isdigit, os.listdir('/proc')):
         try: a = open('/proc/%s/cmdline' % p, 'rb').read(); env = open('/proc/%s/environ' % p, 'rb').read()
         except OSError: continue
@@ -311,7 +311,7 @@ def resumeback(s, n):
 def rewind(s, back):
     back = int(back); s.need(s.transport == 'pty' and now['build'] == 'new' and not s.cur.loose and len(s.cur.since) >= back and s.chat[-back:] == s.cur.since[-back:])
     if any('ERR' in e.tokens or 'said-' + e.w not in e.tokens for e in s.cur.since[-back - 1:]) or now.get('noback') is s.cur: raise Skip
-    L.rewind(type('X', (), dict(id=s.id, chat=[], mem=[])), back); s.chat, s.cur.since, gone = s.chat[:-back], s.cur.since[:-back], s.chat[-back:]
+    L.rewind(type('X', (), dict(id=s.id, chat=[], mem=[])), back); s.chat, s.cur.since, gone = s.chat[:-back], s.cur.since[:-back], s.chat[-back:]; s.gone |= {x for e in gone for x in e.tokens}
     s.say()                                                         # the chat is right from the next message on
 def undo(s):
     """The app's undo: the files go back, the conversation does not."""
@@ -336,14 +336,14 @@ def fork(s, name, at=None):
         if not e or e.free or 'ask-' + e.w not in e.tokens: raise Skip
         i = next((i for i in rig.items(s.id) if i['kind'] == 'user_message' and 'ask-' + e.w in i['text']), None); p['atMessageId'] = i.get('uuid') or i.get('message_id')
     f = Sess(name, 'stream'); conv = e.conv if at else s.cur
-    f.cur.since = [x for x in s.chat[:k] if x.conv is conv and x in conv.since or x in conv.since]; f.cur.hand, f.cur.loose = list(conv.hand), conv.loose
-    if at and e not in conv.since: f.cur.loose = True; f.cur.since = []
-    for x in s.chat[:k]: y = Entry(x.w, x.conv, *x.tokens, old=x.old); y.free, y.overlap, y.copied = x.free, x.overlap, True; f.chat.append(y)
+    f.cur.hand, f.cur.loose = list(conv.hand), conv.loose
+    if at and e not in conv.since: f.cur.loose = True
+    for x in s.chat[:k]: y = Entry(x.w, x.conv, *x.tokens, old=x.old); y.free, y.overlap, y.copied = x.free, x.overlap, True; f.chat.append(y); own = x in conv.since and (not at or e in conv.since); y.conv = f.cur if own else x.conv; own and f.cur.since.append(y)
     f.allhand = {t for c in s.convs for t in c.hand} | s.allhand; f.handerrs = s.handerrs; f.forkof = s; f.oldclear = False; f.cleared = s.cleared; f.did = list(s.did); f.virgin = False
     try: f.id = rig.bus('launch.fork', p)['sessionId']
     except Refused as e2:
         sessions.remove(f)
-        if 'nothing has been said' in str(e2): print('  .. refused, and told so:', str(e2)[-90:], flush=True); raise Skip   # a fork of an unsaid fork (notes.md, N4)
+        if 'nothing has been said' in str(e2) or s.forkof and 'no message with that id' in str(e2): print('  .. refused, and told so:', str(e2)[-90:], flush=True); raise Skip   # a fork of an unsaid fork (notes.md, N4)
         return fail(s, 'a fork', e2, 'fork')
     f.settle(); time.sleep(1); f.transport = f.row().get('transport') or 'stream'
 def end(s):
@@ -473,7 +473,8 @@ def finish():
         for e in s.chat: e.free = e.free or e.copied
         last = {id(e.conv): n for n, e in enumerate(s.chat) if not e.copied}; s.chat.sort(key=lambda e: -1 if e.copied else last[id(e.conv)])
         # Typing /resume writes a line into the conversation that is gone back to, which makes it the last one.
-        s.anyorder = any('.resumeback.' in d for d in s.did)
+        s.anyorder = any('.resumeback.' in d or d.endswith('.branch') for d in s.did)   # a branch's file begins with a copy
+        if any(d.endswith('.branch') for d in s.did): s.allhand = s.allhand | s.gone      # taken back in the branch, it still stands in the first file
         s.look('imported from the files alone', 15) and (s.forkof or s.look_kids('imported from the files alone', 15))
     now['step'] = 'delete'; ids = [s for s in sessions if s.id]
     if not ids: return

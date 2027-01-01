@@ -52,7 +52,7 @@ Paths are under `services/claudemon/src/`. "Cause" is read from the code, not pr
 
 **P6. Over 20,000 items since the last finished turn: the oldest rows are deleted.** `settle/huge_turn.py 10400`
 - Steps: a turn of 10,400 calls, the first one only in the rollout; kill and start in the answer.
-- Happened: 20,804 rows before, 20,003 after; an import has 20,806. 1 of 1 on `d2050ec75`, and below the app at 12,000 and 20,000 calls. Rare, but it deletes saved history.
+- Happened: 20,804 rows before, 20,003 after; an import has 20,806. 1 of 1 on `d2050ec75` (the same code), and below the app at 12,000 and 20,000 calls; before 0 of 1 (it has 20,807, one too many). Rare, but it deletes saved history.
 - Cause: `change` (turns.rs:253-285) cuts and pushes all at once through `extend_bounded`, which drops the oldest (saving.rs:121).
 
 ### Must fix, not from the rewrite or only at the edge
@@ -89,6 +89,9 @@ Paths are under `services/claudemon/src/`. "Cause" is read from the code, not pr
 - Compaction 14 of 14, subagents 8 of 8, chats.db locked or deleted in a turn 6 of 6, an update from main in a turn 12 of 12.
 - Approvals, reactions, plans, questions, images, model switch, `/review`, goals, errors, hand-off: once each in app and terminal.
 - Other providers with a restart in a turn: Claude (but P7), OpenCode, OpenCode over ACP, and the stand-ins for Copilot, Pi and agy, one run per case.
+- The repo's own fuzz test with 200,000 new sessions: 2 differ, both the known limit (every call named `call_0`, Codex killed too). With thoughts, compactions, aborted turns, late results, torn lines and turns without an end added: clean, 2,000 sessions and more each.
+- Settling is fast (optimized build): 1,000 calls 52 ms, 9,000 calls 317 ms, and other chats wait 40 ms at most. 990 calls with the real Codex: right, 143 MB. Chats on 25,800 items: 32 checks right, first read 3 to 8 s.
+- Update restarts that leave agents running, 6 Codex at work each time (`main/update_restart.py`): 9 runs with 3 restarts each on `cb1d564` and as many on `af91f7157`. No Codex was stopped, every chat is its rollout. So these runs do not show the fault that `cb1d564` is for.
 - Codex and Claude side by side in one folder, 25 walks: no word of the other one in any chat.
 - The engine never panicked in the logs that were looked at.
 
