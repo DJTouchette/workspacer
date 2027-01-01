@@ -615,12 +615,12 @@ impl Workspace {
                 what.push("Many chats".into());
             }
             format!(
-                "Due all at once: {}. The clock of the hub's computer may be wrong, so nothing is removed until you say so.",
+                "Due all at once: {}. They may have been imported only now, or the clock of the hub's computer is wrong. None of these is removed until you say so.",
                 what.join(" and ")
             )
         });
         let unconfirmed = known.unconfirmed.then(|| {
-            "The hub's config file asks to keep less than was agreed to here. Nothing is deleted until you confirm it."
+            "The hub's config file asks for something else than was agreed to here. What was agreed to holds until you confirm the change."
                 .to_owned()
         });
         let label = match &known.held {
