@@ -210,7 +210,9 @@ impl Outside {
             anyhow!("that conversation was not found on this machine; it may have been deleted")
         })?;
         // Not the "continued already" case: that is the person's to repeat.
-        if self.launched(&file.id) || self.known(vec![file.id.clone()]).await?.contains(&file.id) {
+        if self.launched().contains(&file.id)
+            || self.known(vec![file.id.clone()]).await?.contains(&file.id)
+        {
             bail!("that conversation is already a session here; open it from History");
         }
         let service = self.clone();
@@ -344,15 +346,20 @@ impl Outside {
             .collect())
     }
 
-    /// Whether this hub ever launched `id`, forgotten since or not.
-    fn launched(&self, id: &str) -> bool {
-        self.lifecycle.as_ref().is_some_and(|l| l.contains(id))
+    /// The ids of every session this hub ever launched, forgotten since or
+    /// not.
+    fn launched(&self) -> HashSet<String> {
+        let lifecycle = self.lifecycle.as_ref();
+        lifecycle.map_or_else(HashSet::new, |l| l.conversations())
     }
 
     /// Which of `ids` were sessions of this hub and were deleted from History:
     /// that leaves the CLIs' own files.
     pub(crate) async fn deleted(&self, ids: Vec<String>) -> Result<HashSet<String>> {
-        let mut gone: HashSet<_> = ids.into_iter().filter(|id| self.launched(id)).collect();
+        let launched = self.launched();
+        let mut gone: HashSet<_> = { ids.into_iter() }
+            .filter(|id| launched.contains(id))
+            .collect();
         if !gone.is_empty() {
             let known = self.known(gone.iter().cloned().collect()).await?;
             gone.retain(|id| !known.contains(id));
@@ -378,6 +385,7 @@ impl Outside {
         let mut ids: Vec<String> = files.iter().map(|file| file.id.clone()).collect();
         ids.extend(copies.iter().map(|(_, copy, _)| copy.clone()));
         let known = self.known(ids).await?;
+        let launched = self.launched();
         // The latest copy still here (a deleted one gives its original back).
         let mut copied: HashMap<String, i64> = HashMap::new();
         for (original, copy, at) in copies {
@@ -390,7 +398,7 @@ impl Outside {
             .iter()
             .filter(|file| {
                 known.contains(&file.id)
-                    || self.launched(&file.id)
+                    || launched.contains(&file.id)
                     || copied.get(&file.id).is_some_and(|at| file.at() <= *at)
             })
             .map(|file| file.id.clone())

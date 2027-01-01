@@ -204,6 +204,7 @@ struct StartedAgain;
 /// offered as a conversation from outside. 409 for a live session, 404 when
 /// nothing is known about the id. `chat_left` in the reply says why the text of
 /// the saved chat is still on disk; it goes at the first start that can.
+/// `conversations` are the other ids Claude knew it by, one for each `/clear`.
 pub(super) async fn forget_session(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -249,18 +250,18 @@ pub(super) async fn forget_session(
         let copied = known.as_ref().and_then(|row| row.copy.as_ref());
         let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
         let before = known.iter().flat_map(|row| &row.earlier_transcripts);
-        for path in [
+        let transcripts = [
             live_transcript.as_ref(),
             stored,
             copied.map(|copy| &copy.original),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(before)
-        .chain(&earlier)
-        {
+        ];
+        let transcripts = transcripts.into_iter().flatten();
+        let mut conversations = std::collections::BTreeSet::new();
+        for path in transcripts.chain(before).chain(&earlier) {
             crate::session::usage::forget_usage(path).context("its usage cache")?;
+            conversations.extend(crate::session::state::transcript_id(path).map(str::to_owned));
         }
+        conversations.remove(&owned);
         if let Some(dir) = crate::session::handoff::handoffs_dir() {
             crate::session::handoff::forget(&dir, &owned).context("its handoff briefs")?;
         }
@@ -310,15 +311,19 @@ pub(super) async fn forget_session(
         };
         owner.forget_import(&owned);
         let Some(row) = row else {
-            return Ok((had_chat, removed, chat_left));
+            return Ok((had_chat, removed, chat_left, conversations));
         };
         // One made in between.
         removed |= remove(&row)?;
-        Ok((true, removed, chat_left))
+        // Another provider's file is not named by an id alone.
+        if row.provider() != "claude" {
+            conversations.clear();
+        }
+        Ok((true, removed, chat_left, conversations))
     })
     .await;
     match result {
-        Ok(Ok((had_row, copy_removed, chat_left))) if had_row || resident => {
+        Ok(Ok((had_row, copy_removed, chat_left, conversations))) if had_row || resident => {
             conv.forget_reactions(&id);
             let mut reply = json!({
                 "ok": true,
@@ -327,6 +332,9 @@ pub(super) async fn forget_session(
             });
             if let Some(why) = chat_left {
                 reply["chat_left"] = json!(why);
+            }
+            if !conversations.is_empty() {
+                reply["conversations"] = json!(conversations);
             }
             Json(reply).into_response()
         }
@@ -2556,6 +2564,7 @@ mod history_api_tests {
         assert!(state.store.get("live").is_some());
 
         evicted_claude(&state, "done", &transcript);
+        let conversation = std::path::Path::new(&transcript).file_stem().unwrap();
         // Resident too, and stopped.
         state.store.register_managed("done", "/work", "claude");
         state
@@ -2583,6 +2592,10 @@ mod history_api_tests {
         let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["transcript_copy_removed"], true);
+        assert_eq!(
+            body["conversations"],
+            serde_json::json!([conversation.to_str()])
+        );
         // Opened from a list read before the delete.
         let (_, read) = call(&state, "GET", "/sessions/done/conversation").await;
         assert_eq!(read["deleted"], true, "{read}");
