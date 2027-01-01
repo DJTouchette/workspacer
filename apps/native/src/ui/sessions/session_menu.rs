@@ -293,6 +293,7 @@ impl Workspace {
             let danger = item.danger();
             let row = self.menu_stop(
                 at,
+                item.id(),
                 menu_row(
                     item.id(),
                     format!("session-menu-{}", item.id()),

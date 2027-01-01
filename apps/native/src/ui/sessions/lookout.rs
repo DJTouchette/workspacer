@@ -688,6 +688,7 @@ impl Workspace {
                 list.child(
                     self.menu_stop(
                         0,
+                        "lookout-menu-fresh",
                         menu_row(
                             "lookout-menu-fresh",
                             "lookout-menu-fresh".into(),
@@ -704,6 +705,7 @@ impl Workspace {
                 list.child(
                     self.menu_stop(
                         usize::from(self.lookout_freshable()),
+                        "lookout-menu-close",
                         menu_row(
                             "lookout-menu-close",
                             "lookout-menu-close".into(),

@@ -98,6 +98,48 @@ fn arrows_and_enter_work_a_right_click_menu(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| assert!(this.omni.open));
 }
 
+/// A row that comes while the menu is open takes no other's place under
+/// Enter, and one that goes leaves the keyboard in the menu.
+#[gpui::test]
+fn a_menu_that_changes_keeps_the_key_on_its_row(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = open(cx, 700.);
+    let mode = |visual: &mut VisualTestContext, mode: &str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                Arc::make_mut(&mut view.sessions.roster)[1].mode = Some(mode.into());
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    let to = |visual: &mut VisualTestContext, id: &str| {
+        let items = workspace.read_with(visual, |this, cx| {
+            this.session_menu_items(&this.view.sessions.roster[1], "b", cx)
+        });
+        for _ in 0..=items.iter().position(|i| i.id() == id).unwrap() {
+            press(visual, "down");
+        }
+    };
+    mode(&mut visual, "input");
+    right_click(&mut visual, "sidebar-session-1");
+    to(&mut visual, "pin");
+    mode(&mut visual, "responding");
+    assert!(visual.debug_bounds("session-menu-stop").is_some());
+    press(&mut visual, "enter");
+    assert_eq!(triage(&mut commands).len(), 1, "still Pin");
+
+    right_click(&mut visual, "sidebar-session-1");
+    to(&mut visual, "stop");
+    mode(&mut visual, "input");
+    let _ = effects(&mut commands);
+    press(&mut visual, "enter");
+    workspace.read_with(&visual, |this, _| assert!(this.session_menu.is_some()));
+    assert!(effects(&mut commands).is_empty());
+    press(&mut visual, "escape");
+    workspace.read_with(&visual, |this, _| assert!(this.session_menu.is_none()));
+}
+
 /// The row the arrows go to is brought into a menu that scrolls.
 #[gpui::test]
 fn arrows_scroll_a_menu_too_tall_for_the_window(cx: &mut TestAppContext) {

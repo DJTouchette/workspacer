@@ -479,7 +479,7 @@ impl Workspace {
         let split = self.kept_splits().get(id)?;
         let p = self.palette();
         let row = |at, id: &'static str, icon, label: &'static str| {
-            self.menu_stop(at, menu_row(id, id.to_owned(), icon, label, false, p))
+            self.menu_stop(at, id, menu_row(id, id.to_owned(), icon, label, false, p))
         };
         let list = self
             .with_menu_keys(menu_surface("split-menu", p), cx)
