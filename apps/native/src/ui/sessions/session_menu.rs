@@ -388,6 +388,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A row's Stop or Continue that was refused, for a chat that is not the
+    /// open one: said in the sidebar, by the chat's name.
+    pub(in crate::ui) fn note_unopened_refusal(
+        &mut self,
+        view: &View,
+        receipt: &wks_native::controller::ActionReceipt,
+    ) {
+        let Some(error) = &receipt.error else {
+            return;
+        };
+        if !receipt.action.without_opening() || view.is_selected(receipt.session.as_str()) {
+            return;
+        }
+        let title = view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == receipt.session)
+            .map_or_else(|| "A session".into(), |s| self.session_title(s));
+        let wanted = match receipt.action {
+            Action::Stop => "stopped",
+            _ => "continued",
+        };
+        self.ui_bus
+            .say(format!("{title} was not {wanted}: {error}"));
+    }
+
     pub(in crate::ui) fn open_from_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         if self.raise_chat_window(id.as_str(), cx) {
             return;

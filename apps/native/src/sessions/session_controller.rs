@@ -81,6 +81,10 @@ const MARK_SLACK_MS: i64 = 2_000;
 pub(crate) const ACTION_UNAVAILABLE: &str =
     "Action unavailable for this session or connection; nothing was sent";
 
+/// What a control asked of a chat that is not open says while another one is
+/// still unanswered.
+const ANOTHER_UNANSWERED: &str = "Another change is still being sent. Try again in a moment.";
+
 /// What a send refused here says while too many earlier ones are unanswered.
 const TOO_MANY_WAITING: &str =
     "Too many unacknowledged messages; wait for delivery before sending more";
@@ -457,6 +461,12 @@ impl ControllerLoop {
 
     pub(crate) fn act(&mut self, session: SessionId, action: Action) {
         if self.view.shell.busy {
+            // The open chat's controls show that one is out; a row's do not.
+            if self.beside_the_open_chat(&session, &action) {
+                self.action_number += 1;
+                let number = self.action_number;
+                self.refuse_locally(number, session, action, ANOTHER_UNANSWERED.into());
+            }
             return;
         }
         // One send per session at a time: its draft stays in the composer
@@ -484,7 +494,7 @@ impl ControllerLoop {
             return;
         }
         let valid = self.view.shell.connected
-            && self.view.sessions.selected.as_ref() == Some(&session)
+            && (self.view.sessions.selected.as_ref() == Some(&session) || action.without_opening())
             && self.view.may_call(action.method())
             && self.sessions.get(&session).is_some_and(|s| {
                 // A message to a stopped session goes to the hub, which
@@ -669,13 +679,21 @@ impl ControllerLoop {
         self.dirty = true;
     }
 
+    /// Asked of a row whose chat is not the open one. The notice is the open
+    /// chat's, so what came of it is only on the receipt.
+    fn beside_the_open_chat(&self, session: &SessionId, action: &Action) -> bool {
+        action.without_opening() && self.view.sessions.selected.as_ref() != Some(session)
+    }
+
     /// An action refused here, before anything was sent: its receipt says
     /// why, and so does the notice, so a refusal is never silent (the
     /// draft of a refused send stays in the composer). A failed send's
     /// warning is cleared by the next send to the session that goes
     /// through, as a refusal from the hub is.
     fn refuse_locally(&mut self, number: u64, session: SessionId, action: Action, error: String) {
-        self.view.shell.notice = error.clone();
+        if !self.beside_the_open_chat(&session, &action) {
+            self.view.shell.notice = error.clone();
+        }
         self.send_notice = action.sent_text().is_some().then(|| session.clone());
         self.view.sessions.push_receipt(ActionReceipt {
             number,
@@ -1132,7 +1150,9 @@ impl ControllerLoop {
         // A rename's answer is the renaming window's to say, in place of
         // its "Name saved" (see the window's rename receipts): never a
         // notice that outlives the session it was about.
-        if !quiet_send && !matches!(action, Action::Rename(_)) {
+        if self.beside_the_open_chat(&session, &action) {
+            // Its chat is not the one the notice is shown in.
+        } else if !quiet_send && !matches!(action, Action::Rename(_)) {
             self.view.shell.notice = notice;
             // A failed send's warning is cleared by the next send to the
             // same session that goes through; any other notice is not.
