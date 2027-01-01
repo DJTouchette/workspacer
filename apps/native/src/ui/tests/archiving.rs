@@ -29,7 +29,6 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
         assert_eq!(this.view.selected_id(), Some("a"));
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
     });
-    lapse(&mut visual);
     // The live agent is ended (the hub's `sessions.signal`), nothing else:
     // no select, no act on the selected session.
     let sent = archive_effects(&mut commands);
@@ -131,7 +130,6 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
         assert!(this.settings.archived.get("test").is_none_or(Vec::is_empty));
     });
-    lapse(&mut visual);
     let sent = archive_effects(&mut commands);
     assert!(
         matches!(&sent[..], [
@@ -419,13 +417,16 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
     );
 }
 
-/// An agent is hidden at once and only ended when the offer to undo has
-/// lapsed; undone, it was never touched. The offer moves no row, and the
+/// An agent at work is hidden at once and only ended when the offer to undo
+/// has lapsed; undone, it was never touched. The offer moves no row, and the
 /// collapsed rail has it too.
 #[gpui::test]
 fn an_archive_can_be_undone(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let view = state("a");
+    let mut view = state("a");
+    for session in Arc::make_mut(&mut view.sessions.roster) {
+        session.mode = Some("responding".into());
+    }
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings_path = None;
@@ -467,4 +468,115 @@ fn an_archive_can_be_undone(cx: &mut TestAppContext) {
         "ended once the offer lapsed"
     );
     assert_eq!(listed(&visual), [0]);
+}
+
+/// The hub's archive holds `ids` after `receipts` (`(number, archived)`, of b).
+fn hub_view(working: bool, ids: &[&str], receipts: &[(u64, bool)]) -> Arc<View> {
+    let mut view = state("a");
+    if working {
+        Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("responding".into());
+    }
+    view.sessions
+        .set_archive(archive_doc(receipts.len() as i64 + 1, ids));
+    let receipt = |&(number, archived): &(u64, bool)| wks_native::controller::ArchiveReceipt {
+        number,
+        session: "b".into(),
+        archived,
+        error: None,
+    };
+    view.sessions.archive_receipts = receipts.iter().map(receipt).collect();
+    Arc::new(view)
+}
+
+/// What was asked of the hub about archiving b: `end`, or the value to set.
+fn asked(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
+    use wks_native::requests::SessionsRequest;
+    let name = |command| match command {
+        Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { .. })) => {
+            "end".into()
+        }
+        Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive {
+            archived,
+            ..
+        })) => archived.to_string(),
+        _ => "other".into(),
+    };
+    archive_effects(commands).into_iter().map(name).collect()
+}
+
+/// One at rest is archived at once; undone before the hub has answered, or
+/// after, it is restored there too. Restored elsewhere, the offer goes.
+#[gpui::test]
+fn the_archive_of_a_session_at_rest_is_restored(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let show = |visual: &mut VisualTestContext, view: Arc<View>| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings_path = None;
+                this.update_view(view, window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    let state_of = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            (this.archived("b"), this.extras.archive_leaving.len())
+        })
+    };
+    show(&mut visual, hub_view(false, &[], &[]));
+    let _ = archive_effects(&mut commands);
+
+    click(&mut visual, "sidebar-archive-1");
+    assert_eq!(asked(&mut commands), ["end", "true"]);
+    click(&mut visual, "archive-undo-button-0");
+    assert_eq!(state_of(&visual), (false, 0));
+    assert!(asked(&mut commands).is_empty(), "after the answer");
+    show(&mut visual, hub_view(false, &["b"], &[(1, true)]));
+    assert_eq!(state_of(&visual), (false, 0));
+    assert_eq!(asked(&mut commands), ["false"]);
+    show(&mut visual, hub_view(false, &[], &[(1, true), (2, false)]));
+
+    click(&mut visual, "sidebar-archive-1");
+    let receipts = [(1, true), (2, false), (3, true)];
+    show(&mut visual, hub_view(false, &["b"], &receipts));
+    assert_eq!(state_of(&visual), (true, 1));
+    assert_eq!(asked(&mut commands), ["end", "true"]);
+    click(&mut visual, "archive-undo-button-0");
+    assert_eq!(asked(&mut commands), ["false"]);
+    let receipts = [(1, true), (2, false), (3, true), (4, false)];
+    show(&mut visual, hub_view(false, &[], &receipts));
+
+    click(&mut visual, "sidebar-archive-1");
+    let receipts = [(1, true), (2, false), (3, true), (4, false), (5, true)];
+    show(&mut visual, hub_view(false, &["b"], &receipts));
+    assert_eq!(state_of(&visual), (true, 1));
+    show(&mut visual, hub_view(false, &[], &receipts));
+    assert_eq!(state_of(&visual), (false, 0));
+    lapse(&mut visual);
+    assert_eq!(state_of(&visual), (false, 0));
+}
+
+/// Archived by another client while its offer stood, one at work stays so.
+#[gpui::test]
+fn a_lapsed_offer_never_restores(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let show = |visual: &mut VisualTestContext, ids: &[&str]| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings_path = None;
+                this.update_view(hub_view(true, ids, &[]), window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    show(&mut visual, &[]);
+    let _ = archive_effects(&mut commands);
+    click(&mut visual, "sidebar-archive-1");
+    show(&mut visual, &["b"]);
+    assert!(asked(&mut commands).is_empty());
+    lapse(&mut visual);
+    assert_eq!(asked(&mut commands), ["end"]);
+    workspace.read_with(&visual, |this, _| assert!(this.archived("b")));
 }

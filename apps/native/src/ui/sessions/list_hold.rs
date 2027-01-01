@@ -1,7 +1,7 @@
 //! The list's order holds still under the pointer: a chat that starts a turn
 //! would otherwise jump to the top and push another row under a click already
-//! on its way. Only the order is held; marks, words, times and rows that come
-//! or go are shown as they happen.
+//! on its way. Only the order is held: marks, words and rows that come or go are
+//! shown as they happen, and a row above that grows still pushes those below.
 use super::*;
 use std::collections::BTreeMap;
 use wks_native::kernel::SessionId;
@@ -13,6 +13,7 @@ const REST: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The order of the open lineages when the pointer came over the list.
 pub(in crate::ui) struct ListHold {
+    /// Each member with its lineage's place: one that loses its root keeps it.
     order: BTreeMap<SessionId, usize>,
     /// The pointer moved since the rest clock last looked.
     moved: bool,
@@ -31,8 +32,14 @@ impl ListHold {
         for (section, lineages) in sections {
             if *section == SessionSection::Open {
                 lineages.sort_by_key(|lineage| {
-                    let root = &sessions[lineage.rows[0].0].id;
-                    self.order.get(root).copied().unwrap_or(usize::MAX)
+                    let known = |row: &(usize, usize)| self.order.get(&sessions[row.0].id);
+                    lineage
+                        .rows
+                        .iter()
+                        .filter_map(known)
+                        .min()
+                        .copied()
+                        .unwrap_or(usize::MAX)
                 });
             }
         }
@@ -51,9 +58,9 @@ impl Workspace {
             .into_iter()
             .filter(|(section, _)| *section == SessionSection::Open)
             .flat_map(|(_, lineages)| lineages)
-            .map(|lineage| self.view.sessions.roster[lineage.rows[0].0].id.clone())
             .enumerate()
-            .map(|(at, root)| (root, at))
+            .flat_map(|(at, lineage)| lineage.rows.into_iter().map(move |row| (row.0, at)))
+            .map(|(ix, at)| (self.view.sessions.roster[ix].id.clone(), at))
             .collect();
         let _rest = cx.spawn(async move |this, cx| {
             loop {
@@ -96,6 +103,7 @@ impl Workspace {
     /// Follows the pointer over the list this lies behind.
     pub(in crate::ui) fn list_pointer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
+        let left = entity.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
@@ -111,6 +119,12 @@ impl Workspace {
                             this.release_list(cx);
                         }
                     });
+                });
+                // Straight out of the window: no move follows.
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = left.update(cx, |this, cx| this.release_list(cx));
+                    }
                 });
                 window.on_mouse_event(move |_: &gpui::ScrollWheelEvent, phase, window, cx| {
                     if phase.capture() && hitbox.should_handle_scroll(window) {

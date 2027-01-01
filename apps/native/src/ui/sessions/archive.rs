@@ -1,7 +1,8 @@
 //! Archiving: hides a session (shared through the hub's archive where it has
-//! one, kept on this device where it does not) and ends its live agent. It is
-//! hidden at once and ended a few seconds later, so a slip of the mouse can be
-//! undone.
+//! one, kept on this device where it does not) and ends its live agent. Every
+//! archive can be undone for a few seconds, after a slip of the mouse. One at
+//! work is ended only after them, so that it loses no work; any other is ended
+//! at once, and undone it is back without its agent until the next message.
 use super::*;
 use wks_native::requests::ContextRequest;
 use wks_native::requests::SessionsRequest;
@@ -11,11 +12,13 @@ const UNDO: std::time::Duration = std::time::Duration::from_secs(6);
 /// How many offers show at once, the newest; older ones lapse unseen.
 const OFFERED: usize = 3;
 
-/// A session that was archived a moment ago: hidden, not yet ended.
+/// A session that was archived a moment ago, and can be undone.
 pub(in crate::ui) struct Leaving {
     pub id: String,
-    /// What it is called in the offer.
-    title: String,
+    /// At work: so far only hidden here, its agent not ended.
+    waits: bool,
+    /// What the offer says.
+    text: String,
     _expiry: gpui::Task<()>,
 }
 
@@ -115,6 +118,15 @@ impl Workspace {
         for (id, archived) in followups {
             self.send_archive(&id, archived);
         }
+        // Back in the list already (restored elsewhere, or refused).
+        let mut leaving = std::mem::take(&mut self.extras.archive_leaving);
+        leaving.retain(|leaving| {
+            let pending = self.extras.archive_pending.get(&leaving.id).copied();
+            pending.unwrap_or_else(|| {
+                self.locally_archived(&leaving.id) || next.sessions.is_archived(&leaving.id)
+            })
+        });
+        self.extras.archive_leaving = leaving;
         if let Some(last) = next.sessions.archive_receipts.back() {
             self.extras.archive_receipt = self.extras.archive_receipt.max(last.number);
         }
@@ -156,14 +168,20 @@ impl Workspace {
     /// Shared through the hub when it supports it; otherwise kept on this
     /// device for this connection, as before.
     pub(in crate::ui) fn toggle_archive(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.set_archived(id, !self.archived(id), cx);
+    }
+
+    fn set_archived(&mut self, id: &str, archive: bool, cx: &mut Context<Self>) {
         if !self.view.shell.connected && self.view.sessions.archive().is_some() {
             self.extras.notice = "Reconnect to archive or restore this session.".into();
             cx.notify();
             return;
         }
-        let archive = !self.archived(id);
         if archive {
             self.end_for_archive(id);
+        }
+        if self.archived(id) == archive {
+            return;
         }
         if !archive && self.locally_archived(id) {
             if let Some(ids) = self.settings.archived.get_mut(&self.project_scope) {
@@ -222,13 +240,16 @@ impl Workspace {
             .into_iter()
             .map(|ix| self.view.sessions.roster[ix].id.to_string())
             .collect();
-        if self.take_leaving(id) {
-            // Restored from History while the offer still stood.
-            cx.notify();
-        } else if archiving && self.view.shell.connected {
-            self.archive_soon(id, cx);
+        if !archiving {
+            self.restore(id, cx);
+        } else if self.at_work(id) {
+            self.extras.archive_pending.insert(id.into(), true);
+            self.offer_restore(id, true, cx);
         } else {
-            self.toggle_archive(id, cx);
+            self.set_archived(id, true, cx);
+            if self.archived(id) {
+                self.offer_restore(id, false, cx);
+            }
         }
         self.settle_archived(true, window, cx);
         // The other chats of a split stay on screen.
@@ -260,70 +281,82 @@ impl Workspace {
         self.view.sessions.roster.iter().find(|s| s.id == id)
     }
 
-    /// Hide a session now; end and archive it unless undone.
-    fn archive_soon(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// A turn is under way or held by a card, or its agents work for it.
+    fn at_work(&self, id: &str) -> bool {
+        self.view.shell.connected
+            && self
+                .listed_session(id)
+                .is_some_and(|session| session.busy() || self.shows_working(session))
+    }
+
+    /// Offer to undo an archive for a few seconds. One that `waits` is made
+    /// once they are over.
+    fn offer_restore(&mut self, id: &str, waits: bool, cx: &mut Context<Self>) {
         let title = self
             .listed_session(id)
             .map(|session| self.session_title(session))
             .unwrap_or_default();
-        self.extras.archive_pending.insert(id.into(), true);
+        let text = match waits {
+            true => format!("Archiving {title}. Its agent stops."),
+            false => format!("Archived {title}."),
+        };
+        self.take_leaving(id);
         let expiry = cx.spawn({
             let id = id.to_owned();
             async move |this, cx| {
                 cx.background_executor().timer(UNDO).await;
-                let _ = this.update(cx, |this, cx| this.commit_archive(&id, cx));
+                let _ = this.update(cx, |this, cx| this.lapse(&id, cx));
             }
         });
         self.extras.archive_leaving.push(Leaving {
             id: id.into(),
-            title,
+            waits,
+            text,
             _expiry: expiry,
         });
         cx.notify();
     }
 
-    /// The offer lapsed: end the agent and archive it for every client.
-    fn commit_archive(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.take_leaving(id) {
-            self.toggle_archive(id, cx);
+    /// The offer is over: end the agent of one that waited for it, and
+    /// archive it for every client.
+    fn lapse(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.take_leaving(id).is_some_and(|leaving| leaving.waits) {
+            self.extras.archive_pending.remove(id);
+            self.set_archived(id, true, cx);
         }
+        cx.notify();
     }
 
     /// Every archive still on offer, as the app closes.
     pub(in crate::ui) fn commit_archives(&mut self, cx: &mut Context<Self>) {
         while let Some(leaving) = self.extras.archive_leaving.first() {
             let id = leaving.id.clone();
-            self.commit_archive(&id, cx);
+            self.lapse(&id, cx);
         }
     }
 
     fn undo_archive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_leaving(id);
+        self.restore(id, cx);
         self.settle_archived(true, window, cx);
         cx.notify();
     }
 
-    /// Withdraw an archive on offer: the session is back in the list, its
-    /// agent never touched. `false` when it is not on offer.
-    fn take_leaving(&mut self, id: &str) -> bool {
-        let leaving = &mut self.extras.archive_leaving;
-        let Some(at) = leaving.iter().position(|leaving| leaving.id == id) else {
-            return false;
-        };
-        leaving.remove(at);
-        self.extras.archive_pending.remove(id);
-        true
+    /// Back in the list. One that waited was never touched; for any other
+    /// the hub hears it, after the archive when that is still on its way.
+    fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.take_leaving(id).is_some_and(|leaving| leaving.waits) {
+            self.extras.archive_pending.remove(id);
+            if self.extras.archive_inflight.contains_key(id) {
+                self.extras.archive_pending.insert(id.into(), false);
+            }
+        }
+        self.set_archived(id, false, cx);
     }
 
-    /// What an offer to undo says.
-    fn leaving_text(&self, leaving: &Leaving) -> String {
-        let ended = self
-            .listed_session(&leaving.id)
-            .is_none_or(Session::stopped);
-        match ended {
-            true => format!("Archiving {}.", leaving.title),
-            false => format!("Archiving {}. Its agent stops.", leaving.title),
-        }
+    fn take_leaving(&mut self, id: &str) -> Option<Leaving> {
+        let leaving = &mut self.extras.archive_leaving;
+        let at = leaving.iter().position(|leaving| leaving.id == id)?;
+        Some(leaving.remove(at))
     }
 
     /// The Undo in the collapsed rail: for the newest archive.
@@ -362,7 +395,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(chrome::notice_line(
-                        self.leaving_text(leaving),
+                        leaving.text.clone(),
                         chrome::Tone::Info,
                         p,
                     )))

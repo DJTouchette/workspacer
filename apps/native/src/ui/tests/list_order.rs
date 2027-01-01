@@ -105,3 +105,38 @@ fn a_parked_pointer_lets_the_order_go(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_eq!(listed(&workspace, &visual)[0], "s2", "at a key");
 }
+
+/// Children of a chat that goes keep its place while the order is held.
+#[gpui::test]
+fn children_take_the_place_of_a_parent_that_goes(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(5);
+    for child in [1, 2] {
+        Arc::make_mut(&mut view.sessions.roster)[child].parent_session_id = "s0".into();
+    }
+    show(&workspace, &mut visual, &view);
+    assert_eq!(listed(&workspace, &visual), ["s0", "s1", "s2", "s3", "s4"]);
+    point_at(&mut visual, "sidebar-session-0");
+    starts(&mut view, "s4", 0);
+    Arc::make_mut(&mut view.sessions.roster).remove(0);
+    view.sessions.selected = Some("s1".into());
+    show(&workspace, &mut visual, &view);
+    assert_eq!(listed(&workspace, &visual), ["s1", "s2", "s3", "s4"]);
+}
+
+#[gpui::test]
+fn a_pointer_that_leaves_the_window_lets_the_order_go(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(3);
+    show(&workspace, &mut visual, &view);
+    let position = point_at(&mut visual, "sidebar-session-0");
+    starts(&mut view, "s2", 0);
+    show(&workspace, &mut visual, &view);
+    assert_eq!(listed(&workspace, &visual)[0], "s0");
+    visual.simulate_event(gpui::MouseExitEvent {
+        position,
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert_eq!(listed(&workspace, &visual)[0], "s2");
+}
