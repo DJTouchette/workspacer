@@ -60,13 +60,6 @@ pub(crate) enum Refusal {
 /// session's machine is refused too.
 pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     use crate::requests::LaunchRequest;
-    // Triage, like the archive, is this hub's view state.
-    if let ContextRequest::Sessions(SessionsRequest::ChangeTriage { change }) = request {
-        return change
-            .session()
-            .and_then(crate::topology::federation::host_of)
-            .map(|_| Refusal::Explained);
-    }
     let elsewhere =
         |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
     let (session, refusal) = match request {

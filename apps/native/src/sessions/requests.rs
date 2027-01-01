@@ -303,18 +303,6 @@ impl TriageChange {
             }
         }
     }
-
-    /// The one root this change names, if it names one.
-    pub fn session(&self) -> Option<&str> {
-        match self {
-            Self::Pin { session }
-            | Self::Unpin { session }
-            | Self::Later { session, .. }
-            | Self::Done { session }
-            | Self::Restore { session } => Some(session),
-            Self::Reorder { .. } => None,
-        }
-    }
 }
 
 /// Whether a failed triage change lost a compare-and-swap: the document
