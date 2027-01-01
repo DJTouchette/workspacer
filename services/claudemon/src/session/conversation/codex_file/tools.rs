@@ -639,6 +639,12 @@ fn patch_input(patch: &str) -> Value {
     input
 }
 
+/// Whether Codex could not run the command, or was not allowed to.
+fn did_not_run(said: &str) -> bool {
+    let why = said.strip_prefix("exec_command failed");
+    why.is_some_and(|why| why.starts_with(": ") || why.starts_with(" for `"))
+}
+
 /// A tool's output as text, and whether it says that the tool failed: a
 /// string, an object with `content`/`output`/`text` and a success flag, or
 /// that object in a string.
@@ -682,8 +688,7 @@ fn output_text(output: &Value) -> (String, bool) {
                         (text, code != 0)
                     }
                     Some(said) => (said.text.to_owned(), false),
-                    // It did not run: refused, say.
-                    None => (text.clone(), text.starts_with("exec_command failed for `")),
+                    None => (text.clone(), did_not_run(text)),
                 },
             }
         }

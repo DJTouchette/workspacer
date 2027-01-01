@@ -787,7 +787,9 @@ fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
         ran("refused", "", "declined"),
         output("refused", "exec_command failed: rejected by user"),
         run("no item"),
-        output("no item", "exec_command failed for `ls`: rejected by user"),
+        output("no item", "exec_command failed: rejected by user"),
+        run("older"),
+        output("older", "exec_command failed for `ls`: rejected by user"),
         // The model is answered less than it said.
         run("long"),
         ran("long", "one\ntwo\n", "completed"),
@@ -808,7 +810,8 @@ fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
             format!("output first {all}"),
             format!("went on {all}"),
             r#"refused "exec_command failed: rejected by user" true"#.to_owned(),
-            r#"no item "exec_command failed for `ls`: rejected by user" true"#.to_owned(),
+            r#"no item "exec_command failed: rejected by user" true"#.to_owned(),
+            r#"older "exec_command failed for `ls`: rejected by user" true"#.to_owned(),
             format!("long {all}"),
             r#"other "two\n" false"#.to_owned(),
         ]
