@@ -2023,7 +2023,7 @@ impl Workspace {
                                                         if host.is_some() {
                                                             crate::ui::topology::federation::REMOTE_ARCHIVE
                                                         } else {
-                                                            "Archive · ends its agent and hides it in every client · restore from Session history → Archived"
+                                                            "Archive · ends its agent and hides it in every client · restore from Session history → Hidden"
                                                         },
                                                         IconName::Inbox,
                                                         host.is_none(),
