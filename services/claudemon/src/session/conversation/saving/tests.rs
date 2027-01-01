@@ -877,7 +877,9 @@ fn a_chat_in_a_damaged_part_is_given_up_and_the_others_are_still_saved() {
             )
             .unwrap();
         let leaves = leaves
-            .query_map([], |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)))
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?))
+            })
             .unwrap();
         let mut entries = 0;
         let mut leaves = leaves.map(Result::unwrap);
