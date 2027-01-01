@@ -46,6 +46,8 @@ def forget(rig, id): return rig.http('POST', '/sessions/%s/forget' % id)
 
 
 def import_all(rig, wait=60):
+    """An older build saves no Claude chats and has nothing to import."""
+    if not isinstance(rig.http('GET', '/chats/import')[1], dict): return
     rig.http('POST', '/chats/import'); time.sleep(.5); end = time.time() + wait
     while time.time() < end and rig.http('GET', '/chats/import')[1].get('running'): time.sleep(.3)
 
