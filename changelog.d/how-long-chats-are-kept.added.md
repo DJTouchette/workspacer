@@ -15,5 +15,6 @@
   fails, nothing is deleted and the page says why.
 - **Back up now** writes the saved chats of every provider to one file, and
   **Import a backup** brings back those that are not here, each of them once.
-  The file is a SQLite database with the same tables as `chats.db`. Linked
+  A restored chat can be read, searched and handed over, and continued if its
+  agent still has the conversation. The file is a SQLite database with the same tables as `chats.db`. Linked
   machines keep their own settings and chats.

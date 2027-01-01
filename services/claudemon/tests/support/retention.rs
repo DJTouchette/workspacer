@@ -497,12 +497,12 @@ async fn no_kill_loses_or_doubles_a_chat() {
         engine.kept().await["last"]
     );
     said_is_there();
+    // What a kill left to give back goes with the next look at it.
+    let most = (count * kb / 1024) as u64 * 2 / 5 + 3;
+    let is_small = async |_: &Engine| size(home) <= most;
+    engine.until("the space is given back", is_small).await;
     let small = size(home);
     println!("{small} MB are left");
-    assert!(
-        small <= (count * kb / 1024) as u64 * 2 / 5 + 3,
-        "{small} MB"
-    );
     engine.kill();
     is_sound(&saved);
     let trimmed = sums(&saved);

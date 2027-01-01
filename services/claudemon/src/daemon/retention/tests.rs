@@ -171,6 +171,7 @@ fn open(dir: &Path) -> Retention {
     let chats = crate::store::chats::beside(&db_path);
     state.conv.save_chats_in(&chats, &state.db);
     state.conv.restore_reactions(state.db.reactions());
+    state.conv.keeper().set_brought_up();
     Retention::from_ref(&state)
 }
 
@@ -254,6 +255,8 @@ struct Hub {
     asked: Mutex<Vec<String>>,
     /// Somebody opens the chat right before it is deleted.
     opens: bool,
+    /// This one cannot be deleted.
+    stuck: &'static str,
 }
 
 impl Host for Hub {
@@ -272,7 +275,11 @@ impl Host for Hub {
         if self.opens {
             me.conv.keeper().touch(session);
         }
-        Box::pin(async move { me.forget(session).await })
+        let stuck = session == self.stuck;
+        Box::pin(async move {
+            ensure!(!stuck, "a file of it cannot be removed");
+            me.forget(session).await
+        })
     }
 }
 
@@ -514,6 +521,105 @@ async fn a_file_from_a_killed_engine_is_removed_and_nothing_else() {
         .unwrap();
     engine.me.drop_partial().unwrap();
     assert!(other.exists());
+}
+
+#[tokio::test]
+async fn one_chat_that_cannot_be_deleted_holds_up_no_other() {
+    let engine = Engine::new();
+    for (id, days) in [("stuck", 99), ("old", 98), ("output", 95), ("young", 1)] {
+        engine.chat(id, Provider::Codex, days);
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let policy = Policy {
+        keep_days: Some(97),
+        tool_output_days: Some(90),
+        backup_to: Some(folder.path().to_owned()),
+    };
+    let hub = Hub {
+        stuck: "stuck",
+        ..Hub::default()
+    };
+    let hub = hosted(&engine, hub);
+    *hub.wanted.lock().unwrap() = Some(HashSet::new());
+    *hub.wish.lock().unwrap() = Some(policy.clone());
+    engine.agree(policy).await;
+    // The second time there is no other backup, and it is said again.
+    for _ in 0..2 {
+        let why = engine.me.pass(true).await.unwrap_err();
+        assert!(format!("{why:#}").contains("cannot be removed"), "{why:#}");
+        assert_eq!(engine.saved(), ["output", "stuck", "young"]);
+        assert!(!engine.text("output").contains(OUTPUT));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+    assert_eq!(*hub.asked.lock().unwrap(), ["stuck", "old", "stuck"]);
+}
+
+#[tokio::test]
+async fn a_shorter_period_waits_for_the_import_of_earlier_chats() {
+    let engine = Engine::new();
+    engine.chat("old", Provider::Codex, 99);
+    let me = &engine.me;
+    me.conv.set_importing_all(true);
+    let asked = post_preview(State(me.clone()), Json(keep(30))).await;
+    assert_eq!(asked.status(), StatusCode::CONFLICT);
+    let asked = post_agree(State(me.clone()), Json(keep(30))).await;
+    assert_eq!(asked.status(), StatusCode::CONFLICT);
+    // Longer is no question.
+    let asked = post_agree(
+        State(me.clone()),
+        Json(Policy {
+            tool_output_days: None,
+            ..Policy::default()
+        }),
+    )
+    .await;
+    assert!(asked.status().is_success());
+    me.conv.set_importing_all(false);
+    engine.agree(keep(30)).await;
+}
+
+#[tokio::test]
+async fn a_damaged_chat_is_left_out_of_a_backup_and_stays() {
+    let engine = Engine::new();
+    for id in ["bad", "good"] {
+        engine.chat(id, Provider::Pi, 99);
+    }
+    engine.chat("young", Provider::Pi, 1);
+    engine
+        .sql("chats.db")
+        .execute(
+            "UPDATE items SET body = x'ff' WHERE id = 1
+                AND chat = (SELECT rowid FROM chats WHERE session_id = 'bad')",
+            [],
+        )
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    engine
+        .agree(Policy {
+            backup_to: Some(folder.path().to_owned()),
+            ..keep(30)
+        })
+        .await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["bad", "young"]);
+    let made = engine.me.conv.keeper().told().last_backup.clone().unwrap();
+    assert_eq!((made.chats, made.failed, made.problem), (1, 1, None));
+    let other = Engine::new();
+    assert_eq!(other.imported(&made.path).await.added, 1);
+    assert_eq!(other.saved(), ["good"]);
+}
+
+#[tokio::test]
+async fn a_plain_copy_of_the_chats_comes_back_into_history() {
+    let engine = Engine::new();
+    engine.chat("s", Provider::Codex, 9);
+    engine.me.conv.close_chats(false, LONG);
+    let other = Engine::new();
+    let file = engine.dir.path().join("chats.db");
+    let found = other.imported(&file.display().to_string()).await;
+    assert_eq!((found.added, found.problem), (1, None));
+    let row = other.me.db.history_row("s").unwrap().unwrap();
+    assert_eq!(row.provider.as_deref(), Some("codex"));
 }
 
 #[test]

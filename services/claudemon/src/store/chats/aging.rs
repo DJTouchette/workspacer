@@ -48,6 +48,8 @@ pub struct Age {
     /// The earliest and the latest time on record for it, Unix ms.
     pub first_at: i64,
     pub last_at: i64,
+    /// When the first of them came into the file, by whatever way.
+    pub saved_at: i64,
     /// It came from a backup then.
     pub restored_at: Option<i64>,
     /// Some of its items were not looked at for tool output yet.
@@ -108,6 +110,28 @@ impl ChatDb {
     }
 }
 
+/// Delete the next items of `chat`: about `bytes` of them, or one. How much
+/// that was.
+pub(super) fn delete_items(tx: &Connection, chat: i64, bytes: usize) -> rusqlite::Result<usize> {
+    let (mut last, mut size) = (None, 0);
+    {
+        let mut found = tx.prepare_cached(
+            "SELECT id, length(CAST(body AS BLOB)) FROM items WHERE chat = ?1 ORDER BY id",
+        )?;
+        let mut rows = found.query([chat])?;
+        while size < bytes {
+            let Some(row) = rows.next()? else { break };
+            last = Some(row.get::<_, i64>(0)?);
+            size += row.get::<_, i64>(1)?.max(0) as usize + 64;
+        }
+    }
+    if let Some(last) = last {
+        tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id <= ?2")?
+            .execute([chat, last])?;
+    }
+    Ok(size)
+}
+
 impl Looker {
     /// How old every session's chats are.
     pub fn ages(&self) -> Result<Vec<Age>> {
@@ -115,7 +139,8 @@ impl Looker {
             "SELECT c.session_id, MIN(c.created_at, c.updated_at), MAX(c.updated_at),
                     MIN(MIN(c.created_at, c.updated_at)),
                     (SELECT at FROM restored r WHERE r.session_id = c.session_id),
-                    MAX(c.seq > COALESCE((SELECT through FROM trimmed t WHERE t.chat = c.rowid), -1))
+                    MAX(c.seq > COALESCE((SELECT through FROM trimmed t WHERE t.chat = c.rowid), -1)),
+                    MIN(c.created_at)
                FROM chats c WHERE c.agent_id NOT LIKE ?1 || '%' GROUP BY c.session_id",
         )?;
         let ages = found.query_map([UNFINISHED], |r| {
@@ -125,6 +150,7 @@ impl Looker {
                 first_at: r.get(3)?,
                 restored_at: r.get(4)?,
                 untrimmed: r.get(5)?,
+                saved_at: r.get(6)?,
             })
         })?;
         Ok(ages.collect::<rusqlite::Result<_>>()?)
@@ -136,7 +162,7 @@ impl Looker {
             .0
             .prepare_cached(
                 "SELECT MIN(MIN(created_at, updated_at)), MAX(updated_at),
-                        (SELECT at FROM restored WHERE session_id = ?1)
+                        (SELECT at FROM restored WHERE session_id = ?1), MIN(created_at)
                    FROM chats WHERE session_id = ?1 AND agent_id NOT LIKE ?2 || '%'",
             )?
             .query_row([session_id, UNFINISHED], |r| {
@@ -150,6 +176,7 @@ impl Looker {
                     last_at: last_at.unwrap_or(0),
                     restored_at: r.get(2)?,
                     untrimmed: false,
+                    saved_at: r.get(3)?,
                 }))
             })?;
         Ok(found)
@@ -290,6 +317,31 @@ impl Writer<'_> {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
         Ok(true)
+    }
+
+    /// Delete about `bytes` of the chats of `session`, which nobody finds any
+    /// more. Whether there is much more of them than that.
+    pub fn delete_part(&mut self, session: &str, bytes: usize) -> Result<bool> {
+        let chats: Vec<i64> = {
+            let mut found =
+                (self.conn).prepare_cached("SELECT rowid FROM chats WHERE session_id = ?1")?;
+            let chats = found.query_map([session], |r| r.get(0))?;
+            chats.collect::<rusqlite::Result<_>>()?
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut size = 0;
+        for chat in chats {
+            if size < bytes {
+                size += delete_items(&tx, chat, bytes - size)?;
+            }
+        }
+        tx.commit()?;
+        if size > 0 {
+            self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        }
+        Ok(size >= bytes)
     }
 
     pub fn set_setting(&mut self, key: &str, value: Option<&str>) -> Result<()> {

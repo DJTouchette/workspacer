@@ -119,6 +119,19 @@ fn longer(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     Some(a?.max(b?))
 }
 
+/// Whether `a` is the shorter one.
+fn is_shorter(a: Option<u32>, than: Option<u32>) -> bool {
+    a.is_some_and(|a| than.is_none_or(|than| a < than))
+}
+
+impl Policy {
+    /// Whether something goes sooner by this than by `other`.
+    pub fn is_shorter(&self, other: &Self) -> bool {
+        is_shorter(self.keep_days, other.keep_days)
+            || is_shorter(self.tool_output_days, other.tool_output_days)
+    }
+}
+
 /// What holds when the settings say `wish` and the user agreed to `agreed`:
 /// never less than either. A backup that one of them asks for is made.
 pub fn in_force(wish: &Policy, agreed: &Policy) -> Policy {
@@ -130,12 +143,15 @@ pub fn in_force(wish: &Policy, agreed: &Policy) -> Policy {
 }
 
 /// Everything last used before these times (Unix ms) may go: the user was told
-/// how much that is, or it went little by little.
+/// how much that is, or it went little by little. Of a chat that was saved only
+/// after `*_at`, such as one imported since, nobody was told.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Passed {
     pub chats: i64,
+    pub chats_at: i64,
     pub tool_output: i64,
+    pub tool_output_at: i64,
 }
 
 /// What is kept beside the chats.
@@ -209,8 +225,10 @@ impl Settings {
         let newest = ages.iter().map(|age| age.last_at);
         let newest = newest.filter(|at| *at <= now + AHEAD).max().unwrap_or(0);
         let passed = Passed {
-            chats: 0,
             tool_output: cutoff(agreed.tool_output_days, now.min(newest + DAY_MS)),
+            // The release note told of it, and all earlier chats come in now.
+            tool_output_at: now + FIRST_TRIM_AFTER,
+            ..Passed::default()
         };
         Self {
             agreed,
@@ -230,14 +248,18 @@ impl Passed {
     fn at_most(self, policy: &Policy, now: i64) -> Self {
         Self {
             chats: self.chats.min(cutoff(policy.keep_days, now)),
+            chats_at: self.chats_at.min(now),
             tool_output: self.tool_output.min(cutoff(policy.tool_output_days, now)),
+            tool_output_at: self.tool_output_at.min(now + FIRST_TRIM_AFTER),
         }
     }
 
     fn all_of(policy: &Policy, now: i64) -> Self {
         Self {
             chats: cutoff(policy.keep_days, now),
+            chats_at: now,
             tool_output: cutoff(policy.tool_output_days, now),
+            tool_output_at: now,
         }
     }
 }
@@ -246,8 +268,9 @@ impl Passed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Due {
     pub session: String,
-    /// When it was last used, Unix ms.
+    /// When it was last used, and when its chat was first saved, Unix ms.
     pub used_at: i64,
+    pub saved_at: i64,
 }
 
 /// How many wait for the user, so many of them being due at once.
@@ -298,6 +321,7 @@ pub fn due(facts: &Facts<'_>, policy: &Policy) -> (Vec<Due>, Vec<Due>) {
         let due = || Due {
             session: age.session_id.clone(),
             used_at,
+            saved_at: age.saved_at,
         };
         if used_at < cutoff(policy.keep_days, facts.now) {
             expire.push(due());
@@ -326,10 +350,12 @@ pub fn plan(
     if facts.now < settings.trims_from {
         trim.clear();
     }
-    let all = facts.ages.len();
-    let go = |due: Vec<Due>, passed: i64| {
+    let all = facts.ages.iter().filter(|age| !wanted(&age.session_id));
+    let all = all.count();
+    let go = |due: Vec<Due>, passed: i64, told_at: i64| {
         let count = due.len();
-        let (mut go, new): (Vec<_>, Vec<_>) = due.into_iter().partition(|due| due.used_at < passed);
+        let (mut go, new): (Vec<_>, Vec<_>) =
+            (due.into_iter()).partition(|due| due.used_at < passed && due.saved_at <= told_at);
         let sudden = new.len() > SUDDEN.max(all / 5) || !new.is_empty() && count == all;
         match (steady, sudden) {
             (_, true) => (go, new.len()),
@@ -340,8 +366,12 @@ pub fn plan(
             (false, false) => (go, 0),
         }
     };
-    let (expire, chats) = go(expire, settings.passed.chats);
-    let (trim, tool_outputs) = go(trim, settings.passed.tool_output);
+    let (expire, chats) = go(expire, settings.passed.chats, settings.passed.chats_at);
+    let (trim, tool_outputs) = go(
+        trim,
+        settings.passed.tool_output,
+        settings.passed.tool_output_at,
+    );
     Plan {
         expire,
         trim,
@@ -378,6 +408,8 @@ pub struct LastBackup {
     pub at: i64,
     pub path: String,
     pub chats: usize,
+    /// Chats that could not be read, and are not in it.
+    pub failed: usize,
     pub bytes: u64,
     pub problem: Option<String>,
 }
@@ -430,6 +462,9 @@ pub struct Keeper {
     clock: Mutex<Option<Clock>>,
     /// Sessions that are about to expire, and when each was last used.
     expiring: DashMap<String, i64>,
+    /// Which chats are in a backup to expire, and in which file, until they are
+    /// gone.
+    pub(crate) copies: Mutex<HashMap<String, (PathBuf, Copied)>>,
     /// Who was opened, resumed, forked or handed over of late.
     touched: DashMap<String, Instant>,
     /// The chats are up to their providers' files, so their times are right.
@@ -633,7 +668,11 @@ impl ConversationStore {
     pub fn agree(&self, policy: Policy) -> Result<()> {
         policy.check()?;
         self.change_retention(move |settings, now| {
+            let was = settings.passed;
             settings.passed = Passed::all_of(&policy, now);
+            if !is_shorter(policy.tool_output_days, settings.agreed.tool_output_days) {
+                settings.passed.tool_output_at = was.tool_output_at.max(now);
+            }
             // Whoever chose has had the time to.
             settings.trims_from = settings.trims_from.min(now);
             settings.backed_up_at = 0;
@@ -757,8 +796,14 @@ impl ConversationStore {
         self.looker()?.size()
     }
 
-    pub fn is_as_copied(&self, from: &Looker, session: &str, copied: &Copied) -> Result<bool> {
-        self.aging()?.db.is_as_copied(from, session, copied)
+    pub fn is_as_copied(
+        &self,
+        from: &Looker,
+        session: &str,
+        facts: Option<&str>,
+        copied: &Copied,
+    ) -> Result<bool> {
+        (self.aging()?.db).is_as_copied(from, session, facts, copied)
     }
 
     /// Write the next part of `coming`, about `bytes`, or show it once it is
@@ -813,7 +858,7 @@ impl ConversationStore {
     /// Take out what an import of a backup that was cut off left. Whether that
     /// was all.
     pub fn drop_unfinished(&self) -> Result<bool> {
-        self.aging()?.db.writer().drop_unfinished()
+        self.aging()?.db.writer().drop_unfinished(1 << 20)
     }
 
     /// Have every saved chat in History.

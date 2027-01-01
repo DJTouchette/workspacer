@@ -7,6 +7,7 @@ fn age(id: &str, days: i64) -> Age {
         session_id: id.into(),
         first_at: NOW - 400 * DAY_MS,
         last_at: NOW - days * DAY_MS,
+        saved_at: NOW - 400 * DAY_MS,
         restored_at: None,
         untrimmed: true,
     }
@@ -116,6 +117,24 @@ fn a_clock_that_jumped_deletes_nothing() {
 }
 
 #[test]
+fn of_a_chat_that_was_imported_since_nobody_was_told() {
+    let imported = |n| Age {
+        saved_at: NOW - DAY_MS,
+        ..age(&format!("imported {n}"), 300)
+    };
+    let mut ages = vec![age("told", 99)];
+    ages.extend((0..40).map(imported));
+    ages.extend((0..10).map(|n| age(&format!("young {n}"), 1)));
+    let plan = plan_of(&ages, &agreed(keep(30), 2), true);
+    assert_eq!(names(&plan.expire), ["told"]);
+    assert_eq!(plan.held.chats, 40);
+    // All earlier chats are imported after the update that brings this.
+    let mut settings = Settings::first(&ages, NOW - 2 * DAY_MS);
+    settings.trims_from = NOW;
+    assert_eq!(plan_of(&ages, &settings, true).trim.len(), 41);
+}
+
+#[test]
 fn the_clock_is_steady_once_it_ran_evenly_for_a_while() {
     let keeper = Keeper::default();
     let begun = Instant::now();
@@ -183,6 +202,13 @@ fn who_is_wanted_stays() {
     };
     let plan = plan(&facts, &settings.agreed, &settings, true, |id| id == "a");
     assert_eq!(names(&plan.expire), ["b"]);
+    // All that nobody wants, and nobody was told: that may be the clock.
+    let sudden = |wanted: &'static str| {
+        let settings = agreed(keep(30), 300);
+        super::plan(&facts, &settings.agreed, &settings, true, |id| id == wanted)
+    };
+    assert_eq!(sudden("c").held.chats, 2);
+    assert_eq!(sudden("a").held.chats, 0);
 }
 
 #[test]
