@@ -37,6 +37,10 @@ pub struct Surface {
     /// Methods deleted with a dropped feature: no handler, no surface entry.
     #[serde(default)]
     pub dropped_methods: BTreeMap<String, serde_json::Value>,
+    /// Parameters a method no longer takes, by method, each with the reason.
+    /// Its handler reads none of them.
+    #[serde(default)]
+    pub dropped_parameters: BTreeMap<String, BTreeMap<String, String>>,
     /// Methods renamed on the bus, old name to new. The new name carries the
     /// old one's surface entry, policy decisions and original bindings; the
     /// old name has no handler and no surface entry.
@@ -277,6 +281,26 @@ impl Policy {
                 out.errors.push(format!(
                     "merged method's target is not on the surface {method}"
                 ))
+            }
+        }
+        for (method, parameters) in &surface.dropped_parameters {
+            let Some(bound) = report.methods.get(method) else {
+                out.errors.push(format!(
+                    "dropped parameter's method has no handler {method}"
+                ));
+                continue;
+            };
+            for (parameter, reason) in parameters {
+                if reason.trim().is_empty() {
+                    out.errors.push(format!(
+                        "dropped parameter lacks a reason {method}.{parameter}"
+                    ))
+                }
+                if bound.reads(parameter) {
+                    out.errors.push(format!(
+                        "dropped parameter is still read {method}.{parameter}"
+                    ))
+                }
             }
         }
         let mut targets = BTreeSet::new();
