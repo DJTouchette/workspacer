@@ -593,36 +593,54 @@ fn files_with_name(is_it: &impl Fn(&str) -> bool, packed: bool) -> Vec<(String, 
 /// there, such rollouts are found too, unpacked into a folder of ours.
 pub struct Unpacking(());
 
-/// How many there are, and the folder.
-static UNPACKING: Mutex<(usize, PathBuf)> = Mutex::new((0, PathBuf::new()));
+/// How many there are, the folder, and what could not be unpacked, with why.
+static UNPACKING: Mutex<(usize, PathBuf, Vec<(String, String)>)> =
+    Mutex::new((0, PathBuf::new(), Vec::new()));
+
+/// More than this is no conversation, and would fill the disk.
+const MAX_UNPACKED_BYTES: u64 = 2 << 30;
 
 impl Unpacking {
     pub(crate) fn into(dir: &Path) -> Self {
         let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
         if all.0 == 0 {
-            // An engine that was killed left it.
-            let _ = std::fs::remove_dir_all(dir);
             all.1 = dir.to_owned();
+            all.2.clear();
         }
         all.0 += 1;
         Self(())
     }
 
-    fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
+    /// Why the rollout of `session_id`, last known to be `recorded`, could not
+    /// be unpacked.
+    pub(crate) fn problem(&self, session_id: &str, recorded: Option<&Path>) -> Option<String> {
+        let thread = thread_for(session_id).or_else(|| thread_in(recorded?))?;
         let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+        let found = all.2.iter().find(|(name, _)| name.contains(&thread));
+        found.map(|(_, why)| why.clone())
+    }
+
+    fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
+        let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
         if all.0 == 0 {
             return None;
         }
         let packed = newest_file(is_it, true)?;
-        let path = all.1.join(packed.with_extension("").file_name()?);
+        let name = packed.with_extension("").file_name()?.to_owned();
+        let path = all.1.join(&name);
+        let name = name.to_string_lossy().into_owned();
+        if all.2.iter().any(|(failed, _)| *failed == name) {
+            return None;
+        }
         if path.is_file() {
             return Some(path);
         }
-        match unpack(&packed, &path) {
+        match unpack(&packed, &path, MAX_UNPACKED_BYTES) {
             Ok(()) => Some(path),
             Err(err) => {
                 tracing::warn!(?err, path = %packed.display(), "a compressed rollout could not be read");
                 let _ = std::fs::remove_file(&path);
+                all.2.push((name, format!("its compressed file: {err:#}")));
                 None
             }
         }
@@ -639,11 +657,17 @@ impl Drop for Unpacking {
     }
 }
 
-fn unpack(packed: &Path, into: &Path) -> anyhow::Result<()> {
+fn unpack(packed: &Path, into: &Path, limit: u64) -> anyhow::Result<()> {
     std::fs::create_dir_all(into.parent().context("a folder")?)?;
     let packed = std::io::BufReader::new(std::fs::File::open(packed)?);
     let mut packed = ruzstd::decoding::StreamingDecoder::new(packed)?;
-    std::io::copy(&mut packed, &mut std::fs::File::create(into)?)?;
+    let mut packed = std::io::Read::take(&mut packed, limit + 1);
+    let bytes = std::io::copy(&mut packed, &mut std::fs::File::create(into)?)?;
+    anyhow::ensure!(
+        bytes <= limit,
+        "unpacked, it is larger than {} MB",
+        limit >> 20
+    );
     Ok(())
 }
 
@@ -934,6 +958,7 @@ pub(crate) fn spawn_tailer(
     });
 }
 
+/// What it returns is to be kept until the chat is let go of.
 async fn follow_terminal(
     store: &SessionStore,
     conv: &ConversationStore,
@@ -1166,6 +1191,22 @@ pub(crate) fn forget_thread(session_id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A few kilobytes can unpack to more than the disk has.
+    #[test]
+    fn a_rollout_that_unpacks_to_too_much_is_not_unpacked() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let dir = crate::session::conversation::tests::Scratch::new();
+        let (packed, into) = (dir.0.join("a.zst"), dir.0.join("unpacked/a"));
+        let text = vec![b'x'; 3 << 20];
+        let small = compress_to_vec(&text[..], CompressionLevel::Fastest);
+        std::fs::write(&packed, small).unwrap();
+        unpack(&packed, &into, 3 << 20).unwrap();
+        assert_eq!(std::fs::read(&into).unwrap(), text);
+        let why = unpack(&packed, &into, 1 << 20).unwrap_err().to_string();
+        assert_eq!(why, "unpacked, it is larger than 1 MB");
+        assert!(std::fs::metadata(&into).unwrap().len() <= (1 << 20) + 1);
+    }
 
     fn ev(payload: Value) -> Value {
         json!({ "type": "event_msg", "payload": payload })

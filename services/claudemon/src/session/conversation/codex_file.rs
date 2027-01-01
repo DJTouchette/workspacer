@@ -823,13 +823,16 @@ fn around_plan(text: &str) -> Option<String> {
     Some(format!("{before}{after}"))
 }
 
-/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
-/// to the model with the prompt, never typed by anyone.
+/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md, a
+/// skill, a subagent's end): sent to the model, never typed by anyone.
 pub fn injected_context(text: &str) -> bool {
     [
         "<environment_context",
         "<user_instructions",
         "# AGENTS.md instructions for",
+        "<turn_aborted>",
+        "<skill>",
+        "<subagent_notification>",
     ]
     .iter()
     .any(|start| text.trim_start().starts_with(start))

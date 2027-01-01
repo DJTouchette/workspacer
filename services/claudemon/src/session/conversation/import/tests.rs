@@ -1047,6 +1047,34 @@ fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
     assert_eq!(users, ["> run the tests", "> also fix the docs"]);
 }
 
+/// Codex before it wrote events.
+#[test]
+fn what_codex_told_the_model_is_not_the_users_message() {
+    let says = |text: &str| {
+        let content = json!([{"type": "input_text", "text": text}]);
+        let payload = json!({"type": "message", "role": "user", "content": content});
+        json!({"type": "response_item", "payload": payload})
+    };
+    let rows = [
+        json!({"type": "session_meta", "payload": {"id": "t", "cwd": "/w"}}),
+        says("<environment_context>\n<cwd>/w</cwd>"),
+        says("one"),
+        says("<turn_aborted>\nThe user interrupted the previous turn"),
+        says("<skill>\n<name>tidy</name>"),
+        says("<subagent_notification>\n{}"),
+        says("two"),
+    ];
+    let dir = Scratch::new();
+    let path = dir.0.join("rollout-1-t.jsonl");
+    let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(&path, rows).unwrap();
+    let conv = chat();
+    let reader = || Box::new(super::super::CodexFile::new(false)) as Box<dyn FileReader>;
+    let done = conv.import_chat("s", "codex", &path, reader, &History::default());
+    done.unwrap();
+    assert_eq!(said(&conv, "s"), ["> one", "> two"]);
+}
+
 /// Codex 0.80 wrote neither ids nor turns, and a message before its event.
 #[test]
 fn an_old_rollout_read_line_by_line_has_what_it_has_at_the_end() {

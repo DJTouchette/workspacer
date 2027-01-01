@@ -70,7 +70,8 @@ CREATE INDEX IF NOT EXISTS items_by_source ON items (chat, source) WHERE source 
 -- Sessions whose chat could not be imported, and why.
 CREATE TABLE IF NOT EXISTS imports (
     session_id TEXT PRIMARY KEY,
-    -- 'gone': there is no file to import. 'failed': `why`, to be tried again.
+    -- 'gone': there is no file to import. 'empty': nothing is said in it.
+    -- 'failed': `why`, to be tried again.
     state      TEXT NOT NULL,
     why        TEXT,
     at         INTEGER NOT NULL
@@ -149,6 +150,8 @@ impl Batch {
 pub enum ImportNote {
     /// There is no file to import from.
     Gone,
+    /// There is one, in which nobody says anything.
+    Empty,
     Failed(String),
 }
 
@@ -502,6 +505,7 @@ impl ChatDb {
             let why = r.get::<_, Option<String>>(2)?.unwrap_or_default();
             let note = match r.get::<_, String>(1)?.as_str() {
                 "gone" => ImportNote::Gone,
+                "empty" => ImportNote::Empty,
                 _ => ImportNote::Failed(why),
             };
             Ok((r.get(0)?, note))
@@ -851,6 +855,7 @@ fn note_import(
             return Ok(());
         }
         Some(ImportNote::Gone) => ("gone", None),
+        Some(ImportNote::Empty) => ("empty", None),
         Some(ImportNote::Failed(why)) => ("failed", Some(why)),
     };
     conn.prepare_cached(

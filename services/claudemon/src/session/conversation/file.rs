@@ -719,9 +719,7 @@ impl Joining {
         };
         let mut file = FilePlace::at(path, end, seen.max(end))?;
         file.within = match waiting {
-            None if self.again.is_none() => {
-                rest.map_or(&self.within, |rest| &rest.within).clone()
-            }
+            None if self.again.is_none() => rest.map_or(&self.within, |rest| &rest.within).clone(),
             _ => self.began_within.clone(),
         };
         Ok(Place {
