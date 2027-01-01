@@ -19,7 +19,7 @@ pub use hooks::{HookEvent, HookEventKind};
 pub use pending::{Pending, PendingOption, PendingOwner, PendingQuestion, PendingWrite};
 pub use plan::{Plan, PlanStatus, PlanStep};
 pub use status_line::{
-    ContextHealth, ContextUsageState, StatusLine, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
+    ContextHealth, ContextUsageState, StatusLine, Used, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
     CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
 };
 pub use subagents::{SubagentInfo, SubagentStatus, SubagentUpdate};

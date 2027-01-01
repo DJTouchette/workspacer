@@ -177,6 +177,7 @@ fn config(sid: &str, dir: &Path, env: &[(&str, &str)]) -> SpawnConfig {
         require_resume: false,
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
         handshake_timeout_ms: None,
     }
 }
@@ -727,6 +728,7 @@ async fn antigravity_keeps_load_config_options_and_any_version() {
         env,
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
     };
     let store = SessionStore::new();
     let conv = ConversationStore::new();

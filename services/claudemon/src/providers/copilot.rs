@@ -1176,6 +1176,7 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
     fn list_models<'a>(
         &self,
         bin: &'a str,
+                used: launch.used,
         cwd: &'a str,
     ) -> super::adapter::BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
         Box::pin(list_models(bin, cwd))
@@ -1222,6 +1223,9 @@ struct Revive {
     session: SessionRecord,
     turn: Option<Found>,
     replayed: tokio::sync::oneshot::Sender<()>,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    pub used: crate::session::state::Used,
 }
 
 /// Carry on a Copilot session a previous engine was driving: its settings,
@@ -1742,6 +1746,7 @@ async fn run_session(
             let dormant = Dormant::adopt(&revive.found);
             let replayed = replay_history(
                 &dormant.dir().join(HISTORY_FILE),
+    acc.count_on_from(config.used.clone());
                 store,
                 conv,
                 session_id,

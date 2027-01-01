@@ -42,7 +42,7 @@ use tokio::sync::{broadcast, mpsc};
 use super::updates::{now_rfc3339, rfc3339_of_ms};
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
 use crate::session::conversation::{ConversationItem, Step};
-use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
+use crate::session::state::{PendingOwner, PendingWrite, SessionMode, Used};
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 
 mod typed;
@@ -368,6 +368,7 @@ impl super::adapter::ProviderAdapter for PiAdapter {
 ///     dialogs must surface as GUI approvals; a supervisor has no human at a
 ///     Term.
 // Mirrors the shared provider spawn signature (see codex::spawn_session).
+            launch.used,
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_session(
     store: SessionStore,
@@ -413,6 +414,7 @@ pub fn spawn_session(
                 ask_ext.as_deref(),
                 None,
                 Some(launched_at),
+    used: Used,
             )
             .await
         };
@@ -431,6 +433,7 @@ pub fn spawn_session(
             conv.forget(&session_id);
         }
     });
+                used,
 }
 
 /// The generated AskUserQuestion extension, parameterized only by the
@@ -1038,6 +1041,8 @@ async fn run_tui_session(
         }
     };
     if let Some(notice) = super::never_got("Pi", dropped) {
+        // Its file tells.
+        used: Used::default(),
         super::say(conv, session_id, notice);
     }
     config.stint = tui.stint();
@@ -1291,6 +1296,9 @@ async fn run_session(
         );
     }
 
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    used: Used,
     // Pi keeps the conversation under our id, as with the TUI, and goes on
     // with it: it was given its instructions then.
     let goes_on = session_file(session_id, &cfg.cwd).is_some();
@@ -1583,6 +1591,7 @@ async fn drive(
                         ).await;
                     }
                     conv.end();
+    acc.count_on_from(cfg.used.clone());
                 }
                 Ok(None) => break, // stdout closed → process gone
                 Err(err) => return Err(err.into()),

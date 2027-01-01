@@ -430,4 +430,45 @@ mod tests {
         .await;
         assert_eq!(row.transport(), "stream");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_session_used_and_its_plan_are_on_its_row_after_a_restart() {
+        use crate::session::state::{Plan, PlanStatus, PlanStep, StatusLine, Used};
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-used")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        store.register_managed("used-1", "/work/used", "acp");
+        let conv = crate::session::ConversationStore::new();
+        let plan = Plan {
+            steps: vec![PlanStep {
+                content: "dig".into(),
+                status: PlanStatus::Pending,
+                active_form: None,
+            }],
+            updated_at: None,
+        };
+        store.set_plan(&conv, "used-1", plan.clone());
+        let used = Used {
+            input_tokens: Some(300),
+            cost_usd: Some(4.0),
+            ..Default::default()
+        };
+        store.apply_status_line("used-1", StatusLine::from(used.clone()));
+        store.set_managed_mode("used-1", SessionMode::Stopped, PendingWrite::Keep);
+        until(|| db.shown("used-1").unwrap().used).await;
+
+        let restarted = SessionStore::new();
+        restarted.hydrate(db.load_recent_sessions(10).unwrap());
+        restarted.restore_shown("used-1", db.shown("used-1").unwrap());
+        let state = restarted.get("used-1").unwrap();
+        assert_eq!(state.plan, Some(plan));
+        assert_eq!(
+            state.status_line.as_ref().map(Used::from),
+            Some(used.clone())
+        );
+        // Resumed, also when it is no longer in memory.
+        assert_eq!(restarted.used(&db, "used-1"), used);
+        assert_eq!(SessionStore::new().used(&db, "used-1"), used);
+    }
 }

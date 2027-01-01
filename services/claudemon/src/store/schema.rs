@@ -231,6 +231,9 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("last_turn", "TEXT"),
     // When something somebody follows last happened (epoch ms).
     ("surfaced_at", "INTEGER"),
+    // What it used (`Used` JSON) and its last plan (`Plan` JSON).
+    ("used", "TEXT"),
+    ("plan", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

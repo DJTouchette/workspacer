@@ -228,7 +228,16 @@ async fn run_controlled(
             crate::session::usage::sweep_persisted_usage(
                 sessions.iter().filter_map(|s| s.transcript_path.as_deref()),
             );
+            let ids: Vec<_> = sessions.iter().map(|session| session.id.clone()).collect();
             store.hydrate(sessions);
+            for id in ids {
+                match db.shown(&id) {
+                    Ok(shown) => store.restore_shown(&id, shown),
+                    Err(err) => {
+                        tracing::warn!(session = %id, ?err, "its usage and plan could not be read")
+                    }
+                }
+            }
             store.hydrate_execution(&db);
             tracing::info!(count, "hydrated prior sessions from db");
             // Before the first list is served, and before a session still

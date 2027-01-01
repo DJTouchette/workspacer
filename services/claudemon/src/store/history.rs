@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
+use crate::session::state::{Plan, Used};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -67,6 +68,17 @@ pub struct HistoryFacts {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See [`SessionState::surfaced_at`].
     pub surfaced_at: Option<i64>,
+    /// `None` for Claude, whose transcript tells.
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
+}
+
+/// What a session's row showed that neither its chat nor its transcript is
+/// asked for.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
 }
 
 impl HistoryFacts {
@@ -98,6 +110,10 @@ impl HistoryFacts {
             stop_reason: state.stop_reason.clone(),
             last_turn: state.last_turn_on_record(),
             surfaced_at: state.surfaced_at,
+            used: (state.status_line.as_ref())
+                .filter(|_| !state.provider.is_claude())
+                .map(Used::from),
+            plan: state.plan.clone(),
         }
     }
 }
@@ -333,7 +349,9 @@ const RECORD_SET: &str = "
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
     last_turn = ?19,
-    surfaced_at = COALESCE(?20, sessions.surfaced_at)";
+    surfaced_at = COALESCE(?20, sessions.surfaced_at),
+    used = COALESCE(?21, sessions.used),
+    plan = COALESCE(?22, sessions.plan)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -459,6 +477,19 @@ impl Db {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
         Ok(guard.query_row_cached(&sql, [id], row).optional()?)
+    }
+
+    pub fn shown(&self, id: &str) -> Result<Shown> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT used, plan FROM sessions WHERE id = ?1";
+        let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let row: Option<(Option<String>, Option<String>)> =
+            guard.query_row_cached(sql, [id], read).optional()?;
+        let (used, plan) = row.unwrap_or_default();
+        Ok(Shown {
+            used: used.and_then(|json| serde_json::from_str(&json).ok()),
+            plan: plan.and_then(|json| serde_json::from_str(&json).ok()),
+        })
     }
 
     /// Delete a session from History: its row and everything kept about it, in
@@ -636,6 +667,10 @@ impl Db {
     }
 }
 
+fn as_json(value: Option<&impl serde::Serialize>) -> Option<String> {
+    value.and_then(|value| serde_json::to_string(value).ok())
+}
+
 fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
     let requested_model = f.requested.as_ref().map(|s| s.legacy_model.as_str());
     let identity = f.requested.as_ref().map(|s| s.selection.model.as_str());
@@ -665,10 +700,10 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         super::derive_name_from_cwd(&f.cwd),
         f.first_prompt,
         f.stop_reason,
-        f.last_turn
-            .as_ref()
-            .and_then(|turn| serde_json::to_string(turn).ok()),
+        as_json(f.last_turn.as_ref()),
         f.surfaced_at,
+        as_json(f.used.as_ref()),
+        as_json(f.plan.as_ref()),
     ];
     if create {
         tx.execute_cached(
@@ -678,10 +713,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at
+                    surfaced_at, used, plan
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20,
+                           ?21, ?22)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,

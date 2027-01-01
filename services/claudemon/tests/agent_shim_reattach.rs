@@ -392,6 +392,7 @@ fn an_antigravity_agent_is_reattached_mid_approval() {
         env: HashMap::new(),
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
     };
     first_engine_blocks(sid, "antigravity", &fx.dir, &|store, conv| {
         antigravity::spawn_session(store, conv, cfg.clone())
@@ -467,6 +468,7 @@ fn ask_survives_a_restart(sid: &str, modes: &str) {
         require_resume: false,
         yolo: true,
         facade: Facade::default(),
+        used: Default::default(),
         handshake_timeout_ms: None,
     };
 
@@ -647,6 +649,7 @@ fn a_lost_record_reattaches_asking(sid: &str, want: LostRecord, lose: fn(&Path))
         require_resume: false,
         yolo: true,
         facade: Facade::default(),
+        used: Default::default(),
         handshake_timeout_ms: None,
     };
     let record = fx
@@ -843,6 +846,7 @@ fn a_headless_pi_is_reattached_mid_dialog() {
             stub.to_string_lossy().into(),
             false,
             facade.clone(),
+            Default::default(),
         )
     });
     let text = second_engine_answers(&settings, sid, pi::reattach_session);
@@ -897,6 +901,7 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
         effort: None,
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
         extras: claudemon::providers::SpawnExtras {
             env: HashMap::from([("GO_FILE".to_string(), go.to_string_lossy().into_owned())]),
             ..Default::default()
@@ -1760,6 +1765,7 @@ fn a_hybrid_pi_tui_is_reattached_and_still_takes_prompts() {
             stub.to_string_lossy().into(),
             false,
             Facade::default(),
+            Default::default(),
         );
         assert!(
             settles(|| agent_shim::is_shimmed(sid)).await,

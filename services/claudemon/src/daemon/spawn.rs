@@ -1603,6 +1603,8 @@ pub(crate) fn start_native_managed(
         let config_root =
             claude.then(|| crate::session::account_usage::root_from_spawn_env(&payload.env));
         store.register_managed_as(
+        let goes_on = payload.resume.is_some() && !payload.fork;
+        let used = goes_on.then(|| store.used(db, &session_id));
             &session_id,
             &payload.cwd,
             payload.provider.clone(),
@@ -1657,6 +1659,7 @@ pub(crate) fn start_native_managed(
             fork: fork.as_ref(),
             facade,
             generation,
+            used: used.unwrap_or_default(),
         });
         first_message_queued
     };

@@ -152,6 +152,9 @@ pub struct TranslateState {
     pub thought_prefix: Option<&'static str>,
     /// The session's cumulative USD cost as the agent last reported it.
     pub reported_cost_usd: f64,
+    /// What the session had cost when it was resumed, until the agent reports
+    /// a total: that one counts on from here, or anew when it is lower.
+    pub earlier_cost_usd: Option<f64>,
     pub(crate) thought_seq: u64,
     pub(crate) active_thought_id: Option<String>,
     pub(crate) turn: u64,
@@ -514,6 +517,10 @@ pub fn translate_update(
                 .and_then(Value::as_f64)
                 .filter(|amount| amount.is_finite() && *amount >= 0.0)
                 .map(|total| {
+                    let earlier = state.earlier_cost_usd.take();
+                    if let Some(earlier) = earlier.filter(|earlier| *earlier <= total) {
+                        state.reported_cost_usd = earlier;
+                    }
                     let delta = (total - state.reported_cost_usd).max(0.0);
                     state.reported_cost_usd = state.reported_cost_usd.max(total);
                     delta
@@ -1677,5 +1684,27 @@ mod tests {
         let eur =
             json!({"sessionUpdate": "usage_update", "cost": {"amount": 3.0, "currency": "EUR"}});
         assert!(translate_update(&eur, &mut st, false).0.is_empty());
+    }
+
+    #[test]
+    fn a_resumed_sessions_cost_counts_on_whether_or_not_the_agent_does() {
+        let reports = |totals: &[f64]| -> f64 {
+            let mut st = TranslateState {
+                earlier_cost_usd: Some(3.5),
+                ..Default::default()
+            };
+            let mut new = 0.0;
+            for amount in totals {
+                let update = json!({"sessionUpdate": "usage_update", "cost": {"amount": amount, "currency": "USD"}});
+                let update = translate_update(&update, &mut st, false).0;
+                let [AgentUpdate::Usage { cost_usd, .. }] = update.as_slice() else {
+                    panic!("{update:?}");
+                };
+                new += cost_usd.unwrap();
+            }
+            new
+        };
+        assert_eq!(reports(&[4.0, 4.5]), 1.0);
+        assert_eq!(reports(&[0.5, 4.0]), 4.0);
     }
 }

@@ -53,6 +53,8 @@ pub struct Run {
     pub require_resume: bool,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    pub used: crate::session::state::Used,
 }
 
 /// What differs between ACP agents. One value per session: it owns that
@@ -1996,6 +1998,7 @@ async fn drive<P: Preset>(
     // An agent whose journal shows nothing was ever written to it was never
     // initialized: `initialize` is the first thing any driver writes. The
     // engine that started it stopped in the instant between the process
+    acc.count_on_from(run.used.clone());
     // coming up and that write. Replaying an empty conversation and then
     // waiting would leave it silent for good, so it is driven as the fresh
     // agent it is; whoever waits on the replay is told once it is under way.
@@ -2056,7 +2059,10 @@ async fn drive<P: Preset>(
         cur_mode: SessionMode::Input,
         acc,
         // Never seeded from the launch model: see `TranslateState::current_model`.
-        ts: TranslateState::with_thought_prefix(preset.thought_prefix()),
+        ts: TranslateState {
+            earlier_cost_usd: run.used.cost_usd,
+            ..TranslateState::with_thought_prefix(preset.thought_prefix())
+        },
         next_rpc_id: 1,
         inflight: HashMap::new(),
         acp_session: None,
@@ -2767,6 +2773,7 @@ mod reattach_tests {
         });
         let store = crate::session::SessionStore::new();
         store.register_managed(
+                used: Default::default(),
             &preset.run.session_id,
             &preset.run.cwd,
             super::Provider::Acp,

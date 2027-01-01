@@ -3,7 +3,7 @@
 //! in-daemon spawns, teardown and the ghost sweep.
 
 use super::*;
-use crate::session::state::{TurnEnd, TurnOutcome};
+use crate::session::state::{TurnEnd, TurnOutcome, Used};
 
 impl SessionStore {
     /// Mark a session id as a keep-warm ping so its Claude Code hooks are
@@ -1030,6 +1030,24 @@ impl SessionStore {
                 tool_calls: state.tool_calls,
                 first_prompt: state.first_prompt.clone(),
             })
+            .unwrap_or_default()
+    }
+
+    /// A row built from the history shows again what it used and its plan.
+    pub fn restore_shown(&self, session_id: &str, shown: crate::store::history::Shown) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.status_line = shown.used.map(StatusLine::from);
+            entry.plan = shown.plan;
+        }
+    }
+
+    /// What the session used up to now, for a new life that counts on.
+    pub fn used(&self, db: &crate::store::Db, session_id: &str) -> Used {
+        let here = self
+            .states
+            .get(session_id)
+            .and_then(|state| state.status_line.as_ref().map(Used::from));
+        here.or_else(|| db.shown(session_id).ok()?.used)
             .unwrap_or_default()
     }
 

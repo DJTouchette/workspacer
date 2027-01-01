@@ -48,6 +48,8 @@ impl ProviderAdapter for CodexAdapter {
             fork,
             facade,
             generation,
+            // Codex keeps count of its thread.
+            used: _,
         } = launch;
         // Resume: rejoin the prior life's app-server thread (persisted in the
         // codex-threads sidecar) and pre-seed the conversation from its
