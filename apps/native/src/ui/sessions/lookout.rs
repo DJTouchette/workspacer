@@ -682,31 +682,38 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
-        let list = menu_surface("lookout-menu", p)
+        let list = self
+            .with_menu_keys(menu_surface("lookout-menu", p), cx)
             .when(self.lookout_freshable(), |list| {
                 list.child(
-                    menu_row(
-                        "lookout-menu-fresh",
-                        "lookout-menu-fresh".into(),
-                        IconName::Redo,
-                        "Start fresh conversation",
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.start_fresh_lookout(cx))),
+                    self.menu_stop(
+                        0,
+                        menu_row(
+                            "lookout-menu-fresh",
+                            "lookout-menu-fresh".into(),
+                            IconName::Redo,
+                            "Start fresh conversation",
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start_fresh_lookout(cx))),
+                    ),
                 )
             })
             .when(self.lookout_closable(), |list| {
                 list.child(
-                    menu_row(
-                        "lookout-menu-close",
-                        "lookout-menu-close".into(),
-                        IconName::CircleX,
-                        self.lookout_close_label(),
-                        true,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
+                    self.menu_stop(
+                        usize::from(self.lookout_freshable()),
+                        menu_row(
+                            "lookout-menu-close",
+                            "lookout-menu-close".into(),
+                            IconName::CircleX,
+                            self.lookout_close_label(),
+                            true,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
+                    ),
                 )
             });
         let close = menu_closer(cx, |this| this.lookout.menu = None);

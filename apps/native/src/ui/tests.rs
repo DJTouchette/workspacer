@@ -59,6 +59,7 @@ mod list_order;
 mod live_rail;
 mod long_chat;
 mod lookout_row;
+mod menu_keys;
 mod message_queue;
 mod new_agent;
 mod open_assistant;

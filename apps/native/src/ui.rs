@@ -726,6 +726,11 @@ pub fn bind_keys(cx: &mut App) {
             DialogTabBack,
             Some("MoveDialog || ClosingQuestion || Cover"),
         ),
+        // An open right-click menu of the sidebar.
+        KeyBinding::new("down", DialogTab, Some("SidebarMenu")),
+        KeyBinding::new("tab", DialogTab, Some("SidebarMenu")),
+        KeyBinding::new("up", DialogTabBack, Some("SidebarMenu")),
+        KeyBinding::new("shift-tab", DialogTabBack, Some("SidebarMenu")),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
         KeyBinding::new("tab", ViewerTab, Some("FileViewer")),
@@ -890,6 +895,7 @@ pub struct Workspace {
     nav_menu: Option<gpui::Point<gpui::Pixels>>,
     /// A sidebar session's right-click menu, while it is open.
     session_menu: Option<sessions::session_menu::SessionMenu>,
+    menu_keys: sessions::menu_keys::MenuKeys,
     /// Session details to open once this session is the selected one (a
     /// menu's Rename on a session not yet shown).
     details_pending: Option<wks_native::kernel::SessionId>,
@@ -1533,6 +1539,7 @@ impl Workspace {
             sidebar_collapsed: false,
             nav_menu: None,
             session_menu: None,
+            menu_keys: Default::default(),
             details_pending: None,
             sidebar_drag: None,
             layout: Default::default(),
@@ -3567,6 +3574,7 @@ impl Render for Workspace {
         self.hold_closing_focus(window, cx);
         self.hold_move_focus(window, cx);
         self.hold_cover_focus(window, cx);
+        self.hold_menu_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);

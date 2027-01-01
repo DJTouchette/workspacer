@@ -146,7 +146,9 @@ then regenerate.
 | Shortcut hint | `keycap` | |
 
 All interactive controls go through `chrome::interactive_control`, which reserves the
-2 px focus ring (keyboard-only) so focus never shifts layout.
+2 px focus ring (keyboard-only) so focus never shifts layout. A right-click menu of the sidebar
+holds the keyboard while it is open (`sessions::menu_keys`): build its list with
+`with_menu_keys` and its rows with `menu_stop`.
 
 ### Sidebar controls
 

@@ -18,6 +18,7 @@ pub(super) mod kept;
 pub(super) mod kept_drafts;
 pub(super) mod list_hold;
 pub(super) mod lookout;
+pub(super) mod menu_keys;
 pub(super) mod message_queue;
 pub(super) mod outside;
 pub(super) mod project_commands;

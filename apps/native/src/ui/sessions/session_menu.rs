@@ -18,7 +18,7 @@ pub(in crate::ui) struct SessionMenu {
 pub(in crate::ui) use wks_native::kernel::sidebar::menu::{Facts, Item, TriageFacts, items};
 
 /// The icon a row draws, by the name the shared menu gives it.
-fn icon(item: Item) -> IconName {
+pub(in crate::ui) fn icon(item: Item) -> IconName {
     match item.icon() {
         "arrow-right" => IconName::ArrowRight,
         "arrow-left" => IconName::ArrowLeft,
@@ -258,7 +258,8 @@ impl Workspace {
         let rows = self.session_menu_items(session, menu.root.as_str(), cx);
         let title = self.session_title(session);
         let close = menu_closer(cx, |this| this.session_menu = None);
-        let mut list = menu_surface("session-menu", p)
+        let mut list = self
+            .with_menu_keys(menu_surface("session-menu", p), cx)
             .max_w(px(MENU_MAX_WIDTH))
             .gap(px(MENU_GAP))
             .child(
@@ -274,13 +275,17 @@ impl Workspace {
                     .child(title),
             );
         let mut group = 0;
+        // After the title.
+        let mut at = 1;
         for item in rows {
             if item.group() != group {
                 group = item.group();
                 list = list.child(menu_divider(p));
+                at += 1;
             }
             let danger = item.danger();
-            list = list.child(
+            let row = self.menu_stop(
+                at,
                 menu_row(
                     item.id(),
                     format!("session-menu-{}", item.id()),
@@ -293,6 +298,8 @@ impl Workspace {
                     cx.listener(move |this, _, window, cx| this.run_session_menu(item, window, cx)),
                 ),
             );
+            list = list.child(row);
+            at += 1;
         }
         Some(menu_layer(
             "session-menu-backdrop",
@@ -310,6 +317,19 @@ impl Workspace {
         else {
             return;
         };
+        self.run_session_item(item, id, root, window, cx);
+    }
+
+    /// Do `item` on the session `id`, listed under `root`, if it is still
+    /// offered.
+    pub(in crate::ui) fn run_session_item(
+        &mut self,
+        item: Item,
+        id: SessionId,
+        root: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Read now, not when painted: the row may have changed since.
         let Some(session) = self
             .view

@@ -370,6 +370,12 @@ impl Workspace {
         self.split_rows.menu.take().is_some()
     }
 
+    pub(in crate::ui) fn split_menu_shown(&self) -> bool {
+        self.split_rows
+            .menu
+            .is_some_and(|(id, _)| self.kept_splits().get(id).is_some())
+    }
+
     pub(in crate::ui) fn render_split_menu(
         &self,
         window: &Window,
@@ -378,10 +384,11 @@ impl Workspace {
         let (id, position) = self.split_rows.menu?;
         let split = self.kept_splits().get(id)?;
         let p = self.palette();
-        let row = |id: &'static str, icon, label: &'static str| {
-            menu_row(id, id.to_owned(), icon, label, false, p)
+        let row = |at, id: &'static str, icon, label: &'static str| {
+            self.menu_stop(at, menu_row(id, id.to_owned(), icon, label, false, p))
         };
-        let list = menu_surface("split-menu", p)
+        let list = self
+            .with_menu_keys(menu_surface("split-menu", p), cx)
             .max_w(px(MENU_MAX_WIDTH))
             .child(
                 div()
@@ -394,7 +401,7 @@ impl Workspace {
                     .child(self.split_title(split)),
             )
             .child(
-                row("split-menu-open", IconName::ArrowRight, "Open").on_click(cx.listener(
+                row(1, "split-menu-open", IconName::ArrowRight, "Open").on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.open_split_on(id, None, window, cx);
@@ -402,7 +409,7 @@ impl Workspace {
                 )),
             )
             .child(
-                row("split-menu-rename", IconName::Replace, "Rename…").on_click(cx.listener(
+                row(2, "split-menu-rename", IconName::Replace, "Rename…").on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.name_split(id, window, cx);
@@ -411,7 +418,7 @@ impl Workspace {
             )
             .child(menu_divider(p))
             .child(
-                row("split-menu-separate", IconName::Close, "Separate chats").on_click(
+                row(4, "split-menu-separate", IconName::Close, "Separate chats").on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.separate_split(id, window, cx);
