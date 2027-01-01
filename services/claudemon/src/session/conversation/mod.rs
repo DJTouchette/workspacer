@@ -42,7 +42,7 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
-pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile};
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile, StillThere};
 pub use codex_file::{
     call_key, codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end,
     CodexFile, CodexTurns, Told,
@@ -407,7 +407,7 @@ impl TailLog {
     /// Items of the chat below this id are only in the store.
     fn held_from(&self) -> u64 {
         let first = self.item_ids.first().copied().unwrap_or(self.seq + 1);
-        let cut = self.saved.as_ref().and_then(|saved| saved.cut);
+        let cut = self.saved.as_ref().and_then(saving::Saved::cut);
         first.min(cut.unwrap_or(u64::MAX))
     }
 

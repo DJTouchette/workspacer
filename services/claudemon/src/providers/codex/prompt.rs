@@ -598,7 +598,9 @@ pub(super) async fn run_session(
     tokio::pin!(slow);
     let mut is_slow = false;
 
+    let mut turns = crate::providers::yielding::Yielding::new();
     let reason = 'driver: loop {
+        turns.let_others().await;
         let mut incoming: Option<ManagedPrompt> = None;
         tokio::select! {
             msg = ws_read.next() => match msg {

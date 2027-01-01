@@ -253,7 +253,7 @@ transcript.
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it. Only an error is known by the
    message it came after and by being one of the API's, else by its text (`Held::failed`): a
-   driver hears of it apart from its record.
+   driver hears of it apart from its record, and two in a row are one item.
 
 What is new goes to the end, but a result that comes late in front of the next message of the
 user (`amend.rs`, which also takes back only what a rewind took back in its own file, and no
@@ -278,10 +278,18 @@ at random. Subagents' files are beside each of them (`claude_subagents::artifact
 usage is one fold over all, as `/branch` copies messages with their ids.
 
 An earlier engine gave what a `/clear` began to the terminal of the folder that was started
-last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. One
-that is in another session's transcript, or in one that its hooks do not show to be its own, is
-taken back to the last that is known to be; any other is listed with the session's first. What
-else such a session went through is not looked for.
+last, and nothing tells for certain whose it is. So nothing is moved to another session: such a
+row keeps what it names, and its chat is the session's first transcript and then that one. At
+start `Db::list_transcripts` begins the list of such a row, once. The one it names is in the
+list only if the session's own hooks show that its first one ended right before, and nobody else
+can have been in the folder (no other session there at that time, no hook of another
+conversation, no session or row of its own for it). In any other case the list lacks it
+(`may_be_anothers`, also of a row that an earlier engine moved on later): a resume goes by the
+session's own id, and a terminal that still runs is not known by it. Once such a session goes on
+in its own, the chat loses the words of the other one if something says that they are another
+session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. Limits:
+where nothing says so the words stay, as they may be its own; and until then the same words can
+be in two sessions.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
@@ -459,9 +467,11 @@ Easy to get wrong:
   it left (`left`), so the tailer does not follow that.
 - With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
-  is not there or not whole looks for those (`Unpacking`), in a folder that goes afterwards, or at the next start after a crash. One that
-  unpacks to more than 2 GB is refused, with the reason. A fork whose beginning is in one that
-  cannot be unpacked has only its own words until it can: it is told as failed, and tried again.
+  is not there or not whole looks for its own among those (`Unpacking`), and every one that is
+  settled for what its own builds on. They go to a folder that goes afterwards, or at the next
+  start after a crash. One that unpacks to more than 2 GB is refused, with the reason. A fork
+  whose beginning is in one that cannot be unpacked has only its own words until it can: it is
+  told as failed, and tried again.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 

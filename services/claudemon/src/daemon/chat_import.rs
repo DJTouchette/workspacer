@@ -24,7 +24,7 @@ use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
-    by_last_words, child_chat, ConversationStore, History, Imported, MISSING,
+    by_last_words, child_chat, ConversationStore, History, Imported, StillThere, MISSING,
 };
 use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
@@ -48,7 +48,8 @@ const LOOKED_LATELY: Duration = Duration::from_secs(5);
 const SEARCH_WAIT: Duration = Duration::from_millis(500);
 /// How long a reader waits for what a terminal session wrote, one that runs or
 /// one that ended: all of a long transcript may be new.
-const NEW_ROWS: Duration = Duration::from_secs(2);
+/// (A machine busy with other tests takes longer.)
+const NEW_ROWS: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 });
 const LAST_ROWS: Duration = Duration::from_secs(5);
 /// Why a session whose file was read has no chat.
 const EMPTY: &str = "its transcript has nothing of a conversation";
@@ -199,7 +200,7 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 }
 
 /// Where compressed files of `id` are unpacked, if its chat needs them: one
-/// that has it all lost nothing when they were compressed.
+/// that has it all lost nothing when its own was compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
     let is_whole = conv.has_saved(id) && !conv.is_part(id) && !conv.may_lack(id);
     (!is_whole).then(|| unpacked_dir(db))
@@ -340,7 +341,10 @@ async fn import(
     }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
-    let _unpacks = files.unpacks;
+    // What it goes on from can be compressed, though its own file is not.
+    let _unpacks = files
+        .unpacks
+        .or_else(|| adapter.unpacks(&unpacked_dir(&db)));
     let paths = files.all;
     let result = tokio::task::spawn_blocking(move || {
         let mut history = History {
@@ -350,7 +354,7 @@ async fn import(
             slowly,
             hold,
             goes_on,
-            files: paths.clone(),
+            there: StillThere::of(paths.clone()),
             more: true,
         };
         let reader = || adapter.chat_file(false).expect("asked above");

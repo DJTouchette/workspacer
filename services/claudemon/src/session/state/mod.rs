@@ -199,6 +199,14 @@ pub struct SessionState {
     /// them: after a `/clear` it goes on in another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_transcripts: Vec<String>,
+    /// An engine that kept no such list left the session in the transcript
+    /// `transcript_path`, which may be another's.
+    #[serde(skip)]
+    pub may_be_anothers: bool,
+    /// That one, if something says that it is another session's: what the chat
+    /// has of it goes once the session is known to be in one of its own.
+    #[serde(skip)]
+    pub anothers_transcript: Option<String>,
     /// The Claude config root this session was SPAWNED with — the value of
     /// `CLAUDE_CONFIG_DIR` in its spawn env, or the daemon's own default when
     /// the spawn set none. Absolute and un-normalized; `None` means the daemon
@@ -489,6 +497,8 @@ impl SessionState {
             last_event: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
+            anothers_transcript: None,
             config_root: None,
             status_line: None,
             // The un-managed PTY path is always Claude, and old persisted
@@ -875,10 +885,16 @@ impl SessionState {
     pub fn goes_on_in(&mut self, path: &str) {
         let before = self.transcript_path.replace(path.to_owned());
         let now = transcript_id(path);
+        // What was not known for its own is left, or its Claude is in there.
+        let was_anothers = std::mem::take(&mut self.may_be_anothers);
+        self.anothers_transcript
+            .take_if(|path| transcript_id(path) == now);
         let Some(before) = before.filter(|before| transcript_id(before) != now) else {
             return;
         };
-        self.earlier_transcripts.push(before);
+        if !was_anothers {
+            self.earlier_transcripts.push(before);
+        }
         let all = std::mem::take(&mut self.earlier_transcripts);
         self.earlier_transcripts = all_but(all, Some(path));
     }

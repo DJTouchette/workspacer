@@ -248,6 +248,15 @@ class Claude:
         self.knows(rows)
         return rows
 
+    def branch(self):
+        """A conversation with what this one has, which it goes on in."""
+        with open(self.path) as file:
+            rows = [json.loads(row) for row in file]
+        self.begin(str(uuid.uuid4()))
+        with open(self.path, 'w') as file:
+            file.writelines(json.dumps({**row, 'sessionId': self.session}) + '\n' for row in rows)
+        self.knows(rows)
+
     def knows(self, rows):
         rows = [row for row in rows if 'uuid' in row]
         self.tip = at = rows[-1]['uuid']
@@ -468,6 +477,10 @@ def claude_terminal():
                 hook('SessionEnd', reason='resume')
                 chat.goes_on(prompt[len('/resume '):])
                 hook('SessionStart', source='resume')
+            elif prompt == '/branch':
+                hook('SessionEnd', reason='resume')
+                chat.branch()
+                hook('SessionStart', source='fork')
             elif prompt == '/compact':
                 chat.compact()
             elif prompt.startswith('ask '):

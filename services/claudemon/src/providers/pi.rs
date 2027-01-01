@@ -1678,7 +1678,9 @@ async fn drive(
         }
     }
 
+    let mut turns = super::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {

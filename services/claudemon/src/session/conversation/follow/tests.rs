@@ -1,6 +1,6 @@
 use super::super::codex_file::tests::{home, items, records, shown};
 use super::super::saving::tests::{engine, file, open, LONG};
-use super::super::tests::Scratch;
+use super::super::tests::{cannot_be_read, is_away, Scratch};
 use super::super::{turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Step};
 use super::*;
 use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
@@ -410,7 +410,7 @@ fn nothing_goes_from_a_chat_while_not_all_of_its_files_are_there() {
                         let ends = rows.trim_end().rfind('\n').unwrap();
                         write(nth, &rows[..ends + 1]);
                     }
-                    _ => std::os::unix::fs::symlink(&paths[nth], &paths[nth]).unwrap(),
+                    _ => cannot_be_read(&paths[nth]),
                 }
                 // Some of these are told of.
                 if is_driven {
@@ -434,7 +434,7 @@ fn nothing_goes_from_a_chat_while_not_all_of_its_files_are_there() {
                     "{case}"
                 );
 
-                let _ = std::fs::remove_file(&paths[nth]);
+                is_away(&paths[nth]);
                 write(nth, rows);
                 for _ in 0..2 {
                     conv.import_chat("s", "codex", &paths[2], reader, &History::default())

@@ -206,12 +206,12 @@ async fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
                 engine = terminal(&chats);
             }
         }
-        let chat = tail(&engine, &file).await.concat();
-        assert_eq!(
-            chat,
-            format!("> onefirst> twosecond{error}{error}"),
-            "{stops}"
-        );
+        // A `/branch` copies them.
+        for file in [&file, &file.copied("branch.jsonl")] {
+            let chat = tail(&engine, file).await.concat();
+            let whole = format!("> onefirst> twosecond{error}{error}");
+            assert_eq!(chat, whole, "{stops}");
+        }
     }
 }
 
@@ -318,4 +318,40 @@ async fn a_chat_read_while_the_tailer_opens_it_has_everything_once() {
         // The importer has not ended the chat of a session that runs.
         assert!(engine.1.is_driven("s"));
     }
+}
+
+/// An engine that kept no list left it in another session's transcript, which
+/// that one goes on in.
+#[tokio::test]
+async fn a_terminals_chat_loses_anothers_words_once_it_is_known_to_be_in_its_own() {
+    let mut own = Transcript::new();
+    own.says("u1", "one");
+    own.replies("a1", "first");
+    let mut others = Transcript::new();
+    others.says("u2", "theirs");
+    others.replies("a2", "told them");
+    let path = |transcript: &Transcript| transcript.path.to_str().unwrap().to_owned();
+    let named = others.path.with_file_name("two.jsonl");
+    std::fs::rename(&others.path, &named).unwrap();
+    others.path = named;
+    for transcript in [&own, &others] {
+        crate::session::transcript::allow_root(transcript.path.parent().unwrap().to_path_buf());
+    }
+    let engine = terminal(&file());
+    engine.0.edit_state("s", |state| {
+        state.transcript_path = Some(path(&others));
+        state.earlier_transcripts = vec![path(&own)];
+        state.may_be_anothers = true;
+    });
+    engine.0.is_in_anothers("s");
+    while tail(&engine, &others).await.len() < 4 {}
+    own.says("u3", "two");
+    others.says("u4", "theirs too");
+    engine
+        .0
+        .edit_state("s", |state| state.goes_on_in(&path(&own)));
+    for _ in 0..4 {
+        tail(&engine, &own).await;
+    }
+    assert_eq!(said(&engine.1, "s"), ["> one", "first", "> two"]);
 }

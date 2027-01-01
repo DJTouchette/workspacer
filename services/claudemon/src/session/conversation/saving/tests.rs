@@ -633,6 +633,29 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
 }
 
 #[test]
+fn what_was_taken_back_does_not_come_again_with_the_session_before_it_is_written() {
+    let conv = engine(&file());
+    open(&conv, "s");
+    let mut first = user("one");
+    if let ConversationItem::UserMessage { uuid, .. } = &mut first {
+        *uuid = Some("u1".into());
+    }
+    conv.push("s", vec![first, says("a")]);
+    assert!(conv.flush_chats(LONG));
+    refuse_writes(&conv, true);
+    assert!(conv.truncate_before_user("s", "u1"));
+    conv.forget("s");
+    open(&conv, "s");
+    conv.push("s", vec![user("instead")]);
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.first_seq, 3, "there is nothing before it");
+    refuse_writes(&conv, false);
+    assert!(conv.flush_chats(LONG));
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
+}
+
+#[test]
 fn a_decision_made_just_before_the_engine_died_is_put_back_once() {
     let decision = |request: &str, call: Option<&str>, at: &str| -> Decision {
         serde_json::from_value(serde_json::json!({
