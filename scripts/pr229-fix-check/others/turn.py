@@ -50,7 +50,7 @@ def tried(run):
     except Exception as e: return 'REFUSED %r' % e
 
 
-rig = R('turn'); more = {'transport': 'pty'} if PTY else {}
+rig = R('turn'); more = {'transport': 'pty'} if PTY else {'instructions': 'Be brief.'} if 'rpc' in sys.argv else {}     # rpc: Pi without a terminal
 squash = lambda t: ' '.join(str(t).split())
 
 

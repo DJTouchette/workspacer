@@ -2,13 +2,13 @@
 """A Codex thread that went back twice is in three files: the third builds on the second, that on the first. The
 second one is not there when the engine joins a turn (deleted, or moved away for a moment), or (`off`) when the chat
 is opened after the machine went off in a turn. Does the chat keep what was said before?
-   middle_gone.py <moment|for_good|off> [stream|pty] [copies] [first] [cut|zeros|zeros_t]
-`first`: it is the first file that is away. `cut`, `zeros`: it is there but ends in the middle, or is as long as it was
+   middle_gone.py <moment|for_good|off> [stream|pty] [copies] [first|last] [cut|zeros|zeros_t]
+`first`, `last`: it is that file that is away. `cut`, `zeros`: it is there but ends in the middle, or is as long as it was
 with nothing in the last third; `zeros_t`: and it has the same time as the whole one.
 `copies` instead of that: nothing is missing, but a copy of each file is in archived_sessions too."""
 from settle_lib import *
 import shutil
-how = sys.argv[1]; t = (sys.argv[2:] or ['stream'])[0]; copies = 'copies' in sys.argv; nth = 0 if 'first' in sys.argv else 1; kind = next((k for k in ('cut', 'zeros', 'zeros_t') if k in sys.argv), ''); r = CodyRig('mid-%s-%s-%s-%s-%s' % (how, t, copies, nth, kind))
+how = sys.argv[1]; t = (sys.argv[2:] or ['stream'])[0]; copies = 'copies' in sys.argv; nth = 0 if 'first' in sys.argv else 2 if 'last' in sys.argv else 1; kind = next((k for k in ('cut', 'zeros', 'zeros_t') if k in sys.argv), ''); r = CodyRig('mid-%s-%s-%s-%s-%s' % (how, t, copies, nth, kind))
 def goes():
     os.rename(f[nth], away)
     if kind:
@@ -31,7 +31,7 @@ try:
             to = x.replace('/sessions/', '/archived_sessions/'); os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copy(x, to)
     else: goes()
     if how == 'off':
-        while 'task_complete' not in open(f[2]).read().splitlines()[-1]: time.sleep(.3)
+        while 'task_complete' not in open(away if nth == 2 else f[2]).read().splitlines()[-1]: time.sleep(.3)
         time.sleep(.5); want_ = ('HOME=' + r.home).encode()
         for pid in filter(str.isdigit, os.listdir('/proc')):
             try:

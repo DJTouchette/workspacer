@@ -103,3 +103,7 @@ m-live-open-laterclear-c27|python3 /home/user/workspacer/scripts/pr229-fix-check
 m-live-open-branch-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make live-open-branch c27
 m-live-fork-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make live-fork c27
 m-ended-hand-d86|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make ended-hand d86
+m-first-other-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make first-other c27
+m-first-later-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make first-later c27
+m-live-move-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make live-move c27
+m-live-move-alone-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py make live-move-alone c27

@@ -115,6 +115,15 @@ class Sess:
             got = self.tokens(); bad = self.wrong(got)
             if not bad or time.time() > end: break
             time.sleep(.3)
+        if bad and bad.startswith('lost') and self.oldclear and now['build'] == 'new':
+            # 27cf9aa59 and d86be390 make a session of its own of what a cleared terminal goes on with. Words that one shows
+            # leave this chat at a resume; main's chat lacks them then too (upgrade.py pty on c27). They have to stand there, in order.
+            ids = {s.id for s in sessions}; more = {r['session_id']: [w for k, t in rig.chat(r['session_id']) for w in words(k, str(t))] for r in rig.http('GET', '/sessions')[1] if r['session_id'] not in ids}
+            gone_ = [t for e in self.chat if not e.free for t in e.tokens if t not in e.opt and t not in got]; its = next((x for x, ws in more.items() if [w for w in ws if w in gone_] == gone_), None)
+            if gone_ and its:
+                for e in self.chat:
+                    if set(e.tokens) & set(gone_): e.free = True
+                print('  .. %s: %s left for the session the old version made of them, %s, which shows them' % (self.name, gone_, its[:8]), flush=True); bad = self.wrong(got)
         return fail(self, 'chat %s' % when, bad + ' | files ' + str(self.disk()), 'chat') if bad else True
 
     def disk(self):

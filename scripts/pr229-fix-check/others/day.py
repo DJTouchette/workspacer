@@ -7,7 +7,7 @@ import sys; sys.path.insert(0, '/home/user/rev/cov/scripts/chat-coverage')
 from rig import *
 import glob
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-provider = sys.argv[1]; PTY = 'pty' in sys.argv; more = {'transport': 'pty'} if PTY else {}; bad = []; KEPT = '/home/user/rev/roots/others-oc-plugin'
+provider = sys.argv[1]; PTY = 'pty' in sys.argv; more = {'transport': 'pty'} if PTY else {'instructions': 'Be brief.'} if 'rpc' in sys.argv else {}; bad = []; KEPT = '/home/user/rev/roots/others-oc-plugin'
 
 
 class R(Rig):
@@ -46,7 +46,7 @@ try:
     if rig.row(id).get('mode') == 'stopped': rig.launch(provider, 'q-11\nSAY end-11', resume=id, **more)
     else: rig.settled(id); rig.say(id, 'q-11\nSAY end-11')
     saw('end-11'); rest('a clean restart in an answer, gone on'); rig.end(id); time.sleep(1); rig.restart(); got = chat(); print('   ' + ' / '.join('%s:%s' % (k.split('_')[-1][:6], t[:22]) for k, t in got))
-    text = [t for _, t in got]; n = {q: sum(t.startswith('q-%d' % q) and not t[len('q-%d' % q):][:1].isdigit() for k, t in got if k == 'user_message') for q in range(1, 12)}; check(set(n.values()) == {1}, 'each message once', n)
+    text = [t for _, t in got]; n = {q: sum(__import__('re').search(r'q-%d\b' % q, t) is not None for k, t in got if k == 'user_message') for q in range(1, 12)}; check(set(n.values()) == {1}, 'each message once', n)
     for w in ['%d-ran' % (1000 + i) for i in (1, 2, 3, 7, 8)]: check(sum(w in t for k, t in got if k == 'tool_result') == 1, 'result once: ' + w)
     ends = [e for k, t in got if k == 'assistant_text' for e in __import__('re').findall(r'end-(\d+)', t) if e not in ('10', '4', '6')]; check(ends in (['1', '2', '3', '5', '7', '8', '9', '11'], ['1', '3', '5', '7', '8', '9', '11']), 'answers once, in order', ends)
     whole = [t for k, t in got if k == 'assistant_text' and 'end-7' in t]; check(whole == [' '.join('w%d' % i for i in range(30)) + ' end-7'], 'the answer over the kill is one', whole)

@@ -110,7 +110,7 @@ while not stop:
     seq = d['seq']; put(d.get('items') or [])
 json.dump(dict(seen, text=''.join(parts)), open(out, 'w'))
 '''
-rig = R('fast'); more = {'transport': 'pty'} if PTY else {}; curl = follower = None; waits = {'sessions': [], 'health': [], 'chat': []}; stop = threading.Event()
+rig = R('fast'); more = {'transport': 'pty'} if PTY else {'instructions': 'Be brief.'} if 'rpc' in sys.argv else {}; curl = follower = None; waits = {'sessions': [], 'health': [], 'chat': []}; stop = threading.Event()
 def wait_for(name, path):
     while not stop.is_set():
         t = time.time(); r = tried(lambda: rig.http('GET', path, timeout=200)[0]); d = time.time() - t

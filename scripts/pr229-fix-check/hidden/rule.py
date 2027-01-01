@@ -231,6 +231,18 @@ def _(f, switch):
     """A fork of a session whose row names another's transcript"""
     a = f.new('A'); b = f.new('B'); f.cmd(a, '/clear'); [f.kill(x) for x in (a, b)]; switch(False); import_all(f.rig); x = S(f.rig, 'ff', 'stream'); x.chat = list(b.chat); x.id = f.rig.bus('launch.fork', {'sessionId': b.id})['sessionId']; f.rig.settled(x.id); f.add(x, 'F'); f.app(x); f.stage('forked'); f.kill(x)
 
+@flow('first-other', 'first-later')
+def _(f):
+    """A /clear is the first thing in T, so its first transcript was never written; another terminal is there."""
+    f.name == 'first-other' and f.new('O'); t = S(f.rig, 'tt', 'pty'); t.id = f.rig.launch('claude', None, transport='pty'); time.sleep(6); f.add(t, 'T'); f.name == 'first-later' and f.new('O'); f.cmd(t, '/clear')
+@flow('live-move', 'live-move-alone', live=True)
+def _(f, switch):
+    """A session whose row names another transcript moves to another account"""
+    rig = f.rig; two = rig.home + '/.claude-two'; os.makedirs(two); shutil.copy(rig.home + '/.claude/settings.json', two); shutil.copy(rig.home + '/.claude.json', two + '/.claude.json')
+    if f.name == 'live-move': a = f.new('A')
+    b = f.new('B'); f.cmd(b if f.name.endswith('alone') else a, '/clear'); [f.kill(x) for x in f.ss]; switch(False); import_all(rig); rig.bus('profiles.add', {'name': 'two', 'configDir': two}); p = next(p['id'] for p in rig.bus('profiles.list', {}) if p['name'] == 'two')
+    f.resume(b); print('moved', rig.bus('sessions.endAndResume', {'sessionId': b.id, 'profileId': p})); time.sleep(8); f.say(b); f.stage('moved'); f.kill(b)
+
 
 def after(f, build):
     """The newer build (or c27) starts on what there is."""
