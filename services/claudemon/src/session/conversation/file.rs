@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::reactions::error_in;
+use super::reactions::errors_in;
 use super::stored::source_of;
 use super::turns::Turns;
 use super::{ConversationItem, ConversationStore};
@@ -305,7 +305,8 @@ impl Held {
     pub(super) fn follow(&mut self, item: &ConversationItem) {
         if matches!(item, ConversationItem::UserMessage { .. }) {
             self.follow_message(source_of(item));
-        } else if let Some(text) = error_in(item) {
+        }
+        for text in errors_in(item) {
             let failed = (self.last, failure(text));
             *self.failed.entry(failed).or_default() += 1;
         }
@@ -638,7 +639,7 @@ impl Joining {
             let is_back = self.back.contains(&end);
             if !is_back && !self.names_turns {
                 // What is in the chat for it is for no later one.
-                for text in record.items.iter().filter_map(error_in) {
+                for text in record.items.iter().flat_map(errors_in) {
                     self.has_error(text);
                 }
             }
@@ -826,7 +827,7 @@ impl Joining {
         unnamed: bool,
     ) -> Option<ConversationItem> {
         let Some(id) = source_of(&item) else {
-            let error = error_in(&item);
+            let error = errors_in(&item).next();
             return match error.filter(|_| !unnamed && !self.names_turns) {
                 Some(text) => self.lacks_error(text, heard).then_some(item),
                 None => (!self.with_known).then_some(item),
