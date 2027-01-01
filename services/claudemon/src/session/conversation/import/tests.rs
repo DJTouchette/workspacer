@@ -93,6 +93,16 @@ impl Transcript {
         );
     }
 
+    /// The API refused: what Claude writes then instead of a reply.
+    pub(in crate::session::conversation) fn fails(&mut self, uuid: &str, why: &str) {
+        self.row(
+            uuid,
+            json!({"type": "assistant", "isApiErrorMessage": true, "message":
+                {"id": format!("msg_{uuid}"), "role": "assistant", "model": "<synthetic>",
+                 "content": [{"type": "text", "text": why}]}}),
+        );
+    }
+
     fn calls(&mut self, id: &str) {
         let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
         self.block(&format!("c-{id}"), block);
@@ -357,6 +367,67 @@ fn a_call_that_was_missed_beside_one_that_was_heard_gets_its_answer() {
     let mut has = said(&conv, "s");
     has.sort();
     assert_eq!(has, ["call t1", "call t2", "out of t1", "out of t2"]);
+}
+
+/// A driver is told of it apart from the record, and both can end in between.
+#[test]
+fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() {
+    let why = "API Error: 400 no";
+    let mut transcript = Transcript::new();
+    let mut whole = Vec::new();
+    for turn in 0..3 {
+        transcript.says(&format!("u{turn}"), "go on");
+        transcript.fails(&format!("a{turn}"), why);
+        whole.extend(["> go on".to_owned(), format!("⚠️ Error: {why}\n")]);
+    }
+    for (heard, told) in [
+        (false, ""),
+        (true, ""),
+        (true, "⚠️ Error: API Error: 400 no\n"),
+        (true, "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n"),
+    ] {
+        let conv = chat();
+        open(&conv, "s");
+        let life = conv.from_source("s", "life");
+        for turn in 0..3 {
+            life.begin(Step::Said);
+            life.heard(&format!("u{turn}"));
+            let sent = ConversationItem::UserMessage {
+                text: "go on".into(),
+                uuid: Some(format!("u{turn}")),
+                receipt_uuid: None,
+                message_id: None,
+                timestamp: None,
+            };
+            life.push("s", vec![sent]);
+            let text = match turn {
+                2 => told,
+                _ => "⚠️ Error: API Error: 400 no\n",
+            };
+            if heard {
+                life.heard(&format!("a{turn}"));
+            }
+            if !text.is_empty() {
+                let text = text.into();
+                let (message_id, timestamp) = (None, None);
+                let error = ConversationItem::AssistantText {
+                    text,
+                    message_id,
+                    timestamp,
+                };
+                life.push("s", vec![error]);
+            }
+            life.end();
+        }
+        conv.end_saved("s");
+        transcript.import(&conv, "s");
+        let chat = said(&conv, "s");
+        assert_eq!(chat.len(), 6, "{heard} {told}: {chat:?}");
+        assert_eq!(chat[..5], whole[..5]);
+        assert!(told.is_empty() || chat[5] == told);
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), chat);
+    }
 }
 
 /// The CLI writes the results of calls that were cut off as it is resumed, and

@@ -132,6 +132,14 @@ pub(super) fn is_error(text: &str) -> bool {
     text.starts_with("⚠️ Error")
 }
 
+/// What `item` says, if it is such an error.
+pub(super) fn error_in(item: &ConversationItem) -> Option<&str> {
+    match item {
+        ConversationItem::AssistantText { text, .. } if is_error(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// A message something can react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {

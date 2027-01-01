@@ -25,6 +25,13 @@ impl Dice {
     }
 }
 
+fn answer(words: usize) -> String {
+    match words % 4 {
+        0 => format!("⚠️ Error: API Error: 400 answer {words}\n"),
+        _ => format!("answer {words}"),
+    }
+}
+
 struct Walk {
     /// Where they are, and an empty one to begin each with.
     folder: Transcript,
@@ -72,9 +79,39 @@ impl Walk {
         file.rows = rows;
         self.sent[at].push((file.tip.clone(), words));
         file.says(&format!("u{words}"), &format!("ask {words}"));
-        file.replies(&format!("a{words}"), &format!("answer {words}"));
         self.said.push(format!("> ask {words}"));
-        self.said.push(format!("answer {words}"));
+        self.unread = Some(at);
+        match words % 4 {
+            0 => self.fails(at, words).await,
+            _ => file.replies(&format!("a{words}"), &format!("answer {words}")),
+        }
+        self.said.push(answer(words));
+    }
+
+    /// The turn of `ask {words}` does. Somebody may see the row half written.
+    async fn fails(&mut self, at: usize, words: usize) {
+        let file = &mut self.files[at].0;
+        let half = self.dice.below(2) == 0;
+        let before = std::fs::read(&file.path).unwrap();
+        file.fails(
+            &format!("a{words}"),
+            &format!("API Error: 400 answer {words}"),
+        );
+        if !half {
+            return;
+        }
+        let (path, row) = (file.path.clone(), std::fs::read(&file.path).unwrap());
+        let written = before.len() + self.dice.below(row.len() - before.len());
+        std::fs::write(&path, &row[..written]).unwrap();
+        match self.dice.below(3) {
+            0 => self.reads().await,
+            1 => self.is_read_stopped().await,
+            _ => {
+                self.reads().await;
+                self.killed();
+            }
+        }
+        std::fs::write(&path, row).unwrap();
         self.unread = Some(at);
     }
 
@@ -92,7 +129,7 @@ impl Walk {
         let gone = self.sent[at].split_off(first);
         self.files[at].0.tip = gone[0].0.clone();
         for (_, words) in gone {
-            let of_it = [format!("> ask {words}"), format!("answer {words}")];
+            let of_it = [format!("> ask {words}"), answer(words)];
             self.said.retain(|said| !of_it.contains(said));
         }
         self.says(at).await;

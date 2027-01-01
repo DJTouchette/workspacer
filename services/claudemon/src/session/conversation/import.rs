@@ -568,6 +568,12 @@ impl ConversationStore {
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
             held.know(known);
+            for (source, body) in saver.db.turns(session_id, agent_id).unwrap_or_default() {
+                match body.map(|body| super::stored::decode("assistant_text", &body)) {
+                    None => held.follow_message(source),
+                    Some(said) => said.iter().for_each(|item| held.follow(item)),
+                }
+            }
             let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
@@ -583,6 +589,7 @@ impl ConversationStore {
                 .for_each(|item| held.sent(item));
             let there = log.item_ids.partition_point(|id| *id <= in_store);
             held.know(log.items[there..].iter().filter_map(source_of));
+            log.items[there..].iter().for_each(|item| held.follow(item));
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
         }
