@@ -299,18 +299,21 @@ async fn import(
         }
         let done = read(&main)?;
         owner.note_read(&key, &main);
-        import_children(&owner, adapter, &key, cwd, children, slowly);
-        anyhow::Ok(done)
+        let children = import_children(&owner, adapter, &key, cwd, children, slowly);
+        anyhow::Ok((done, children))
     });
     let result = match result.await {
         Ok(result) => result.map_err(|err| format!("{err:#}")),
         Err(err) => Err(err.to_string()),
     };
     match result {
-        Ok(Imported::Not) => Ok(()),
-        Ok(Imported::Whole) => {
+        Ok((Imported::Not, _)) => Ok(()),
+        Ok((Imported::Whole, children)) => {
             let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
-            note(conv, id, is_empty.then_some(ImportNote::Empty)).await;
+            let empty = is_empty.then_some(ImportNote::Empty);
+            // Its own chat is saved all the same.
+            let noted = children.err().map(ImportNote::Failed);
+            note(conv, id, noted.or(empty)).await;
             Ok(())
         }
         Err(why) => {
@@ -321,7 +324,8 @@ async fn import(
     }
 }
 
-/// Bring the chats of the subagents of `id` up to their files (blocking).
+/// Bring the chats of the subagents of `id` up to their files (blocking), or
+/// say why one of them is not.
 fn import_children(
     conv: &ConversationStore,
     adapter: &dyn ProviderAdapter,
@@ -329,23 +333,26 @@ fn import_children(
     cwd: Option<String>,
     children: Vec<(String, PathBuf)>,
     slowly: bool,
-) {
+) -> Result<(), String> {
     let history = History {
         cwd,
         slowly,
         ..History::default()
     };
     if adapter.chat_file(true).is_none() {
-        return;
+        return Ok(());
     }
+    let mut result = Ok(());
     let reader = || adapter.chat_file(true).expect("asked above");
     for (agent, path) in children {
         let (key, provider) = (child_chat(id, &agent), adapter.provider());
         // One that cannot be read holds up no other, nor its parent.
         if let Err(err) = conv.import_chat(&key, provider.as_str(), &path, reader, &history) {
             tracing::warn!(session = %id, %agent, ?err, "a subagent's chat could not be saved");
+            result = Err(format!("the chat of its subagent {agent}: {err:#}"));
         }
     }
+    result
 }
 
 async fn note(conv: &ConversationStore, id: &str, note: Option<ImportNote>) {

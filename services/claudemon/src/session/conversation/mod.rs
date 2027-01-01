@@ -27,6 +27,7 @@ mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod turns;
 
 use std::sync::Arc;
 
@@ -707,20 +708,20 @@ impl ConversationStore {
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
     }
 
-    /// Whether the end of the log holds the call `call`, or its `result`.
+    /// Whether the log holds the call `call`, or its `result`, since the last
+    /// turn that was over: with the next one a model's ids may start anew.
     pub fn has_call(&self, session_id: &str, call: &str, result: bool) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
-            log.items
-                .iter()
-                .rev()
-                .take(RECENT_SCAN)
-                .any(|item| match item {
-                    ConversationItem::ToolUse { id, .. } => !result && id == call,
-                    ConversationItem::ToolResult { tool_use_id, .. } => {
-                        result && tool_use_id == call
-                    }
-                    _ => false,
-                })
+            let cursor = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
+            let over = cursor.and_then(|cursor| cursor.files.at);
+            let from = over.map_or(log.items.len().saturating_sub(RECENT_SCAN), |over| {
+                log.item_ids.partition_point(|id| *id <= over)
+            });
+            log.items[from..].iter().any(|item| match item {
+                ConversationItem::ToolUse { id, .. } => !result && id == call,
+                ConversationItem::ToolResult { tool_use_id, .. } => result && tool_use_id == call,
+                _ => false,
+            })
         })
     }
 

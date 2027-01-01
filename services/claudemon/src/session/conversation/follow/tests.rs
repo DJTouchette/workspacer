@@ -615,3 +615,26 @@ fn what_only_the_rollout_has_goes_where_it_is_there() {
     assert_eq!(all[1..7], calls);
     assert_eq!(all[7..], ["half ", "> two"]);
 }
+
+/// Codex tells of a turn's end and is killed before that is in its rollout.
+#[test]
+fn a_turn_whose_end_is_not_in_the_rollout_was_heard_all_the_same() {
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    says_to(&driver, &[sent(), words("half a reply")]);
+    driver.begin(Step::Said);
+    driver.heard(&turn_end("one"));
+    driver.end();
+    let rows = with_calls(&["untold"], Some("half a reply"));
+    let (begins, _) = rows.trim_end().rsplit_once('\n').unwrap();
+    let rollout = thread.write(1, false, &format!("{begins}\n"));
+    assert_eq!(catches_up(&conv, &rollout), ["> one", "half a reply"]);
+    // It goes on with the next one.
+    let more = format!("{begins}\n{}", Thread::says(2, "two"));
+    thread.write(1, false, &more);
+    assert_eq!(
+        catches_up(&conv, &rollout),
+        ["> one", "half a reply", "> two"]
+    );
+}

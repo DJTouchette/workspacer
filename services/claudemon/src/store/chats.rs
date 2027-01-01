@@ -155,6 +155,10 @@ pub enum ImportNote {
     Failed(String),
 }
 
+/// A file that was the end of this many engines in a row is not read again by
+/// itself.
+pub const LEFT_OUT_AFTER: u32 = 2;
+
 /// What is known of a saved chat without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Head {
@@ -765,12 +769,17 @@ impl Writer<'_> {
 
     /// The import of the chat `key` begins, which got as `far` as this before.
     /// How many engines it was the end of: none that got further, or that ended
-    /// in order ([`Self::end_reading`]).
+    /// in order ([`Self::end_reading`]). One that was left out stays so, as its
+    /// chat also gets longer by being used.
     pub fn begin_reading(&mut self, key: &str, far: u64) -> Result<u32> {
         let before = self
             .conn
-            .prepare_cached("SELECT times FROM reading WHERE chat = ?1 AND far >= ?2")?
-            .query_row(params![key, number(far)], |r| r.get::<_, u32>(0))
+            .prepare_cached(
+                "SELECT times FROM reading WHERE chat = ?1 AND (far >= ?2 OR times > ?3)",
+            )?
+            .query_row(params![key, number(far), LEFT_OUT_AFTER], |r| {
+                r.get::<_, u32>(0)
+            })
             .optional()?
             .unwrap_or(0);
         self.conn
