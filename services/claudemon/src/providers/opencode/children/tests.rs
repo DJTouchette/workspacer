@@ -129,6 +129,9 @@ async fn what_is_said_during_the_catching_up_comes_after_what_was_missed() {
     for event in [&seen].into_iter().chain(&more) {
         children.event(&conv, event, "ses_a").await;
     }
+    let failed = json!({ "type": "session.error", "properties": { "sessionID": "ses_a",
+        "error": { "message": "it broke" } } });
+    assert!(children.event(&conv, &failed, "ses_a").await.is_empty());
     assert!(texts(&conv, "ses_a").is_empty());
     // One that began since needs no asking.
     children
@@ -151,13 +154,13 @@ async fn what_is_said_during_the_catching_up_comes_after_what_was_missed() {
     };
     tell.send(all).await.unwrap();
     drop(tell);
-    for _ in 0..2 {
-        let found = children.found().await;
-        children.take_in(&conv, found).await;
-    }
+    let found = children.found().await;
+    let rows = children.take_in(&conv, found).await;
+    assert_eq!(listed(&rows), [("ses_a", SubagentStatus::Complete)]);
+    let found = children.found().await;
+    assert!(children.take_in(&conv, found).await.is_empty());
     assert!(children.earlier.is_none());
-    assert_eq!(
-        texts(&conv, "ses_a"),
-        ["user: look", "agent: seen", "agent: more"]
-    );
+    let said = texts(&conv, "ses_a");
+    assert_eq!(said[..3], ["user: look", "agent: seen", "agent: more"]);
+    assert!(said.len() == 4 && said[3].contains("it broke"), "{said:?}");
 }

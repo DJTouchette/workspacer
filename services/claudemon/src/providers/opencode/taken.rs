@@ -15,7 +15,7 @@ use super::translate;
 use crate::providers::updates::rfc3339_of_ms;
 use crate::providers::AgentUpdate;
 use crate::session::conversation::ConversationItem;
-use crate::session::state::PlanStep;
+use crate::session::state::{PlanStep, SubagentStatus};
 
 #[derive(Debug, Default)]
 struct Text {
@@ -343,6 +343,12 @@ impl Taken {
         // From here on nothing is told again.
         self.plans.clear();
         self.errors.clear();
+        // A call of a server that died is running in its list for good.
+        for (update, _) in missed.iter_mut().filter(|_| !busy) {
+            if let AgentUpdate::Subagent(sub) = update {
+                sub.status = SubagentStatus::Complete;
+            }
+        }
         missed
     }
 

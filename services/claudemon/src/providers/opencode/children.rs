@@ -128,6 +128,19 @@ impl Children {
         started
     }
 
+    /// [`Self::hear`] what had to wait, when it was not known to be ours yet.
+    async fn hear_held(
+        &mut self,
+        conv: &ConversationStore,
+        event: &Value,
+        theirs: &str,
+    ) -> Vec<AgentUpdate> {
+        let mut rows = child_activity(event, theirs);
+        rows.retain(|update| matches!(update, AgentUpdate::Subagent(_)));
+        rows.extend(self.hear(conv, event, theirs).await);
+        rows
+    }
+
     /// Find out what the subagents of the session said while nobody listened.
     /// Also of those whose chat is there: it may end in the middle.
     pub(super) fn catch_up(&mut self, client: &reqwest::Client, base: &str) {
@@ -161,7 +174,7 @@ impl Children {
             let waiting = self.earlier.take().map(|earlier| earlier.waiting);
             for (id, event) in waiting.unwrap_or_default() {
                 if self.family.contains(&id) {
-                    rows.extend(self.hear(conv, &event, &id).await);
+                    rows.extend(self.hear_held(conv, &event, &id).await);
                 }
             }
             return rows;
@@ -184,7 +197,7 @@ impl Children {
             take_in_missed(&self.nobody, conv, key, said, mode, acc);
         }
         for (_, event) in waiting {
-            rows.extend(self.hear(conv, &event, &id).await);
+            rows.extend(self.hear_held(conv, &event, &id).await);
         }
         if !busy {
             self.close(conv, &id);

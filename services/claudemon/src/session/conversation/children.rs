@@ -34,11 +34,14 @@ impl ConversationStore {
     /// The subagent is done for now: its log goes once it is saved. One that
     /// is not saved stays until its session's goes.
     pub fn close_child(&self, key: &str) {
+        self.writing.remove(key);
         self.end_saved(key);
     }
 
     /// The chats of `session_id`'s subagents end with its own.
     pub(super) fn forget_children(&self, session_id: &str) {
+        self.writing
+            .retain(|key, _| owner(key).0 != session_id || owner(key).1.is_empty());
         let children: Vec<String> = (self.logs.iter())
             .filter(|log| {
                 let (of, agent) = owner(log.key());

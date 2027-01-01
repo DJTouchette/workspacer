@@ -402,3 +402,22 @@ fn what_the_server_adds_after_a_turn_is_no_work() {
         [AgentUpdate::Busy]
     );
 }
+
+/// The server died with the subagent: its list says for good that it runs.
+#[test]
+fn a_task_nobody_works_on_any_more_is_not_running() {
+    let state = json!({ "status": "running", "input": {}, "metadata": { "sessionId": "ses_2" } });
+    let task = json!({ "type": "tool", "tool": "task", "callID": "call_0", "state": state });
+    let events = [message("msg_2", "assistant"), part("msg_2", "prt_1", task)];
+    for (busy, status) in [
+        (true, SubagentStatus::Running),
+        (false, SubagentStatus::Complete),
+    ] {
+        let missed = Taken::default().missed(&list(&events), busy);
+        let found = missed.iter().find_map(|(update, _)| match update {
+            AgentUpdate::Subagent(sub) => Some((sub.id.as_str(), sub.status)),
+            _ => None,
+        });
+        assert_eq!(found, Some(("ses_2", status)));
+    }
+}
