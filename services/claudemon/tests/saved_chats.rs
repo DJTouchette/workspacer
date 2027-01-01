@@ -743,6 +743,8 @@ async fn an_opencode_that_hangs_half_way_is_stopped_all_the_same() {
     let engine = Engine::start(home, &shim).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     sends(&engine, "please 2").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
     engine.stop().await;
     assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
     std::fs::remove_file(home.join("hangs")).unwrap();

@@ -1225,7 +1225,9 @@ async fn run_session(
                         held.0.push(outbox.take_in(text));
                         // On the record first: one that is shown is not lost.
                         record.keep(session_id, &child, &outbox, &pending_perms);
-                        if earlier.is_none() || is_slow {
+                        // One that runs had time to say what the chat missed
+                        // before any client was answered.
+                        if earlier.is_none() || running.is_some() || is_slow {
                             held.show(conv, session_id);
                         }
                         note_user_send(store, session_id, &mut cur_mode);
