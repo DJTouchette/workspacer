@@ -6,6 +6,7 @@
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::kernel::SessionId;
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::lookout::{DEFAULT_ASSISTANT_NAME, LookoutState, LookoutStatus};
@@ -151,6 +152,25 @@ impl Workspace {
             .filter(|s| self.view.sessions.hidden_by_lookout(s))
     }
 
+    /// What the Lookout's own Session is marked with, as an ordinary row is.
+    /// Not its question: the dot and the second line say that.
+    fn lookout_mark(&self) -> Option<Mark> {
+        self.lookout_session()
+            .and_then(|own| self.row_mark(own))
+            .filter(|_| !self.lookout_needs_answer())
+    }
+
+    /// The word and colour of the Lookout's own Session when its turn did not
+    /// end well: said in the second line while nothing in the fleet needs the
+    /// user.
+    pub(in crate::ui) fn lookout_trouble(&self, status: &LookoutStatus) -> Option<(&str, u32)> {
+        let quiet = matches!(status.state, LookoutState::Idle | LookoutState::Noticing);
+        let bad = matches!(self.lookout_mark(), Some(Mark::Failed | Mark::Waiting));
+        self.lookout_session()
+            .filter(|_| quiet && bad)
+            .map(|own| self.status_of(own, self.palette()))
+    }
+
     /// The dot's state: the Lookout's own question outranks the fleet's.
     fn lookout_dot_state(&self, status: &LookoutStatus) -> LookoutState {
         if self.lookout_needs_answer() {
@@ -172,6 +192,8 @@ impl Workspace {
             NEEDS_ANSWER.into()
         } else if status.state == LookoutState::Off && !self.lookout_can_open() {
             "Off".into()
+        } else if let Some((word, _)) = self.lookout_trouble(status) {
+            word.to_owned()
         } else {
             status.summary()
         })
@@ -437,11 +459,8 @@ impl Workspace {
         let starting = self.lookout_starting();
         let state = self.lookout_dot_state(status);
         // Its own Session's activity, read the way a session row reads it.
-        let own = self.lookout_session();
-        let working = own.is_some_and(|s| self.shows_working(s));
-        let unseen = !working
-            && self.view.shell.connected
-            && own.is_some_and(|s| self.unseen_since(s).is_some());
+        let mark = self.lookout_mark();
+        let trouble = self.lookout_trouble(status).map(|(_, color)| color);
         Some(
             div()
                 .h(px(ROW_HEIGHT))
@@ -495,7 +514,7 @@ impl Workspace {
                                                 .debug_selector(|| "sidebar-lookout-name".into())
                                                 .child(status.name.clone()),
                                         )
-                                        .when(working, |d| {
+                                        .when(mark == Some(Mark::Working), |d| {
                                             d.child(
                                                 div()
                                                     .debug_selector(|| {
@@ -504,13 +523,16 @@ impl Workspace {
                                                     .child(brand_spinner(12., p)),
                                             )
                                         })
-                                        .when(unseen, |d| {
-                                            d.child(
-                                                status_dot(p.success).debug_selector(|| {
-                                                    "sidebar-lookout-unseen".into()
-                                                }),
-                                            )
-                                        }),
+                                        .when_some(
+                                            mark.filter(|mark| *mark != Mark::Working),
+                                            |d, mark| {
+                                                d.child(session_mark(mark, p).debug_selector(
+                                                    move || {
+                                                        format!("sidebar-lookout-{}", mark.id())
+                                                    },
+                                                ))
+                                            },
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -519,7 +541,7 @@ impl Workspace {
                                         .text_size(px(scale::CAPTION))
                                         .text_color(rgb(match state {
                                             LookoutState::NeedsYou => p.warning,
-                                            _ => p.muted,
+                                            _ => trouble.unwrap_or(p.muted),
                                         }))
                                         .child(summary),
                                 ),

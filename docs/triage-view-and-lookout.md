@@ -224,6 +224,8 @@ written by another writer reads as Juno. Blank or null resets it to Juno.
   something needs you (warning). Unread fleet events are not shown: they
   clear only when the Lookout takes a turn. The dot is the
   hub's summary of the fleet, not the agent's state, so it costs no tokens.
+  Its own conversation has a mark beside the name, as a session row has. While
+  nothing in the fleet needs you, the line says how its turn went wrong.
 - Provider is configurable (`agents.lookout.provider/model`) and can be
   **any** Provider the facade supports. Defaults to a cheap model.
 - It uses the ordinary facade tools (list sessions, read conversation, send
