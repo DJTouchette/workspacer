@@ -723,12 +723,7 @@ impl SessionOpen {
     /// is not this hub's session. Its finished turns are marked under
     /// `hub:<peer>/<id>`, and triage, which the sidebar feeds such rows, does
     /// not see it.
-    pub fn observe_from(
-        &self,
-        row: &Value,
-        shells: &BTreeSet<String>,
-        peer: Option<&str>,
-    ) -> bool {
+    pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: Option<&str>) -> bool {
         if !shells.contains(row_id(row).unwrap_or("")) {
             let unseen = self.unseen.lock().unwrap().clone();
             if let Some(unseen) = unseen {
