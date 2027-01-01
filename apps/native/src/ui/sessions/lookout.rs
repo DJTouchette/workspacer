@@ -165,10 +165,9 @@ impl Workspace {
     /// end well: said in the second line while nothing in the fleet needs the
     /// user.
     pub(in crate::ui) fn lookout_trouble(&self, status: &LookoutStatus) -> Option<(&str, u32)> {
-        let quiet = matches!(status.state, LookoutState::Idle | LookoutState::Noticing);
         let bad = matches!(self.lookout_mark(), Some(Mark::Failed | Mark::Waiting));
         self.lookout_session()
-            .filter(|_| quiet && bad)
+            .filter(|_| status.at_ease() && bad)
             .map(|own| self.status_of(own, self.palette()))
     }
 
@@ -195,6 +194,8 @@ impl Workspace {
             "Off".into()
         } else if let Some((word, _)) = self.lookout_trouble(status) {
             word.to_owned()
+        } else if status.at_ease() && self.lookout_session().is_some_and(|s| self.paused(s)) {
+            "Paused · nothing needs you".into()
         } else {
             status.summary()
         })

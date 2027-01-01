@@ -123,3 +123,27 @@ fn the_rail_shows_what_juno_is_at(cx: &mut TestAppContext) {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
 }
+
+/// After a restart Juno's session is paused until the user writes to her.
+#[gpui::test]
+fn junos_row_says_that_she_is_paused(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    Arc::make_mut(&mut view.sessions.roster)[2].mode = Some("stopped".into());
+    view.sessions
+        .set_open(Some(super::kept_sessions::open_set(&["look"], &[])));
+    let mut says = |value: serde_json::Value| {
+        view.sessions.set_lookout(status(value));
+        live(&workspace, &mut visual, view.clone());
+        summary(&workspace, &visual).unwrap()
+    };
+    assert_eq!(
+        says(serde_json::json!({"sessionId": "look", "state": "idle"})),
+        "Paused · nothing needs you"
+    );
+    assert_eq!(
+        says(serde_json::json!({"sessionId": "look", "state": "needsYou",
+            "counts": {"needsYou": 1}})),
+        "1 need you"
+    );
+}
