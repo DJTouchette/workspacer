@@ -559,6 +559,32 @@ async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_tran
     assert_eq!(home.said("used").await, both("used"));
 }
 
+/// A delete and a resume at once: the one who resumes may be refused only after
+/// it had the chat made from the transcript again.
+#[tokio::test]
+async fn a_deleted_chat_does_not_come_back_by_a_resume_that_is_refused() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "s", "walnut");
+    home.session("s", Some(&transcript), 1);
+    assert_eq!(home.said("s").await, both("walnut"));
+    home.state.conv.delete_chat("s").finish().unwrap();
+    let other = rusqlite::Connection::open(home.dir.0.join("state.db")).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON execution_leases
+                  BEGIN SELECT RAISE(ABORT, 'not now'); END";
+    other.execute_batch(refuse).unwrap();
+    let resume = json!({"provider": "claude", "cwd": home.dir.0, "session_id": "s", "resume": "s",
+        "bin": std::env::current_exe().unwrap()});
+    let (status, body) = request(
+        home.state.clone(),
+        post_json("/sessions/spawn-managed", resume),
+    )
+    .await;
+    let why = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{why}");
+    assert!(!home.state.conv.has_saved("s"));
+    assert!(home.said("s").await.is_empty());
+}
+
 /// Ten at once are two looks: the one that goes on, and one for all who asked
 /// since it began.
 #[tokio::test]
