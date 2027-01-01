@@ -2212,15 +2212,33 @@ impl Workspace {
                                                     )
                                                 })
                                                 .children(this.sidebar_browser_mark(session, ix))
-                                                .child(div().text_color(rgb(p.disabled)).child("·"))
+                                                // The first to go when the line is
+                                                // crowded, but never for a long
+                                                // name beside it alone: they
+                                                // shrink with it.
                                                 .child(
-                                                    Icon::new(IconName::Folder)
-                                                        .size(px(icon_size::XS))
-                                                        .flex_shrink_0(),
+                                                    div()
+                                                        .flex_auto()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.))
+                                                        .child(div().text_color(rgb(p.disabled)).child("·"))
+                                                        .child(
+                                                            Icon::new(IconName::Folder)
+                                                                .size(px(icon_size::XS))
+                                                                .flex_shrink_0(),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .debug_selector(move || format!("sidebar-folder-{ix}"))
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(this.session_project_name(session)),
+                                                        ),
                                                 )
-                                                .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.session_project_name(session),
-                                                ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(
                                                         cache::marker(p, 11., false)
@@ -2231,7 +2249,9 @@ impl Workspace {
                                                     d.child(
                                                         div()
                                                             .debug_selector(move || format!("sidebar-triage-tag-{ix}"))
-                                                            .flex_shrink_0()
+                                                            .min_w_0()
+                                                            .max_w(gpui::relative(0.4))
+                                                            .truncate()
                                                             .text_color(small(p.disabled))
                                                             .child(tag),
                                                     )

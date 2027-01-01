@@ -172,8 +172,8 @@ impl Workspace {
         let p = self.palette();
         div()
             .debug_selector(move || format!("sidebar-host-{ix}"))
-            .flex_shrink_0()
-            .max_w(gpui::relative(0.4))
+            .min_w_0()
+            .max_w(gpui::relative(0.33))
             .flex()
             .items_center()
             .gap_1()

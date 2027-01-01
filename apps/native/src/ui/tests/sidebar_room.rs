@@ -219,3 +219,43 @@ fn finding_the_assistant_is_a_match(cx: &mut TestAppContext) {
     search(&workspace, &mut visual, "nothing like it");
     assert!(visual.debug_bounds("sidebar-empty").is_some());
 }
+
+/// Long names beside it leave the folder's name a part of the line.
+#[gpui::test]
+fn long_names_leave_the_folder_its_place(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let id = "hub:a-linked-machine-with-quite-a-long-name/s1";
+    let mut view = state(id);
+    view.sessions.roster = Arc::new(vec![Session {
+        id: id.into(),
+        label: "There".into(),
+        provider: "claude".into(),
+        model: "claude-opus-4-5".into(),
+        cwd: "/work/a-project".into(),
+        mode: Some("responding".into()),
+        ..Default::default()
+    }]);
+    let link = wks_native::topology::federation::Link {
+        connected: true,
+        ..Default::default()
+    };
+    let peers = &mut view.topology.peers;
+    peers.read = true;
+    peers
+        .links
+        .insert("a-linked-machine-with-quite-a-long-name".into(), link);
+    show(&workspace, &mut visual, view);
+    let row = visual.debug_bounds("sidebar-session-0").unwrap();
+    let folder = visual.debug_bounds("sidebar-folder-0").unwrap();
+    assert!(folder.size.width >= px(24.), "{folder:?}");
+    let filter = visual.debug_bounds("sidebar-host-filter").unwrap();
+    let machine = visual.debug_bounds("host-filter-2").unwrap();
+    assert!(inside(filter, machine), "{filter:?} {machine:?}");
+    for selector in ["sidebar-folder-0", "sidebar-status-0", "sidebar-host-0"] {
+        let part = visual.debug_bounds(selector).unwrap();
+        assert!(
+            part.left() >= row.left() && part.right() <= row.right(),
+            "{selector}"
+        );
+    }
+}
