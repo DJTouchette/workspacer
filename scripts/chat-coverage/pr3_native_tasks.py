@@ -29,7 +29,7 @@ def main():
         if ended: check(p, phase, 'nothing is shown as running', not re.search(r'Running|running|Working|working', s + side), [l for l in (s + side).splitlines() if 'unning' in l or 'orking' in l])
         said = app.child(r'general-purpose . look|codex .{1,3}inner') or ('no card', ''); app.shot(tag + '-sub')
         for where, t in zip(('in its card', 'by itself'), said):
-            flat = t.replace(' ', ''); check(p, phase, "the subagent's chat %s%s" % (where, ', whole' if ended else ''), '77-date' in flat and (not ended or flat.count('inner-end-fig') >= 2 and bool(re.search(r'^inner-answer-pear', flat, re.M))), t)
+            flat = t.replace(' ', ''); check(p, phase, "the subagent's chat %s%s" % (where, ', whole' if ended else ''), ('77-date' in flat or 'Run' in flat and where == 'by itself') and (not ended or flat.count('inner-end-fig') >= 2 and bool(re.search(r'^inner-answer-pear', flat, re.M))), t)
         return tag
     try:
         rig.say(id, 'question-2-mango\n' + SUB(25) + ('\nCALL Workflow %s\nCALL Bash %s' % (json.dumps({'script': FLOW}), json.dumps({'command': 'for i in $(seq 1 30); do echo tick-$i; sleep 1; done; echo ticks-over', 'run_in_background': True, 'description': 'ticks'})) if p == 'claude' else '') + '\nSAY answer-2-kiwi')

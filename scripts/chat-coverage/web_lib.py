@@ -51,14 +51,18 @@ class Browser:
 
     def open(self, name, path, size=PHONE, init=''):
         """A new tab `name` in a browser profile of its own."""
-        self.js('''const c = await browser.newContext({viewport: size, deviceScaleFactor: 1});
+        self.js('''const c = await browser.newContext({viewport: size, deviceScaleFactor: 1, ...(epoch ? {serviceWorkers: 'block'} : {})});
+          // COV_EPOCH: /m-next as if it read a chat anew when its epoch changes, to prove that this is the cause.
+          if (epoch) await c.route(/app\\.bundle\\.js/, async (r) => { const a = await r.fetch(), was = 'if(u<n.seq)return', t = await a.text();
+            if (!t.includes(was)) throw new Error('bundle changed'); p.said.push('epoch patched');
+            await r.fulfill({response: a, body: t.replace(was, 'if(u<n.seq||(f&&f.epoch&&((n.e0=n.e1),(n.e1=f.epoch),n.e0&&n.e0!==n.e1)))return')}); });
           await c.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
           if (init) await c.addInitScript(init);
           const p = await c.newPage(); kept[name] = p; p.said = [];
           p.on('pageerror', (e) => p.said.push('pageerror ' + e.message));
           p.on('console', (m) => { if (m.type() === 'error') p.said.push('console ' + m.text()); });
           p.on('dialog', (d) => { p.said.push('dialog ' + d.message()); d.accept(); });
-          await p.goto(url, {waitUntil: 'load'});''', name=name, size=size, init=init, url='http://127.0.0.1:%d%s' % (self.rig.port, path))
+          await p.goto(url, {waitUntil: 'load'});''', name=name, size=size, init=init, epoch=bool(os.environ.get('COV_EPOCH')), url='http://127.0.0.1:%d%s' % (self.rig.port, path))
         return Page(self, name)
 
 

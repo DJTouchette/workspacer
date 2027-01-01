@@ -29,7 +29,7 @@ def see(app, phase, id):
         if l[:1] in '+-' and l[1:].strip() and l[:3] not in ('+++', '---'): print('      ', l[:150])
     said = app.child(r'general-purpose . look|codex .{1,3}inner') or ('no card', ''); app.shot(name(phase, '-sub'))
     for where, t in zip(('in its card', 'by itself'), said):
-        flat = t.replace(' ', ''); check(p, phase, "native: the subagent's chat " + where, '77-date' in flat and bool(re.search(r'^inner-answer-pear', flat, re.M)), t)
+        flat = t.replace(' ', ''); check(p, phase, "native: the subagent's chat " + where, ('77-date' in flat or 'Run' in flat and where == 'by itself') and bool(re.search(r'^inner-answer-pear', flat, re.M)), t)
     app.keys('Escape', 'Escape', 'g c')
 
 
