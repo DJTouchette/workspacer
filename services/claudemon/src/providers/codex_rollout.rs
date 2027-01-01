@@ -593,8 +593,11 @@ fn files_with_name(is_it: &impl Fn(&str) -> bool, packed: bool) -> Vec<(String, 
 /// there, such rollouts are found too, unpacked into a folder of ours.
 pub struct Unpacking(());
 
-/// How many there are, the folder, and what could not be unpacked, with why.
-static UNPACKING: Mutex<(usize, PathBuf, Vec<(String, String)>)> =
+/// What could not be unpacked, with why.
+type NotUnpacked = Vec<(String, String)>;
+
+/// How many there are, the folder, and what could not be unpacked.
+static UNPACKING: Mutex<(usize, PathBuf, NotUnpacked)> =
     Mutex::new((0, PathBuf::new(), Vec::new()));
 
 /// More than this is no conversation, and would fill the disk.
