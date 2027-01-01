@@ -8,6 +8,7 @@ use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::shell::splits::Split;
 
 /// The rows' room at most; more of them scroll.
@@ -138,13 +139,13 @@ impl Workspace {
         all.filter(|split| named(split) || has(split)).collect()
     }
 
-    /// What needs noticing about a chat, as the rail's ring says it.
-    fn split_chat_color(&self, session: Option<&Session>, p: Palette) -> u32 {
+    /// What needs noticing about a chat, as its row and the rail say it.
+    pub(in crate::ui) fn split_chat_color(&self, session: Option<&Session>, p: Palette) -> u32 {
         let Some(session) = session.filter(|_| self.view.shell.connected) else {
             return p.disabled;
         };
-        if self.unseen_since(session).is_some() {
-            return p.success;
+        if let Some(mark) = self.row_mark(session).filter(|m| *m != Mark::Working) {
+            return tone_color(mark.tone(), p);
         }
         match self.status_of(session, p).1 {
             color if color == p.success || color == p.muted => p.disabled,
