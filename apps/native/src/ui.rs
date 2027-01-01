@@ -3588,8 +3588,9 @@ impl Render for Workspace {
         self.settle_own_window(window);
         self.hold_closing_focus(window, cx);
         self.hold_move_focus(window, cx);
-        self.hold_cover_focus(window, cx);
+        // A menu gives the keyboard back before what lies over the chat looks.
         self.hold_menu_focus(window, cx);
+        self.hold_cover_focus(window, cx);
         self.follow_row_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);

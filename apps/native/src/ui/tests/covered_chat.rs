@@ -284,6 +284,31 @@ fn a_sidebar_menu_keeps_the_keyboard_beside_the_tasks_sheet(cx: &mut TestAppCont
     assert!(ui.workspace.read_with(&ui.visual, archived));
 }
 
+/// A menu opened and closed meanwhile does not lose what had the keyboard
+/// before the sheet.
+#[gpui::test]
+fn the_message_box_has_the_keyboard_after_a_menu_beside_the_sheet(cx: &mut TestAppContext) {
+    let mut ui = Covered::new(cx, 900.);
+    ui.update(|this, window, cx| this.focus_editor(window, cx));
+    ui.update(|this, window, cx| this.toggle_tasks(window, cx));
+    assert!(ui.seen("tasks-sheet"));
+    ui.update(|this, _, _| {
+        this.session_menu = Some(crate::ui::sessions::session_menu::SessionMenu {
+            session: "a".into(),
+            root: "a".into(),
+            position: gpui::point(px(100.), px(100.)),
+        });
+    });
+    ui.redraw();
+    ui.press("escape");
+    assert!(!ui.seen("session-menu") && ui.seen("tasks-sheet"));
+    ui.press("escape");
+    assert!(!ui.seen("tasks-sheet"));
+    ui.visual.simulate_input("z");
+    let draft = |this: &Workspace, cx: &App| this.composer.read(cx).value().to_string();
+    assert!(ui.workspace.read_with(&ui.visual, draft).contains('z'));
+}
+
 #[gpui::test]
 fn no_key_reaches_the_chat_behind_the_closing_question(cx: &mut TestAppContext) {
     let mut ui = Covered::new(cx, 1400.);
