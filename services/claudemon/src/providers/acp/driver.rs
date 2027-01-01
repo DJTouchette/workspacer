@@ -1998,11 +1998,11 @@ async fn drive<P: Preset>(
         acc.estimate_costs();
     }
     acc.seed_model(run.model.as_deref());
+    acc.count_on_from(run.used.clone());
 
     // An agent whose journal shows nothing was ever written to it was never
     // initialized: `initialize` is the first thing any driver writes. The
     // engine that started it stopped in the instant between the process
-    acc.count_on_from(run.used.clone());
     // coming up and that write. Replaying an empty conversation and then
     // waiting would leave it silent for good, so it is driven as the fresh
     // agent it is; whoever waits on the replay is told once it is under way.
@@ -2773,11 +2773,11 @@ mod reattach_tests {
                 require_resume: false,
                 yolo: false,
                 facade: Default::default(),
+                used: Default::default(),
             },
         });
         let store = crate::session::SessionStore::new();
         store.register_managed(
-                used: Default::default(),
             &preset.run.session_id,
             &preset.run.cwd,
             super::Provider::Acp,

@@ -48,6 +48,13 @@ def hangs():
         time.sleep(0.02)
 
 
+def tells_events():
+    try:
+        return open(HOME + '/hangs').read() == 'events'
+    except OSError:
+        return False
+
+
 def starts():
     """Takes as long as the file `starts` says, or fails."""
     if os.path.exists(HOME + '/starts'):
@@ -74,6 +81,7 @@ def remembered(name):
 
 def copilot():
     turn = remembered(option('--session-id'))
+    os.makedirs('%s/.copilot/session-state/%s' % (HOME, option('--session-id')), exist_ok=True)
 
     def event(kind, data):
         line({'type': kind, 'data': data, 'id': str(uuid.uuid4()), 'timestamp': now()})
@@ -81,7 +89,6 @@ def copilot():
     def message(id, part, tools):
         event('assistant.message_start', {'messageId': id})
         for word in words(turn, part):
-    os.makedirs('%s/.copilot/session-state/%s' % (HOME, option('--session-id')), exist_ok=True)
             event('assistant.message_delta', {'messageId': id, 'deltaContent': word})
         event('assistant.message', {'messageId': id, 'content': whole(turn, part), 'toolRequests': tools})
 
@@ -209,7 +216,7 @@ def opencode():
     store = HOME + '/opencode'
     os.makedirs(store, exist_ok=True)
     lock = threading.RLock()
-    subscribers, chats, inbox, busy = [], {}, queue.Queue(), set()
+    subscribers, chats, inbox, busy, cards = [], {}, queue.Queue(), set(), {}
     count = [0]
 
     def new_id(kind):
@@ -274,6 +281,14 @@ def opencode():
             id, start = new_id('prt'), ms()
             part(session, of, id, **tool, state={'status': 'pending', 'input': {}, 'raw': ''})
             part(session, of, id, **tool, state={'status': 'running', 'input': request, 'time': {'start': start}})
+            if os.path.exists(HOME + '/asks'):
+                card = new_id('per')
+                with lock:
+                    cards[card] = {'id': card, 'sessionID': session, 'permission': 'bash',
+                                   'patterns': ['ls'], 'metadata': {'command': 'ls'}}
+                    publish('permission.asked', **cards[card])
+                while card in cards:
+                    time.sleep(0.02)
             work()
             part(session, of, id, **tool, state={'status': 'completed', 'input': request, 'output': 'out-%d' % turn,
                                                  'time': {'start': start, 'end': ms()}})
@@ -299,8 +314,10 @@ def opencode():
             self.wfile.write(body)
 
         def do_GET(self):
-            hangs()
             path = self.path.split('?')[0].strip('/').split('/')
+            # With `events` as its text it still tells what happens.
+            if path != ['event'] or not tells_events():
+                hangs()
             if path == ['event']:
                 mine = queue.Queue()
                 with lock:
@@ -319,7 +336,8 @@ def opencode():
                 with lock:
                     self.answer({session: {'type': 'busy'} for session in busy})
             elif path == ['permission']:
-                self.answer([])
+                with lock:
+                    self.answer(list(cards.values()))
             elif path[0] == 'session' and len(path) > 1 and chat(path[1]) is None:
                 self.answer({'name': 'NotFoundError'}, 404)
             elif path[0] == 'session' and path[2:] == ['message']:
@@ -348,6 +366,10 @@ def opencode():
                     inbox.put((session, id))
                 self.answer({})
             else:
+                if path[2:] == ['abort']:
+                    open(HOME + '/aborted', 'w').close()
+                if path[2:3] == ['permissions'] and cards.pop(path[3], None):
+                    publish('permission.replied', sessionID=path[1], requestID=path[3], reply=body['response'])
                 self.answer(True)
 
     starts()

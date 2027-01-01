@@ -20,3 +20,7 @@
   goes to the request that was on screen and never to the next one.
 - Closing Workspacer waits for what its agents still say, so the end of a chat
   is not lost on a busy machine.
+- After a restart of Workspacer, an OpenCode that answers late still shows the
+  approval it waits for, and can be stopped, also when it hangs.
+- A message sent at the moment its session ends is in the chat, or you are told
+  that it was not sent.

@@ -212,10 +212,12 @@ pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
     (unread > 0).then(|| format!("{label} did not get {what}. Send again what you still need."))
 }
 
-/// The messages that a driver whose session was ended had not come to.
+/// The messages that a driver whose session was ended had not come to. None is
+/// taken in after them, which nobody would read.
 pub(crate) fn left_in(
     messages: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> impl Iterator<Item = String> + '_ {
+    messages.close();
     std::iter::from_fn(|| messages.try_recv().ok())
 }
 
@@ -262,8 +264,6 @@ pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, no
     );
 }
 
-/// An agent could not even be started: the chat gets the `messages` for it,
-/// and why it has none of them.
 /// Whether the chat holds `text` among the agent's words or its driver's.
 pub(crate) fn says(conv: &crate::session::ConversationStore, session_id: &str, text: &str) -> bool {
     use crate::session::conversation::ConversationItem as Item;
@@ -276,6 +276,8 @@ pub(crate) fn says(conv: &crate::session::ConversationStore, session_id: &str, t
     })
 }
 
+/// An agent could not even be started: the chat gets the `messages` for it,
+/// and why it has none of them.
 pub(crate) async fn failed_to_start(
     store: &crate::session::SessionStore,
     conv: &crate::session::ConversationStore,
@@ -284,7 +286,6 @@ pub(crate) async fn failed_to_start(
     error: &anyhow::Error,
     mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    messages.close();
     let mut updates: Vec<_> = left_in(&mut messages).map(AgentUpdate::UserText).collect();
     let unread = updates.len();
     updates.push(AgentUpdate::Error(format!(

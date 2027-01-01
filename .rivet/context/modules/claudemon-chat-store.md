@@ -70,7 +70,8 @@ Tool results, command output and every string in a tool's input are stored up to
 
 An item's id is the sequence it was first pushed at, and names it for good: a resumed
 chat counts on, and a taken-back message (`truncate_before_user`) leaves a hole. The
-epoch is still new for every log, so clients reload on the `reset` delta that opening
+epoch is still new for every log, also after a rewind (so a reader that counts must go by
+the sequence and not by the epoch alone), and clients reload on the `reset` delta that opening
 sends (the newest 5000 items). With no log, a chat is named by `idle_epoch`: a hash of
 its row and revision, kept in memory, so `ready` and a read agree without the disk.
 
@@ -153,7 +154,8 @@ An engine sends what is on record only when the engine right before it wrote tha
 count). Else another one, maybe an older release that knows no such record, drove the agent
 in between, and the messages may have been said again: they are shown with a notice, never
 sent. When the session ends with messages the agent did not take in, the chat says how
-many (`providers::stopped_before`).
+many (`providers::stopped_before`). `left_in` closes the driver's input before that, so a
+message that comes still later is refused and not lost.
 
 A resumed session may have more to say than its chat: OpenCode's server ended a turn that no
 engine saw, or a Pi terminal's file is from before saved chats. Messages taken before that is

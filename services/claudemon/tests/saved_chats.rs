@@ -690,6 +690,98 @@ async fn an_engine_starts_while_an_opencode_does_not_answer() {
     engine.stop().await;
 }
 
+/// The next engine has the card and can stop the turn before the server says a
+/// word, and the card does not come back once it is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_opencode_asks_is_answered_while_it_does_not_answer() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    std::fs::write(home.join("asks"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    engine
+        .until("it asks", async |e| e.mode().await == "approval")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    engine.kill();
+
+    std::fs::write(home.join("hangs"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.mode().await, "approval");
+    engine
+        .session("/signal", json!({ "signal": "SIGINT" }))
+        .await;
+    engine
+        .until("it is told", async |_| home.join("aborted").exists())
+        .await;
+    engine
+        .session("/approve", json!({ "decision": "yes" }))
+        .await;
+    engine
+        .until("it goes on", async |e| e.mode().await == "responding")
+        .await;
+    std::fs::remove_file(home.join("hangs")).unwrap();
+    let mut said = turn_of(agent, 1);
+    let ran = said.iter().position(|item| item.0 == "tool_result");
+    said.insert(ran.unwrap(), ("decision".into(), String::new()));
+    comes_to(&engine, &said).await;
+    engine.at_its_prompt().await;
+    engine.stop().await;
+}
+
+/// It tells what happens, and hangs when it is asked what the chat missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_that_hangs_half_way_is_stopped_all_the_same() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "call_1 bash").await;
+    engine.kill();
+    std::fs::write(home.join("hangs"), "events").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    sends(&engine, "please 2").await;
+    engine.stop().await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+    std::fs::remove_file(home.join("hangs")).unwrap();
+}
+
+/// It is as true at every resume, and the chat says it already.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_workspacers_tools_says_so_once_in_its_chat() {
+    let Some(shim) = shim() else { return };
+    let tmp = home_with(AGENT);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    for (turns, resume) in [(1, Value::Null), (2, json!(SESSION))] {
+        let (ok, said) = engine
+            .post(
+                "/sessions/spawn-managed",
+                json!({
+                    "provider": "acp", "acp_agent": "stub", "bin": home.join("agent"),
+                    "cwd": home, "session_id": SESSION, "resume": resume,
+                    "mcp": "http://127.0.0.1:9/mcp", "first_message": "hi",
+                    "env": { "WORDS": WORDS.to_string() },
+                }),
+            )
+            .await;
+        assert!(ok, "{said}");
+        engine
+            .until("it answers", async |e| {
+                let chat = e.chat().await;
+                let ends = chat.iter().filter(|item| item.1.contains("t1-w200 "));
+                ends.count() == turns
+            })
+            .await;
+        engine.stop().await;
+    }
+    let chat = engine.chat().await;
+    let told = chat.iter().filter(|item| item.1.contains("tools are not"));
+    assert_eq!(told.count(), 1, "{chat:?}");
+}
+
 /// Home, shim and agents for one test, or nothing where they cannot run.
 fn agents() -> Option<(PathBuf, tempfile::TempDir)> {
     let python = Command::new("python3").arg("--version").output();
@@ -931,6 +1023,29 @@ async fn a_queue_of_an_earlier_engine_is_shown_and_never_sent() {
         .until("the next turn", async |e| e.words(2).await == WORDS)
         .await;
     engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_that_lost_the_conversation_says_so_when_it_goes_on() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let agent = ("copilot", None);
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let mut said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+    engine.launch(agent, home, true, "please 2").await;
+    said.extend(turn_of(agent, 2));
+    comes_to(&engine, &said).await;
+    engine.stop().await;
+
+    std::fs::remove_dir_all(home.join(".copilot")).unwrap();
+    engine.launch(agent, home, true, "please 3").await;
+    shows(&engine, "over 3").await;
+    let chat = engine.chat().await;
+    assert!(chat[said.len()].1.contains("does not remember"), "{chat:?}");
+    assert_eq!(chat[said.len() + 1..], turn_of(agent, 3));
 }
 
 /// How the stand-ins start from here on: after so many seconds, or "not".
