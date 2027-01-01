@@ -316,8 +316,9 @@ fn sums(path: &Path) -> BTreeMap<String, (u64, u64)> {
     while let Some(row) = rows.next().unwrap() {
         let id: String = row.get(0).unwrap();
         let agent: String = row.get(1).unwrap();
-        if agent.starts_with('\u{1}') {
-            continue; // Not all there yet, so nobody sees it.
+        // Not all there yet, so nobody sees it; or the agent at work.
+        if agent.starts_with('\u{1}') || id == SESSION {
+            continue;
         }
         let kind: String = row.get(3).unwrap();
         let body: String = row.get(4).unwrap();
@@ -364,7 +365,8 @@ fn size(home: &Path) -> u64 {
 
 /// How long reading a chat and sending a message take meanwhile.
 async fn times(engine: &Engine, id: &str, what: &str, until: impl AsyncFn() -> bool) {
-    let (mut reads, mut lists) = (Vec::new(), Vec::new());
+    let (mut reads, mut lists, mut sent) = (Vec::new(), Vec::new(), Vec::new());
+    let has_agent = !engine.mode().await.is_empty();
     while !until().await {
         let began = Instant::now();
         let chat = engine
@@ -375,13 +377,25 @@ async fn times(engine: &Engine, id: &str, what: &str, until: impl AsyncFn() -> b
         let began = Instant::now();
         engine.get("/history?limit=50").await;
         lists.push(began.elapsed());
+        if has_agent && lists.len() % 20 == 1 {
+            let began = Instant::now();
+            sends(engine, "and now?").await;
+            sent.push(began.elapsed());
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    for (name, mut took) in [("a chat", reads), ("History", lists)] {
+    for (name, mut took) in [
+        ("reads of a chat", reads),
+        ("reads of History", lists),
+        ("messages", sent),
+    ] {
+        if took.is_empty() {
+            continue;
+        }
         took.sort();
         let at = |of: usize| took[(took.len() * of / 1000).min(took.len() - 1)];
         println!(
-            "{what}: {} reads of {name}, half in {:?}, 99% in {:?}, all in {:?}",
+            "{what}: {} {name}, half in {:?}, 99% in {:?}, all in {:?}",
             took.len(),
             at(500),
             at(990),
@@ -468,7 +482,15 @@ async fn no_kill_loses_or_doubles_a_chat() {
             left == (count / 4) as i64
         }
     };
+    // Somebody works with an agent meanwhile.
+    if kills == 0 {
+        engine.spawn(home, false, Some("hello")).await;
+    }
     times(&engine, "chat-00003", "taking tool output out", is_done).await;
+    if kills == 0 {
+        engine.stop().await;
+        engine.session("/forget", json!({})).await;
+    }
     println!(
         "done after {:?}: {}",
         began.elapsed(),
