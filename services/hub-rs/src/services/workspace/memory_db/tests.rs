@@ -47,6 +47,11 @@ fn random(seed: &mut u64) -> usize {
 fn nothing_of_a_deleted_note_stays_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let db = MemoryDb::open(dir.path());
+    // Nothing here is about a power cut, and waiting for the disk takes long.
+    match &db.held().state {
+        State::Open(conn) => conn.pragma_update(None, "synchronous", "OFF").unwrap(),
+        State::Closed { why, .. } => panic!("{why}"),
+    }
     let mut seed = 7;
     // A mark at several places of each note, letters only.
     let mark = |n: usize| -> String {

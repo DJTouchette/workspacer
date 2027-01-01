@@ -6,6 +6,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use workspacer_hub::{
@@ -255,10 +259,11 @@ async fn what_many_agents_were_told_is_saved_survives_a_kill() {
     for round in 0..4_u64 {
         let hub = world.start();
         let owner = world.client(OWNER).await;
+        let told = Arc::new(AtomicUsize::new(0));
         let writers: Vec<_> = agents
             .iter()
             .map(|(id, token)| {
-                let (id, token) = (id.clone(), token.clone());
+                let (id, token, told) = (id.clone(), token.clone(), told.clone());
                 let bus = format!("ws://127.0.0.1:{}/bus", world.port);
                 tokio::spawn(async move {
                     let client = Client::connect_remote(&bus, &token).await.unwrap();
@@ -282,12 +287,18 @@ async fn what_many_agents_were_told_is_saved_survives_a_kill() {
                             gone.push(last.1);
                         }
                         saved.push((answer["id"].as_str().unwrap().to_owned(), text));
+                        told.fetch_add(1, Ordering::SeqCst);
                     }
                     (saved, gone)
                 })
             })
             .collect();
-        tokio::time::sleep(Duration::from_millis(150 + 250 * round)).await;
+        // While they all write, however fast the disk is.
+        let started = Instant::now();
+        while told.load(Ordering::SeqCst) < 30 + 15 * round as usize {
+            assert!(started.elapsed() < Duration::from_secs(60), "too slow");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
         drop(hub);
         drop(owner);
         for writer in writers {
