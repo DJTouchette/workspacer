@@ -10,6 +10,7 @@ use super::*;
 use crate::providers::AgentUpdate;
 use crate::session::conversation::{CodexTurns, ConversationItem};
 use crate::session::store::{ManagedSessionControl, SessionControlAction};
+use crate::session::unsent::OnTheWay;
 use crate::session::Delivery;
 
 /// The in-flight turn's id. `turn/interrupt` requires it alongside the thread
@@ -154,6 +155,15 @@ impl From<&str> for Prompt {
 }
 
 impl Prompt {
+    /// A message that was given a name when it was taken from the user.
+    pub(super) fn of(uuid: Option<String>, text: &str) -> Self {
+        let prompt = Self::from(text);
+        Self {
+            uuid: uuid.unwrap_or(prompt.uuid),
+            ..prompt
+        }
+    }
+
     /// The message as the chat shows it.
     pub(super) fn echo(&self) -> ConversationItem {
         ConversationItem::UserMessage {
@@ -172,6 +182,8 @@ impl Prompt {
 pub(super) enum Inflight {
     /// Carries the model/effort switch the turn took with it, if any.
     TurnStart {
+        /// The uuid of the message it starts with.
+        message: String,
         access: LevelSent,
         switch: Option<crate::session::ModelSwitch>,
     },
@@ -233,6 +245,7 @@ pub(super) const HISTORY_KEPT: usize = 256;
 /// ([`Self::learn`]).
 #[derive(Debug, Default)]
 pub(super) struct HistoryControls {
+    pub(super) way: OnTheWay,
     /// (echo uuid, text as sent), oldest first.
     pub(super) expected: VecDeque<(String, String)>,
     /// (echo uuid, turn id), oldest first.
@@ -346,6 +359,9 @@ impl HistoryControls {
                     client_id.map_or(*sent == text, |client_id| client_id == uuid)
                 });
                 let ours = sent.and_then(|at| self.expected.remove(at));
+                if let Some((uuid, _)) = &ours {
+                    self.way.got(uuid);
+                }
                 let is_ours = ours.is_some();
                 let uuid = ours.map_or(client_id.unwrap_or(item_id).to_owned(), |(uuid, _)| uuid);
                 if uuid.is_empty() {
@@ -539,6 +555,8 @@ impl HistoryControls {
 /// dropped and nothing waits forever ([`Self::watchdog`]).
 #[derive(Debug, Default)]
 pub(super) struct TurnInput {
+    /// This session's messages that Codex may not have yet.
+    pub(super) way: OnTheWay,
     pub(super) turns: TurnTracker,
     pub(super) inflight: HashMap<u64, Inflight>,
     pub(super) held: VecDeque<Held>,
@@ -735,7 +753,13 @@ impl TurnInput {
             switch.as_ref(),
         );
         let access = LevelSent::now(policy);
-        self.track(*req_id, Inflight::TurnStart { access, switch });
+        let message = held.prompt.uuid;
+        let start = Inflight::TurnStart {
+            message,
+            access,
+            switch,
+        };
+        self.track(*req_id, start);
         self.sent_images.extend(held.images.iter().cloned());
         // Whatever waited for a turn to end now joins the new one.
         for rest in &mut self.held {
@@ -857,7 +881,13 @@ impl TurnInput {
         };
         let msg = error_message(Some(err)).unwrap_or_else(|| err.to_string());
         Some(match request {
-            Inflight::TurnStart { switch, access } => {
+            Inflight::TurnStart {
+                message,
+                switch,
+                access,
+            } => {
+                // The chat says that it failed.
+                self.way.got(&message);
                 access.refused();
                 tracing::warn!(session = %session_id, error = %err, "codex turn/start failed");
                 // Not applied, so the next turn asks again; a switch made
@@ -914,6 +944,7 @@ impl TurnInput {
                     }
                     false
                 };
+                self.way.take_back(&prompt.uuid);
                 self.held.push_front(Held {
                     prompt,
                     images,

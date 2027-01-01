@@ -1848,10 +1848,7 @@ fn a_pty_first_message_waits_for_the_input_transition() {
     assert!(store.queue_first_message("p1", "do the thing", None));
     // Not drained by a managed registration it has nothing to do with, and
     // not lost: it is still queued for the Input flush.
-    assert_eq!(
-        store.take_pending_messages("p1"),
-        vec!["do the thing".to_string()]
-    );
+    assert_eq!(queued_texts(&store, "p1"), vec!["do the thing".to_string()]);
 }
 
 // A fast start: its `SessionStart` was here before the message was queued.
@@ -1863,7 +1860,12 @@ fn a_pty_already_at_its_prompt_gets_its_first_message() {
     store.ingest(hook("SessionStart", "p1", "/tmp"));
     assert!(store.queue_first_message("p1", "do the thing", None));
     assert!(rx.try_recv().is_ok(), "nothing else would type it");
-    assert!(store.take_pending_messages("p1").is_empty());
+    assert!(queued_texts(&store, "p1").is_empty());
+}
+
+fn queued_texts(store: &SessionStore, session_id: &str) -> Vec<String> {
+    let queued = store.take_pending_prompts(session_id);
+    queued.into_iter().map(|(text, _)| text).collect()
 }
 
 #[test]
@@ -1888,7 +1890,7 @@ fn accepted_pty_model_control_survives_later_chat_at_queue_capacity() {
         store.submit_message("p1", "later-chat".into()),
         MessageOutcome::Queued
     );
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert!(
         queued.iter().any(|text| text == "/model opus[1m]"),
@@ -1915,7 +1917,7 @@ fn ordinary_model_shaped_chat_remains_evictable_at_queue_capacity() {
         MessageOutcome::Queued,
     );
 
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert_eq!(
         queued.first().map(String::as_str),
@@ -1950,7 +1952,7 @@ fn a_new_pty_model_control_reclaims_ordinary_capacity_but_not_protected_capacity
         "a structural control can be guaranteed by evicting ordinary chat",
     );
 
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert!(queued.iter().any(|text| text == "/model sonnet"));
     assert!(queued.iter().any(|text| text == "/model opus"));

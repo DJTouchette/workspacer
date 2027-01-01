@@ -35,16 +35,19 @@ pub fn reattach_session(
     let fallback = found.record.transport == SHIM_FALLBACK;
     // A switch made since the start outlives the engine it was made on.
     let access = codex_rollout::access_for(&session_id).unwrap_or_else(|| record.access());
+    store.unsent().of(&session_id).begins(false);
     tokio::spawn(async move {
         let thread = crate::providers::codex_rollout::thread_for(&session_id);
         // They went with the first message.
         let said = conv.snapshot(&session_id).map(|(_, items)| items);
         let said = said.unwrap_or_default();
+        let way = store.unsent().of(&session_id);
+        let waits = |uuid: &Option<String>| uuid.as_ref().is_some_and(|id| way.is_waiting(id));
         let instructions_sent = fallback
             || conv.history_truncated(&session_id)
-            || said
-                .iter()
-                .any(|item| matches!(item, ConversationItem::UserMessage { .. }));
+            || said.iter().any(
+                |item| matches!(item, ConversationItem::UserMessage { uuid, .. } if !waits(uuid)),
+            );
         drop(said);
         let was_working =
             thread.is_some() && store.get(&session_id).is_some_and(|s| s.turn_continues);
@@ -89,6 +92,12 @@ pub fn reattach_session(
                 Err(error) => Err(error),
             }
         } else {
+            // With no thread yet there is nothing to ask for, and the server may
+            // still be starting.
+            let mut replayed = Some(replayed);
+            if thread.is_none() {
+                let _ = replayed.take().map(|replayed| replayed.send(()));
+            }
             match reconnect(&found, &record.ws_url).await {
                 Ok((server, ws)) => {
                     let tui = match &tui {
@@ -138,6 +147,7 @@ pub fn reattach_session(
         if let Err(error) = result {
             tracing::warn!(session = %session_id, %error, "codex reattach ended with error");
         }
+        settle(&store, &conv, (&session_id, generation)).await;
         finish_driver(&store, &conv, &mut evidence);
     });
     done
@@ -199,6 +209,11 @@ async fn reconnect(
         .into_shim()
         .ok_or_else(|| anyhow::anyhow!("not a shim"))?;
     let server = AppServer::Shim(ShimServer::new(shim)?);
+    // The engine before this one may have ended as it was starting.
+    let http = ws_url.replacen("ws://", "http://", 1);
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait_ready(&http))
+        .await
+        .map_err(|_| anyhow::anyhow!("codex app-server is not ready"))??;
     let (ws, _) = tokio::time::timeout(std::time::Duration::from_secs(5), connect_async(ws_url))
         .await
         .map_err(|_| anyhow::anyhow!("codex app-server websocket connect timed out"))??;

@@ -59,9 +59,13 @@ def starts():
         time.sleep(float(how))
 
 
+writing = threading.Lock()
+
+
 def line(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with writing:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 
 
 def remembered(name):
@@ -255,8 +259,8 @@ class Claude:
         id = self.row('user', id, message=message, **more)
         return {'type': 'user', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
 
-    def block(self, of, block):
-        message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block],
+    def block(self, of, block, stop=None):
+        message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block], 'stop_reason': stop,
                    'usage': {'input_tokens': 9, 'output_tokens': 9}}
         id = self.row('assistant', message=message)
         return {'type': 'assistant', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
@@ -267,12 +271,12 @@ class Claude:
                'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
         frame({**self.user(prompt, id), 'isReplay': True})
 
-        def text(part):
+        def text(part, stop=None):
             of = 'msg_%s_%d%s' % (self.session[:8], turn, part)
             said = whole(turn, part).rstrip()
             for word in words(turn, part):
                 delta(of, word if said.find(word) >= 0 else word.rstrip())
-            frame(self.block(of, {'type': 'text', 'text': said}))
+            frame(self.block(of, {'type': 'text', 'text': said}, stop))
             return of
 
         of, call = text('a'), 'call_%d' % turn
@@ -280,7 +284,7 @@ class Claude:
         work()
         frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out-%d' % turn, 'is_error': False}],
                         toolUseResult={'stdout': 'out-%d' % turn}))
-        text('b')
+        text('b', 'end_turn')
         self.row('system', subtype='turn_duration', durationMs=9)
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
@@ -329,9 +333,13 @@ def claude_stream():
         line({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': word}},
               'api_message_id': of, 'session_id': chat.session, 'parent_tool_use_id': None, 'uuid': str(uuid.uuid4())})
 
+    def tell(id, state):
+        line({'type': 'command_lifecycle', 'command_uuid': id, 'state': state, 'uuid': str(uuid.uuid4()), 'session_id': chat.session})
+
     def run():
         while True:
             text, id = inbox.get()
+            tell(id, 'started')
             if text == '/clear':
                 chat.begin(str(uuid.uuid4()))
                 chat.command('clear', '')
@@ -341,6 +349,7 @@ def claude_stream():
             else:
                 chat.turn(text, id, frame=line, delta=delta)
 
+    starts()
     threading.Thread(target=run, daemon=True).start()
     for request in sys.stdin:
         request = json.loads(request)
@@ -349,6 +358,7 @@ def claude_stream():
         elif request['type'] == 'user':
             content = request['message']['content']
             text = content if isinstance(content, str) else ''.join(block.get('text', '') for block in content)
+            tell(request.get('uuid'), 'queued')
             inbox.put((text, request.get('uuid')))
 
 
@@ -395,6 +405,7 @@ def claude_terminal():
                 chat.turn(prompt)
                 hook('Stop')
 
+    starts()
     hook('SessionStart', source='resume' if '--resume' in args else 'startup')
     threading.Thread(target=run, daemon=True).start()
     typed(inbox)
@@ -800,7 +811,10 @@ def codex_server():
                 except (LookupError, AttributeError) as why:
                     answer = {'id': asked['id'], 'error': {'code': -32600, 'message': 'no %s: %r' % (method, why)}}
                 with telling:
-                    self.connection.sendall(frame(answer))
+                    try:
+                        self.connection.sendall(frame(answer))
+                    except OSError:
+                        pass  # It does what it was asked all the same.
                     if method in ('thread/start', 'thread/resume', 'thread/fork') and self.connection not in clients:
                         clients.append(self.connection)
                 if after:
@@ -819,6 +833,7 @@ def codex_terminal():
     inbox = queue.Queue()
 
     def run():
+        starts()
         thread = Codex()
         while True:
             thread.turn(inbox.get())

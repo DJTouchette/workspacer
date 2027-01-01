@@ -2,6 +2,7 @@
 
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
+use crate::session::unsent::OnTheWay;
 
 use futures_util::SinkExt;
 use serde_json::Value;
@@ -297,6 +298,22 @@ impl AppServer {
         }
     }
 
+    /// See [`crate::agent_shim::AgentProcess::stint`].
+    pub(super) fn stint(&self) -> String {
+        match self {
+            AppServer::Owned(_) => self.life(),
+            AppServer::Shim(server) => server.process.stint(),
+        }
+    }
+
+    /// See [`crate::agent_shim::AgentProcess::stint_before`].
+    pub(super) fn stint_before(&self) -> Option<String> {
+        match self {
+            AppServer::Owned(_) => None,
+            AppServer::Shim(server) => server.process.stint_before(),
+        }
+    }
+
     pub(super) fn pid(&self) -> u32 {
         match self {
             AppServer::Owned(server) => server.pid,
@@ -402,12 +419,22 @@ impl DriverEvidence {
     }
 }
 
-pub(super) async fn write_rpc<S>(mut sink: S, mut rx: mpsc::UnboundedReceiver<Value>) -> DriverExit
+/// Also notes in `way` which messages of the user's go out, as close to that as
+/// can be: an engine that is killed in between leaves them in doubt.
+pub(super) async fn write_rpc<S>(
+    mut sink: S,
+    mut rx: mpsc::UnboundedReceiver<Value>,
+    way: OnTheWay,
+) -> DriverExit
 where
     S: futures_util::Sink<Message> + Unpin,
 {
     while let Some(value) = rx.recv().await {
-        if sink.send(Message::Text(value.to_string())).await.is_err() {
+        let request = Message::Text(value.to_string());
+        if let Some(id) = value["params"]["clientUserMessageId"].as_str() {
+            way.hand_over(id);
+        }
+        if sink.send(request).await.is_err() {
             return DriverExit::WebsocketWriteFailed;
         }
     }

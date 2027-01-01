@@ -11,6 +11,7 @@ mod compact;
 mod forgotten;
 pub mod history;
 pub mod schema;
+mod unsent;
 
 pub(crate) use compact::{HookTrim, HOOKS_KEPT_SECS};
 

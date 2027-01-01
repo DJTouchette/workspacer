@@ -311,9 +311,12 @@ impl SessionStore {
                     state,
                 });
             }
-            return if tx.send(text, delivery, sender, uuid, images) {
+            let kept = crate::session::images::with_markers(text.clone(), &images);
+            let uuid = self.keep_unsent(session_id, uuid, &kept);
+            return if tx.send(text, delivery, sender, uuid.clone(), images) {
                 MessageOutcome::Sent
             } else {
+                self.drop_unsent(session_id, uuid.as_deref());
                 MessageOutcome::WrapperGone
             };
         }
@@ -335,14 +338,14 @@ impl SessionStore {
                 // queued one. The flush settles FLUSH_DELAY_MS past the Input
                 // transition (a no-op wait when the prompt has been idle) and
                 // then verifies the submit took.
-                if !self.enqueue_pending_message(session_id, PendingMessage::chat(text, uuid)) {
+                if !self.enqueue_chat(session_id, text, uuid) {
                     return MessageOutcome::QueueFull;
                 }
                 self.schedule_pending_flush(session_id);
                 MessageOutcome::Sent
             }
             _ => {
-                if !self.enqueue_pending_message(session_id, PendingMessage::chat(text, uuid)) {
+                if !self.enqueue_chat(session_id, text, uuid) {
                     return MessageOutcome::QueueFull;
                 }
                 // Guard the read-then-enqueue against a concurrent transition:
@@ -423,8 +426,7 @@ impl SessionStore {
         if text.trim().is_empty() {
             return false;
         }
-        let queued =
-            self.enqueue_pending_message(session_id, PendingMessage::chat(text.to_string(), uuid));
+        let queued = self.enqueue_chat(session_id, text.to_string(), uuid);
         if queued {
             self.first_messages
                 .insert(session_id.to_string(), text.to_string());
@@ -445,6 +447,49 @@ impl SessionStore {
         self.first_messages
             .get(session_id)
             .map(|text| text.value().clone())
+    }
+
+    /// Write a message down before its sender is told that it was taken (see
+    /// [`crate::session::unsent`]). Returns its uuid, if it has one.
+    fn keep_unsent(&self, session_id: &str, uuid: Option<String>, text: &str) -> Option<String> {
+        let way = self.unsent.of(session_id);
+        way.add(uuid.clone(), text, || self.native_get(session_id))
+            .or(uuid)
+    }
+
+    /// It was not taken after all.
+    fn drop_unsent(&self, session_id: &str, uuid: Option<&str>) {
+        if let Some(uuid) = uuid {
+            self.unsent.of(session_id).got(uuid);
+        }
+    }
+
+    /// Queue a chat message of the user's.
+    fn enqueue_chat(&self, session_id: &str, text: String, uuid: Option<String>) -> bool {
+        let uuid = self.keep_unsent(session_id, uuid, &text);
+        let queued =
+            self.enqueue_pending_message(session_id, PendingMessage::chat(text, uuid.clone()));
+        if !queued {
+            self.drop_unsent(session_id, uuid.as_deref());
+        }
+        queued
+    }
+
+    /// Queue again what an earlier engine still had to type into a terminal.
+    pub(crate) fn queue_left(
+        &self,
+        session_id: &str,
+        left: impl Iterator<Item = (String, String)>,
+    ) {
+        for (id, text) in left {
+            self.enqueue_pending_message(session_id, PendingMessage::chat(text, Some(id)));
+        }
+        if self
+            .native_get(session_id)
+            .is_some_and(|state| state.mode == SessionMode::Input)
+        {
+            self.schedule_pending_flush(session_id);
+        }
     }
 
     /// Enqueue one classified input without ever displacing an accepted model
@@ -641,11 +686,20 @@ impl SessionStore {
     /// [`Self::schedule_pending_flush`] on the `Input` transition. No-op when
     /// the queue is empty.
     pub(super) fn flush_pending_messages(&self, session_id: &str) -> Vec<String> {
-        let queued = self.take_pending_messages(session_id);
+        let queued = self.take_pending_prompts(session_id);
+        let way = self.unsent.of(session_id);
+        let prompts = self
+            .native_get(session_id)
+            .map_or(0, |state| state.user_prompts);
         let mut sent = Vec::with_capacity(queued.len());
-        for text in queued {
+        for (text, uuid) in queued {
+            if let Some(uuid) = &uuid {
+                way.type_in(uuid, &text, prompts);
+            }
             if self.send_message_now(session_id, text.clone()) == MessageOutcome::Sent {
                 sent.push(text);
+            } else if let Some(uuid) = &uuid {
+                way.take_back(uuid);
             }
         }
         sent
@@ -655,7 +709,7 @@ impl SessionStore {
     /// delivery to the caller. The PTY flush writes the batch to the child;
     /// `register_managed_input` pushes it down the provider's prompt channel.
     /// Atomicity is what lets the two drains coexist without ever double-sending.
-    /// [`Self::take_pending_messages`] keeping each message's frame uuid.
+    /// Each message comes with its frame uuid.
     pub(super) fn take_pending_prompts(&self, session_id: &str) -> Vec<(String, Option<String>)> {
         self.pending_messages
             .get_mut(session_id)
@@ -663,16 +717,6 @@ impl SessionStore {
             .unwrap_or_default()
             .into_iter()
             .map(|message| (message.text, message.uuid))
-            .collect()
-    }
-
-    pub(super) fn take_pending_messages(&self, session_id: &str) -> Vec<String> {
-        self.pending_messages
-            .get_mut(session_id)
-            .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|message| message.text)
             .collect()
     }
 

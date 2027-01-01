@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::protocol::WrapperMessage;
 use crate::session::store::WrapperHandle;
+use crate::session::unsent::{self, Step};
 use crate::session::{windows::normalize_model_input, ConversationStore, Provider, SessionStore};
 use crate::wrapper::pty;
 
@@ -296,6 +297,10 @@ pub async fn handle(
         let state = store.get(&session_id);
         let _ = super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await;
     }
+    if claude || tails_rollout(&payload) {
+        // The last of its life before this one.
+        unsent::settle(&store, &conv, &session_id).await;
+    }
     match store.engines.start_pty(
         &store,
         &conv,
@@ -436,8 +441,17 @@ pub fn start_native_pty(
         }
     };
 
+    let (stint, is_new) = (
+        pty_handle.stint(),
+        resume_from_argv(&payload.argv).is_none() && !tails_rollout(&payload),
+    );
     if let Err(response) = wire_native_pty(store, &session_id, &payload, pty_handle, Vec::new()) {
         return response;
+    }
+    if runs_kept_agent(&payload) {
+        let way = store.unsent().of(&session_id);
+        way.begins(is_new);
+        way.runs_as(stint);
     }
     // A resume of a session evicted from memory counts on from its history.
     store.restore_use(db, &session_id);
@@ -644,6 +658,12 @@ fn tails_rollout(payload: &SpawnPayload) -> bool {
     })
 }
 
+/// Whether the messages for a terminal's agent are kept until it has them.
+fn runs_kept_agent(payload: &SpawnPayload) -> bool {
+    !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref())
+        || tails_rollout(payload)
+}
+
 /// Pick up a terminal agent a previous engine left running under an agent
 /// shim: re-register the session's terminal, replay the end of its output
 /// (enough for the screen and the paste-mode state) and ask the agent to
@@ -664,6 +684,9 @@ pub fn reattach_native_pty(
         }
     };
     let session_id = found.record.session_id.clone();
+    if runs_kept_agent(&payload) {
+        store.unsent().of(&session_id).begins(false);
+    }
     tokio::spawn(async move {
         let process = match crate::agent_shim::attach(&found).await {
             Ok((agent, records)) => agent.into_shim().map(|shim| (shim, records)),
@@ -701,6 +724,12 @@ pub fn reattach_native_pty(
             return;
         }
         store.restore_hook_state(&session_id, &hooks);
+        if runs_kept_agent(&payload) {
+            let way = store.unsent().of(&session_id);
+            let left = way.goes_on(handle.stint(), handle.stint_before());
+            let waits = left.into_iter().filter(|m| m.step == Step::Waiting);
+            store.queue_left(&session_id, waits.map(|m| (m.id, m.text)));
+        }
         if let Some((cols, rows)) = size.or(payload.cols.zip(payload.rows)) {
             store.note_term_size(&session_id, cols, rows);
             // The same size again: the agent redraws its screen.
@@ -1204,6 +1233,8 @@ pub async fn handle_managed(
                 tracing::warn!(%session_id, %why, "a session goes on without all of its history");
             }
         }
+        // The last of its life before this one.
+        unsent::settle(&store, &conv, &session_id).await;
         let (conv, id) = (conv.clone(), session_id.clone());
         payload.saved_chat = tokio::task::spawn_blocking(move || conv.load_chat(&id))
             .await
@@ -1754,6 +1785,10 @@ pub(crate) fn start_native_managed(
         conv.set_decisions(&session_id, db.decisions(&session_id));
         let provider = payload.provider.as_str();
         conv.open_chat(&session_id, provider, Some(&payload.cwd), saved_chat);
+        if matches!(payload.provider, Provider::Claude | Provider::Codex) {
+            let is_new = payload.resume.is_none() && !payload.fork;
+            store.unsent().of(&session_id).begins(is_new);
+        }
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`

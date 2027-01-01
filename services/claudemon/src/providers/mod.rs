@@ -59,7 +59,7 @@ pub(crate) use spawn::spawn_attach_pty;
 pub use spawn::SpawnExtras;
 pub(crate) use spawn::{spawn_attach_pty_with, wire_attach_pty};
 pub use updates::{apply_updates, conversation_item, AgentUpdate};
-pub(crate) use updates::{note_user_send, plan_from_value, set_mode};
+pub(crate) use updates::{note_user_send, plan_from_value, rfc3339_of_ms, set_mode};
 pub use usage_acc::UsageAcc;
 pub(crate) use usage_acc::{rate_limits_from, WindowReading};
 
@@ -214,6 +214,13 @@ pub(crate) fn stopped_before(label: &str, unread: usize) -> Option<String> {
 pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
     let what = last_messages(unread);
     (unread > 0).then(|| format!("{label} did not get {what}. Send again what you still need."))
+}
+
+/// What the chat says when nobody can tell whether the agent got its last
+/// `count` messages.
+pub(crate) fn may_not_have_got(label: &str, count: usize) -> Option<String> {
+    let what = last_messages(count);
+    (count > 0).then(|| format!("{label} may not have got {what}."))
 }
 
 /// The messages that a driver whose session was ended had not come to.

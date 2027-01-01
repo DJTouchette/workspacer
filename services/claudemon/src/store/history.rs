@@ -517,6 +517,7 @@ impl Db {
             "reactions",
             "execution_leases",
             "begun_deletes",
+            "unsent",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }

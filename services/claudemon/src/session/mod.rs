@@ -25,6 +25,7 @@ pub mod store;
 pub mod summary_source;
 pub mod task_redirect;
 pub mod transcript;
+pub(crate) mod unsent;
 pub mod usage;
 pub mod usage_report;
 pub mod windows;

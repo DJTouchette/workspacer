@@ -185,6 +185,11 @@ count and the trim, neither of which may read event rows: they hold the payloads
 It is unversioned too, and failing to build it only logs a warning. With those
 two there, `events_session_time` and `sessions_last_event` are dropped.
 
+`unsent` holds the messages that Claude and Codex may not have yet
+(`session/unsent.rs`, see claudemon-chat-store): text and state only, until the
+agent has them or the session is deleted. It is unversioned: an older engine
+leaves it alone, and `stint` tells the next one that it ran in between.
+
 Every connection keeps 64 prepared statements (use `execute_cached` and
 `query_row_cached` for anything that runs often) and a `journal_size_limit` of
 8 MB, so one large write does not leave the log that large. `secure_delete` is

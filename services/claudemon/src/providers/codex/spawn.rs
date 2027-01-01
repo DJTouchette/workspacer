@@ -74,8 +74,21 @@ pub fn spawn_session(
         // teardown: for a driver-fed provider there is no transcript to rebuild
         // from, so a superseded exit erased the successor's visible history for
         // good.
+        settle(&store, &conv, (&session_id, generation)).await;
         finish_driver(&store, &conv, &mut evidence);
     });
+}
+
+/// Tell in the chat what Codex did not get, if the session is still this
+/// driver's.
+pub(super) async fn settle(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    (session_id, generation): (&str, u64),
+) {
+    if store.owns_generation(session_id, generation) {
+        crate::session::unsent::settle(store, conv, session_id).await;
+    }
 }
 
 pub(super) fn finish_driver(
@@ -427,6 +440,8 @@ pub(super) async fn run_rollout_fallback(
         store.set_observed_permission_mode(session_id, access.as_str());
         evidence.reason = DriverExit::FallbackSpawnFailed;
         let mut replayed = None;
+        let way = store.unsent().of(session_id);
+        let mut left = Vec::new();
         let tui = match reattached {
             Some((tui, replay, waiter)) => {
                 replayed = Some(waiter);
@@ -438,6 +453,7 @@ pub(super) async fn run_rollout_fallback(
                     replay,
                 )
                 .context("rewiring the fallback codex TUI")?;
+                left = way.goes_on(tui.stint(), tui.stint_before());
                 tui
             }
             None => crate::providers::spawn_attach_pty_with(
@@ -451,6 +467,9 @@ pub(super) async fn run_rollout_fallback(
             )
             .context("spawning fallback codex TUI")?,
         };
+        if !is_reattach {
+            way.runs_as(tui.stint());
+        }
         // Make the degradation visible. It is not a failure — the pane works — but
         // it is a different, thinner session than the one that was asked for, and
         // whoever dispatched it has to be able to see that.
@@ -490,6 +509,12 @@ pub(super) async fn run_rollout_fallback(
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no
         // RPC channel in this mode — approvals and everything else happen in the Term).
         let (tx, rx) = mpsc::unbounded_channel::<String>();
+        // What an earlier engine still had to type goes before what comes now.
+        for message in left {
+            if message.step == crate::session::unsent::Step::Waiting {
+                let _ = tx.send(message.text);
+            }
+        }
         store.register_managed_input(session_id, tx);
         Ok::<_, anyhow::Error>((tui, rx))
     });
@@ -497,6 +522,8 @@ pub(super) async fn run_rollout_fallback(
         return Ok(());
     };
     let (tui, mut rx) = registration?;
+    let way = store.unsent().of(session_id);
+    let prompts = || (store.get(session_id)).map_or(0, |state| state.user_prompts);
     let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
 
     // Replay the undelivered ws-path prompts. They were already pushed into the
@@ -506,6 +533,7 @@ pub(super) async fn run_rollout_fallback(
     if !initial_prompts.is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         for prompt in &initial_prompts {
+            way.type_in(&prompt.uuid, &prompt.text, prompts());
             write_prompt(&tui, &prompt.text).await;
         }
     }
@@ -519,6 +547,7 @@ pub(super) async fn run_rollout_fallback(
                     // the ws path, which is what carries the `wks-result`
                     // schema. The chat gets the message as the TUI took it,
                     // from the rollout.
+                    way.type_in_text(&text, prompts());
                     let sent = with_instructions(&mut pending_instructions, text);
                     write_prompt(&tui, &sent).await;
                 }

@@ -1092,7 +1092,7 @@ async fn websocket_writer_failure_is_observable_without_a_read_event() {
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tx.send(json!({"method": "initialize"})).unwrap();
-    let reason = write_rpc(Box::pin(sink), rx).await;
+    let reason = write_rpc(Box::pin(sink), rx, Default::default()).await;
     assert_eq!(reason, DriverExit::WebsocketWriteFailed);
     // Retaining the producer proves a write failure alone wakes the owner.
     assert!(tx.is_closed());
@@ -1100,7 +1100,10 @@ async fn websocket_writer_failure_is_observable_without_a_read_event() {
     let sink = futures_util::sink::drain::<Message>();
     let (tx, rx) = mpsc::unbounded_channel();
     drop(tx);
-    assert_eq!(write_rpc(sink, rx).await, DriverExit::OutboundClosed);
+    assert_eq!(
+        write_rpc(sink, rx, Default::default()).await,
+        DriverExit::OutboundClosed
+    );
 }
 
 #[test]

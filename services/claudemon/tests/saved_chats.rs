@@ -430,10 +430,14 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     std::env::set_var("HOME", home);
     std::env::set_var(claudemon::agent_shim::BIN_ENV, shim);
     std::env::remove_var(claudemon::agent_shim::MODE_ENV);
+    // A terminal goes on telling the port that it was started with.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hook_port = free.local_addr().unwrap().port();
+    drop(free);
     let begin = || {
         let config = ServeConfig {
             host: "127.0.0.1".into(),
-            hook_port: 0,
+            hook_port,
             api_port: 0,
             db_path: home.join("data/state.db"),
         };
@@ -545,6 +549,54 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
         assert!(took < Duration::from_millis(1500), "{agent:?}: {took:?}");
         (daemon, engine) = start().await;
         reads(&engine, &said).await;
+    }
+
+    // What the user says right before it is the agent's all the same.
+    for agent in [CLAUDE, CODEX, TERMINAL, CODEX_TERMINAL] {
+        let forgets = format!("/sessions/{SESSION}/forget");
+        engine
+            .until("it is deleted", async |e| {
+                e.post(&forgets, json!({})).await.0
+            })
+            .await;
+        for written in [".claude/projects", ".codex/sessions", "conversations"] {
+            let _ = std::fs::remove_dir_all(home.join(written));
+        }
+        engine.launch(agent, home, false, "please 1").await;
+        has_them_all(&engine, home, 1).await;
+        engine.at_its_prompt().await;
+        sends(&engine, "please 2").await;
+        claudemon::agent_shim::set_detach_on_shutdown(true);
+        daemon.shutdown().await.unwrap();
+        (daemon, engine) = start().await;
+        let got = has_them_all(&engine, home, 2).await;
+        engine.at_its_prompt().await;
+        std::fs::write(home.join("hold"), "").unwrap();
+        sends(&engine, "please 3").await;
+        shows(&engine, &format!("t{}-a{HALF}", got + 1)).await;
+        sends(&engine, "please 4").await;
+        claudemon::agent_shim::set_detach_on_shutdown(true);
+        daemon.shutdown().await.unwrap();
+        std::fs::remove_file(home.join("hold")).unwrap();
+        (daemon, engine) = start().await;
+        has_them_all(&engine, home, 4).await;
+        engine.at_its_prompt().await;
+
+        // Or the chat says that it is not, when the agent is stopped too.
+        claudemon::agent_shim::set_detach_on_shutdown(false);
+        sends(&engine, "please 5").await;
+        daemon.shutdown().await.unwrap();
+        (daemon, engine) = start().await;
+        shows(&engine, "please 5").await;
+        let chat = engine.chat().await;
+        let asked = sorted_out(&chat).1;
+        assert_eq!(asked.len(), 5, "{agent:?}: {asked:?}");
+        let told = chat.iter().any(|item| item.1.contains("the last message"));
+        assert!(
+            told || turns_run(home) == 5,
+            "{agent:?}: {:?}",
+            brief(&chat)
+        );
     }
     daemon.shutdown().await.unwrap();
 }
@@ -1907,6 +1959,231 @@ async fn messages_while_it_starts(agent: Agent) {
     assert_eq!(turns_run(home), 2);
 }
 
+/// What the user said is in the chat once each, and the agent was given it once
+/// each. Killed in the very moment in which it passes one on, the engine cannot
+/// know what came of that, and the next one says so. Returns how many it got.
+async fn has_them_all(engine: &Engine, home: &Path, count: usize) -> usize {
+    let doubts = |chat: &[(String, String)]| {
+        let is_one =
+            |item: &&(String, String)| item.1.contains("may not have got the last message");
+        chat.iter().filter(is_one).count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let chat = engine.chat().await;
+        let last = format!("t{}-b{HALF}", count - doubts(&chat));
+        if chat.iter().any(|item| item.1.contains(&last)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no {last}: {:?}", brief(&chat));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let all: Vec<_> = (1..=count).map(|n| format!("please {n}")).collect();
+    let chat = engine.chat().await;
+    assert_eq!(sorted_out(&chat).1, all);
+    let told = chat.iter().filter(|item| item.1.contains("the last "));
+    assert_eq!(told.count(), doubts(&chat), "{:?}", brief(&chat));
+    let got = count - doubts(&chat);
+    assert_eq!(turns_run(home), got as u64);
+    if got < count {
+        eprintln!("{} in doubt", count - got);
+    }
+    got
+}
+
+/// The engine is killed right after it took a message: the next one sees to
+/// it that the agent gets it, once.
+async fn messages_before_a_kill(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    // While the agent starts.
+    starts(home, "2");
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let has_a_shim = || {
+        let states = std::fs::read_dir(home.join("data/agent-shims"));
+        let mut states = states.into_iter().flatten().flatten();
+        states.any(|state| state.path().join("shim.json").exists())
+    };
+    engine
+        .until("an agent is started", async |_| has_a_shim())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    sends(&engine, "please 2").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_them_all(&engine, home, 2).await;
+    engine.at_its_prompt().await;
+
+    // At its prompt.
+    sends(&engine, "please 3").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_them_all(&engine, home, 3).await;
+    engine.at_its_prompt().await;
+    sends(&engine, "please 4").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    has_them_all(&engine, home, 4).await;
+    engine.at_its_prompt().await;
+    sends(&engine, "please 5").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    let got = has_them_all(&engine, home, 5).await;
+    engine.at_its_prompt().await;
+
+    // During a turn, which ends while there is no engine.
+    std::fs::write(home.join("hold"), "").unwrap();
+    sends(&engine, "please 6").await;
+    shows(&engine, &format!("t{}-a{HALF}", got + 1)).await;
+    sends(&engine, "please 7").await;
+    engine.kill();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let engine = Engine::start(home, &shim).await;
+    has_them_all(&engine, home, 7).await;
+    engine.at_its_prompt().await;
+    engine.stop().await;
+    assert!(!in_the_files(home, "did not get"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_gets_what_was_sent_before_a_kill_once() {
+    messages_before_a_kill(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_gets_what_was_sent_before_a_kill_once() {
+    messages_before_a_kill(TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_gets_what_was_sent_before_a_kill_once() {
+    messages_before_a_kill(CODEX).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_with_a_terminal_gets_what_was_sent_before_a_kill_once() {
+    messages_before_a_kill(CODEX_TERMINAL).await;
+}
+
+/// The user stops an agent that is still starting, and says more to the next
+/// one.
+async fn stopped_while_it_starts(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    has_them_all(&engine, home, 1).await;
+    engine.at_its_prompt().await;
+    engine.stop().await;
+    starts(home, "30");
+    engine.launch(agent, home, true, "please 2").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    engine.stop().await;
+    shows(&engine, "the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(turns_run(home), 1);
+    starts(home, "0");
+    engine.launch(agent, home, true, "please 3").await;
+    shows(&engine, &format!("t2-b{HALF}")).await;
+    engine.at_its_prompt().await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2", "please 3"]);
+    let chat = engine.chat().await;
+    let told = chat.iter().filter(|item| item.1.contains("the last "));
+    assert_eq!(told.count(), 1, "{:?}", brief(&chat));
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_claude_that_starts_is_sent_is_told_when_it_is_stopped() {
+    stopped_while_it_starts(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_claude_terminal_that_starts_is_sent_is_told_when_it_is_stopped() {
+    stopped_while_it_starts(TERMINAL).await;
+}
+
+/// Everything stops while a message waits behind a turn: the next engine says
+/// so once, and nothing is left of it when the session is deleted.
+async fn waiting_at_a_power_cut(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, &format!("t1-a{HALF}")).await;
+    sends(&engine, "please 2").await;
+    engine.kill();
+    all_die(home);
+    std::fs::remove_file(home.join("hold")).unwrap();
+    for _ in 0..2 {
+        let engine = Engine::start(home, &shim).await;
+        shows(&engine, "the last message").await;
+        assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+        let chat = engine.chat().await;
+        let told = chat.iter().filter(|item| item.1.contains("the last "));
+        assert_eq!(told.count(), 1, "{:?}", brief(&chat));
+        engine.kill();
+    }
+    assert_eq!(turns_run(home), 1);
+
+    // As the next engine finds it, if this one is not there to tell.
+    let engine = Engine::start(home, &shim).await;
+    let row = "INSERT INTO unsent (session_id, id, sent_at, text, step) VALUES (?1, 'u', 1, 'please 3', 0)";
+    let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    db.execute(row, [SESSION]).unwrap();
+    engine.session("/forget", json!({})).await;
+    let left = "SELECT count(*) FROM unsent";
+    let left: u64 = db.query_row(left, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_claude_at_a_power_cut_is_told() {
+    waiting_at_a_power_cut(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_claude_terminal_at_a_power_cut_is_told() {
+    waiting_at_a_power_cut(TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_codex_at_a_power_cut_is_told() {
+    waiting_at_a_power_cut(CODEX).await;
+}
+
+/// An engine that knew nothing of what waits ran the terminal meanwhile, and
+/// the user may have said it again there.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_earlier_engine_had_for_a_claude_terminal_is_shown_and_never_sent() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, &format!("t1-a{HALF}")).await;
+    sends(&engine, "please 2").await;
+    engine.kill();
+    let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    db.execute("UPDATE unsent SET stint = 'another'", [])
+        .unwrap();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "Claude did not get the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2"]);
+    assert_eq!(turns_run(home), 1);
+    engine.stop().await;
+}
+
 /// Nobody reads the file of a stopped Pi again, so it stops once that is saved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pi_terminal_that_stops_leaves_all_it_said_in_the_saved_chat() {
@@ -2002,6 +2279,20 @@ async fn waiting_at_a_stop(agent: Agent) {
     }
     sends(&engine, "please 2").await;
     sends(&engine, "please 3").await;
+    if agent == CLAUDE {
+        // It is known to have them both from what it says.
+        engine
+            .until("they are queued", async |e| {
+                let row = e.get(&format!("/sessions/{SESSION}")).await;
+                let receipts = row["message_receipts"].as_array();
+                let queued = |receipts: &Vec<Value>| {
+                    let states = receipts.iter().filter(|r| r["state"] == "queued");
+                    states.count() == 2
+                };
+                receipts.is_some_and(queued)
+            })
+            .await;
+    }
     // At once: the driver may not have come to them.
     engine.stop().await;
     shows(&engine, "stopped before it got the last 2 messages").await;
@@ -2027,6 +2318,21 @@ async fn what_waits_for_a_stopped_pi_is_told() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waits_for_a_stopped_pi_terminal_is_told() {
     waiting_at_a_stop(("pi", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_claude_is_told() {
+    waiting_at_a_stop(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_claude_terminal_is_told() {
+    waiting_at_a_stop(TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_stopped_codex_is_told() {
+    waiting_at_a_stop(CODEX).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
