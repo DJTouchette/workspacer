@@ -522,8 +522,13 @@ async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db
         if adapter.chat_file(false).is_none() || conv.is_driven(&row.id) {
             continue;
         }
-        // Nothing was said in some when the import of all read them.
-        let has_more = all_read && !conv.has_saved(&row.id) && {
+        let looked_at = match conv.import_note(&row.id) {
+            // That would take as long, and fail, each time.
+            Some(ImportNote::Failed(_)) => continue,
+            note => all_read || note.is_some(),
+        };
+        // Nothing was said in some when they were read.
+        let has_more = looked_at && !conv.has_saved(&row.id) && {
             let path = adapter.source_transcript(&state).await;
             matches!(path, Some(path) if is_file(&path).await)
         };

@@ -323,18 +323,31 @@ async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
     assert_eq!(found("walnut%20terminal").await, [outside]);
 }
 
-/// Its transcript had a line without words when it was imported.
+/// The transcripts had a line without words when they were read.
 #[tokio::test]
 async fn a_search_finds_the_first_words_of_a_chat_that_had_none_when_it_was_imported() {
-    let home = Home::new();
-    let transcript = home.transcript("-work", "late", "");
-    std::fs::write(&transcript, "{\"type\":\"summary\"}\n").unwrap();
-    home.session("late", Some(&transcript), 1);
+    let mut home = Home::new();
+    let silent = |id: &str, prompts| {
+        let transcript = home.transcript("-work", id, "");
+        std::fs::write(&transcript, "{\"type\":\"summary\"}\n").unwrap();
+        home.session(id, Some(&transcript), prompts);
+        transcript
+    };
+    let (used, unused) = (silent("used", 1), silent("unused", 0));
+    assert!(home.said("used").await.is_empty());
+    home = home.restarted();
+    write(&used, "used", "a walnut");
+    let found = async |home: &Home| {
+        let reply = home.ask(get("/search?q=walnut")).await;
+        reply["results"].as_array().unwrap().len()
+    };
+    assert_eq!(found(&home).await, 2);
+
+    home = home.restarted();
     home.state.conv.set_importing_all(true);
     home.state.conv.set_importing_all(false);
-    write(&transcript, "late", "a walnut");
-    let reply = home.ask(get("/search?q=walnut")).await;
-    assert_eq!(reply["results"].as_array().unwrap().len(), 2, "{reply}");
+    write(&unused, "unused", "a walnut too");
+    assert_eq!(found(&home).await, 4);
 }
 
 /// The crash came before its own first words were on the disk.

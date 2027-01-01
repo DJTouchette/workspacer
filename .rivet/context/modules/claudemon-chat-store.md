@@ -433,7 +433,8 @@ was not done within 5 s (`chat_import::is_ready_to_search`). It waits half a sec
 then goes on and says `importing`. It says so too while sessions of History still wait for
 their first import, and starts that if it has not begun. Older sessions that went on outside of
 Workspacer are found after the next import of all, which a search asks for when the last is
-five minutes old. Rules:
+five minutes old. A chat whose import failed is not searched, and Session history says which
+ones those are. Rules:
 
 - **SQLite's FTS5 is not used.** Measured with 3.46.0: `secure-delete` with three-character
   tokens is slow and ends in a "malformed" index. A contentless table (`contentless_delete`,
