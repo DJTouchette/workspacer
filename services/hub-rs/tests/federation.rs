@@ -604,13 +604,14 @@ async fn deleting_a_linked_session_clears_this_hubs_marks_for_it() {
             marked.unwrap_or_else(|error| panic!("{method} {id}: {error}"));
         }
     }
-    // Its rows reach this hub's sidebar under their own id.
+    // Its rows reach this hub's sidebar under their own id, its finished turns
+    // under the one the clients list it by.
     let listed = async |id: &str| {
         let open = owner.call("sessionOpen.get", json!({})).await.unwrap();
         let unseen = owner.call("sessionSeen.get", json!({})).await.unwrap();
         (
             open["open"].get(id).is_some(),
-            unseen["unseen"].get(id).is_some(),
+            unseen["unseen"].get(format!("hub:studio/{id}")).is_some(),
         )
     };
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -630,6 +631,8 @@ async fn deleting_a_linked_session_clears_this_hubs_marks_for_it() {
     })
     .await
     .unwrap();
+    let unseen = owner.call("sessionSeen.get", json!({})).await.unwrap();
+    assert!(unseen["unseen"].get("live").is_none(), "{unseen}");
     let forget = async |id: &str| {
         let params = json!({"sessionId": id});
         owner.call("hub:studio/sessions.forget", params).await

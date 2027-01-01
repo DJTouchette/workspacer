@@ -58,6 +58,68 @@ async fn a_terminals_chat_is_the_same_whenever_its_engine_is_killed() {
 }
 
 #[tokio::test]
+async fn a_chat_whose_engine_was_killed_while_it_read_is_not_taken_for_whole() {
+    let mut transcript = Transcript::new();
+    for n in 0..1000 {
+        transcript.says(&format!("u{n}"), &format!("ask {n}"));
+        transcript.replies(&format!("a{n}"), &format!("answer {n}"));
+    }
+    let chats = file();
+    let read = tail(&terminal(&chats), &transcript).await;
+    assert!(!read.is_empty() && read.len() < 2000, "{}", read.len());
+    let conv = engine(&chats);
+    assert!(!conv.is_up_to("s", &transcript.path).unwrap());
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s").len(), 2000);
+}
+
+/// The tailer has it open, and comes to it a moment later.
+#[tokio::test]
+async fn who_reads_a_terminals_chat_gets_what_was_just_written() {
+    let dir = super::super::tests::Scratch::new();
+    let db = crate::store::Db::open(dir.0.join("state.db")).unwrap();
+    let engine = terminal(&file());
+    let (store, conv) = engine.clone();
+    let mut transcript = Transcript::conversation();
+    crate::session::transcript::allow_root(transcript.path.parent().unwrap().to_path_buf());
+    let path = transcript.path.to_str().unwrap().to_owned();
+    let read = || async {
+        let brought =
+            crate::daemon::chat_import::bring_up_whole(&conv, &db, "s", store.get("s")).await;
+        brought.unwrap();
+        said(&conv, "s").len()
+    };
+    let tails_later = |opens: bool| {
+        let ((store, conv), path) = (engine.clone(), path.clone());
+        let reading = opens.then(|| {
+            let reading = conv.reads_along("s", Path::new(&path));
+            conv.open_chat("s", "claude", Some("/work"), conv.load_chat("s"));
+            reading
+        });
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(reading);
+            tail_one(&store, &conv, "s", &path).await.unwrap();
+        })
+    };
+    let tailed = tails_later(true);
+    assert_eq!(read().await, 6);
+    tailed.await.unwrap();
+    transcript.says("u3", "three");
+    let tailed = tails_later(false);
+    assert_eq!(read().await, 7);
+    tailed.await.unwrap();
+    // One at work says more anyway: nobody waits for that.
+    store.set_managed_mode(
+        "s",
+        SessionMode::Responding,
+        crate::session::state::PendingWrite::Resolve(crate::session::state::PendingOwner::Primary),
+    );
+    transcript.replies("a3", "third");
+    assert_eq!(read().await, 7);
+}
+
+#[tokio::test]
 async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
     let chats = file();
     let engine = terminal(&chats);

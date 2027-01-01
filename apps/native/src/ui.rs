@@ -2311,6 +2311,7 @@ impl Workspace {
         for receipt in &fresh {
             self.note_model_receipt(receipt);
             self.note_decision_receipt(receipt);
+            self.note_unopened_refusal(&view, receipt);
             if receipt.error.is_none()
                 && matches!(receipt.action, Action::Stop)
                 && let Some(clock) = self.turn_clocks.get_mut(receipt.session.as_str())
@@ -2480,6 +2481,7 @@ impl Workspace {
             self.show_asked_board(window, cx);
         }
         self.sync_split(window, cx);
+        self.sync_last_chat(cx);
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
         self.sync_find(cx);

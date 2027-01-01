@@ -92,4 +92,6 @@ pub(crate) fn owned_worktree(root: &Path, id: &str) -> PathBuf {
     root.join("dispatch-worktrees").join(id)
 }
 #[cfg(test)]
+mod follow_tests;
+#[cfg(test)]
 mod tests;

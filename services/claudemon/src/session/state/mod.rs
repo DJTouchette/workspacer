@@ -195,6 +195,10 @@ pub struct SessionState {
     /// we expose (a spawn UUID) differs from Claude's own id that names the file.
     #[serde(default)]
     pub transcript_path: Option<String>,
+    /// The transcripts before that one, oldest first: after a `/clear` Claude
+    /// goes on in another. Kept from the session's own on, or not at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_transcripts: Vec<String>,
     /// The Claude config root this session was SPAWNED with — the value of
     /// `CLAUDE_CONFIG_DIR` in its spawn env, or the daemon's own default when
     /// the spawn set none. Absolute and un-normalized; `None` means the daemon
@@ -446,6 +450,11 @@ fn now_ms() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// The id of the conversation in the transcript at `path`.
+pub(crate) fn transcript_id(path: &str) -> Option<&str> {
+    std::path::Path::new(path).file_stem()?.to_str()
+}
+
 impl SessionState {
     pub fn new(session_id: String, cwd: Option<String>) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -468,6 +477,7 @@ impl SessionState {
             never_written: false,
             last_event: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             status_line: None,
             // The un-managed PTY path is always Claude, and old persisted
@@ -850,6 +860,21 @@ impl SessionState {
         }
     }
 
+    /// Claude writes the conversation to the transcript at `path` from now on.
+    pub fn goes_on_in(&mut self, path: &str) {
+        let before = self.transcript_path.replace(path.to_owned());
+        let now = transcript_id(path);
+        let Some(before) = before.filter(|before| transcript_id(before) != now) else {
+            return;
+        };
+        let begins = transcript_id(&before) == Some(&self.session_id);
+        if begins || !self.earlier_transcripts.is_empty() {
+            self.earlier_transcripts
+                .retain(|earlier| transcript_id(earlier) != now);
+            self.earlier_transcripts.push(before);
+        }
+    }
+
     /// Whether this session should be hidden from the default session list. A
     /// session is archived once it's stopped (no process attached) and has sat
     /// idle past [`ARCHIVE_AFTER_SECONDS`]. Live or recently-active sessions are
@@ -1011,7 +1036,7 @@ impl SessionState {
         // Every Claude Code hook carries `transcript_path` — capture it so the
         // transcript endpoint reads the right file regardless of id aliasing.
         if let Some(tp) = event.payload.get("transcript_path").and_then(Value::as_str) {
-            self.transcript_path = Some(tp.to_string());
+            self.goes_on_in(tp);
         }
 
         // Parse the event name into a typed enum; unrecognised events are a no-op.

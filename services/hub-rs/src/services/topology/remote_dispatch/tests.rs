@@ -55,13 +55,17 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
-struct FakeExecution {
+pub(super) struct FakeExecution {
+    /// It reports each turn, as a hub of this version does.
+    pub follows: AtomicBool,
+    /// Whether its session waits on someone; `None`: there is none.
+    pub waits: Mutex<Option<bool>>,
     providers: Mutex<Vec<Provider>>,
     starts: AtomicUsize,
-    launches: Mutex<Vec<Value>>,
+    pub launches: Mutex<Vec<Value>>,
     uncertain: AtomicBool,
-    paused: AtomicBool,
-    release: tokio::sync::Notify,
+    pub paused: AtomicBool,
+    pub release: tokio::sync::Notify,
     allocations: AtomicUsize,
     cleanups: AtomicUsize,
     allocation_failed: AtomicBool,
@@ -76,8 +80,10 @@ fn ready(provider: &str, found: bool, authenticated: Option<bool>) -> Provider {
     }
 }
 impl FakeExecution {
-    fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            follows: AtomicBool::new(false),
+            waits: Mutex::new(Some(false)),
             providers: Mutex::new(vec![ready("claude", true, Some(true))]),
             starts: AtomicUsize::new(0),
             launches: Mutex::new(vec![]),
@@ -99,6 +105,7 @@ impl Execution for FakeExecution {
                 exact_model: true,
                 codex_access: Vec::new(),
                 executes: true,
+                follow_ups: self.follows.load(Ordering::SeqCst),
                 scope: "local".into(),
                 providers: self.providers.lock().unwrap().clone(),
                 cwds: vec![Directory {
@@ -112,7 +119,10 @@ impl Execution for FakeExecution {
         })
     }
     fn canonical_directory<'a>(&'a self, cwd: &'a str) -> Operation<'a, String> {
-        Box::pin(async move { Ok(cwd.into()) })
+        Box::pin(async move { Ok(cwd.trim_end_matches('/').into()) })
+    }
+    fn blocked<'a>(&'a self, _session: &'a str) -> Operation<'a, Option<bool>> {
+        Box::pin(async { Ok(*self.waits.lock().unwrap()) })
     }
     fn allocate<'a>(
         &'a self,
@@ -147,7 +157,9 @@ impl Execution for FakeExecution {
     ) -> Operation<'a, Value> {
         Box::pin(async move {
             assert!(caller.federated);
-            assert_eq!(admission.repo_cwd(), "Q:\\remote-only\\repo");
+            if admission.assistant().is_none() {
+                assert_eq!(admission.repo_cwd(), "Q:\\remote-only\\repo");
+            }
             self.launches.lock().unwrap().push(params);
             self.starts.fetch_add(1, Ordering::SeqCst);
             if self.paused.load(Ordering::SeqCst) {
@@ -161,15 +173,39 @@ impl Execution for FakeExecution {
     }
 }
 #[derive(Default)]
-struct Sink {
-    sent: Mutex<Vec<Update>>,
+pub(super) struct Sink {
+    pub sent: Mutex<Vec<Update>>,
     /// Its owner takes nothing, for now.
-    refuses: AtomicBool,
-    uncertain: AtomicBool,
+    pub refuses: AtomicBool,
+    pub uncertain: AtomicBool,
+    /// Its owner is there no more.
+    pub gone: AtomicBool,
+    /// The assistant's conversation.
+    pub assistant: Mutex<Option<String>>,
+    /// Agents it closed itself.
+    pub forgot: Mutex<Vec<String>>,
 }
+const ASSISTANT: &str = "@lookout";
 impl Delivery for Sink {
+    fn assistant(&self, owner: &str) -> Option<Assistant> {
+        let session_id = self.assistant.lock().unwrap().clone()?;
+        (owner == ASSISTANT || owner == session_id).then(|| Assistant {
+            name: "Juno".into(),
+            session_id,
+            earlier: Vec::new(),
+        })
+    }
+    fn forget<'a>(&'a self, session: &'a str) -> Operation<'a, ()> {
+        Box::pin(async move {
+            self.forgot.lock().unwrap().push(session.into());
+            Ok(())
+        })
+    }
     fn recipient<'a>(&'a self, owner: &'a str) -> Operation<'a, Option<String>> {
-        Box::pin(async move { Ok((owner == "local-owner").then(|| owner.into())) })
+        Box::pin(async move {
+            let there = !self.gone.load(Ordering::SeqCst);
+            Ok((there && matches!(owner, "local-owner" | ASSISTANT)).then(|| owner.into()))
+        })
     }
     fn deliver<'a>(
         &'a self,
@@ -178,7 +214,7 @@ impl Delivery for Sink {
         update: &'a Update,
     ) -> Operation<'a, ()> {
         Box::pin(async move {
-            assert_eq!(recipient, "local-owner");
+            assert!(matches!(recipient, "local-owner" | ASSISTANT));
             if self.refuses.load(Ordering::SeqCst) {
                 return Err(NotDelivered("its CLI is busy".into()).into());
             }
@@ -190,7 +226,7 @@ impl Delivery for Sink {
         })
     }
 }
-fn caller() -> Caller {
+pub(super) fn caller() -> Caller {
     Caller {
         call_id: 1,
         activity_seq: 0,
@@ -232,7 +268,7 @@ async fn pair(
     .unwrap();
     manager
 }
-fn params() -> Value {
+pub(super) fn params() -> Value {
     json!({"cwd":"Q:\\remote-only\\repo","provider":"claude","dispatchOwnerSessionId":"local-owner","message":"work","exactModel":true})
 }
 #[tokio::test]
@@ -547,6 +583,9 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
     let sink = Arc::new(Sink::default());
     sink.uncertain.store(true, Ordering::SeqCst);
     let record = OriginRecord {
+        follows: false,
+        unclaimed: false,
+        unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),
         owner_session_id: "local-owner".into(),
@@ -1110,6 +1149,9 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     let session = format!("paired:{}", uuid::Uuid::new_v4());
     let ids=tasks.accept(json!({"owner":owner,"projectCwd":root.path(),"sessionId":session,"executionCwd":"Q:\\remote","executionTarget":"paired","provider":"claude"}),||Ok(())).unwrap().unwrap();
     let record = OriginRecord {
+        follows: false,
+        unclaimed: false,
+        unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),
         owner_session_id: "manager".into(),
@@ -1165,6 +1207,9 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     // A worker with no task attempt here is read by the same schema, and its
     // session keeps its own name.
     let record = OriginRecord {
+        follows: false,
+        unclaimed: false,
+        unreachable: false,
         local_session_id: None,
         ..record
     };
@@ -1217,6 +1262,9 @@ async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields(
     hub.ready().await.unwrap();
     let session = format!("paired:{}", uuid::Uuid::new_v4());
     let record = OriginRecord {
+        follows: false,
+        unclaimed: false,
+        unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),
         owner_session_id: "local-owner".into(),

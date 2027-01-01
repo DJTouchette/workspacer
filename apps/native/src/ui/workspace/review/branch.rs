@@ -710,7 +710,11 @@ impl Workspace {
     }
 
     /// The bases to compare with, over everything.
-    pub(in crate::ui) fn render_base_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_base_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let at = self.review.branch.menu?;
         let (cwd, _) = self.review_paths()?;
         let answer = self.branch_answer()?.clone();
@@ -763,6 +767,7 @@ impl Workspace {
             at,
             menu,
             menu_closer(cx, |this| this.review.branch.menu = None),
+            window,
         ))
     }
 }

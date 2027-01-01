@@ -74,10 +74,18 @@ CREATE INDEX IF NOT EXISTS items_by_source ON items (chat, source) WHERE source 
 -- Sessions whose chat could not be imported, and why.
 CREATE TABLE IF NOT EXISTS imports (
     session_id TEXT PRIMARY KEY,
-    -- 'gone': there is no file to import. 'failed': `why`, to be tried again.
+    -- 'gone': there is no file to import. 'empty': nothing is said in it.
+    -- 'failed': `why`, to be tried again.
     state      TEXT NOT NULL,
     why        TEXT,
     at         INTEGER NOT NULL
+);
+-- Imports that an engine did not come back from: how often in a row, without
+-- getting further than `far`.
+CREATE TABLE IF NOT EXISTS reading (
+    chat  TEXT PRIMARY KEY,
+    times INTEGER NOT NULL,
+    far   INTEGER NOT NULL
 );";
 
 /// An item stored without an id of the provider's.
@@ -85,7 +93,7 @@ pub struct Unnamed {
     pub id: u64,
     pub kind: String,
     pub body: String,
-    /// The last one before it that has an id, or 0.
+    /// The last one before it that has an id, or 0 if that was not looked at.
     pub after: u64,
 }
 
@@ -146,6 +154,8 @@ impl Batch {
 pub enum ImportNote {
     /// There is no file to import from.
     Gone,
+    /// There is one, in which nobody says anything.
+    Empty,
     Failed(String),
 }
 
@@ -345,6 +355,16 @@ impl ChatDb {
         due.map(|hidden| hidden.key().clone()).collect()
     }
 
+    /// Whether `session_id` has a chat here, or only a subagent of it (blocking).
+    pub fn has_any(&self, session_id: &str) -> Result<bool> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(false);
+        }
+        Ok(lock(&self.read)
+            .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1")?
+            .exists([session_id])?)
+    }
+
     /// How the chat of `session_id`'s subagent `agent_id` stands.
     pub fn child_head(&self, session_id: &str, agent_id: &str) -> Result<Option<Head>> {
         if self.is_hidden(session_id) || self.is_left_alone(session_id) {
@@ -446,22 +466,29 @@ impl ChatDb {
     pub fn unnamed(&self, session_id: &str, agent_id: &str, last: usize) -> Result<Vec<Unnamed>> {
         let conn = lock(&self.read);
         let mut found = conn.prepare_cached(
-            "SELECT id, kind, body, COALESCE((SELECT MAX(p.id) FROM items p
-                 WHERE p.chat = i.chat AND p.id < i.id AND p.source IS NOT NULL), 0)
-               FROM (SELECT i.* FROM items i JOIN chats c ON c.rowid = i.chat
-                      WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3) i
-              WHERE source IS NULL ORDER BY id",
+            "SELECT i.id, i.kind, CASE WHEN i.source IS NULL THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3",
         )?;
         let last = i64::try_from(last).unwrap_or(i64::MAX);
         let rows = found.query_map(params![session_id, agent_id, last], |r| {
-            Ok(Unnamed {
-                id: r.get::<_, i64>(0)? as u64,
-                kind: r.get(1)?,
-                body: r.get(2)?,
-                after: r.get::<_, i64>(3)? as u64,
-            })
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows: Vec<(u64, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut after = 0;
+        let unnamed = rows.into_iter().rev().filter_map(|(id, kind, body)| {
+            let Some(body) = body else {
+                after = id;
+                return None;
+            };
+            Some(Unnamed {
+                id,
+                kind,
+                body,
+                after,
+            })
+        });
+        Ok(unnamed.collect())
     }
 
     /// The first item with the provider's id `source`, or else, of `kind`,
@@ -497,6 +524,7 @@ impl ChatDb {
             let why = r.get::<_, Option<String>>(2)?.unwrap_or_default();
             let note = match r.get::<_, String>(1)?.as_str() {
                 "gone" => ImportNote::Gone,
+                "empty" => ImportNote::Empty,
                 _ => ImportNote::Failed(why),
             };
             Ok((r.get(0)?, note))
@@ -745,6 +773,32 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The import of the chat `key` begins, which got as `far` as this before.
+    /// How many engines it was the end of: none that got further, or that ended
+    /// in order ([`Self::end_reading`]).
+    pub fn begin_reading(&mut self, key: &str, far: u64) -> Result<u32> {
+        let before = self
+            .conn
+            .prepare_cached("SELECT times FROM reading WHERE chat = ?1 AND far >= ?2")?
+            .query_row(params![key, number(far)], |r| r.get::<_, u32>(0))
+            .optional()?
+            .unwrap_or(0);
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO reading (chat, times, far) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![key, before + 1, number(far)])?;
+        Ok(before)
+    }
+
+    /// That import is over, or its engine stops in order; `None` for all.
+    pub fn end_reading(&mut self, key: Option<&str>) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM reading WHERE ?1 IS NULL OR chat = ?1")?
+            .execute([key])?;
+        Ok(())
+    }
+
     /// Delete the chat of `session` and its subagents'. Its text is out of the
     /// file once [`Self::empty_log`] worked as well.
     pub fn delete(&mut self, session: &str) -> Result<()> {
@@ -753,6 +807,15 @@ impl Writer<'_> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let gone = delete_rows(&tx, session)?;
         note_import(&tx, session, None)?;
+        // Those of its subagents are found by how they begin.
+        tx.execute(
+            "DELETE FROM reading WHERE chat = ?1 OR (chat > ?2 AND chat < ?3)",
+            [
+                session,
+                &child_chat(session, ""),
+                &format!("{session}\u{1}"),
+            ],
+        )?;
         tx.commit()?;
         if gone {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
@@ -812,6 +875,7 @@ fn note_import(
             return Ok(());
         }
         Some(ImportNote::Gone) => ("gone", None),
+        Some(ImportNote::Empty) => ("empty", None),
         Some(ImportNote::Failed(why)) => ("failed", Some(why)),
     };
     conn.prepare_cached(

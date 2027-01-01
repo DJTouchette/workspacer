@@ -7,14 +7,16 @@ use tokio_tungstenite::connect_async;
 
 use super::*;
 use crate::providers::codex_rollout;
+use crate::providers::note_user_send;
 use crate::session::conversation::ConversationItem;
-use crate::session::state::{Provider, Transport};
+use crate::session::state::{Provider, SessionMode, Transport};
 use crate::session::store::ReadBack;
 use crate::session::{ConversationStore, SessionStore};
 
 /// Reattach a shimmed Codex session. `found` is its app-server (or fallback
 /// TUI); `tui` the hybrid TUI attached to that app-server, if it survived.
-/// The receiver resolves once the session is live again.
+/// The receiver resolves once the session is live again, with what it did
+/// while no engine listened.
 pub fn reattach_session(
     store: SessionStore,
     conv: ConversationStore,
@@ -44,6 +46,8 @@ pub fn reattach_session(
                 .iter()
                 .any(|item| matches!(item, ConversationItem::UserMessage { .. }));
         drop(said);
+        let was_working =
+            thread.is_some() && store.get(&session_id).is_some_and(|s| s.turn_continues);
         store.register_managed(&session_id, &record.cwd, Provider::Codex);
         store.set_transport(
             &session_id,
@@ -53,12 +57,15 @@ pub fn reattach_session(
                 Transport::Pty
             },
         );
+        if was_working && !fallback {
+            // Until it says else, as far as it can be asked.
+            note_user_send(&store, &session_id, &mut SessionMode::Input);
+        }
         let generation = store.claim_generation(&session_id);
         let mut evidence = DriverEvidence::new(&session_id, generation);
         let result = if fallback {
             match crate::providers::reattach_pty(&found).await {
-                Ok(tui) => {
-                    let _ = replayed.send(());
+                Ok((tui, output)) => {
                     run_rollout_fallback(
                         &store,
                         &conv,
@@ -75,7 +82,7 @@ pub fn reattach_session(
                         Vec::new(),
                         record.headless,
                         &mut evidence,
-                        Some(tui),
+                        Some((tui, output, replayed)),
                     )
                     .await
                 }
@@ -96,7 +103,6 @@ pub fn reattach_session(
                         }
                         _ => None,
                     };
-                    let _ = replayed.send(());
                     run_session(
                         &store,
                         &conv,
@@ -120,6 +126,8 @@ pub fn reattach_session(
                             tui,
                             instructions_sent,
                             started_at: record.access(),
+                            was_working,
+                            replayed,
                         }),
                     )
                     .await

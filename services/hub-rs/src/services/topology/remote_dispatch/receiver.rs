@@ -1,6 +1,6 @@
 use super::{
-    Capabilities, Journal, Kind, Lease, PROTOCOL, RemoteOrigin, Update, WorkerRecord, now,
-    owned_worktree, sanitize_entry, valid_id,
+    Assistant, Capabilities, Journal, Kind, Lease, PROTOCOL, RemoteOrigin, Update, WorkerRecord,
+    now, owned_worktree, sanitize_entry, valid_id,
 };
 use crate::{Caller, Handle, protocol::Event, services::launch::agent_lifecycle::Operation};
 use anyhow::{Result, anyhow, bail};
@@ -28,13 +28,25 @@ pub(crate) struct Replay {
     dispatch_id: Option<String>,
     /// A sequence number, checked by [`Receiver::replay`].
     acked_seq: Value,
+    /// Answer with what is not acknowledged yet ([`Receiver::outbox`]).
+    /// Without a `dispatchId`: with the dispatches that have any.
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    follow: Option<bool>,
+    /// The assistant that started it, as it is now.
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    assistant: Option<Assistant>,
 }
 pub struct RemoteAdmission {
     session: String,
     dispatch: String,
     lease: Lease,
+    assistant: Option<Assistant>,
 }
 impl RemoteAdmission {
+    /// The assistant of the other hub, when it started this.
+    pub fn assistant(&self) -> Option<&Assistant> {
+        self.assistant.as_ref()
+    }
     pub fn session_id(&self) -> &str {
         &self.session
     }
@@ -82,11 +94,29 @@ pub trait Execution: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 }
+/// Most reports kept for a hub that does not fetch them.
+const MAX_OUTBOX: usize = 20;
+/// Messages an agent may have waiting for the assistant that started it.
+const MAX_SAID: usize = 10;
+/// What is kept of an end, to know it again.
+fn told(signature: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(signature);
+    digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+/// Whether a session is at work that its hub will hear the end of.
+pub(crate) type Owed = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct Receiver {
     root: PathBuf,
     journal: Journal<WorkerRecord>,
     by_session: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     execution: Arc<dyn Execution>,
+    owed: std::sync::OnceLock<Owed>,
+    /// Dispatches whose session is being started: no row says so yet.
+    starting: std::sync::Mutex<std::collections::BTreeSet<String>>,
     hub: Handle,
     operations: tokio::sync::Mutex<()>,
     closing: AtomicBool,
@@ -110,8 +140,18 @@ struct Prepare {
     provider: String,
     #[serde(default)]
     worktree: bool,
+    /// The dispatching hub fetches and acknowledges each report.
+    #[serde(default)]
+    follow_ups: bool,
+    /// Its assistant asks. It names any folder here, as with a launch of its
+    /// own over this link.
+    #[serde(default)]
+    assistant: Option<Assistant>,
 }
 impl Receiver {
+    pub(crate) fn attach_owed(&self, owed: Owed) {
+        let _ = self.owed.set(owed);
+    }
     pub fn open(root: PathBuf, hub: Handle, execution: Arc<dyn Execution>) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&root)?;
         let root = crate::services::platform::paths::canonicalize(&std::path::absolute(root)?)?;
@@ -140,7 +180,7 @@ impl Receiver {
                 if let Some(update) = &row.last {
                     update.validate()?;
                     if update.dispatch_id != row.id
-                        || update.session_id != row.session
+                        || !row.follow && update.session_id != row.session
                         || update.seq > row.seq
                     {
                         bail!("invalid retained dispatch update")
@@ -161,6 +201,8 @@ impl Receiver {
             journal,
             by_session: std::sync::Mutex::new(sessions),
             execution,
+            owed: Default::default(),
+            starting: Default::default(),
             hub,
             operations: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
@@ -194,8 +236,9 @@ impl Receiver {
         tokio::spawn(async move { active.0.prepare_owned(caller, params).await }).await?
     }
     async fn prepare_owned(&self, caller: Caller, params: Value) -> Result<Value> {
-        let p: Prepare = serde_json::from_value(params)?;
+        let mut p: Prepare = serde_json::from_value(params)?;
         Self::origin(&caller, &p.remote_origin)?;
+        p.assistant = p.assistant.map(Assistant::checked).transpose()?;
         let _operation = self.operations.lock().await;
         let capabilities = self.execution.capabilities().await?;
         if !capabilities.executes || capabilities.protocol != PROTOCOL {
@@ -211,15 +254,19 @@ impl Receiver {
         let directory = capabilities
             .cwds
             .iter()
-            .find(|directory| directory.path == p.cwd)
-            .ok_or_else(|| {
-                anyhow!("cwd must be an existing choice returned by this execution host")
-            })?;
+            .find(|directory| directory.path == p.cwd);
+        if directory.is_none() && p.assistant.is_none() {
+            bail!("cwd must be an existing choice returned by this execution host")
+        }
         let canonical = self.execution.canonical_directory(p.cwd.as_str()).await?;
-        if p.cwd != canonical {
+        if p.cwd != canonical && p.assistant.is_none() {
             bail!("remote cwd must be canonical")
         }
-        if p.worktree && !directory.git {
+        let git = match directory {
+            Some(directory) => directory.git,
+            None => std::path::Path::new(&canonical).join(".git").exists(),
+        };
+        if p.worktree && !git {
             bail!(
                 "worktree allocation failed: isolated worktree requires an actual repository root; no worker started"
             )
@@ -260,12 +307,24 @@ impl Receiver {
             claimed: false,
             prepared: !p.worktree,
         };
+        // A hub that is gone for good never takes the rest: after those with
+        // nothing to tell, such a one makes room too.
+        let over: std::collections::BTreeSet<String> = self
+            .journal
+            .list()
+            .into_iter()
+            .filter(|row| row.rests() || row.follow && !self.working(row))
+            .map(|row| row.id)
+            .collect();
         self.journal.change(|rows| {
             if rows.len() >= 1024
                 && let Some(oldest) = rows
                     .values()
-                    .filter(|row| row.acked_at > 0)
-                    .min_by_key(|row| row.acked_at)
+                    .filter(|row| over.contains(&row.id))
+                    .min_by_key(|row| {
+                        let waits = row.outbox.last().map(|update| update.ts);
+                        (waits.is_some(), waits.unwrap_or(row.acked_at))
+                    })
                     .map(|row| row.id.clone())
             {
                 rows.remove(&oldest);
@@ -282,6 +341,10 @@ impl Receiver {
                     last: None,
                     lease: Some(lease.clone()),
                     acked_at: 0,
+                    follow: p.follow_ups,
+                    assistant: p.assistant.clone().filter(|_| p.follow_ups),
+                    outbox: Vec::new(),
+                    told: String::new(),
                 },
             );
             Ok(())
@@ -380,10 +443,32 @@ impl Receiver {
                 session: row.session,
                 dispatch: row.id,
                 lease: row.lease.unwrap(),
+                assistant: row.assistant,
             }
         };
         let expected = admission.session.clone();
-        let result = self.execution.spawn(caller, admission, params).await?;
+        let dispatch = admission.dispatch.clone();
+        self.starting.lock().unwrap().insert(dispatch.clone());
+        let result = self.execution.spawn(caller, admission, params).await;
+        self.starting.lock().unwrap().remove(&dispatch);
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                // The caller is told. Nothing waits for its end any more; if
+                // it does run after all, that is reported like a later turn.
+                self.journal.change(|rows| {
+                    if let Some(row) = rows
+                        .get_mut(&dispatch)
+                        .filter(|row| row.follow && row.told.is_empty())
+                    {
+                        row.told = "not started".into();
+                        row.acked_at = now();
+                    }
+                    Ok(())
+                })?;
+                return Err(error);
+            }
+        };
         let returned = crate::services::launch::receipt::SpawnReceipt::read(&result).session_id;
         if returned.as_ref().map(|id| id.as_str()) != Some(expected.as_str()) {
             bail!("remote spawn response changed admitted session; outcome unknown, do not retry")
@@ -397,13 +482,74 @@ impl Receiver {
     pub fn awaits(&self, session: &str) -> bool {
         self.dispatch_for(session)
             .and_then(|id| self.journal.get(&id))
-            .is_some_and(|row| row.last.is_none_or(|last| !last.terminal))
+            .is_some_and(|row| row.awaited())
+    }
+    /// Whether its hub hears of each later turn of `session`, too.
+    pub fn follows(&self, session: &str) -> bool {
+        self.dispatch_for(session)
+            .and_then(|id| self.journal.get(&id))
+            .is_some_and(|row| row.follow)
+    }
+    /// The work of `session` goes on as `to`, for a hub that [follows] it.
+    ///
+    /// [follows]: Self::follows
+    pub(crate) fn moved(&self, session: &str, to: &str) -> Result<bool> {
+        if !self.follows(session) || self.dispatch_for(to).is_some() {
+            return Ok(false);
+        }
+        let id = self.dispatch_for(session).unwrap_or_default();
+        self.journal.change(|rows| {
+            let row = rows
+                .get_mut(&id)
+                .ok_or_else(|| anyhow!("dispatch unavailable"))?;
+            row.session = to.into();
+            // It names the session before.
+            row.last = None;
+            Ok(())
+        })?;
+        let mut sessions = self.by_session.lock().unwrap();
+        sessions.remove(session);
+        sessions.insert(to.into(), id);
+        Ok(true)
+    }
+    /// `to` is a conversation of the assistant of the other hub, which started
+    /// `session`.
+    pub(crate) fn assisted(&self, session: &str, to: &str) -> bool {
+        self.dispatch_for(session)
+            .and_then(|id| self.journal.get(&id))
+            .and_then(|row| row.assistant)
+            .is_some_and(|it| it.is(to))
+    }
+    /// A message (`entry.note`) of `session` to that assistant.
+    pub(crate) async fn say(&self, session: &str, entry: Value) -> Result<bool> {
+        let row = self
+            .dispatch_for(session)
+            .and_then(|id| self.journal.get(&id));
+        let Some(row) = row.filter(|row| row.follow) else {
+            return Ok(false);
+        };
+        let waiting = row
+            .outbox
+            .iter()
+            .filter(|update| update.entry["sent"] == true);
+        let waiting = waiting.count();
+        if waiting >= MAX_SAID {
+            bail!(
+                "sessions.sendMessage: the machine that started you has {waiting} messages of yours to fetch first. Nothing was sent. Go on, or end your turn with what it must know: your last message reaches it too."
+            );
+        }
+        self.report(session, Kind::Progress, entry).await
+    }
+    #[cfg(test)]
+    pub(super) fn recall(&self, session: &str, id: &str) {
+        let mut sessions = self.by_session.lock().unwrap();
+        sessions.insert(session.into(), id.into());
     }
     /// The sessions whose hub has not had their result.
     pub(crate) fn awaited(&self) -> std::collections::BTreeSet<String> {
         let rows = self.journal.list().into_iter();
         rows.filter(|row| !row.session.is_empty())
-            .filter(|row| row.last.as_ref().is_none_or(|last| !last.terminal))
+            .filter(|row| row.awaited() || !row.outbox.is_empty())
             .map(|row| row.session)
             .collect()
     }
@@ -415,10 +561,20 @@ impl Receiver {
             return Ok(false);
         };
         let update = self.journal.change(|rows| {
-            let Some(row) = rows.get_mut(&id) else {
+            // Its work may just have gone on as another session.
+            let Some(row) = rows.get_mut(&id).filter(|row| row.session == session) else {
                 return Ok(None);
             };
-            if row.last.as_ref().is_some_and(|last| last.terminal) {
+            if row.follow {
+                // What this hub reported before it was restarted.
+                let end = entry["_told"].as_str().map(told);
+                if kind.terminal() && end.is_some() && end.as_ref() == Some(&row.told) {
+                    return Ok(None);
+                }
+                if kind.terminal() {
+                    row.told = end.unwrap_or_else(|| "told".into());
+                }
+            } else if !row.awaited() {
                 return Ok(None);
             };
             row.seq = row
@@ -436,7 +592,27 @@ impl Receiver {
                 terminal: kind.terminal(),
                 entry: sanitize_entry(&entry, session),
             };
-            row.last = Some(update.clone());
+            if row.follow {
+                if kind.terminal() || kind == Kind::Blocked {
+                    // How it stands now replaces how it stood.
+                    row.outbox.retain(|update| update.kind != Kind::Blocked);
+                }
+                if row.outbox.len() >= MAX_OUTBOX {
+                    let progress = |update: &Update| {
+                        !update.terminal
+                            && update.entry["sent"] != true
+                            && update.entry["needsDecision"] != true
+                    };
+                    let drop = row.outbox.iter().position(progress).unwrap_or(0);
+                    row.outbox.remove(drop);
+                }
+                row.outbox.push(update.clone());
+                row.acked_at = 0;
+            }
+            // An end stays, for a hub that went back to an older version.
+            if kind.terminal() || row.awaited() {
+                row.last = Some(update.clone());
+            }
             Ok(Some(update))
         })?;
         if let Some(update) = update {
@@ -455,6 +631,22 @@ impl Receiver {
     /// `agents.dispatchReplay`: the last event of a dispatch this connection
     /// owns, or the acknowledgement of its terminal event.
     pub(crate) async fn replay(&self, caller: &Caller, params: Replay) -> Result<Value> {
+        if params.follow == Some(true) && params.dispatch_id.is_none() {
+            if caller.token_id.is_empty() {
+                bail!("authenticated dispatch origin required")
+            }
+            let rows = self.journal.list().into_iter();
+            let waiting: Vec<_> = rows
+                .filter(|row| {
+                    let owner = row.lease.as_ref().map(|lease| &lease.owner);
+                    row.follow
+                        && owner == Some(&caller.token_id)
+                        && (!row.outbox.is_empty() || self.working(row))
+                })
+                .map(|row| row.id)
+                .collect();
+            return Ok(json!({"waiting":waiting}));
+        }
         let id = params
             .dispatch_id
             .as_deref()
@@ -471,7 +663,37 @@ impl Receiver {
             .as_ref()
             .is_none_or(|lease| lease.owner != caller.token_id)
         {
+            if params.follow == Some(true) {
+                // Linked anew since: that connection has no claim to it, and
+                // whoever waits for it there must hear so.
+                return Ok(json!({"state":"unknown","dispatchId":id}));
+            }
             bail!("dispatch unavailable for this connection")
+        }
+        if row.follow && params.follow == Some(true) {
+            let mut row = row;
+            let assistant = params.assistant.map(Assistant::checked).transpose()?;
+            if let (Some(now), Some(known)) = (assistant, &row.assistant)
+                && (now.session_id != known.session_id || now.name != known.name)
+            {
+                row = self.journal.change(|rows| {
+                    let row = rows
+                        .get_mut(id)
+                        .ok_or_else(|| anyhow!("dispatch unavailable"))?;
+                    if let Some(known) = &mut row.assistant {
+                        if known.session_id != now.session_id {
+                            known.earlier.push(known.session_id.clone());
+                            let extra = known.earlier.len().saturating_sub(16);
+                            known.earlier.drain(..extra);
+                        }
+                        (known.session_id, known.name) = (now.session_id, now.name);
+                    }
+                    Ok(row.clone())
+                })?;
+            }
+            return self
+                .outbox(row, params.acked_seq.as_u64().unwrap_or(0))
+                .await;
         }
         if let Some(seq) = Some(&params.acked_seq)
             .filter(|seq| !seq.is_null())
@@ -498,6 +720,7 @@ impl Receiver {
                     bail!("terminal acknowledgement does not match")
                 };
                 row.acked_at = now();
+                row.outbox.retain(|update| update.seq > seq);
                 Ok(())
             })?;
             return Ok(json!({"state":"acknowledged"}));
@@ -520,6 +743,56 @@ impl Receiver {
             );
         }
         Ok(json!({"state":"running","dispatchId":id,"sessionId":row.session}))
+    }
+    /// `row`'s worker is in a turn, or about to report one.
+    fn working(&self, row: &WorkerRecord) -> bool {
+        row.awaited() || self.owes(row)
+    }
+    fn owes(&self, row: &WorkerRecord) -> bool {
+        let owed = self.owed.get();
+        owed.is_some_and(|owed| !row.session.is_empty() && owed(&row.session))
+    }
+    /// The hub of `row` has every report up to `acked`. What it has yet to
+    /// hear, and whether there will be more.
+    async fn outbox(&self, row: WorkerRecord, acked: u64) -> Result<Value> {
+        let blocked = row
+            .outbox
+            .iter()
+            .any(|update| update.kind == Kind::Blocked && update.seq > acked);
+        // Answered meanwhile: no longer news.
+        let answered =
+            blocked && self.execution.blocked(&row.session).await.ok() == Some(Some(false));
+        let gone =
+            |update: &Update| update.seq <= acked || answered && update.kind == Kind::Blocked;
+        let row = if row.outbox.iter().any(gone) {
+            self.journal.change(|rows| {
+                let row = rows
+                    .get_mut(&row.id)
+                    .ok_or_else(|| anyhow!("dispatch unavailable"))?;
+                row.outbox.retain(|update| !gone(update));
+                if row.outbox.is_empty() && !row.awaited() {
+                    row.acked_at = now();
+                }
+                Ok(row.clone())
+            })?
+        } else {
+            row
+        };
+        let owed = self.owes(&row) || self.starting.lock().unwrap().contains(&row.id);
+        if row.outbox.is_empty()
+            && row.awaited()
+            && !owed
+            && matches!(self.execution.blocked(&row.session).await, Ok(None))
+        {
+            // Nothing runs for it, and nothing will say how it ended.
+            return Ok(json!({"state":"unknown","dispatchId":row.id}));
+        }
+        let state = if owed || row.awaited() {
+            "running"
+        } else {
+            "idle"
+        };
+        Ok(json!({"state":state,"dispatchId":row.id,"sessionId":row.session,"updates":row.outbox}))
     }
     pub async fn sweep_at(&self, time: i64) -> Result<usize> {
         let _operation = self.operations.lock().await;
@@ -572,6 +845,10 @@ impl Receiver {
             notified.await;
         }
         let _operation = self.operations.lock().await;
+    }
+    #[cfg(test)]
+    pub(super) async fn capabilities(&self) -> Result<Capabilities> {
+        self.execution.capabilities().await
     }
     /// `native`: this hub's spawn coordinator runs the workers, so readiness
     /// also waits for its launch path.

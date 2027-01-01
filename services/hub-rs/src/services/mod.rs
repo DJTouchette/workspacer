@@ -438,6 +438,10 @@ impl Services {
                 )?;
                 if let Some(wakes) = &wakes {
                     wakes.attach_returns(Arc::new(Arc::downgrade(&receiver)));
+                    let wakes = Arc::downgrade(wakes);
+                    receiver.attach_owed(Arc::new(move |session| {
+                        wakes.upgrade().is_some_and(|wakes| wakes.owes(session))
+                    }));
                 }
                 Some(receiver)
             }

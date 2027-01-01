@@ -3,9 +3,13 @@
 //! session [`super::tail`] does it, of one that nobody runs an import.)
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
 
 use super::file::{for_each_line, FileReader, Gain, Joining, Place};
-use super::import::History;
+use super::import::{History, PART_ITEMS, WRITE_WAIT};
 use super::tail::MAX_TAIL_READ_BYTES;
 use super::ConversationStore;
 
@@ -21,6 +25,42 @@ pub struct Following {
     fresh: bool,
     /// There is more to read.
     pub behind: bool,
+    /// How long the file was at the last read.
+    pub seen: u64,
+}
+
+/// A file that is read into a chat as it grows, and how long it was when it
+/// was last read to its end.
+type Along = Arc<Mutex<(PathBuf, u64)>>;
+pub(super) type AllAlong = Arc<DashMap<String, Along>>;
+
+/// Says so while there is one that reads the chat of a session from its file a
+/// moment after that is written ([`ConversationStore::until_read`]).
+pub struct ReadsAlong {
+    session_id: String,
+    this: Along,
+    all: AllAlong,
+}
+
+impl ReadsAlong {
+    /// The chat has all of the file, which is `seen` bytes long.
+    pub fn has_read(&self, path: &Path, seen: u64) {
+        let mut this = self.this.lock().unwrap_or_else(PoisonError::into_inner);
+        *this = (path.to_owned(), seen);
+    }
+}
+
+impl ReadsAlong {
+    pub(super) fn is_of(&self, path: &Path) -> bool {
+        self.this.lock().unwrap_or_else(PoisonError::into_inner).0 == path
+    }
+}
+
+impl Drop for ReadsAlong {
+    fn drop(&mut self) {
+        let is_it = |_: &String, one: &Along| Arc::ptr_eq(one, &self.this);
+        self.all.remove_if(&self.session_id, is_it);
+    }
 }
 
 /// What one read brought the chat.
@@ -43,17 +83,26 @@ impl Following {
         let until = self.offset + MAX_TAIL_READ_BYTES;
         let mut gains = Vec::new();
         let joining = &mut self.joining;
-        self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
-            let held = joining.held_line(end);
-            let gain = joining.read(line, end);
-            if !gain.is_nothing() {
-                gains.push(gain);
-            }
-            each(line, held);
-            end < until
-        })?;
-        self.behind = self.offset < len && self.offset >= until;
-        let place = joining.place(&self.path, len)?;
+        let mut items = 0;
+        while joining.has_more() && items < PART_ITEMS {
+            let gain = joining.more();
+            items += gain.items.len();
+            gains.push(gain);
+        }
+        if !joining.has_more() {
+            self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
+                let held = joining.held_line(end);
+                let gain = joining.read(line, end);
+                if !gain.is_nothing() {
+                    gains.push(gain);
+                }
+                each(line, held);
+                end < until && !joining.has_more()
+            })?;
+        }
+        self.behind = joining.has_more() || self.offset < len && self.offset >= until;
+        self.seen = len;
+        let place = joining.place(&self.path, if self.behind { 0 } else { len })?;
         Ok(News { gains, place })
     }
 }
@@ -74,7 +123,51 @@ impl ConversationStore {
             joining: Joining::begin(path, reader, &place, self.held(session_id))?,
             fresh: self.seq(session_id) == 0,
             behind: true,
+            seen: 0,
         })
+    }
+
+    /// The caller begins to read the file at `path` into the chat of
+    /// `session_id` as it grows, for as long as it has what this returns. To be
+    /// asked for before the chat is opened.
+    pub fn reads_along(&self, session_id: &str, path: &Path) -> ReadsAlong {
+        let this = Arc::new(Mutex::new((path.to_owned(), 0)));
+        self.reading.insert(session_id.to_owned(), this.clone());
+        ReadsAlong {
+            session_id: session_id.to_owned(),
+            this,
+            all: self.reading.clone(),
+        }
+    }
+
+    /// Wait until the chat of `session_id` has what is in its file now, if it
+    /// is read from there while the session runs, but no longer than `limit`.
+    pub async fn until_read(&self, session_id: &str, limit: Duration) {
+        let read = || {
+            let along = self.reading.get(session_id)?;
+            let (path, seen) = &*along.lock().unwrap_or_else(PoisonError::into_inner);
+            Some((path.clone(), *seen))
+        };
+        let until = Instant::now() + limit;
+        let mut now: Option<(PathBuf, u64)> = None;
+        while let Some((file, seen)) = read().filter(|_| self.is_driven(session_id)) {
+            let len = match now.take_if(|(path, _)| *path == file) {
+                Some((_, len)) => len,
+                None => match tokio::fs::metadata(&file).await {
+                    Ok(file) => file.len(),
+                    Err(_) => return,
+                },
+            };
+            if seen >= len {
+                return;
+            }
+            now = Some((file, len));
+            if Instant::now() >= until {
+                tracing::warn!(session = %session_id, "a chat is shown without the end of its transcript, which is not read yet");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Add what the chat of `session_id` lacks of its file.
@@ -98,6 +191,12 @@ impl ConversationStore {
     ) -> std::io::Result<()> {
         let mut following = self.follow(session_id, path, reader)?;
         while following.behind {
+            if !self.has_room(session_id) {
+                self.flush_chats(WRITE_WAIT);
+                if !self.has_room(session_id) {
+                    return Err(std::io::Error::other(self.not_written()));
+                }
+            }
             let news = following.read(|_, _| ())?;
             self.take_news(session_id, &following, news);
         }

@@ -621,7 +621,11 @@ impl Workspace {
 
     /// The Lookout row's right-click menu: the shared menu's surface and
     /// rows, "Start fresh conversation" and "Close Juno".
-    pub(in crate::ui) fn render_lookout_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_lookout_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use super::session_menu::{menu_closer, menu_layer, menu_row, menu_surface};
         let position = self.lookout.menu?;
         if !self.lookout_shown(cx) {
@@ -656,6 +660,12 @@ impl Workspace {
                 )
             });
         let close = menu_closer(cx, |this| this.lookout.menu = None);
-        Some(menu_layer("lookout-menu-backdrop", position, list, close))
+        Some(menu_layer(
+            "lookout-menu-backdrop",
+            position,
+            list,
+            close,
+            window,
+        ))
     }
 }

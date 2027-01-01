@@ -95,6 +95,54 @@ impl SessionStore {
         self.decisions.remove(session_id);
     }
 
+    /// The session that a Claude launched for `terminal` speaks of, when it
+    /// says so of its conversation `id`. That terminal goes on in other
+    /// conversations after a `/clear` or a `/resume`, one of them maybe
+    /// another session's. `started` is the source of a SessionStart.
+    pub fn session_in(&self, terminal: &str, id: &str, started: Option<&str>) -> String {
+        // Its latest hook named the file of its conversation.
+        let now = self.states.get(terminal).and_then(|row| {
+            let id = crate::session::state::transcript_id(row.transcript_path.as_deref()?)?;
+            Some(id.to_owned())
+        });
+        if id == terminal || now.is_none() || now.as_deref() == Some(id) {
+            return terminal.to_owned();
+        }
+        // A Claude hands its settings on to the teammates it starts. Each is a
+        // new session, and its row is not one of a session launched here.
+        let is_another = match started {
+            Some(source) => source == "startup",
+            None => self
+                .states
+                .get(id)
+                .is_some_and(|row| row.config_root.is_none()),
+        };
+        if is_another { id } else { terminal }.to_owned()
+    }
+
+    /// The terminal that `event` begins the next conversation of, where the
+    /// hook does not say: an earlier engine launched it. Its last conversation
+    /// has just ended in the same folder, and nothing else has.
+    fn left_for(&self, event: &HookEvent) -> Option<String> {
+        let source = event.payload.get("source").and_then(Value::as_str);
+        if event.event != "SessionStart"
+            || !matches!(source, Some("clear" | "resume"))
+            || self.states.contains_key(&event.session_id)
+        {
+            return None;
+        }
+        let cwd = event.cwd.as_ref()?;
+        let ended = self.list_where(|row| {
+            row.cwd.as_ref() == Some(cwd)
+                && row.last_event.as_deref() == Some("SessionEnd")
+                && self.wrapper(&row.session_id).is_some()
+        });
+        match &ended[..] {
+            [one] => Some(one.session_id.clone()),
+            _ => None,
+        }
+    }
+
     pub fn ingest(&self, mut event: HookEvent) -> SessionState {
         // Keep-warm pings run a real headless `claude`, so Claude Code fires the
         // user's hooks (SessionStart/Stop/…) against our `/hook` endpoint just
@@ -107,23 +155,12 @@ impl SessionStore {
             return SessionState::new(event.session_id.clone(), event.cwd.clone());
         }
 
-        // Alias resolution: if claude's session_id has already been mapped to
-        // our canonical (spawn-side) id, rewrite. For the first SessionStart of
-        // a spawn, register the alias by looking up the pending spawn by cwd.
         if let Some(canonical) = self.aliases.get(&event.session_id).map(|e| e.clone()) {
             event.session_id = canonical;
-        } else if !self.states.contains_key(&event.session_id) && event.event == "SessionStart" {
-            // Only guess by cwd when we don't already know this id. When the
-            // caller pinned `--session-id`, claude's hook id *is* our spawn id
-            // (already in `states`), so we must skip the cwd guess — otherwise a
-            // sibling spawn sharing the cwd could steal this session's hooks.
-            if let Some(cwd) = event.cwd.clone() {
-                if let Some((_, canonical)) = self.pending_spawns_by_cwd.remove(&cwd) {
-                    self.aliases
-                        .insert(event.session_id.clone(), canonical.clone());
-                    event.session_id = canonical;
-                }
-            }
+        } else if let Some(canonical) = self.left_for(&event) {
+            self.aliases
+                .insert(event.session_id.clone(), canonical.clone());
+            event.session_id = canonical;
         }
 
         self.note_sign(&event.session_id);
@@ -160,7 +197,7 @@ impl SessionStore {
                             || matches!(event.event.as_str(), "SubagentStart" | "SubagentStop")
                     })
                 {
-                    entry.transcript_path = Some(tp.to_string());
+                    entry.goes_on_in(tp);
                 }
                 entry.updated_at = OffsetDateTime::now_utc();
                 let changed = crate::session::claude_subagents::hook(&mut entry, &event);
@@ -223,11 +260,9 @@ impl SessionStore {
 
     /// Apply a Claude Code statusLine payload to its session.
     ///
-    /// The statusLine JSON carries Claude's *own* session id (same id its hooks
-    /// use), so we resolve it through the same alias map `ingest` builds —
-    /// landing on the canonical (spawn-side) id Workspacer knows. No-op if the
-    /// session isn't registered yet: the statusLine command fires repeatedly,
-    /// so the next tick lands once `SessionStart` has created the alias. Returns
+    /// The statusLine JSON carries the same session id as the hooks, and it is
+    /// told the same way whose it is. No-op if the session isn't registered:
+    /// the statusLine command fires repeatedly. Returns
     /// the updated state (and broadcasts a `StatusLine` update) when matched.
     pub fn ingest_status_line(&self, raw: &Value) -> Option<SessionState> {
         let sid = raw.get("session_id").and_then(Value::as_str)?;

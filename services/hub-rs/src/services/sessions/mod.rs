@@ -264,8 +264,9 @@ pub(crate) async fn install(
     Ok(session_task)
 }
 
-/// A linked machine's rows reach the open and unseen sets under their bare id,
-/// which is not this hub's own session. They go when it is deleted there.
+/// A linked machine's rows reach the open set, and up to 0.172 the unseen one,
+/// under their bare id, which is not this hub's own session. They go when it is
+/// deleted there.
 fn forget_republished(sets: &ViewSets, services: &Services) {
     let (open, unseen) = (sets.open.clone(), sets.unseen.clone());
     let (rows, lifecycle) = (
@@ -297,6 +298,12 @@ fn forget_republished(sets: &ViewSets, services: &Services) {
 /// The link and the session id that `hub:<name>/<id>` names.
 pub(crate) fn linked_session(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("hub:")?.split_once('/')
+}
+
+/// What [`linked_session`] reads: session `id` on the linked machine `host`, as
+/// every client lists it.
+pub(crate) fn linked_key(host: &str, id: &str) -> String {
+    format!("hub:{host}/{id}")
 }
 
 /// `sessionTriage.*`: pin, Later, Done and restore, each returning the whole

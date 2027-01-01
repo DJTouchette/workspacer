@@ -1759,7 +1759,12 @@ mod tests {
             let expected = case["entries"].as_array().unwrap();
             assert_eq!(message.entries.len(), expected.len(), "{name}");
             for (got, want) in message.entries.iter().zip(expected) {
-                assert_eq!(got.label, want["label"].as_str().unwrap(), "{name}");
+                let mut label = want["label"].as_str().unwrap().to_owned();
+                // Where it runs is part of its name.
+                if let Some(hub) = want["hub"].as_str() {
+                    label += &format!(" (on {hub})");
+                }
+                assert_eq!(got.label, label, "{name}");
                 assert_eq!(
                     got.session_id,
                     want["sessionId"].as_str().unwrap(),

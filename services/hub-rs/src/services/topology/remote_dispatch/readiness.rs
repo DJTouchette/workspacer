@@ -311,6 +311,7 @@ impl Execution for Native {
                 exact_model: true,
                 codex_access: crate::services::launch::codex_access::levels(),
                 executes: true,
+                follow_ups: true,
                 scope: "full".into(),
                 providers,
                 cwds,

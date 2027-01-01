@@ -2776,6 +2776,11 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                 && view.conversation.transcript.rows.len() >= rows
         }
     };
+    until(&mut views, |v| {
+        v.sessions.roster.iter().any(|s| s.id == PARENT)
+    })
+    .await?;
+    controller.command(Command::Select(PARENT.into()))?;
     until(&mut views, showing(None)).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let mut samples: BTreeMap<&str, (Vec<f64>, Vec<f64>)> = BTreeMap::new();

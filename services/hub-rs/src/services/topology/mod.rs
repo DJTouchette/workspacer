@@ -126,6 +126,16 @@ pub(crate) async fn install(
     if let Some(lookout) = &services.lookout {
         lookout.attach_federation(federation.routes());
     }
+    if let Some(reports) = &services.lookout_reports {
+        let routes = federation.routes();
+        reports.attach_afar(Arc::new(move |hub, session| {
+            let routes = routes.clone();
+            Box::pin(async move {
+                let ask = serde_json::json!({"sessionId": session});
+                routes.forward(&hub, methods::SESSIONS_SNAPSHOT, ask).await
+            })
+        }));
+    }
     let started =
         remote_dispatch::runtime::install(registrar, services, paired_target, federation.routes())?;
     crate::federation::install_resume(registrar, federation.routes());

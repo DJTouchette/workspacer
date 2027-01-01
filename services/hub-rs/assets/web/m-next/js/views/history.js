@@ -36,7 +36,7 @@ export function mount(root, ctx, params) {
       <div data-list></div>
       <div data-found></div>
       <div data-more></div>
-      <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good.</p>
+      <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it.</p>
     </div>
   </div>`;
   const $ = (s) => root.querySelector(s);
@@ -133,7 +133,7 @@ export function mount(root, ctx, params) {
       notice(err ? 'Unhide failed: ' + err : 'Back on the sidebar', err ? 'error' : 'success');
     } else if (b.dataset.forget) {
       const id = b.dataset.forget;
-      if (!confirm('Delete this session from history for good? Its saved transcript copy is removed too. This cannot be undone.')) return;
+      if (!confirm("Delete this session from history for good? Its chat here is removed too. The agent's own copy, Claude's or Codex's for example, stays where that program keeps it. This cannot be undone.")) return;
       b.disabled = true;
       const err = await forgetSession(id);
       // One that is deleted all the same says so itself.

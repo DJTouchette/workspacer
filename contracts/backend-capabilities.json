@@ -1046,6 +1046,11 @@
       "reason": "Rust: cancel a move whose new session has not started, and remove what it made. moveId only selects the record. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
     }
   },
+  "droppedParameters": {
+    "sessions.transcript": {
+      "cwd": "It chose the folder under ~/.claude/projects to look for the transcript in. The answer comes from the saved chat now, which the session id alone names."
+    }
+  },
   "renamedMethods": {
     "agents.clearGoal": "sessions.clearGoal",
     "agents.close": "sessions.close",

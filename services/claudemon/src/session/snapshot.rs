@@ -268,6 +268,7 @@ mod tests {
             "card_opened",
             "turn",
             "first_prompt",
+            "earlier_transcripts",
             "conversation_on_record",
             "looked_at",
             "live_subagents",

@@ -270,12 +270,16 @@ impl Thread {
 
     /// Its file begun at `at`: the first one, or one for having gone back.
     fn write(&self, at: u32, later: bool, rows: &str) -> PathBuf {
+        self.write_as(Self::ID, at, later, rows)
+    }
+
+    fn write_as(&self, id: &str, at: u32, later: bool, rows: &str) -> PathBuf {
         let part = if later {
             format!("_{}", Self::part(at))
         } else {
             String::new()
         };
-        let name = format!("rollout-2026-12-31T10-00-{at:02}-{}{part}.jsonl", Self::ID);
+        let name = format!("rollout-2026-12-31T10-00-{at:02}-{id}{part}.jsonl");
         std::fs::write(self.sessions.join(&name), rows).unwrap();
         self.sessions.join(name)
     }
@@ -287,8 +291,12 @@ impl Thread {
 
     /// How each of its files begins: with the same settings.
     fn begins(at: u32, base: serde_json::Value) -> String {
+        Self::begins_as(Self::ID, at, base)
+    }
+
+    fn begins_as(id: &str, at: u32, base: serde_json::Value) -> String {
         let settings = json!({ "type": "thread_settings_applied", "settings": "s".repeat(600) });
-        let meta = json!({ "id": Self::ID, "history_base": base });
+        let meta = json!({ "id": id, "history_base": base });
         Self::row(at, "session_meta", meta) + &Self::row(at, "event_msg", settings)
     }
 
@@ -303,6 +311,134 @@ impl Thread {
         events
             .map(|event| Self::row(at, "event_msg", event))
             .concat()
+    }
+}
+
+/// The file that it then goes on in builds on the original's alone.
+#[test]
+fn a_fork_that_went_back_to_before_it_began_leaves_out_all_since() {
+    const FORK: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9208";
+    const AGAIN: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9209";
+    let based = |id: &str, rows: &str| json!({ "thread_id": id, "end_byte_offset": rows.len() });
+    let thread = Thread::new();
+    let one = Thread::begins(1, serde_json::Value::Null) + &Thread::says(1, "a1");
+    let two = one.clone() + &Thread::says(2, "a2");
+    // The original went on after the fork.
+    thread.write(1, false, &(two.clone() + &Thread::says(3, "a3")));
+    let fork = Thread::begins_as(FORK, 4, based(Thread::ID, &two)) + &Thread::says(5, "b1");
+    let forked = thread.write_as(FORK, 4, false, &(fork.clone() + &Thread::says(6, "b2")));
+    let again = Thread::begins_as(AGAIN, 7, based(FORK, &fork)) + &Thread::says(8, "c1");
+    let twice = thread.write_as(AGAIN, 7, false, &again);
+    let goes_back = |id: &str, was: &Path, base: serde_json::Value| {
+        let rows = Thread::begins_as(id, 9, base) + &Thread::says(10, "z1");
+        let went_back = thread.write_as(id, 9, true, &rows);
+        let conv = chat();
+        let before = catches_up(&conv, was);
+        let after = catches_up(&conv, &went_back);
+        assert_eq!(catches_up(&conv, &went_back), after);
+        assert_eq!(after, shown(&items(&went_back, false)));
+        std::fs::remove_file(went_back).unwrap();
+        [before.join(""), after.join("")]
+    };
+    let was = "> a1> a2> b1> b2";
+    let ends = |base| goes_back(FORK, &forked, base);
+    assert_eq!(ends(based(Thread::ID, &one)), [was, "> a1> z1"]);
+    // To its first own message, and to one after that.
+    assert_eq!(ends(based(Thread::ID, &two)), [was, "> a1> a2> z1"]);
+    assert_eq!(ends(based(FORK, &fork)), [was, "> a1> a2> b1> z1"]);
+    let was = "> a1> a2> b1> c1";
+    let ends = |base| goes_back(AGAIN, &twice, base);
+    assert_eq!(ends(based(Thread::ID, &one)), [was, "> a1> z1"]);
+    assert_eq!(ends(based(Thread::ID, &two)), [was, "> a1> a2> z1"]);
+    assert_eq!(ends(based(FORK, &fork)), [was, "> a1> a2> b1> z1"]);
+}
+
+/// Both times while nobody listened, or only the second time.
+#[test]
+fn a_thread_that_went_back_twice_to_the_same_message_leaves_out_both() {
+    let thread = Thread::new();
+    let one = Thread::begins(1, serde_json::Value::Null) + &Thread::says(1, "one");
+    let first = thread.write(1, false, &(one.clone() + &Thread::says(2, "two")));
+    let base = json!({ "thread_id": Thread::ID, "end_byte_offset": one.len() });
+    let chats: Vec<_> = (0..2).map(|_| chat()).collect();
+    for conv in &chats {
+        assert_eq!(catches_up(conv, &first), ["> one", "> two"]);
+    }
+    let rows = Thread::begins(3, base.clone()) + &Thread::says(4, "three");
+    let second = thread.write(3, true, &rows);
+    assert_eq!(catches_up(&chats[1], &second), ["> one", "> three"]);
+    let rows = Thread::begins(5, base) + &Thread::says(6, "four");
+    let third = thread.write(5, true, &rows);
+    for conv in &chats {
+        assert_eq!(catches_up(conv, &third), ["> one", "> four"]);
+    }
+}
+
+/// A thread that went back to after its `turns`th turn, and its newest file.
+fn went_back_after(thread: &Thread, turns: usize) -> PathBuf {
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..turns {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    let base = json!({ "thread_id": Thread::ID, "end_byte_offset": rows.len() });
+    rows += &Thread::says(3, "taken back");
+    thread.write(1, false, &rows);
+    let rows = Thread::begins(4, base) + &Thread::says(5, "after it");
+    thread.write(4, true, &rows)
+}
+
+fn turns_and_after(turns: usize) -> Vec<String> {
+    let turns = (0..turns).map(|turn| format!("> turn {turn}"));
+    turns.chain(["> after it".to_owned()]).collect()
+}
+
+#[test]
+fn a_thread_that_builds_on_more_than_a_log_holds_has_all_of_it() {
+    let thread = Thread::new();
+    let turns = super::super::saving::MAX_UNSAVED_ITEMS + 500;
+    let newest = went_back_after(&thread, turns);
+    let conv = chat();
+    assert!(catches_up(&conv, &newest) == turns_and_after(turns));
+    // Of a session nobody runs, too.
+    let conv = engine(&file());
+    let done = conv.import_chat("s", "codex", &newest, reader, &History::default());
+    done.unwrap();
+    assert!(said(&conv) == turns_and_after(turns));
+}
+
+#[test]
+fn a_chat_whose_reading_was_cut_off_is_not_taken_for_whole() {
+    let thread = Thread::new();
+    let newest = went_back_after(&thread, 2000);
+    let long = Scratch::new();
+    let long = long.0.join("rollout.jsonl");
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..2000 {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    rows += &Thread::says(5, "after it");
+    std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+    std::fs::write(&long, rows).unwrap();
+    for path in [&newest, &long] {
+        for reads in [1, 2, 3] {
+            let chats = file();
+            let conv = engine(&chats);
+            open(&conv, "s");
+            let mut following = conv.follow("s", path, reader()).unwrap();
+            for _ in 0..reads {
+                let news = following.read(|_, _| ()).unwrap();
+                conv.take_news("s", &following, news);
+            }
+            assert!(following.behind);
+            assert!(conv.flush_chats(LONG));
+            drop(conv);
+            let conv = engine(&chats);
+            assert!(said(&conv).len() < 2000);
+            assert!(!conv.is_up_to("s", path).unwrap());
+            let done = conv.import_chat("s", "codex", path, reader, &History::default());
+            done.unwrap();
+            assert_eq!(said(&conv), turns_and_after(2000));
+        }
     }
 }
 
@@ -352,4 +488,130 @@ fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {
     let base = json!({ "thread_id": Thread::part(3), "end_byte_offset": kept.len() });
     let third = thread.write(6, true, &Thread::begins(6, base));
     assert_eq!(catches_up(&conv, &third), ["> one", "> three"]);
+}
+
+/// Calls that Codex tells a driver nothing of, with their answers, after `said`
+/// and before `reply`, if that is there already.
+fn with_calls(calls: &[&str], reply: Option<&str>) -> String {
+    let item = |payload| Thread::row(1, "response_item", payload);
+    let call = |id: &&str| {
+        item(
+            json!({ "type": "function_call", "name": "view_image", "call_id": id, "arguments": "{}" }),
+        ) + &item(
+            json!({ "type": "function_call_output", "call_id": id, "output": "no such file" }),
+        )
+    };
+    let said = json!({ "type": "UserMessage", "id": "one", "content": [{ "type": "text", "text": "one" }] });
+    let began = json!({ "type": "task_started", "turn_id": "one" });
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    rows += &Thread::row(1, "event_msg", began);
+    rows += &Thread::row(
+        1,
+        "event_msg",
+        json!({ "type": "item_completed", "item": said }),
+    );
+    rows.extend(calls.iter().map(call));
+    if let Some(reply) = reply {
+        let said = json!({ "type": "AgentMessage", "id": "msg_1", "content": [{ "type": "Text", "text": reply }] });
+        let said = json!({ "type": "item_completed", "item": said });
+        rows += &Thread::row(1, "event_msg", said);
+        rows += &item(
+            json!({ "type": "message", "role": "assistant", "id": "msg_1",
+            "content": [{ "type": "output_text", "text": reply }] }),
+        );
+        rows += &Thread::row(
+            1,
+            "event_msg",
+            json!({ "type": "task_complete", "turn_id": "one" }),
+        );
+    }
+    rows
+}
+
+fn says_to(handle: &ConversationStore, items: &[serde_json::Value]) {
+    for item in items {
+        handle.begin(Step::Said);
+        handle.push("s", vec![serde_json::from_value(item.clone()).unwrap()]);
+        handle.end();
+    }
+}
+
+fn sent() -> serde_json::Value {
+    json!({ "kind": "user_message", "text": "one", "uuid": "one" })
+}
+
+fn words(text: &str) -> serde_json::Value {
+    json!({ "kind": "assistant_text", "text": text, "message_id": "msg_1" })
+}
+
+const ONE_CALL: [&str; 4] = ["> one", "[view_image]", "[error: false]", "half a reply"];
+
+/// An engine ended in the middle of an answer, and the agent went on.
+#[test]
+fn a_call_that_only_the_rollout_has_goes_before_the_answer_that_is_being_written() {
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    says_to(&driver, &[sent(), words("half ")]);
+    let rollout = thread.write(1, false, &with_calls(&["call_one"], None));
+    let epoch = || conv.logs.get("s").unwrap().epoch.0;
+    let before = epoch();
+    assert_eq!(catches_up(&conv, &rollout)[..3], ONE_CALL[..3]);
+    // A reader that has the half of it begins again.
+    assert_ne!(epoch(), before);
+    says_to(&driver, &[words("a reply")]);
+    assert_eq!(said(&conv), ONE_CALL);
+    thread.write(1, false, &with_calls(&["call_one"], Some("half a reply")));
+    assert_eq!(catches_up(&conv, &rollout), ONE_CALL);
+    conv.close_chats(false, LONG);
+    conv.forget("s");
+    assert_eq!(said(&conv), ONE_CALL);
+}
+
+/// As above, but the agent ended too: an import reads the rest.
+#[test]
+fn the_rest_of_an_answer_is_joined_to_it_behind_a_call_that_only_the_rollout_has() {
+    let thread = Thread::new();
+    let notice = json!({ "kind": "assistant_notice", "text": "the agent is gone", "notice": true });
+    for (after, last) in [(vec![], 3), (vec![notice], 4)] {
+        let conv = chat();
+        let driver = conv.from_source("s", "life");
+        says_to(&driver, &[sent(), words("half ")]);
+        says_to(&driver, &after);
+        let rows = with_calls(&["call_one"], Some("half a reply"));
+        let rollout = thread.write(1, false, &rows);
+        for _ in 0..2 {
+            let said = catches_up(&conv, &rollout);
+            assert_eq!(said[..4], ONE_CALL);
+            assert_eq!(said.len(), last + 1);
+        }
+    }
+}
+
+/// What is new of a turn whose calls the chat has in part goes to its place;
+/// what somebody said since, behind all.
+#[test]
+fn what_only_the_rollout_has_goes_where_it_is_there() {
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    let call = json!({ "kind": "tool_use", "id": "call_two", "name": "shell", "input": {} });
+    let result = json!({ "kind": "tool_result", "tool_use_id": "call_two", "content": "", "is_error": false });
+    says_to(&driver, &[sent(), call, result, words("half ")]);
+    let calls = ["call_one", "call_two", "call_three"];
+    let rows = with_calls(&calls, None) + &Thread::says(2, "two");
+    let rollout = thread.write(1, false, &rows);
+    let all = catches_up(&conv, &rollout);
+    let answer = "[error: false]";
+    let calls = [
+        "[view_image]",
+        answer,
+        "[shell]",
+        answer,
+        "[view_image]",
+        answer,
+    ];
+    assert_eq!(all[0], "> one");
+    assert_eq!(all[1..7], calls);
+    assert_eq!(all[7..], ["half ", "> two"]);
 }

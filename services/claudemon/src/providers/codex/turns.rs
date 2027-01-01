@@ -30,6 +30,10 @@ pub(super) struct TurnTracker {
     /// notification). Bounds how long a message may wait on a turn that may
     /// have ended unseen — see [`TurnInput::watchdog`].
     pub(super) last_activity: Option<std::time::Instant>,
+    /// The chat was brought up to the rollout in the middle of this turn: its
+    /// calls may be told of again. Those of the next are new, whatever their
+    /// ids: a model may count from `call_0` in every turn.
+    pub(super) told_by_rollout: bool,
 }
 
 impl TurnTracker {
@@ -50,6 +54,7 @@ impl TurnTracker {
         if let Some(id) = self.active.take() {
             self.finished = Some(id);
         }
+        self.told_by_rollout = false;
         self.starting = false;
         self.interrupt_wanted = false;
     }
@@ -94,6 +99,7 @@ impl TurnTracker {
                     })
                     .or_else(|| self.active.clone());
                 self.active = None;
+                self.told_by_rollout = false;
                 self.finished = id;
                 self.starting = false;
                 self.interrupt_wanted = false;
@@ -112,6 +118,8 @@ impl TurnTracker {
 
     pub(super) fn started(&mut self, id: String) -> Option<String> {
         self.starting = false;
+        // The end of the one before was not heard of.
+        self.told_by_rollout &= self.active.as_ref().is_none_or(|active| *active == id);
         self.active = Some(id.clone());
         std::mem::take(&mut self.interrupt_wanted).then_some(id)
     }
@@ -262,12 +270,13 @@ impl HistoryControls {
         bounded_push(&mut self.expected, (sent.uuid, sent.text));
     }
 
-    /// Whether `action` is about a message or turn not heard of here.
+    /// Whether `action` is about a message or turn not heard of here, or asks
+    /// what comes before the first turn that was.
     pub(super) fn is_new(&self, action: &SessionControlAction) -> bool {
         match action {
-            SessionControlAction::ForkPoint { user_message_id } => {
-                self.turn_of(user_message_id).is_none()
-            }
+            SessionControlAction::ForkPoint { user_message_id } => self
+                .turn_of(user_message_id)
+                .is_none_or(|turn| self.turns.front().is_some_and(|first| first == turn)),
             SessionControlAction::Revert {
                 user_message_id: Some(uuid),
                 before_turn_id: None,
@@ -861,9 +870,15 @@ impl TurnInput {
                     self.next_switch = Some(switch);
                 }
                 self.turns.start_failed();
-                let mut updates = vec![AgentUpdate::Error(format!(
-                    "codex turn/start failed: {msg}"
-                ))];
+                // Its resume was refused: the files of the thread, or of the one
+                // it was forked from, are gone.
+                let mut updates = vec![AgentUpdate::Error(
+                    if msg.starts_with("thread not found") {
+                        "Codex no longer has this conversation. Hand it off to go on with it in a new session.".into()
+                    } else {
+                        format!("codex turn/start failed: {msg}")
+                    },
+                )];
                 // No turn is running, so nothing will ever send `Idle`.
                 if self.turns.active.is_none() {
                     updates.push(AgentUpdate::Idle);
@@ -1125,6 +1140,30 @@ mod tests {
             .unwrap_err()
             .contains("nothing comes before"));
         assert!(h.fork_point("zz").unwrap_err().contains("unknown"));
+    }
+
+    /// After a resume the first turn heard of is not the thread's first.
+    #[test]
+    fn a_fork_at_the_first_message_heard_of_has_what_the_rollout_says_came_before() {
+        let fork_at = |id: &str| SessionControlAction::ForkPoint {
+            user_message_id: id.into(),
+        };
+        let mut h = HistoryControls::default();
+        for (turn, id) in [("t2", "m2"), ("t3", "m3")] {
+            h.expect(sent(id, id));
+            h.observe("turn/started", &json!({"turn":{"id":turn}}));
+            h.observe("item/started", &user_item(turn, id));
+        }
+        assert!(h.is_new(&fork_at("m2")) && !h.is_new(&fork_at("m3")));
+        h.learn(CodexTurns {
+            turns: ["t1", "t2", "t3"].map(String::from).into(),
+            sent: [("m1", "t1"), ("m2", "t2")]
+                .map(|(id, turn)| (id.into(), turn.into()))
+                .into(),
+        });
+        assert!(!h.is_new(&fork_at("m2")));
+        let point = json!({"lastTurnId":"t1","before":"m2"});
+        assert_eq!(h.fork_point("m2"), Ok(point));
     }
 
     /// `thread/compact/start` and `thread/revert` go out with fresh ids and
