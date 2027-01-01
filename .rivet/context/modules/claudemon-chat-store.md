@@ -234,6 +234,12 @@ transcript.
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it.
 
+What is new goes behind what the chat has of the lines before it (`Gained::after`,
+`in_place`), within the last 200 items; mostly that is the end. Where it is not, the chat is
+cut there and its items are added again behind the new ones, in a new epoch: a Codex call
+that only the rollout has would else stand in the middle of the answer that was being
+written when the engine ended. A new message of the user's always goes to the end.
+
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat. What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
@@ -267,7 +273,8 @@ than half of that waits to be written (`has_room`), since a log beyond it loses 
 An import that lost something all the same fails, and its place stays where it was.
 
 `imports` in `chats.db` keeps why a session has no chat: `gone` (no file left), `empty`
-(nothing is said in it; told among the failed ones, but it opens as an empty chat) or `failed`
+(nothing is said in it; told among the failed ones if the session was used, but it opens as an
+empty chat) or `failed`
 (tried again when opened or asked). `reading` has the imports that are going on. An engine
 that finds one there did not end in order; after two in a row without getting any further the
 file is left out, with the reason, until somebody asks again. It covers imports only: a file
@@ -276,7 +283,8 @@ that a running session reads is read again. A session that is being deleted is l
 `GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
 `sessions.chatImport` and `sessions.importChats`, the CLI `workspacer import-chats`;
 Session history shows it. Outside conversations are in no History, so none is read before
-one is continued.
+one is continued. Codex rows count no prompts: `HistoryRow::was_used` also takes the end of a
+last turn or a copy for use, and one without any of it counts as waiting if it has a file.
 
 **Subagents.** The chat of a subagent has the key `session\0agent` (`child_chat`), a row of
 its own with `agent_id`, and goes with its parent when that is deleted. It is brought up
