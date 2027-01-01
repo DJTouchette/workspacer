@@ -270,6 +270,30 @@ async fn one_that_is_opened_does_not_wait_for_the_others() {
     }
 }
 
+/// The crash came before its own first words were on the disk.
+#[tokio::test]
+async fn a_subagents_chat_goes_with_a_session_that_has_none_of_its_own() {
+    let home = Home::new();
+    let parent = home.transcript("-work", "parent", "");
+    std::fs::write(&parent, "{\"type\":\"summary\"}\n").unwrap();
+    home.session("parent", Some(&parent), 1);
+    let children = parent.with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    write(&children.join("agent-a1.jsonl"), "child", "the child");
+    let child = "/sessions/parent/subagents/a1/conversation";
+    let asked = request(home.state.clone(), get("/sessions/parent/conversation")).await;
+    assert_eq!(asked.0, StatusCode::OK);
+    let asked = request(home.state.clone(), get(child)).await;
+    assert_eq!(asked.0, StatusCode::OK);
+
+    let deleted = home
+        .ask(post_json("/sessions/parent/forget", json!({})))
+        .await;
+    assert_eq!(deleted["ok"], true);
+    let asked = request(home.state.clone(), get(child)).await;
+    assert_eq!(asked.0, StatusCode::NOT_FOUND);
+}
+
 /// The transcript is Claude's own, so it is there after a delete.
 #[tokio::test]
 async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_transcript() {

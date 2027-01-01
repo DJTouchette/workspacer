@@ -1191,7 +1191,11 @@ impl ConversationStore {
         self.logs
             .retain(|key, _| key == session_id || owner(key).0 != session_id);
         let had_children = self.logs.len() < before;
-        if !had_children && saver.head(session_id).is_none() && !self.is_saved(session_id) {
+        let is_there = had_children
+            || self.is_saved(session_id)
+            || saver.head(session_id).is_some()
+            || saver.db.has_any(session_id).unwrap_or(true);
+        if !is_there {
             return deletion;
         }
         deletion.open = true;
