@@ -491,7 +491,8 @@ under spawn-authorized roots and reads known children within that parent's
 `subagents` directory. This supplies standalone native metadata without relying
 on Electron's hook setup. Hooks enrich child rows without claiming the managed
 parent's mode, pending decisions or background-task counts. Async artifact scans
-are fenced against newer hooks and changed session generations. Parent Input is
+are fenced against newer hooks and changed session generations. A start once told
+stays: the native app takes an earlier `startedAt` for an older run. Parent Input is
 not completion evidence for a detached child.
 
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
