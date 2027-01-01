@@ -47,10 +47,19 @@ impl Engine {
         let policy = json!({
             "keep_days": days, "tool_output_days": output, "backup_to": backup_to,
         });
-        let (ok, said) = self.post("/chats/retention", policy).await;
-        assert!(ok, "{said}");
         // Else it waits for a start to be over.
         assert!(self.post("/chats/import", json!({})).await.0);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (ok, said) = self.post("/chats/retention", policy.clone()).await;
+            if ok {
+                break;
+            }
+            // Until then nobody knows how much it is.
+            assert!(said.contains("still being imported"), "{said}");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn kept(&self) -> Value {
