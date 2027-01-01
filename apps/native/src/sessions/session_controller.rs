@@ -460,13 +460,15 @@ impl ControllerLoop {
     }
 
     pub(crate) fn act(&mut self, session: SessionId, action: Action) {
-        if self.view.shell.busy {
-            // The open chat's controls show that one is out; a row's do not.
-            if self.beside_the_open_chat(&session, &action) {
-                self.action_number += 1;
-                let number = self.action_number;
-                self.refuse_locally(number, session, action, ANOTHER_UNANSWERED.into());
-            }
+        let beside = self.beside_the_open_chat(&session, &action);
+        // A row does not show that one is out for its chat, so say it.
+        if action.without_opening() && self.beside_out.iter().any(|(_, id)| *id == session) {
+            self.action_number += 1;
+            let number = self.action_number;
+            self.refuse_locally(number, session, action, ANOTHER_UNANSWERED.into());
+            return;
+        }
+        if self.view.shell.busy && !beside {
             return;
         }
         // One send per session at a time: its draft stays in the composer
@@ -653,9 +655,12 @@ impl ControllerLoop {
                 });
             }
             // A send holds only its own session (`sending`): it may wait as
-            // long as a launch, and the rest of the app stays usable.
+            // long as a launch, and the rest of the app stays usable. So does
+            // what a row asks of its chat, for another machine may be slow.
             if action.sent_text().is_some() {
                 self.view.sessions.sending.push((number, session.clone()));
+            } else if beside {
+                self.beside_out.push((number, session.clone()));
             } else {
                 self.view.shell.busy = true;
             }
@@ -928,6 +933,9 @@ impl ControllerLoop {
     ) -> bool {
         if action.sent_text().is_some() {
             self.view.sessions.sending.retain(|(n, _)| *n != number);
+        } else if let Some(at) = self.beside_out.iter().position(|(n, _)| *n == number) {
+            // By its number: its chat may have been opened since.
+            self.beside_out.remove(at);
         } else {
             self.view.shell.busy = false;
         }

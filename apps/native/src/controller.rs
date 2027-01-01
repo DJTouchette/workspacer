@@ -380,6 +380,9 @@ pub(crate) struct ControllerLoop {
     /// later send to it that goes through clears that warning, while a
     /// notice another action wrote stays.
     pub(crate) send_notice: Option<SessionId>,
+    /// What rows asked of chats that are not open and the hub has not answered
+    /// yet: (action number, session). They never hold the open chat.
+    pub(crate) beside_out: Vec<(u64, SessionId)>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
     /// The moves changed after the read in flight was asked for.
@@ -544,6 +547,7 @@ impl ControllerLoop {
             frame_interval: FRAME_INTERVAL,
             action_number: 0,
             send_notice: None,
+            beside_out: Vec::new(),
             groups_watch: false,
             moves_again: false,
             moves_failed: None,
