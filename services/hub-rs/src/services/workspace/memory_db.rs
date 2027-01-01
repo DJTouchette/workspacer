@@ -264,15 +264,20 @@ fn is_damage(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Those in use, by data folder.
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<MemoryDb>>>> = LazyLock::new(Default::default);
+
+fn known_as(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_owned())
+}
+
 impl MemoryDb {
     /// The one of the data folder `dir`, the same for everyone in this process
     /// who asks. One that cannot be opened says why at every use, and is tried
     /// again when that can help.
     pub fn at(dir: &Path) -> Arc<Self> {
-        static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<MemoryDb>>>> =
-            LazyLock::new(Default::default);
         let _ = std::fs::create_dir_all(dir);
-        let key = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+        let key = known_as(dir);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
         open.retain(|_, db| db.strong_count() > 0);
         if let Some(db) = open.get(&key).and_then(Weak::upgrade) {
@@ -281,6 +286,19 @@ impl MemoryDb {
         let db = Self::open(dir);
         open.insert(key, Arc::downgrade(&db));
         db
+    }
+
+    /// The hub over `dir` has stopped. Something of it may live on and hold this,
+    /// but not the file: Windows lets nobody move or delete one that is open.
+    pub fn close(dir: &Path) {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(db) = open.remove(&known_as(dir)).and_then(|db| db.upgrade()) {
+            let mut held = db.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.state = State::Closed {
+                why: "the hub has stopped".into(),
+                again: None,
+            };
+        }
     }
 
     /// One apart from any other in this process, as after a restart.
